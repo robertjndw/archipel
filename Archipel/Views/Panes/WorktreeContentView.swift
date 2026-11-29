@@ -59,6 +59,12 @@ struct WorktreeContentView: View {
 }
 
 extension WorktreeContentView {
+    /// Before macOS 27.2 the inspector is a plain pane next to the content, which no safe area
+    /// tells the cards about.
+    private var hasPlainInspector: Bool {
+        if #available(macOS 27.2, *) { false } else { showsInspector }
+    }
+
     private func paneView(_ pane: Pane, in worktree: Worktree, style: AppSettings.PaneStyle) -> some View {
         PaneView(
             worktree: worktree,
@@ -71,7 +77,7 @@ extension WorktreeContentView {
             style: style,
             isFirst: pane.id == worktree.panes.first?.id,
             isLast: pane.id == worktree.panes.last?.id,
-            hasColumnAfter: showsInspector
+            hasPlainInspector: hasPlainInspector
         ))
     }
 }
@@ -88,15 +94,16 @@ extension WorktreeContentView {
 /// same surface and keep their own content inset, which already makes about the room two cards
 /// leave between them. Only against the window edge does the card need the gap itself.
 ///
-/// Whether the sidebar is there is read from where the pane starts in the window, not from the
-/// sidebar's state. The state flips once while AppKit slides the sidebar over many frames, so a gap
+/// Whether a column is there is read from the pane's place in the window, not from the column's
+/// state: where the pane starts for the sidebar, and how much of the trailing edge the system
+/// inspector covers. The state flips once while AppKit slides the column over many frames, so a gap
 /// that followed it would open or close in one step, a jerk against the direction of the slide.
 /// Following the edge, the gap opens over the last points of the way, in step with it.
 private struct PaneCard: ViewModifier {
     let style: AppSettings.PaneStyle
     let isFirst: Bool
     let isLast: Bool
-    let hasColumnAfter: Bool
+    let hasPlainInspector: Bool
     @Environment(\.windowCornerRadius) private var windowRadius
 
     // One modifier chain for both styles rather than a branch: a branch would give the pane a new
@@ -111,6 +118,8 @@ private struct PaneCard: ViewModifier {
         GeometryReader { proxy in
             let slotEdge = max(0, proxy.frame(in: .global).minX)
             let leading = isFirst ? max(0, gap - slotEdge) : gap / 2
+            let covered = hasPlainInspector ? gap : proxy.safeAreaInsets.trailing
+            let trailing = isLast ? max(0, gap - covered) : gap / 2
             content
                 .environment(\.paneLeadingEdge, isFirst ? min(slotEdge + leading, PaneLeadingEdge.far) : PaneLeadingEdge.far)
                 .clipShape(shape)
@@ -132,7 +141,7 @@ private struct PaneCard: ViewModifier {
                     top: gap,
                     leading: leading,
                     bottom: gap,
-                    trailing: isLast ? (hasColumnAfter ? 0 : gap) : gap / 2
+                    trailing: trailing
                 ))
                 .frame(width: proxy.size.width, height: proxy.size.height)
         }
