@@ -20,9 +20,19 @@ struct IslandSwitcher: View {
     @State private var editor: IslandEditor.Mode?
     @State private var deleting: Island?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Whether the selected island's name fits. Measured rather than left to ViewThatFits, so
+    /// the name can fold away with an animation instead of the row being swapped for another one.
+    @State private var showsName = false
     /// The room between the gutters, and what the row needs with the selected island's name.
-    @State private var availableWidth: CGFloat = 0
-    @State private var widthWithName: CGFloat = 0
+    /// Kept by reference: the room changes on every frame while the sidebar is resized, and as
+    /// state it would evaluate the switcher again each time. Only `showsName` needs to be state.
+    @State private var widths = Widths()
+
+    private final class Widths {
+        var available: CGFloat = 0
+        var withName: CGFloat = 0
+        var fitsName: Bool { withName > 0 && withName <= available }
+    }
 
     /// Room for the new island button on the trailing side.
     private static let trailingGutter: CGFloat = 32
@@ -38,9 +48,6 @@ struct IslandSwitcher: View {
         let headingID = swipe?.heading.flatMap { model.workspace.island(id: $0) }?.id ?? selectedID
         let summaries = model.islandSummaries()
         let isSwitching = islands.count > 1
-        // Measured rather than left to ViewThatFits, so the name can fold away with an animation
-        // instead of the row being swapped for another one.
-        let showsName = widthWithName > 0 && widthWithName <= availableWidth
 
         // ViewThatFits takes the plain row while it fits, so the capsule hugs and centers the islands;
         // only when it does not does the scrolling variant take the full width.
@@ -73,11 +80,17 @@ struct IslandSwitcher: View {
                 .fixedSize()
                 .hidden()
                 .accessibilityHidden(true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widthWithName = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                    widths.withName = $0
+                    updateShowsName()
+                }
         }
         .frame(maxWidth: .infinity)
         .background {
-            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                widths.available = $0
+                updateShowsName()
+            }
         }
         .padding(.leading, Self.leadingGutter)
         .padding(.trailing, Self.trailingGutter)
@@ -104,6 +117,10 @@ struct IslandSwitcher: View {
         } message: { island in
             Text(model.deletionMessage(for: island))
         }
+    }
+
+    private func updateShowsName() {
+        if showsName != widths.fitsName { showsName = widths.fitsName }
     }
 
     private func row(_ islands: [Island], selectedID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool, isTemplate: Bool = false) -> some View {

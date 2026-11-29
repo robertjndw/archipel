@@ -70,6 +70,30 @@ private struct ChatColumn: ViewModifier {
     }
 }
 
+/// Takes the whole width, offers its one subview a share of it and puts the subview at the
+/// trailing edge.
+///
+/// A layout rather than a measured width in a frame: the width would have to live in state, and
+/// while a pane is resized that state changes on every frame, which evaluates every row that reads
+/// it again and lays the transcript out a second time.
+struct TrailingShare: Layout {
+    var share: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let size = subview.sizeThatFits(offer(for: proposal.width))
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing, proposal: offer(for: bounds.width))
+    }
+
+    private func offer(for width: CGFloat?) -> ProposedViewSize {
+        ProposedViewSize(width: width.map { ($0 * share).rounded() }, height: nil)
+    }
+}
+
 /// Gives its one subview, a scroll view, the height of its content up to a maximum.
 ///
 /// `frame(maxHeight:)` does not do this: a scroll view takes whatever height it is offered, so it

@@ -33,8 +33,6 @@ struct ChatTranscriptView: View {
         _expanded = State(initialValue: expanded)
     }
 
-    @State private var columnWidth: CGFloat = ChatMetrics.columnWidth
-
     var body: some View {
         let items = session.transcript.items
         let rows = placedRows(openFolds: expanded)
@@ -57,7 +55,6 @@ struct ChatTranscriptView: View {
                         ChatRowView(
                             row: placed.row,
                             expanded: placed.row.expandedIDs(in: expanded),
-                            bubbleWidth: (columnWidth * 0.8).rounded(),
                             mark: marks.mark(for: placed.row),
                             toggle: toggle,
                             openFile: actions.openFile
@@ -89,7 +86,6 @@ struct ChatTranscriptView: View {
                         .transition(.opacity)
                     }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
                 .chatColumn()
                 .padding(.top, 20 + topInset)
                 .padding(.bottom, 16)
@@ -439,13 +435,12 @@ struct FindMarks {
 private struct ChatRowView: View, Equatable {
     let row: ChatRow
     let expanded: Set<String>
-    let bubbleWidth: CGFloat
     let mark: RowFindMark?
     let toggle: (String) -> Void
     let openFile: (URL, Int?) -> Void
 
     nonisolated static func == (lhs: ChatRowView, rhs: ChatRowView) -> Bool {
-        lhs.row == rhs.row && lhs.expanded == rhs.expanded && lhs.bubbleWidth == rhs.bubbleWidth && lhs.mark == rhs.mark
+        lhs.row == rhs.row && lhs.expanded == rhs.expanded && lhs.mark == rhs.mark
     }
 
     var body: some View {
@@ -457,7 +452,7 @@ private struct ChatRowView: View, Equatable {
     @ViewBuilder private var content: some View {
         switch row {
         case let .user(message):
-            UserMessageView(message: message, maximumWidth: bubbleWidth)
+            UserMessageView(message: message)
         case let .agent(message, isStreaming, endsTurn):
             AgentMessageView(message: message, showsCopyButton: endsTurn && !isStreaming)
         case let .thought(message, _):
