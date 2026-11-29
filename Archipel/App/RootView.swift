@@ -19,6 +19,11 @@ struct RootView: View {
     @AppStorage(LayoutDefaults.collapsesSidebar) private var isSidebarCollapsed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var window = WindowMetrics()
+    /// What the split view last reported. Not derived from `isSidebarCollapsed`: that flips the
+    /// moment a toggle is asked for, and the split view follows through `sidebarSplit`, animated.
+    @State private var columnVisibility: NavigationSplitViewVisibility =
+        UserDefaults.standard.bool(forKey: LayoutDefaults.collapsesSidebar) ? .detailOnly : .all
+    @State private var sidebarSplit = SidebarSplit()
 
     var body: some View {
         @Bindable var model = model
@@ -154,7 +159,7 @@ struct RootView: View {
     }
 
     private var columns: some View {
-        NavigationSplitView(columnVisibility: columnVisibility) {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(isAddingProject: $isAddingProject, toggleSidebar: toggleSidebar)
                 // Same background as the inspector and the space around the panes instead of the
                 // system's sidebar material. The divider is hidden for the same reason and can
@@ -173,12 +178,22 @@ struct RootView: View {
             // Not a bottom safeAreaInset: the panes sit in an NSSplitView that ignores it,
             // so the terminal would extend under the status bar and hide its last row.
             VStack(spacing: 0) {
-                WorktreeContentView(isSidebarCollapsed: isSidebarCollapsed, toggleSidebar: toggleSidebar)
+                WorktreeContentView(toggleSidebar: toggleSidebar)
                     // The tab row replaces the title bar, so the content has to
                     // reach the top edge of the window.
                     .ignoresSafeArea(edges: .top)
                 StatusBar()
             }
+        }
+        .sidebarSplit(sidebarSplit) { isCollapsed in
+            if isSidebarCollapsed != isCollapsed { isSidebarCollapsed = isCollapsed }
+        }
+        // Every way to toggle the sidebar ends up here: the buttons, the palette and the menu bar
+        // all write the flag.
+        .onChange(of: isSidebarCollapsed) { applySidebarVisibility() }
+        // Without the item there is no one to say when AppKit moved the sidebar by itself.
+        .onChange(of: columnVisibility) {
+            if !sidebarSplit.isAttached { isSidebarCollapsed = columnVisibility == .detailOnly }
         }
     }
 
@@ -213,12 +228,11 @@ struct RootView: View {
         }
     }
 
-    /// Stored as a flag, like the inspector's, so the sidebar comes back the way it was left.
-    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
-        Binding(
-            get: { isSidebarCollapsed ? .detailOnly : .all },
-            set: { isSidebarCollapsed = $0 == .detailOnly }
-        )
+    /// Brings the split view to what the flag says. The flag is what is stored, like the
+    /// inspector's, so the sidebar comes back the way it was left.
+    private func applySidebarVisibility() {
+        if sidebarSplit.setCollapsed(isSidebarCollapsed, animated: !reduceMotion) { return }
+        columnVisibility = isSidebarCollapsed ? .detailOnly : .all
     }
 
     /// Not drawn anywhere in the window, but still what Mission Control and
@@ -230,7 +244,7 @@ struct RootView: View {
     }
 
     private func toggleSidebar() {
-        withAnimation(reduceMotion ? nil : .default) { isSidebarCollapsed.toggle() }
+        isSidebarCollapsed.toggle()
     }
 
     private var closingFileName: String {

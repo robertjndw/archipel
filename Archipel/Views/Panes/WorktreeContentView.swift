@@ -11,7 +11,6 @@ private let minimumPaneWidth: CGFloat = 260
 struct WorktreeContentView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(LayoutDefaults.showsInspector) private var showsInspector = true
-    let isSidebarCollapsed: Bool
     let toggleSidebar: () -> Void
 
     var body: some View {
@@ -65,14 +64,13 @@ extension WorktreeContentView {
             worktree: worktree,
             pane: pane,
             isFocused: pane.id == worktree.focusedPane?.id,
-            showsSidebarToggle: isSidebarCollapsed && pane.id == worktree.panes.first?.id,
+            isLeading: pane.id == worktree.panes.first?.id,
             toggleSidebar: toggleSidebar
         )
         .modifier(PaneCard(
             style: style,
             isFirst: pane.id == worktree.panes.first?.id,
             isLast: pane.id == worktree.panes.last?.id,
-            hasColumnBefore: !isSidebarCollapsed,
             hasColumnAfter: showsInspector
         ))
     }
@@ -89,11 +87,15 @@ extension WorktreeContentView {
 /// Next to the sidebar or the inspector the outer card gives up its gap: those columns sit on the
 /// same surface and keep their own content inset, which already makes about the room two cards
 /// leave between them. Only against the window edge does the card need the gap itself.
+///
+/// Whether the sidebar is there is read from where the pane starts in the window, not from the
+/// sidebar's state. The state flips once while AppKit slides the sidebar over many frames, so a gap
+/// that followed it would open or close in one step, a jerk against the direction of the slide.
+/// Following the edge, the gap opens over the last points of the way, in step with it.
 private struct PaneCard: ViewModifier {
     let style: AppSettings.PaneStyle
     let isFirst: Bool
     let isLast: Bool
-    let hasColumnBefore: Bool
     let hasColumnAfter: Bool
     @Environment(\.windowCornerRadius) private var windowRadius
 
@@ -104,29 +106,48 @@ private struct PaneCard: ViewModifier {
         // Not ConcentricRectangle: that would round only the corners next to the window's, and
         // from a fallback radius rather than the window's real one.
         let shape = PaneShape(windowRadius: windowRadius, gap: gap)
-        content
-            .clipShape(shape)
-            .overlay {
-                // No `if` for the compact style, for the identity reason above. Both shapes are
-                // empty there.
-                ZStack {
-                    // A clipped terminal comes out about a third of a pixel fatter in the
-                    // corner than the shape it was clipped to, which shows on 1x displays. With
-                    // the surface painted over the slivers, the edge you see is a drawn one.
-                    PaneShape(windowRadius: windowRadius, gap: gap, part: .surround)
-                        .fill(Chrome.windowSurface)
-                    PaneShape(windowRadius: windowRadius, gap: gap, part: .edge)
-                        .fill(.white.opacity(Chrome.paneEdgeOpacity))
+        // The reader is here for its place in the window only. It is given the pane's whole slot,
+        // so what it reports does not depend on the padding worked out from it.
+        GeometryReader { proxy in
+            let slotEdge = max(0, proxy.frame(in: .global).minX)
+            let leading = isFirst ? max(0, gap - slotEdge) : gap / 2
+            content
+                .environment(\.paneLeadingEdge, isFirst ? min(slotEdge + leading, PaneLeadingEdge.far) : PaneLeadingEdge.far)
+                .clipShape(shape)
+                .overlay {
+                    // No `if` for the compact style, for the identity reason above. Both shapes are
+                    // empty there.
+                    ZStack {
+                        // A clipped terminal comes out about a third of a pixel fatter in the
+                        // corner than the shape it was clipped to, which shows on 1x displays. With
+                        // the surface painted over the slivers, the edge you see is a drawn one.
+                        PaneShape(windowRadius: windowRadius, gap: gap, part: .surround)
+                            .fill(Chrome.windowSurface)
+                        PaneShape(windowRadius: windowRadius, gap: gap, part: .edge)
+                            .fill(.white.opacity(Chrome.paneEdgeOpacity))
+                    }
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
-            }
-            .padding(EdgeInsets(
-                top: gap,
-                leading: isFirst ? (hasColumnBefore ? 0 : gap) : gap / 2,
-                bottom: gap,
-                trailing: isLast ? (hasColumnAfter ? 0 : gap) : gap / 2
-            ))
+                .padding(EdgeInsets(
+                    top: gap,
+                    leading: leading,
+                    bottom: gap,
+                    trailing: isLast ? (hasColumnAfter ? 0 : gap) : gap / 2
+                ))
+                .frame(width: proxy.size.width, height: proxy.size.height)
+        }
     }
+}
+
+/// Where a pane's card starts, in points from the window's leading edge, for what has to keep
+/// clear of the window buttons. Capped at `far`: past that nothing depends on it, and a value that
+/// kept changing would evaluate its readers on every frame of a sidebar slide.
+enum PaneLeadingEdge {
+    static let far: CGFloat = 200
+}
+
+extension EnvironmentValues {
+    @Entry var paneLeadingEdge: CGFloat = PaneLeadingEdge.far
 }
 
 /// Stands in for `HSplitView` before macOS 27.2. On 27.0.1 an `HSplitView` in the detail column
@@ -229,7 +250,8 @@ private struct PaneView: View {
     let worktree: Worktree
     let pane: Pane
     let isFocused: Bool
-    let showsSidebarToggle: Bool
+    /// The first pane, which is the one that can end up under the window buttons.
+    let isLeading: Bool
     let toggleSidebar: () -> Void
 
     /// A single pane has nothing to stand out from.
@@ -255,7 +277,7 @@ private struct PaneView: View {
                 worktree: worktree,
                 pane: pane,
                 isFocused: isFocused,
-                showsSidebarToggle: showsSidebarToggle,
+                isLeading: isLeading,
                 toggleSidebar: toggleSidebar,
                 background: surface.color
             )
@@ -533,32 +555,32 @@ private struct ExitedBar: View {
 // Previews have no terminal engine, so a session tab shows the spinner it shows while starting.
 
 #Preview("Session Starting") {
-    WorktreeContentView(isSidebarCollapsed: false, toggleSidebar: {})
+    WorktreeContentView(toggleSidebar: {})
         .environment(AppModel.preview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Chat") {
-    WorktreeContentView(isSidebarCollapsed: false, toggleSidebar: {})
+    WorktreeContentView(toggleSidebar: {})
         .environment(AppModel.chatPreview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Chat, Dark") {
-    WorktreeContentView(isSidebarCollapsed: false, toggleSidebar: {})
+    WorktreeContentView(toggleSidebar: {})
         .environment(AppModel.chatPreview(.awaitingPermission))
         .frame(width: 900, height: 500)
         .preferredColorScheme(.dark)
 }
 
 #Preview("Could Not Start") {
-    WorktreeContentView(isSidebarCollapsed: false, toggleSidebar: {})
+    WorktreeContentView(toggleSidebar: {})
         .environment(AppModel.launchFailurePreview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Split Panes") {
-    WorktreeContentView(isSidebarCollapsed: false, toggleSidebar: {})
+    WorktreeContentView(toggleSidebar: {})
         .environment(PanePreviews.model(selecting: PanePreviews.split()))
         .frame(width: 1000, height: 500)
 }
@@ -566,19 +588,19 @@ private struct ExitedBar: View {
 #Preview("Split Panes, Compact") {
     let model = PanePreviews.model(selecting: PanePreviews.split())
     model.settings.paneStyle = .compact
-    return WorktreeContentView(isSidebarCollapsed: false, toggleSidebar: {})
+    return WorktreeContentView(toggleSidebar: {})
         .environment(model)
         .frame(width: 1000, height: 500)
 }
 
 #Preview("No Tabs") {
-    WorktreeContentView(isSidebarCollapsed: true, toggleSidebar: {})
+    WorktreeContentView(toggleSidebar: {})
         .environment(PanePreviews.model(selecting: PreviewFixtures.blogWorktree))
         .frame(width: 900, height: 500)
 }
 
 #Preview("Nothing Selected") {
-    WorktreeContentView(isSidebarCollapsed: false, toggleSidebar: {})
+    WorktreeContentView(toggleSidebar: {})
         .environment(AppModel.emptyPreview())
         .frame(width: 700, height: 400)
 }
