@@ -181,6 +181,18 @@ struct PaletteCommand: Identifiable {
             PaletteCommand(id: "reload-page", title: "Reload Page", symbol: "arrow.clockwise", isAvailable: actions.focusedWebTab != nil) {
                 actions.reloadFocusedPage()
             },
+            PaletteCommand(id: "zoom-in", title: "Zoom In", symbol: "plus.magnifyingglass", shortcutHint: "⌘+", isAvailable: actions.canZoom(.zoomIn)) {
+                actions.zoom(.zoomIn)
+            },
+            PaletteCommand(id: "zoom-out", title: "Zoom Out", symbol: "minus.magnifyingglass", shortcutHint: "⌘-", isAvailable: actions.canZoom(.zoomOut)) {
+                actions.zoom(.zoomOut)
+            },
+            PaletteCommand(
+                id: "actual-size", title: "Actual Size", symbol: "1.magnifyingglass", shortcutHint: "⌘0",
+                isAvailable: actions.canZoom(.actualSize), alias: "Reset Zoom"
+            ) {
+                actions.zoom(.actualSize)
+            },
             PaletteCommand(id: "save", title: "Save", symbol: "square.and.arrow.down", shortcutHint: "⌘S", isAvailable: actions.unsavedFocusedFile != nil) {
                 // Not `actions.save()`: that asks the first responder first, which is the palette's
                 // own text field while this runs.

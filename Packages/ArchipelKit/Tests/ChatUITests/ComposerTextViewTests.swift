@@ -148,6 +148,14 @@ import Testing
         #expect(!editor.replace(NSRange(location: 0, length: 0), with: "x"))
     }
 
+    @Test func theDraftIsTypedAtTheChatsZoom() throws {
+        let (window, _, textView) = try makeComposer(Draft("hello"), zoom: 1.5)
+        let designed = ComposerTextView.font(zoom: 1).pointSize
+        #expect(textView.font?.pointSize == designed * 1.5)
+        #expect(ComposerTextView.lineHeight(zoom: 1.5) > ComposerTextView.lineHeight(zoom: 1))
+        _ = window
+    }
+
     /// What the composer keeps of its text view: the draft and where the cursor is in it.
     private final class Draft {
         var text: String
@@ -160,17 +168,18 @@ import Testing
 
     /// The SwiftUI view around the text view, in an offscreen window, with the hold on it that
     /// the composer has.
-    private func makeComposer(_ draft: Draft) throws -> (NSWindow, ComposerEditor, ComposerNSTextView) {
+    private func makeComposer(_ draft: Draft, zoom: CGFloat = 1) throws -> (NSWindow, ComposerEditor, ComposerNSTextView) {
         let editor = ComposerEditor()
         let view = ComposerTextView(
             text: Binding(get: { draft.text }, set: { draft.text = $0 }),
-            height: .constant(ComposerTextView.lineHeight),
+            height: .constant(ComposerTextView.lineHeight(zoom: zoom)),
             focusRequests: 0,
             accessibilityLabel: "Message",
             editor: editor,
             onSelectionChange: { draft.selections.append($0) },
             onCommand: { _, _ in .passThrough },
-            onFiles: { _ in }
+            onFiles: { _ in },
+            zoom: zoom
         )
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
         let host = NSHostingView(rootView: view)

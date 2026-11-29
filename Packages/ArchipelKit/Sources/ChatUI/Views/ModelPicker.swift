@@ -94,7 +94,7 @@ struct ModelPicker: View {
                 .accessibilityIdentifier("chat.models.search")
         }
         .padding(.horizontal, 12)
-        .frame(height: 36)
+        .zoomedFrame(height: 36)
     }
 
     private func list(sections: [ModelSearch.Section], rows: [ModelSearch.Row]) -> some View {
@@ -107,7 +107,7 @@ struct ModelPicker: View {
                     ForEach(sections) { section in
                         if let title = section.title {
                             Text(verbatim: title)
-                                .font(.caption.weight(.medium))
+                                .zoomedFont(.caption, weight: .medium)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .padding(.leading, ModelRow.titleInset)
@@ -214,7 +214,7 @@ private struct ModelRow: View {
             Button(action: choose) {
                 HStack(spacing: Self.spacing) {
                     Image(systemName: "checkmark")
-                        .font(.caption.weight(.semibold))
+                        .zoomedFont(.caption, weight: .semibold)
                         .frame(width: Self.checkWidth)
                         .opacity(isCurrent ? 1 : 0)
                         .accessibilityHidden(true)
@@ -247,9 +247,9 @@ private struct ModelRow: View {
             Button(isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: isFavorite ? "star.fill" : "star", action: toggleFavorite)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
-                .font(.caption)
+                .zoomedFont(.caption)
                 .foregroundStyle(isFavorite ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                .frame(width: 22)
+                .zoomedFrame(width: 22)
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
                 .opacity(isFavorite || isSelected ? 1 : 0)

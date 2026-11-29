@@ -18,7 +18,7 @@ public struct MarkdownText: View {
 
     public var body: some View {
         MarkdownBlockStack(blocks: parser.blocks(for: source, paths: paths), spacing: MarkdownMetrics.blockSpacing)
-            .font(.body)
+            .zoomedFont(.body)
             .textSelection(.enabled)
     }
 }
@@ -89,7 +89,7 @@ struct MarkdownBlockView: View, Equatable {
                 .fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let text):
             HighlightedText(text, piece: firstPiece)
-                .font(Self.font(forHeading: level))
+                .markdownHeadingFont(level: level)
                 .accessibilityAddTraits(.isHeader)
                 .fixedSize(horizontal: false, vertical: true)
         case .codeBlock(let language, let code):
@@ -115,12 +115,15 @@ struct MarkdownBlockView: View, Equatable {
         }
     }
 
+}
+
+private extension View {
     // Chat replies should not shout, so even a top-level heading stays close to the body size.
-    private static func font(forHeading level: Int) -> Font {
+    @ViewBuilder func markdownHeadingFont(level: Int) -> some View {
         switch level {
-        case 1: .title3.weight(.semibold)
-        case 2: .headline
-        default: .subheadline.weight(.semibold)
+        case 1: zoomedFont(.title3, weight: .semibold)
+        case 2: zoomedFont(.headline)
+        default: zoomedFont(.subheadline, weight: .semibold)
         }
     }
 }
@@ -302,7 +305,7 @@ struct MarkdownCodeBlock: View {
             if let language {
                 HStack {
                     Text(verbatim: language)
-                        .font(.caption)
+                        .zoomedFont(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
                     // Nothing to cover up here, so no need to hide it until hover.
@@ -314,7 +317,7 @@ struct MarkdownCodeBlock: View {
             }
             ScrollView(.horizontal) {
                 HighlightedText(displayed, piece: piece)
-                    .font(.system(size: MarkdownMetrics.codeFontSize, design: .monospaced))
+                    .zoomedFont(size: MarkdownMetrics.codeFontSize, design: .monospaced)
                     .lineSpacing(2)
                     .fixedSize()
                     .padding(.horizontal, MarkdownMetrics.codePadding)
@@ -346,7 +349,7 @@ struct MarkdownCodeBlock: View {
         Button(action: copy) {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .frame(width: 22, height: 22)
+                .zoomedFrame(width: 22, height: 22)
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)

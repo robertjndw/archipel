@@ -348,11 +348,11 @@ struct FindMarksTests {
         #expect(TextHighlight(query: "row 2").currentLine(in: output) == nil)
 
         // Line 20 of a block that shows eleven lines comes to rest in its middle.
-        let offset = CodeBlockScroll.offset(centering: 20, padding: 10, blockHeight: 200)
+        let offset = CodeBlockScroll.offset(centering: 20, lineHeight: ChatMetrics.codeLineHeight, padding: 10, blockHeight: 200)
         let lineTop = 10 + 20 * ChatMetrics.codeLineHeight
         #expect(lineTop - offset == (200 - ChatMetrics.codeLineHeight) / 2)
         // The first lines cannot be centered; the block stays at its top.
-        #expect(CodeBlockScroll.offset(centering: 1, padding: 10, blockHeight: 200) == 0)
+        #expect(CodeBlockScroll.offset(centering: 1, lineHeight: ChatMetrics.codeLineHeight, padding: 10, blockHeight: 200) == 0)
     }
 }
 

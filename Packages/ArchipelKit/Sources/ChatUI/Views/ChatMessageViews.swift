@@ -46,6 +46,7 @@ struct AgentMessageView: View {
     let showsCopyButton: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.contentZoom) private var zoom
     @State private var isHovered = false
     @State private var copied = false
 
@@ -66,7 +67,7 @@ struct AgentMessageView: View {
                 copyButton
                     // Closer to the text than the other parts are to each other, by as much as
                     // makes the button's row the footer every finished reply has.
-                    .padding(.top, ChatMetrics.replyFooterHeight - Self.copyButtonSize - Self.spacing)
+                    .padding(.top, (ChatMetrics.replyFooterHeight - Self.copyButtonSize) * zoom - Self.spacing)
             }
         }
         .contentShape(.rect)
@@ -81,7 +82,7 @@ struct AgentMessageView: View {
         Button(action: copy) {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .frame(width: Self.copyButtonSize, height: Self.copyButtonSize)
+                .zoomedFrame(width: Self.copyButtonSize, height: Self.copyButtonSize)
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)
@@ -129,16 +130,16 @@ struct ThoughtRow: View {
             Button(action: toggle) {
                 HStack(spacing: ChatMetrics.symbolSpacing) {
                     Image(systemName: "brain")
-                        .font(.system(size: 12))
-                        .frame(width: ChatMetrics.symbolColumn)
+                        .zoomedFont(size: 12)
+                        .zoomedFrame(width: ChatMetrics.symbolColumn)
                     Text("Thought")
                     DisclosureChevron(isExpanded: isExpanded)
                         .opacity(isHovered || isExpanded ? 1 : 0)
                     Spacer(minLength: 0)
                 }
-                .font(.callout)
+                .zoomedFont(.callout)
                 .foregroundStyle(.secondary)
-                .frame(height: ChatMetrics.activityRowHeight)
+                .zoomedFrame(height: ChatMetrics.activityRowHeight)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -149,12 +150,12 @@ struct ThoughtRow: View {
 
             if isExpanded {
                 SearchableText(text: message.text)
-                    .font(.callout)
+                    .zoomedFont(.callout)
                     .lineSpacing(3)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, ChatMetrics.detailIndent)
+                    .chatDetailIndent()
                     .padding(.top, 2)
                     .padding(.bottom, 10)
                     .transition(.opacity)
@@ -210,8 +211,8 @@ struct WorkingStatusLine: View {
                 ElapsedTimeLabel(anchor: anchor)
             }
         }
-        .font(.callout)
-        .frame(height: ChatMetrics.activityRowHeight)
+        .zoomedFont(.callout)
+        .zoomedFrame(height: ChatMetrics.activityRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: shown)
         .task(id: phrase) {
@@ -268,7 +269,7 @@ struct TurnErrorView: View {
         } icon: {
             Image(systemName: "exclamationmark.triangle")
         }
-        .font(.callout)
+        .zoomedFont(.callout)
         .foregroundStyle(.red)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("chat.turnError")
@@ -343,8 +344,8 @@ struct AttachmentChip: View {
             if let remove {
                 Button(action: remove) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .frame(width: 14, height: 14)
+                        .zoomedFont(size: 8, weight: .bold)
+                        .zoomedFrame(width: 14, height: 14)
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
@@ -352,10 +353,10 @@ struct AttachmentChip: View {
                 .accessibilityLabel("Remove \(item.name)")
             }
         }
-        .font(.callout)
+        .zoomedFont(.callout)
         .padding(.leading, 8)
         .padding(.trailing, remove == nil ? 8 : 5)
-        .frame(height: 24)
+        .zoomedFrame(height: 24)
         .frame(maxWidth: 220)
         .fixedSize()
         .background(.quinary, in: .capsule)

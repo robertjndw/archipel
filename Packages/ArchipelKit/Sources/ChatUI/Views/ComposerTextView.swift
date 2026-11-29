@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 import UniformTypeIdentifiers
 
 /// The composer's text: an AppKit text view, because the keys have to be exact. SwiftUI's
@@ -26,10 +27,16 @@ struct ComposerTextView: NSViewRepresentable {
     /// Files that were pasted or dropped.
     let onFiles: @MainActor ([URL]) -> Void
 
-    static var font: NSFont { .preferredFont(forTextStyle: .body) }
+    /// The zoom of the chat, which the draft is typed at.
+    var zoom: CGFloat = ContentZoom.actualSize
 
-    static var lineHeight: CGFloat {
-        NSLayoutManager().defaultLineHeight(for: font).rounded(.up)
+    static func font(zoom: CGFloat) -> NSFont {
+        let body = NSFont.preferredFont(forTextStyle: .body)
+        return zoom == ContentZoom.actualSize ? body : .systemFont(ofSize: body.pointSize * zoom)
+    }
+
+    static func lineHeight(zoom: CGFloat) -> CGFloat {
+        NSLayoutManager().defaultLineHeight(for: font(zoom: zoom)).rounded(.up)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -38,7 +45,8 @@ struct ComposerTextView: NSViewRepresentable {
         let textView = ComposerNSTextView(usingTextLayoutManager: false)
         textView.delegate = context.coordinator
         textView.onFiles = { [coordinator = context.coordinator] urls in coordinator.parent.onFiles(urls) }
-        textView.font = Self.font
+        textView.font = Self.font(zoom: zoom)
+        context.coordinator.zoom = zoom
         textView.textColor = .textColor
         textView.drawsBackground = false
         textView.isRichText = false
@@ -88,6 +96,11 @@ struct ComposerTextView: NSViewRepresentable {
         coordinator.parent = self
         guard let textView = coordinator.textView else { return }
         textView.setAccessibilityLabel(accessibilityLabel)
+        if coordinator.zoom != zoom {
+            coordinator.zoom = zoom
+            textView.font = Self.font(zoom: zoom)
+            coordinator.updateHeight()
+        }
         // Never while an input method composes: replacing the string would throw its marked text
         // away mid-word.
         if textView.string != text, !textView.hasMarkedText() {
@@ -110,6 +123,7 @@ struct ComposerTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextView
+        var zoom = ContentZoom.actualSize
         weak var textView: ComposerNSTextView?
         var lastFocusRequest: Int?
         /// Set while `updateNSView` replaces the text, when the selection moves inside a SwiftUI
@@ -153,7 +167,7 @@ struct ComposerTextView: NSViewRepresentable {
         func updateHeight() {
             guard let textView, let container = textView.textContainer, let layoutManager = textView.layoutManager else { return }
             layoutManager.ensureLayout(for: container)
-            let line = ComposerTextView.lineHeight
+            let line = ComposerTextView.lineHeight(zoom: parent.zoom)
             let used = layoutManager.usedRect(for: container).height.rounded(.up)
             let maximum = line * CGFloat(parent.maximumLines)
             let height = min(max(used, line), maximum)
