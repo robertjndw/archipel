@@ -79,8 +79,8 @@ A few things to know when writing one:
   that describes the bug.
 
 CI does not run the UI tests on pull requests. They run on every push to
-`main` and before a release is built. To run them for a branch, start the CI
-workflow by hand: `gh workflow run ci.yml --ref <branch>`.
+`main`, and before a release is built unless they already passed on that
+commit. To run them for a branch, start the CI workflow by hand: `gh workflow run ci.yml --ref <branch>`.
 
 ## Pull requests
 

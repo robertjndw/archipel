@@ -2,7 +2,10 @@
 
 Publishing a GitHub release runs `.github/workflows/release.yml`, which runs
 the UI tests, then builds Archipel and attaches `Archipel-<version>.dmg` to the
-release. If the tests fail, no DMG is built and the appcast is left alone.
+release. CI already runs the UI tests on every push to `main`, so if they
+passed on the tagged commit the release skips them and is done in a few
+minutes. If CI is still running them, the release waits. If the tests fail,
+no DMG is built and the appcast is left alone.
 When the signing secrets below are set, the DMG is signed with Developer ID,
 notarized, and added to the [Sparkle](https://sparkle-project.org) appcast at
 `https://<owner>.github.io/<repo>/appcast.xml`, so installed copies update
