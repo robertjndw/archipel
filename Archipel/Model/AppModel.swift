@@ -2294,9 +2294,10 @@ final class AppModel {
         // A dirty one is kept: the quit prompt is then the last chance to save those edits.
         for url in filesBefore.subtracting(openFileURLs) where !documents.isDirty(url) { documents.close(url) }
         webPages.retain(only: webTabIDs)
-        for id in orchestrator.retain(only: workspace.allOrchestratorRunIDs) {
-            activities[id] = nil
-            notifier.clear(sessionID: id)
+        for run in orchestrator.retain(only: workspace.allOrchestratorRunIDs) {
+            activities[run.id] = nil
+            notifier.clear(sessionID: run.id)
+            removeSnapshots(of: run)
         }
         // A run tab that came back, by undoing its close, finds its run again.
         loadOrchestratorRuns()

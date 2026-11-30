@@ -127,13 +127,26 @@ extension AppModel {
         }
     }
 
-    /// Stops every run of `worktree` and waits for their agents to be gone.
+    /// Stops every run of `worktree` and waits for their agents to be gone. Their snapshots are
+    /// removed here, while the folder git is asked through still exists.
     func stopRuns(in worktree: Worktree) async {
         for id in worktree.orchestratorRunIDs {
             guard let entry = orchestrator.entry(for: id) else { continue }
             entry.engine.stop()
             await entry.runtime.endAll()
+            try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: worktree.path)
         }
+    }
+
+    /// Removes the snapshots of a run that is over and has left the workspace. They hold a copy
+    /// of every file the run saw and nothing reads them again: the run's changes are in the
+    /// working tree, and a run that was stopped or has finished never reviews another diff.
+    ///
+    /// A run that could still go on keeps them, for the case that its tab is brought back.
+    func removeSnapshots(of run: OrchestratorRun) {
+        guard !run.isActive, let root = run.workspaceRoot, isGitAvailable else { return }
+        let git = git
+        Task { try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: run.id), in: root) }
     }
 
     private func makeEntry(for run: OrchestratorRun, in worktree: Worktree) -> OrchestratorStore.Entry {

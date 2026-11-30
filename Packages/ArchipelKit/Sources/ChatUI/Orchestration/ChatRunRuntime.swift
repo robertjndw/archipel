@@ -258,7 +258,10 @@ public final class ChatRunRuntime: RunRuntime {
     }
 
     static func ask(for request: ChatPermissionRequest, id: String, in session: UUID) -> PermissionAsk {
-        let kind: PermissionToolKind = switch request.toolCall.kind {
+        // A place the agent named but the app could not read is a place nobody checked. Told as
+        // a call of no known kind, it goes to the user whatever the rest of it looks like.
+        let unreadable = request.toolCall.hasUnreadableLocations || request.requestedToolCall.hasUnreadableLocations
+        let kind: PermissionToolKind = if unreadable { .other } else { switch request.toolCall.kind {
         case .read: .read
         case .edit: .edit
         case .delete: .delete
@@ -269,7 +272,7 @@ public final class ChatRunRuntime: RunRuntime {
         case .fetch: .fetch
         case .switchMode: .switchMode
         case .other: .other
-        }
+        } }
         let options = request.options.map { option in
             let kind: ArchipelCore.PermissionOptionKind = switch option.kind {
             case .allowOnce: .allowOnce

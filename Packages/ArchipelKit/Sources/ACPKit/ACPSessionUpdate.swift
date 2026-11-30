@@ -283,6 +283,9 @@ public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
     public var startedBackgroundSubagent = false
     /// What this call left running in the background is over, or is taken to be.
     public var backgroundWorkEnded = false
+    /// The agent named a place this call touches that could not be read, so `locations` is not
+    /// all of them. Whoever decides about the call by where it goes must not trust the list.
+    public var hasUnreadableLocations = false
 
     public var id: String { toolCallId }
 
@@ -337,6 +340,7 @@ public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
         status = container.lenient(ToolCallStatus.self, forKey: .status) ?? .pending
         content = container.lossyArray(ToolCallContent.self, forKey: .content) ?? []
         locations = container.lossyArray(ToolCallLocation.self, forKey: .locations) ?? []
+        hasUnreadableLocations = container.droppedElements(of: locations, forKey: .locations)
         rawInput = container.lenient(JSONValue.self, forKey: .rawInput)
         rawOutput = container.lenient(JSONValue.self, forKey: .rawOutput)
         meta = container.lenient(JSONValue.self, forKey: .meta)
@@ -350,7 +354,10 @@ public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
         if let kind = update.kind { self.kind = kind }
         if let status = update.status { self.status = status }
         if let content = update.content { self.content = content }
-        if let locations = update.locations { self.locations = locations }
+        if let locations = update.locations {
+            self.locations = locations
+            hasUnreadableLocations = update.hasUnreadableLocations
+        }
         if let rawInput = update.rawInput { self.rawInput = rawInput }
         if let rawOutput = update.rawOutput { self.rawOutput = rawOutput }
         if let meta = update.meta { self.meta = meta }
@@ -404,6 +411,8 @@ public struct ToolCallUpdate: Sendable, Hashable, Codable, Identifiable {
     public var rawInput: JSONValue?
     public var rawOutput: JSONValue?
     public var meta: JSONValue?
+    /// See `ToolCall.hasUnreadableLocations`.
+    public var hasUnreadableLocations = false
 
     public var id: String { toolCallId }
 
@@ -443,6 +452,7 @@ public struct ToolCallUpdate: Sendable, Hashable, Codable, Identifiable {
         status = container.lenient(ToolCallStatus.self, forKey: .status)
         content = container.lossyArray(ToolCallContent.self, forKey: .content)
         locations = container.lossyArray(ToolCallLocation.self, forKey: .locations)
+        hasUnreadableLocations = container.droppedElements(of: locations ?? [], forKey: .locations)
         // Null reads as absent: there is no way to tell "cleared" from "unchanged" that agents agree on.
         rawInput = container.lenient(JSONValue.self, forKey: .rawInput).flatMap { $0.isNull ? nil : $0 }
         rawOutput = container.lenient(JSONValue.self, forKey: .rawOutput).flatMap { $0.isNull ? nil : $0 }

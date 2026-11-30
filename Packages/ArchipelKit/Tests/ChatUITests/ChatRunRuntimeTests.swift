@@ -198,6 +198,30 @@ struct ChatRunRuntimeTests {
         _ = await result
     }
 
+    /// One readable place inside the worktree must not vouch for another that could not be read.
+    @Test func aRequestWithAPlaceThatCannotBeReadIsOfNoKnownKind() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        harness.record()
+
+        async let result = runtime.runTurn("edit it", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        try agent.requestPermission(id: .int(902), sessionId: "s-new", toolCall: [
+            "toolCallId": "call-2", "title": "Edit two files", "kind": "edit", "status": "pending",
+            "locations": [["path": "/repo/a.swift"], ["file": "/etc/hosts"]],
+        ])
+        let ask = try await harness.next { event in
+            if case let .permissionAsked(ask) = event { return ask }
+            return nil
+        }
+        #expect(ask.toolKind == .other)
+
+        await runtime.respond(to: ask.id, in: id, optionID: "reject")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+        _ = await result
+    }
+
     @Test func aRequestTheUserAnswersInTheChatIsTakenBack() async throws {
         let id = UUID()
         _ = try await runtime.startSession(harness.request(id))

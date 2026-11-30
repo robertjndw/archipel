@@ -37,6 +37,21 @@ extension AppModel {
                         detail: Self.menuBarDetail(of: activity)
                     ))
                 }
+                // A run is counted with the sessions in the icon, so it is listed with them too.
+                for run in worktree.orchestratorRunIDs {
+                    guard let activity = activities[run], let kind = Self.menuBarKind(of: activity) else { continue }
+                    let branch = worktree.branch ?? worktree.path.lastPathComponent
+                    entries.append(MenuBarEntry(
+                        id: run,
+                        kind: kind,
+                        title: runTitle(run),
+                        agentName: OrchestratorTab.kindName,
+                        symbol: OrchestratorTab.symbolName,
+                        location: "\(project.name) / \(branch)",
+                        // A run says what it waits for, which tells more than that it waits.
+                        detail: activity.needsUser ? activity.lastMessage ?? Self.menuBarDetail(of: activity) : Self.menuBarDetail(of: activity)
+                    ))
+                }
             }
         }
         // Offsets break ties so each group keeps sidebar order.

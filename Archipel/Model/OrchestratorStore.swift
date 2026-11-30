@@ -70,11 +70,12 @@ final class OrchestratorStore {
     /// Lets go of the runs whose tab left the workspace, by whatever way: closing the tab, removing
     /// its worktree, project or island. Their agents are stopped. The run's file stays, so
     /// reopening the tab brings the run back as it was, held until the user resumes it.
-    func retain(only runs: Set<UUID>) -> [UUID] {
-        let gone = entries.keys.filter { !runs.contains($0) }
-        for id in gone {
+    func retain(only runs: Set<UUID>) -> [OrchestratorRun] {
+        var gone: [OrchestratorRun] = []
+        for id in entries.keys.filter({ !runs.contains($0) }) {
             guard let entry = entries.removeValue(forKey: id) else { continue }
             entry.watcher?.cancel()
+            gone.append(entry.engine.run)
             Task { await entry.engine.terminate() }
         }
         for id in unavailable.keys where !runs.contains(id) { unavailable[id] = nil }

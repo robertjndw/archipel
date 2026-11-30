@@ -14,6 +14,15 @@ extension KeyedDecodingContainer {
         lenient([Lossy<T>].self, forKey: key)?.compactMap(\.value)
     }
 
+    /// Whether `lossyArray` left something out of `kept`: the array under `key` had more
+    /// elements, or was not an array at all. For the few lists where a missing element changes
+    /// what the rest means.
+    func droppedElements<T>(of kept: [T], forKey key: Key) -> Bool {
+        guard contains(key), (try? decodeNil(forKey: key)) == false else { return false }
+        guard let all = lenient([JSONValue].self, forKey: key) else { return true }
+        return all.count != kept.count
+    }
+
     /// ACP capability markers are `true` or an object such as `{}`. Anything present that is not
     /// null or false counts as supported; a missing marker means unsupported.
     func capability(_ key: Key) -> Bool {
