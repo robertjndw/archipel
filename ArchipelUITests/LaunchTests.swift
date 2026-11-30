@@ -7,7 +7,8 @@ final class LaunchTests: ArchipelUITestCase {
 
         assertExists(mainWindow.staticTexts["No Projects"], "An empty island should say it has no projects.")
         assertExists(mainWindow.buttons["Add Project…"], "The empty sidebar should offer to add a project.")
-        assertExists(mainWindow.staticTexts["Nothing Selected"], "Without a worktree the content area has nothing to show.")
+        assertExists(mainWindow.scrollViews["welcome"], "With no projects anywhere the content area should show the welcome tour.")
+        assertExists(mainWindow.staticTexts["Welcome to Archipel"], "The tour should start on its first step.")
         XCTAssertEqual(sidebarWorktrees.count, 0)
         // Fresh defaults have no saved split positions, which is when a column can come out
         // narrower than the minimum it declares.
