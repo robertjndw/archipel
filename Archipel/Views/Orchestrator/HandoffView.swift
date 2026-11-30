@@ -40,16 +40,7 @@ struct HandoffView: View {
                 if !handoff.filesTouched.isEmpty {
                     part("Files Changed") {
                         ForEach(handoff.filesTouched, id: \.self) { path in
-                            Button {
-                                openFile(path)
-                            } label: {
-                                Label(path, systemImage: "doc.text")
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            .buttonStyle(.link)
-                            .help("Show the changes in \(path)")
-                            .accessibilityIdentifier("orchestrator.handoff.file")
+                            FileLink(path: path) { openFile(path) }
                         }
                     }
                 }
@@ -85,6 +76,33 @@ struct HandoffView: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(style)
         }
+    }
+}
+
+/// A changed file's path as a quiet link: primary text, underlined and with the link pointer only
+/// while hovered, so the screen keeps a single accent color.
+private struct FileLink: View {
+    let path: String
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Label {
+                Text(path)
+                    .underline(isHovering)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } icon: {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .pointerStyle(.link)
+        .help("Show the changes in \(path)")
+        .accessibilityIdentifier("orchestrator.handoff.file")
     }
 }
 

@@ -87,15 +87,18 @@ private struct RunTabContent: View {
         let showsOutline = run.hasStarted && (run.hasPlan || !run.isActive) && !isCompact
         let waiting = Self.waitingItems(in: run, pending: engine.pendingPermissions)
         VStack(spacing: 0) {
-            OrchestratorHeader(
-                engine: engine,
-                summary: Self.summary(of: run, waiting: waiting, picker: isCompact && run.hasStarted
-                    ? .init(outline: outline, current: selection) : nil),
-                select: select,
-                follow: follow
-            )
-            .equatable()
-            Divider()
+            // Before the goal is sent the tab already names the run and the goal screen has its own
+            // Settings link, so a header would only repeat them.
+            if run.hasStarted {
+                OrchestratorHeader(
+                    engine: engine,
+                    summary: Self.summary(of: run, waiting: waiting, picker: isCompact
+                        ? .init(outline: outline, current: selection) : nil),
+                    select: select
+                )
+                .equatable()
+                Divider()
+            }
             HStack(spacing: 0) {
                 if showsOutline {
                     RunOutlineList(
@@ -122,11 +125,24 @@ private struct RunTabContent: View {
                     worktreeID: worktreeID,
                     worktreeRoot: worktreeRoot,
                     isFocused: isFocused,
+                    waitingForPermission: {
+                        // Without the hold, the list is only the rows with a permission request.
+                        var permissionsOnly = run
+                        permissionsOnly.hold = nil
+                        let named = run.hold.map(Self.namesItem) == true ? active : nil
+                        return Self.waitingItems(in: permissionsOnly, pending: engine.pendingPermissions)
+                            .filter { $0 != selection && $0 != named }
+                    }(),
                     select: select
                 )
             }
             .animation(reduceMotion ? nil : Motion.page, value: showsOutline)
         }
+        // Measures the room the pane offers, not what the content takes. A bar's buttons do not
+        // shrink, so in a narrow layout pass the content can be wider than the pane, and that width
+        // moves as the bar folds its buttons; measuring it flipped the layout back and forth at
+        // launch and could leave it compact in a wide pane.
+        .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: Bool.self) { $0.size.width < OrchestratorTab.compactWidth } action: { isCompact = $0 }
         // While following, the selection goes where the work is.
         .onChange(of: active, initial: true) { _, active in
@@ -151,11 +167,6 @@ private struct RunTabContent: View {
         let viewState = entry.viewState
         viewState.selection = item
         viewState.followsActiveItem = item == RunOutline.activeItem(of: entry.engine.run)
-    }
-
-    private func follow(_ item: RunItemID) {
-        entry.viewState.selection = item
-        entry.viewState.followsActiveItem = true
     }
 
     // MARK: Divider
@@ -193,8 +204,7 @@ private struct RunTabContent: View {
         let progress = run.progress
         let (status, symbol, label) = headerStatus(of: run, waiting: !waiting.isEmpty)
         return OrchestratorHeader.Summary(
-            title: run.hasStarted ? run.displayTitle : OrchestratorTab.defaultTitle,
-            hasStarted: run.hasStarted,
+            title: run.displayTitle,
             isActive: run.isActive,
             status: status,
             statusSymbol: symbol,
@@ -204,7 +214,6 @@ private struct RunTabContent: View {
             isEditingPlan: run.isEditingPlan,
             canApprove: !run.plan.isEmpty,
             isPlanApproved: run.hasStarted && run.phase != .planning && run.phase != .awaitingPlanApproval,
-            waiting: waiting,
             autonomy: RunAutonomy.Choice(run.settings),
             canPause: OrchestratorTab.pauseAction(for: run) == .pause,
             canResume: OrchestratorTab.pauseAction(for: run) == .resume,
@@ -233,8 +242,9 @@ private struct RunTabContent: View {
         return (.working, nil, "Working")
     }
 
-    /// What waits for the user, for the "needs you" pill: the row a hold names, then every row
-    /// with a permission request, oldest first. A pause of the user's own is not news to them.
+    /// What waits for the user, for the header's status and the bottom bars: the row a hold names,
+    /// then every row with a permission request, oldest first. A pause of the user's own is not
+    /// news to them.
     static func waitingItems(in run: OrchestratorRun, pending: [PendingPermission]) -> [RunItemID] {
         var items: [RunItemID] = []
         // A pause and a relaunch are quiet everywhere else in the app: the run waits, but for

@@ -21,6 +21,9 @@ struct BottomActionBar<Actions: View>: View {
                 .lineLimit(2)
             Spacer(minLength: 0)
             actions
+                // Regular-size glass buttons are rounded rectangles; the app's other glass buttons are
+                // large, which makes them capsules.
+                .buttonBorderShape(.capsule)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

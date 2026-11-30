@@ -39,6 +39,7 @@ struct ReviewCommentsButton: View {
                 // The only glass control in the diff header, so the comments stand out.
                 .buttonStyle(.glass)
                 .controlSize(.small)
+                .buttonBorderShape(.capsule)
                 .help("Review Comments")
                 .accessibilityLabel(count == 1 ? Text("1 review comment") : Text("\(count) review comments"))
                 .popover(isPresented: $isPresented, arrowEdge: .bottom) {
@@ -158,6 +159,8 @@ private struct ReviewCommentsList: View {
             send
         }
         .controlSize(.small)
+        // Small buttons are rounded rectangles; only large ones are capsules.
+        .buttonBorderShape(.capsule)
     }
 
     @ViewBuilder

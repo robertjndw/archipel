@@ -200,9 +200,10 @@ extension ArchipelUITestCase {
         mainWindow.descendants(matching: .any).matching(identifier: "orchestrator.goal").element(boundBy: 0)
     }
 
-    /// One of the run's controls by the end of its identifier: `start`, `approve`, `needsYou`,
-    /// `pause`, `resume`, `stop`, `autonomy`, `progress`, `title`, `handoff`, `summary`. The bars'
-    /// buttons are `action.<name>` (see `orchestratorAction(_:)`).
+    /// One of the run's controls by the end of its identifier: `start`, `approve`, `status`,
+    /// `more`, `progress`, `title`, `handoff`, `summary`. The bars' buttons are `action.<name>`
+    /// (see `orchestratorAction(_:)`). Pausing, autonomy, settings and stopping are items of the
+    /// menu behind `more`, found with `app.menuItems["orchestrator.<name>"]`.
     func orchestratorControl(_ name: String) -> XCUIElement {
         mainWindow.descendants(matching: .any).matching(identifier: "orchestrator.\(name)").element(boundBy: 0)
     }

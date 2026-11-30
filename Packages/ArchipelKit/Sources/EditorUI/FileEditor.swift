@@ -123,6 +123,7 @@ private struct FileEditorContent: View {
             ExternalFileOpen.openOrReveal(buffer.fileURL)
         }
             .buttonStyle(.glass)
+            .controlSize(.large)
     }
 }
 
@@ -230,6 +231,8 @@ private struct InlineBar<Message: View, Actions: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             actions
                 .controlSize(.small)
+                // Small glass buttons are rounded rectangles; only large ones are capsules.
+                .buttonBorderShape(.capsule)
         }
         .font(.callout)
         .padding(.horizontal, 12)

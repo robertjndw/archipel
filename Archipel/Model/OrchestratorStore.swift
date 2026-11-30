@@ -18,9 +18,27 @@ final class OrchestratorViewState {
     /// A review shows its findings; this flips it to the reviewer's chat.
     var reviewShowsTranscript = false
     var listWidth: CGFloat = 264
+    /// The hold `present(_:)` saw last. Kept here and not in the view, so coming back to the tab
+    /// does not count as the hold arriving again.
+    @ObservationIgnored private var presentedHold: RunHold?
 
     enum Detail: Hashable {
         case transcript, handoff, task
+    }
+
+    /// Shows the row's conversation, even one a relaunch took away: the empty chat then says so,
+    /// where another tab would hide that the place to answer is gone.
+    func showTranscript(of item: RunItemID) {
+        detail = .transcript
+        detailChosenFor = item
+    }
+
+    /// Brings a hold forward once, when it arrives or a relaunch restores it. A task's question is
+    /// answered in its chat, so the task opens there.
+    func present(_ hold: RunHold?) {
+        guard hold != presentedHold else { return }
+        presentedHold = hold
+        if case .blocker(let id, _)? = hold { showTranscript(of: .task(id)) }
     }
 }
 

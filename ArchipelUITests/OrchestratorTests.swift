@@ -92,6 +92,22 @@ final class OrchestratorTests: ArchipelUITestCase {
         app.typeKey(.return, modifierFlags: [])
     }
 
+    /// Opens the header's Run Options menu, where pausing, autonomy, settings and stopping are.
+    /// Its items go by `orchestrator.pause`, `resume`, `settings`, `stop` and
+    /// `autonomy.<choice>`; like the bar's menu, pick one by hovering it and pressing Return.
+    private func openRunOptions(file: StaticString = #filePath, line: UInt = #line) {
+        let more = orchestratorControl("more")
+        assertExists(more, "A run that has not ended should have its Run Options button.", file: file, line: line)
+        more.click()
+    }
+
+    /// The header's status glyph says it in color only; its accessibility value says it in words.
+    private func assertRunNeedsUser(_ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        let status = orchestratorControl("status")
+        assertExists(status, message, file: file, line: line)
+        waitUntil("the run's status reads Needs you", file: file, line: line) { status.value as? String == "Needs you" }
+    }
+
     /// Whether a run's file in the support folder holds `text`. The run is saved by itself as it
     /// changes, not with the workspace.
     private func savedRunMentions(_ text: String) -> Bool {
@@ -166,8 +182,12 @@ final class OrchestratorTests: ArchipelUITestCase {
         waitForPlan()
         assertExists(orchestratorItem("Add farewell"), "The outline should list both tasks of the plan.")
         // Nothing has run yet, so the plan is the user's to approve.
-        assertExists(orchestratorControl("needsYou"), "A plan waiting for approval should say the run needs the user.")
-        XCTAssertFalse(orchestratorControl("pause").exists, "A run that has not started has nothing to pause.")
+        assertRunNeedsUser("A plan waiting for approval should say the run needs the user.")
+        openRunOptions()
+        assertExists(app.menuItems["orchestrator.stop"], "Run Options should offer to stop the run.")
+        XCTAssertFalse(app.menuItems["orchestrator.pause"].exists, "A run that has not started has nothing to pause.")
+        app.typeKey(.escape, modifierFlags: [])
+        assertGone(app.menuItems["orchestrator.stop"], "Escape should close Run Options.")
 
         let prompts = try stub.prompts()
         XCTAssertEqual(prompts.count, 1, "Only the planner should have been asked so far: \(prompts)")
@@ -249,7 +269,7 @@ final class OrchestratorTests: ArchipelUITestCase {
         approvePlan()
 
         assertExists(staticText(containing: "has a question for you"), "A blocked task should hold the run and say so.")
-        assertExists(orchestratorControl("needsYou"), "A run held on a question needs the user.")
+        assertRunNeedsUser("A run held on a question needs the user.")
         XCTAssertEqual(try stub.prompts(for: .worker).count, 1, "The second task must wait for the first.")
 
         // The question is the task's, so the answer goes in the task's own chat.
@@ -338,7 +358,6 @@ final class OrchestratorTests: ArchipelUITestCase {
         XCTAssertTrue(try stub.received("session/cancel").isEmpty, "Cancel should leave the task at work.")
 
         chooseMenu("File", "Close Tab")
-        // Looked for in the sheet: the run's own Stop Run button has the same name.
         let stop = sheet.buttons["Stop Run"]
         assertExists(stop, "The question should come back.")
         stop.click()
@@ -362,7 +381,7 @@ final class OrchestratorTests: ArchipelUITestCase {
         assertExists(orchestratorItem("Add greeting"), "The plan should be back in the outline.")
         assertExists(orchestratorItem("Add farewell"), "The plan should be back in the outline.")
         assertExists(orchestratorControl("approve"), "The plan should still wait for approval.")
-        assertExists(orchestratorControl("needsYou"), "The run should still say it needs the user.")
+        assertRunNeedsUser("The run should still say it needs the user.")
         XCTAssertFalse(orchestratorGoal.exists, "A run that has a goal does not ask for one again.")
 
         // Nothing starts by itself: no new prompt, and above all no task.

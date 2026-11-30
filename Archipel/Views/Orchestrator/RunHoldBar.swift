@@ -2,9 +2,9 @@ import AppKit
 import ArchipelCore
 import SwiftUI
 
-/// The bars under the detail: why the run is not moving and what can be done about it, a draft
-/// plan that has news, and a save that failed. Each is a `BottomActionBar`, the line the app puts
-/// under a session that ended.
+/// The bars under the detail: why the run is not moving and what can be done about it, rows
+/// waiting for a permission, a draft plan that has news, and a save that failed. Each is a
+/// `BottomActionBar`, the line the app puts under a session that ended.
 struct RunBars: View, Equatable {
     let engine: RunEngine
     let hold: RunHold?
@@ -14,13 +14,23 @@ struct RunBars: View, Equatable {
     let persistenceError: String?
     /// The titles the messages name, looked up once so the bar does not hold the whole run.
     let names: [String: String]
+    /// Rows asking for a permission that no other bar names, the first one's title with them.
+    let waitingForPermission: [RunItemID]
+    let firstWaitingTitle: String?
     let selection: RunItemID
+    /// The row whose conversation is on screen, if any.
+    let shownTranscript: RunItemID?
     let select: (RunItemID) -> Void
+    let showTranscript: (RunItemID) -> Void
+    /// Selects a row and follows the work again from there.
+    let follow: (RunItemID) -> Void
 
     nonisolated static func == (lhs: RunBars, rhs: RunBars) -> Bool {
         lhs.engine === rhs.engine && lhs.hold == rhs.hold && lhs.phase == rhs.phase && lhs.draftEdited == rhs.draftEdited
             && lhs.newerProposalAvailable == rhs.newerProposalAvailable && lhs.persistenceError == rhs.persistenceError
-            && lhs.names == rhs.names && lhs.selection == rhs.selection
+            && lhs.names == rhs.names && lhs.waitingForPermission == rhs.waitingForPermission
+            && lhs.firstWaitingTitle == rhs.firstWaitingTitle && lhs.selection == rhs.selection
+            && lhs.shownTranscript == rhs.shownTranscript
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -55,6 +65,17 @@ struct RunBars: View, Equatable {
                     .transition(.opacity)
                 }
             }
+            if let first = waitingForPermission.first {
+                let follow = follow
+                RunActionBar(
+                    message: waitingForPermission.count == 1
+                        ? "\(firstWaitingTitle ?? "An item") is waiting for your permission."
+                        : "\(waitingForPermission.count) items are waiting for your permission.",
+                    systemImage: "hand.raised",
+                    actions: [RunBarAction("Show", id: "orchestrator.action.showPermission", isProminent: true) { follow(first) }]
+                )
+                .transition(.opacity)
+            }
             if let hold {
                 RunActionBar(message: message(for: hold), systemImage: symbol(for: hold), actions: actions(for: hold))
                     .id(HoldKind(hold))
@@ -64,6 +85,7 @@ struct RunBars: View, Equatable {
         .animation(reduceMotion ? nil : Motion.disclosure, value: hold.map(HoldKind.init))
         .animation(reduceMotion ? nil : Motion.disclosure, value: newerProposalAvailable)
         .animation(reduceMotion ? nil : Motion.disclosure, value: draftEdited)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: waitingForPermission.isEmpty)
     }
 
     // MARK: Holds
@@ -133,9 +155,10 @@ struct RunBars: View, Equatable {
             return [resume("Resume")]
         case .blocker(let id, _):
             var actions = [revise, retry(id, false)]
-            if selection != .task(id) {
-                let select = select
-                actions.append(RunBarAction("Show Question", id: "orchestrator.action.show", isProminent: true) { select(.task(id)) })
+            // Last, so it is the one that stays beside the menu when the bar is narrow.
+            if shownTranscript != .task(id) {
+                let showTranscript = showTranscript
+                actions.append(RunBarAction("Answer", id: "orchestrator.action.answer", isProminent: true) { showTranscript(.task(id)) })
             }
             return actions
         case .signOff:
@@ -327,12 +350,15 @@ private struct RunBarsGallery: View {
                     RunBars(
                         engine: engine, hold: hold, phase: .executing, draftEdited: false, newerProposalAvailable: false,
                         persistenceError: nil, names: ["task:T2": "Queue writes made offline", "milestone:M1": "Local queue"],
-                        selection: .planner, select: { _ in }
+                        waitingForPermission: [], firstWaitingTitle: nil, selection: .planner, shownTranscript: nil,
+                        select: { _ in }, showTranscript: { _ in }, follow: { _ in }
                     )
                 }
                 RunBars(
                     engine: engine, hold: nil, phase: .awaitingPlanApproval, draftEdited: true, newerProposalAvailable: true,
-                    persistenceError: "The disk is full.", names: [:], selection: .planner, select: { _ in }
+                    persistenceError: "The disk is full.", names: [:],
+                    waitingForPermission: [.task("T4"), .planner], firstWaitingTitle: "Replay the queue on reconnect",
+                    selection: .planner, shownTranscript: nil, select: { _ in }, showTranscript: { _ in }, follow: { _ in }
                 )
             }
         }

@@ -13,9 +13,13 @@ struct RunDetail: View {
     let worktreeID: Worktree.ID
     let worktreeRoot: URL
     let isFocused: Bool
+    /// Rows other than this one with a permission request that no hold already names.
+    let waitingForPermission: [RunItemID]
     let select: (RunItemID) -> Void
 
     var body: some View {
+        let viewState = viewState
+        let select = select
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -27,11 +31,40 @@ struct RunDetail: View {
                     newerProposalAvailable: run.newerProposalAvailable,
                     persistenceError: engine.persistenceError,
                     names: RunBars.names(in: run),
+                    waitingForPermission: waitingForPermission,
+                    firstWaitingTitle: waitingForPermission.first.flatMap { item in outline.allRows.first { $0.id == item }?.title },
                     selection: selection,
-                    select: select
+                    shownTranscript: shownTranscript,
+                    select: select,
+                    showTranscript: { item in
+                        select(item)
+                        viewState.showTranscript(of: item)
+                    },
+                    follow: { item in
+                        viewState.selection = item
+                        viewState.followsActiveItem = true
+                    }
                 )
                 .equatable()
             }
+            // A question is answered in the chat, so a hold that asks one opens it, once: what the
+            // user picks after that stands, also across switching tabs.
+            .onChange(of: run.hold, initial: true) { _, hold in viewState.present(hold) }
+    }
+
+    /// The row whose conversation the detail shows, for a bar that would otherwise lead there.
+    private var shownTranscript: RunItemID? {
+        guard run.hasStarted else { return nil }
+        switch selection {
+        case .planner:
+            return .planner
+        case .task(let id):
+            guard !run.isEditingPlan, let session = run.attempts(for: id).last?.sessionID else { return nil }
+            let hasChat = OrchestratorTab.hasConversation(session, in: run, runtime: runtime)
+            return OrchestratorTab.taskDetailMode(viewState, in: run, taskID: id, hasChat: hasChat) == .transcript ? selection : nil
+        case .review, .revision, .summary:
+            return nil
+        }
     }
 
     @ViewBuilder

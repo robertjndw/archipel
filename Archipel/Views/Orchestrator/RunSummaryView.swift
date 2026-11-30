@@ -35,13 +35,13 @@ struct RunSummaryView: View {
                 if !concerns.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         RunSectionTitle("Concerns")
-                        ForEach(Array(concerns.enumerated()), id: \.offset) { _, concern in
+                        ForEach(concerns, id: \.text) { concern in
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(concern.text)
                                         .textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Text(concern.task)
+                                    Text(concern.tasks.formatted(.list(type: .and)))
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                 }
@@ -120,10 +120,30 @@ struct RunSummaryView: View {
     }
 
     /// Every worker's concerns, latest handoff per task, in plan order.
-    private var concerns: [(task: String, text: String)] {
-        run.plan.allTasks.flatMap { task in
-            (run.latestHandoff(for: task.id)?.concerns ?? []).map { (run.taskTitle(task.id), $0) }
+    private var concerns: [Concern] {
+        Self.grouped(run.plan.allTasks.flatMap { task in
+            (run.latestHandoff(for: task.id)?.concerns ?? []).map { (task: run.taskTitle(task.id), text: $0) }
+        })
+    }
+
+    struct Concern: Equatable {
+        let text: String
+        var tasks: [String]
+    }
+
+    /// One entry per distinct concern text, in first-seen order, with every task that raised it.
+    static func grouped(_ raised: [(task: String, text: String)]) -> [Concern] {
+        var result: [Concern] = []
+        var indexByText: [String: Int] = [:]
+        for (task, text) in raised {
+            if let index = indexByText[text] {
+                if !result[index].tasks.contains(task) { result[index].tasks.append(task) }
+            } else {
+                indexByText[text] = result.count
+                result.append(Concern(text: text, tasks: [task]))
+            }
         }
+        return result
     }
 
     private var footnote: String {

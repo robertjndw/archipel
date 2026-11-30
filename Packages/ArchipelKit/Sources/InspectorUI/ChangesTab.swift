@@ -952,6 +952,7 @@ private struct ErrorDetails: View {
                 Spacer()
                 Button("Copy", systemImage: "document.on.document") { FileActions.copy([message]) }
                     .controlSize(.small)
+                    .buttonBorderShape(.capsule)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)

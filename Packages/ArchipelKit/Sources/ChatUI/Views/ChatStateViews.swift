@@ -78,6 +78,7 @@ struct ChatStartingView: View {
         let isShown = hasTakenAWhile || step == .signingIn
         return Button("Cancel", action: cancel)
             .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
             .opacity(isShown ? 1 : 0)
             .allowsHitTesting(isShown)
             .accessibilityHidden(!isShown)
@@ -309,11 +310,13 @@ struct ChatEndedBar: View {
             if let close = actions.close {
                 Button("Close", systemImage: "xmark", action: close)
                     .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
                     .accessibilityIdentifier("chat.close")
             }
             if let restart = actions.restart {
                 Button("Restart", systemImage: "arrow.clockwise", action: restart)
                     .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
                     .accessibilityIdentifier("chat.restart")
             }
         }

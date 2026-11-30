@@ -9,11 +9,17 @@ struct RunOutlineRow: View, Equatable {
 
     var body: some View {
         let isWorking = row.status == .working
-        HStack(spacing: 8) {
-            RunStatusGlyph(status: glyphStatus, restingSymbol: row.symbolName)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            // A hidden line of text gives the glyph one line's height to center in and a baseline
+            // to share with the title's first line, however many lines the title wraps to.
+            Text(" ")
+                .hidden()
+                .frame(width: 18)
+                .overlay { RunStatusGlyph(status: glyphStatus, restingSymbol: row.symbolName) }
             Text(row.title)
-                .lineLimit(1)
+                .lineLimit(2)
                 .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
                 // The same band of light a chat's status line carries, so a task at work and the
                 // chat it runs in read as the same thing.
                 .shimmer(isActive: isWorking, base: isWorking ? .secondary : .primary, highlight: .primary)
