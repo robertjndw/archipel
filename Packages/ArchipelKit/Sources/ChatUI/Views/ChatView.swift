@@ -11,7 +11,9 @@ public struct ChatView: View {
     private let zoom: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var paneWidth: CGFloat = 900
+    /// The gutter and not the width it follows from: the width changes on every frame of a resize,
+    /// and state that changed with it would evaluate the whole chat again each time.
+    @State private var gutter = ChatMetrics.gutter(forPaneWidth: 900)
 
     /// `agentSymbol` is the agent's logo, shown before the first message and while the agent is
     /// being set up. The app owns the artwork, so it passes the image in. `zoom` is how large the
@@ -32,9 +34,9 @@ public struct ChatView: View {
             // What text without a font of its own is drawn in: the messages, most of all.
             .zoomedFont(.body)
             .background(Color(nsColor: .textBackgroundColor))
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { ChatMetrics.gutter(forPaneWidth: $0.size.width) } action: { gutter = $0 }
             .environment(\.contentZoom, zoom)
-            .environment(\.chatGutter, ChatMetrics.gutter(forPaneWidth: paneWidth))
+            .environment(\.chatGutter, gutter)
             .environment(\.chatAgentSymbol, agentSymbol)
             .environment(\.chatWorkingDirectory, session.configuration?.workingDirectory)
             .environment(\.chatAgentName, session.agentName)

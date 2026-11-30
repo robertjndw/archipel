@@ -11,3 +11,43 @@ public enum Motion {
     /// Expanding and collapsing a section in place.
     public static let disclosure = Animation.snappy(duration: 0.2)
 }
+
+/// Transition for the part of a row that opens in place: it fades and is clipped at an edge that
+/// travels with the rows below it. A plain fade leaves it fully drawn while those rows slide over
+/// it, so text overlaps for the length of the animation.
+///
+/// The edge follows the transaction's animation, and so do the rows below, which is what keeps
+/// the two together: animate the change that removes the view, not the transition.
+private struct DisclosureReveal: ViewModifier {
+    let share: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .clipShape(TopSlice(share: share))
+            .opacity(share)
+    }
+}
+
+/// The top `share` of a rectangle. A shape of its own rather than a scaled `Rectangle`: that one
+/// ran a frame or two behind the layout it was meant to follow (macOS 27.2).
+private struct TopSlice: Shape {
+    var share: CGFloat
+
+    var animatableData: CGFloat {
+        get { share }
+        set { share = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        // Wider than the content so things that reach past its sides, like a hover fill, are only
+        // clipped at the bottom edge.
+        Path(CGRect(x: rect.minX - 100, y: rect.minY, width: rect.width + 200, height: rect.height * max(0, share)))
+    }
+}
+
+public extension AnyTransition {
+    /// Transition for the part of a row that opens in place; see `DisclosureReveal`.
+    static var disclosure: AnyTransition {
+        .modifier(active: DisclosureReveal(share: 0), identity: DisclosureReveal(share: 1))
+    }
+}

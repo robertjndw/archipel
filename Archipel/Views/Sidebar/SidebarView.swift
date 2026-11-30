@@ -317,11 +317,24 @@ private struct SidebarHeader: View {
         .buttonStyle(.borderless)
         // Monochrome like the buttons over Xcode's navigator; the accent color stays with the content.
         .foregroundStyle(.secondary)
+        // The sidebar slides in and out underneath the window buttons, and these would cross them
+        // on the way. They fade over the first points of that way instead, by where they are, so
+        // it holds in both directions and stays in step with the slide.
+        .visualEffect { [clearance = showsWindowButtons ? WindowButtons.trailingEdge(for: model.settings.paneStyle) : nil] content, proxy in
+            content.opacity(Self.opacity(startingAt: proxy.frame(in: .global).minX, clearance: clearance))
+        }
         // Leaves the window buttons their corner.
         .padding(.leading, showsWindowButtons ? WindowButtons.trailingEdge(for: model.settings.paneStyle) : 0)
         // Keeps the sidebar glyph 10pt from the edge; its slot is wider than the glyph.
         .padding(.trailing, 6.5)
         .frame(height: PaneTabBar.height)
+    }
+
+    /// 1 while the row starts where the window buttons end, 0 once it is `fade` points under them.
+    private nonisolated static func opacity(startingAt minX: CGFloat, clearance: CGFloat?) -> Double {
+        guard let clearance else { return 1 }
+        let fade: CGFloat = 28
+        return Double(min(1, max(0, 1 - (clearance - minX) / fade)))
     }
 
     private func needsMeHelp(waiting: Int) -> String {

@@ -23,13 +23,12 @@ struct PaneTabBar: View {
     let isFocused: Bool
     /// Set on the first pane while the sidebar is collapsed: the window
     /// buttons then sit over this bar and need room.
-    let showsSidebarToggle: Bool
+    /// The first pane, which is the one that can end up under the window buttons.
+    let isLeading: Bool
     let toggleSidebar: () -> Void
     /// The color of what the pane shows, which the row is filled with.
     let background: Color
     @State private var renaming: RenameTarget?
-    /// Width of the scrolling part of the row, which the tabs share.
-    @State private var rowWidth: CGFloat = 0
     /// While the pointer is in the bar, tabs keep the width they had for this many tabs, so the
     /// next close button lands under the pointer (Safari does the same). Cleared on leave.
     ///
@@ -54,23 +53,37 @@ struct PaneTabBar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.showsWindowButtons) private var showsWindowButtons
+    @Environment(\.paneLeadingEdge) private var leadingEdge
 
     /// With one pane there is nothing to tell apart, so it always reads as active.
     private var isActive: Bool { isFocused || worktree.panes.count == 1 }
 
-    private var leadingRoomForWindowButtons: CGFloat {
+    private static let sidebarToggleWidth = Chrome.controlHeight + 4
+    private static let controlSpacing: CGFloat = 6
+
+    /// How much of the row's start the tabs leave free: nothing while the sidebar is next to the
+    /// pane, and room for the window buttons and the button that brings the sidebar back once the
+    /// pane reaches them.
+    ///
+    /// It follows where the pane is, not whether the sidebar is shown, so it grows point by point
+    /// as the pane slides under the buttons and the tabs stay where they are on screen. As an
+    /// animation of its own it ran out of step with the slide, and the tabs wobbled.
+    private var leadingRoom: CGFloat {
+        guard isLeading else { return 0 }
         let style = model.settings.paneStyle
-        return WindowButtons.trailingEdge(for: style) - WindowButtons.topInset(for: style)
+        // Where the sidebar button starts: after the window buttons, or just inside the card in
+        // full screen, where there are none.
+        let start = showsWindowButtons ? WindowButtons.trailingEdge(for: style) : WindowButtons.topInset(for: style) + 4
+        let end = start + Self.sidebarToggleWidth + Self.controlSpacing
+        return max(0, end - leadingEdge)
     }
 
     /// Tabs share the row evenly, clamped to the min and max width. Leftover space stays empty.
     /// Without the cap a single tab stretches across the pane and looks like a title bar.
-    private var tabWidth: CGFloat {
-        tabWidth(forCount: max(pane.tabs.count, frozenTabCount ?? 0))
-    }
-
-    private func tabWidth(forCount tabCount: Int) -> CGFloat {
-        let count = CGFloat(max(tabCount, 1))
+    ///
+    /// `rowWidth` is the width of the scrolling part of the row.
+    private func tabWidth(in rowWidth: CGFloat) -> CGFloat {
+        let count = CGFloat(max(pane.tabs.count, frozenTabCount ?? 0, 1))
         let available = rowWidth - Self.rowInset.leading - Self.rowInset.trailing - Self.tabSpacing * (count - 1)
         return min(Self.maximumTabWidth, max(Self.minimumTabWidth, (available / count).rounded(.down)))
     }
@@ -106,106 +119,122 @@ struct PaneTabBar: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if showsSidebarToggle {
-                TabRowControls {
-                    Button("Show Sidebar", systemImage: "sidebar.left", action: toggleSidebar)
-                        .help("Show Sidebar")
-                }
+            let leadingRoom = leadingRoom
+            if leadingRoom > 0 {
                 // Leaves the window buttons their corner. The bar starts at the card's edge, which
                 // the top gap also keeps from the window's edge.
-                .padding(.leading, showsWindowButtons ? leadingRoomForWindowButtons : 4)
+                Color.clear
+                    .frame(width: leadingRoom)
+                    .overlay(alignment: .trailing) {
+                        TabRowControls {
+                            Button("Show Sidebar", systemImage: "sidebar.left", action: toggleSidebar)
+                                .help("Show Sidebar")
+                        }
+                        .padding(.trailing, Self.controlSpacing)
+                        // Comes in once the pane has uncovered the place it sits in. Any earlier
+                        // and the card's edge would cut through it.
+                        .opacity(min(1, max(0, (leadingRoom - Self.sidebarToggleWidth - Self.controlSpacing) / 20)))
+                    }
+                    // The stack's own spacing follows, and is already part of the room.
+                    .padding(.trailing, -Self.controlSpacing)
             }
 
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    let subtitles = subtitles
-                    HStack(spacing: Self.tabSpacing) {
-                        ForEach(pane.tabs) { tab in
-                            TabButton(
-                                tab: tab,
-                                session: session(of: tab),
-                                subtitle: subtitles[tab.id],
-                                isSelected: tab.id == pane.selectedTab?.id,
-                                isActive: isActive,
-                                width: tabWidth
-                            )
-                            .anchorPreference(key: TabFrames.self, value: .bounds) { [tab.id: $0] }
-                            .transition(reduceMotion ? .opacity : .tab)
-                            .contextMenu { tabMenu(tab) }
-                            .modifier(TabDropTarget(tab: tab))
-                            // Not on the whole row: its empty part should still move the window.
-                            .blocksWindowDrag()
+            // Read during layout instead of measured into state. State arrives a frame late, so
+            // while the pane width animated (sidebar sliding) the tabs lagged a frame behind, and
+            // the scroll view positioned a full row from the stale width, which made the tabs jump.
+            GeometryReader { geometry in
+                let rowWidth = geometry.size.width
+                let tabWidth = tabWidth(in: rowWidth)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        let subtitles = subtitles
+                        HStack(spacing: Self.tabSpacing) {
+                            ForEach(pane.tabs) { tab in
+                                TabButton(
+                                    tab: tab,
+                                    session: session(of: tab),
+                                    subtitle: subtitles[tab.id],
+                                    isSelected: tab.id == pane.selectedTab?.id,
+                                    isActive: isActive,
+                                    width: tabWidth
+                                )
+                                .anchorPreference(key: TabFrames.self, value: .bounds) { [tab.id: $0] }
+                                .transition(reduceMotion ? .opacity : .tab)
+                                .contextMenu { tabMenu(tab) }
+                                .modifier(TabDropTarget(tab: tab))
+                                // Not on the whole row: its empty part should still move the window.
+                                .blocksWindowDrag()
+                            }
+                            .reorderable()
                         }
-                        .reorderable()
-                    }
-                    // The drag and reorder containers below give the row accessibility of its own. With
-                    // no element to hold it, SwiftUI folds it into the first tab, which then reports
-                    // the whole row's frame, and a click on its center lands on another tab.
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Tabs")
-                    .reorderContainer(for: ArchipelCore.Tab.self) { difference in
-                        move(difference.sources, to: difference.destination.position)
-                    }
-                    .dragContainer(for: TabDragItem.self) { ids in ids.map(TabDragItem.init) }
-                    // The tabs' paste targets get in the way of a tab drag, see TabDropTarget.
-                    .onDragSessionUpdated { session in
-                        switch session.phase {
-                        case .initial, .active, .ending: model.isDraggingTab = true
-                        default: model.isDraggingTab = false
+                        // The drag and reorder containers below give the row accessibility of its own. With
+                        // no element to hold it, SwiftUI folds it into the first tab, which then reports
+                        // the whole row's frame, and a click on its center lands on another tab.
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Tabs")
+                        .reorderContainer(for: ArchipelCore.Tab.self) { difference in
+                            move(difference.sources, to: difference.destination.position)
                         }
-                    }
-                    // reorderContainer only handles this pane's tabs. This picks up tabs
-                    // dragged in from other panes.
-                    .dropDestination(for: TabDragItem.self) { items, session in
-                        let foreign = items.map(\.id).filter { id in !pane.tabs.contains { $0.id == id } }
-                        move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end)
-                    }
-                    // One tick per slot the insertion point passes through, never while it stays put.
-                    .onDropSessionUpdated { session in
-                        let slot = session.reorderDestination(for: ArchipelCore.Tab.self)?.position
-                        guard slot != dragSlot else { return }
-                        if case .active = session.phase, dragSlot != nil, slot != nil { Haptics.alignment() }
-                        dragSlot = slot
-                    }
-                    // Left-aligns the tabs and makes the empty area a drop target for appending.
-                    .frame(minWidth: max(0, rowWidth - Self.rowInset.leading - Self.rowInset.trailing), alignment: .leading)
-                    .backgroundPreferenceValue(TabFrames.self) { frames in
-                        GeometryReader { geometry in
-                            if let id = pane.selectedTab?.id, let anchor = frames[id] {
-                                let frame = geometry[anchor]
-                                SelectionCapsule(isActive: isActive)
-                                    .frame(width: frame.width, height: frame.height)
-                                    .offset(x: frame.minX, y: frame.minY)
+                        .dragContainer(for: TabDragItem.self) { ids in ids.map(TabDragItem.init) }
+                        // The tabs' paste targets get in the way of a tab drag, see TabDropTarget.
+                        .onDragSessionUpdated { session in
+                            switch session.phase {
+                            case .initial, .active, .ending: model.isDraggingTab = true
+                            default: model.isDraggingTab = false
                             }
                         }
+                        // reorderContainer only handles this pane's tabs. This picks up tabs
+                        // dragged in from other panes.
+                        .dropDestination(for: TabDragItem.self) { items, session in
+                            let foreign = items.map(\.id).filter { id in !pane.tabs.contains { $0.id == id } }
+                            move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end)
+                        }
+                        // One tick per slot the insertion point passes through, never while it stays put.
+                        .onDropSessionUpdated { session in
+                            let slot = session.reorderDestination(for: ArchipelCore.Tab.self)?.position
+                            guard slot != dragSlot else { return }
+                            if case .active = session.phase, dragSlot != nil, slot != nil { Haptics.alignment() }
+                            dragSlot = slot
+                        }
+                        // Left-aligns the tabs and makes the empty area a drop target for appending.
+                        .frame(minWidth: max(0, rowWidth - Self.rowInset.leading - Self.rowInset.trailing), alignment: .leading)
+                        .backgroundPreferenceValue(TabFrames.self) { frames in
+                            GeometryReader { geometry in
+                                if let id = pane.selectedTab?.id, let anchor = frames[id] {
+                                    let frame = geometry[anchor]
+                                    SelectionCapsule(isActive: isActive)
+                                        .frame(width: frame.width, height: frame.height)
+                                        .offset(x: frame.minX, y: frame.minY)
+                                }
+                            }
+                        }
+                        // The model mutates tabs without animation, so the row animates them itself.
+                        .animation(reduceMotion ? nil : Motion.selection, value: pane.tabs.map(\.id))
+                        .animation(reduceMotion ? nil : Motion.selection, value: pane.selectedTab?.id)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: isActive)
+                        .padding(Self.rowInset)
                     }
-                    // The model mutates tabs without animation, so the row animates them itself.
-                    .animation(reduceMotion ? nil : Motion.selection, value: pane.tabs.map(\.id))
-                    .animation(reduceMotion ? nil : Motion.selection, value: pane.selectedTab?.id)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: isActive)
-                    .padding(Self.rowInset)
-                }
-                // .hidden still shows a scroller when the system is set to always show them.
-                .scrollIndicators(.never)
-                .scrollPosition($scrollPosition)
-                .onScrollGeometryChange(for: HorizontalScroll.self) { geometry in
-                    HorizontalScroll(
-                        offset: geometry.contentOffset.x,
-                        maxOffset: max(0, geometry.contentSize.width - geometry.containerSize.width)
-                    )
-                } action: { _, new in scroll = new }
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
-                .tabRowEdgeFade(background)
-                // Selecting a tab from elsewhere (Ctrl-Tab, the palette, a notification) can pick one
-                // scrolled out of view; without this the bar shows no selection at all.
-                .onChange(of: pane.selectedTab?.id) { _, id in
-                    guard let id else { return }
-                    withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(id) }
-                }
-                .onAppear {
-                    // On appear the row has not been laid out yet and scrolling does nothing.
-                    Task { @MainActor in
-                        if let id = pane.selectedTab?.id { proxy.scrollTo(id) }
+                    // .hidden still shows a scroller when the system is set to always show them.
+                    .scrollIndicators(.never)
+                    .scrollPosition($scrollPosition)
+                    .onScrollGeometryChange(for: HorizontalScroll.self) { geometry in
+                        HorizontalScroll(
+                            offset: geometry.contentOffset.x,
+                            maxOffset: max(0, geometry.contentSize.width - geometry.containerSize.width)
+                        )
+                    } action: { _, new in scroll = new }
+                    .tabRowEdgeFade(background)
+                    // Selecting a tab from elsewhere (Ctrl-Tab, the palette, a notification) can pick one
+                    // scrolled out of view; without this the bar shows no selection at all.
+                    .onChange(of: pane.selectedTab?.id) { _, id in
+                        guard let id else { return }
+                        withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(id) }
+                    }
+                    .onAppear {
+                        // On appear the row has not been laid out yet and scrolling does nothing.
+                        Task { @MainActor in
+                            if let id = pane.selectedTab?.id { proxy.scrollTo(id) }
+                        }
                     }
                 }
             }
@@ -853,7 +882,7 @@ enum PanePreviews {
 private struct PaneTabBarPreview: View {
     let model: AppModel
     var paneIndex = 0
-    var showsSidebarToggle = false
+    var isLeading = false
     var background = Color(nsColor: .textBackgroundColor)
 
     var body: some View {
@@ -863,7 +892,7 @@ private struct PaneTabBarPreview: View {
                 worktree: worktree,
                 pane: pane,
                 isFocused: pane.id == worktree.focusedPane?.id,
-                showsSidebarToggle: showsSidebarToggle,
+                isLeading: isLeading,
                 toggleSidebar: {},
                 background: background
             )
@@ -877,7 +906,7 @@ private func previewTabBars() -> some View {
         PaneTabBarPreview(model: PanePreviews.model(selecting: PanePreviews.mixedTabs()))
         PaneTabBarPreview(model: AppModel.preview())
         PaneTabBarPreview(model: PanePreviews.model(selecting: PreviewFixtures.fixWorktree))
-        PaneTabBarPreview(model: AppModel.preview(), showsSidebarToggle: true)
+        PaneTabBarPreview(model: AppModel.preview(), isLeading: true)
     }
     .frame(width: 1100)
     .padding(.vertical)

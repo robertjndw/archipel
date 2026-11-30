@@ -9,26 +9,28 @@ import UISupport
 /// The user's prompt: right-aligned in the one filled shape of the transcript.
 struct UserMessageView: View {
     let message: ChatMessage
-    /// The widest the bubble gets, so a long prompt still reads as the user's side.
-    let maximumWidth: CGFloat
+
+    /// The widest the bubble gets, as a share of the column, so a long prompt still reads as the
+    /// user's side.
+    private static let widthShare: CGFloat = 0.8
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            let chips = message.attachments.compactMap(AttachmentChip.Item.init(block:))
-            if !chips.isEmpty {
-                AttachmentFlow(items: chips, alignment: .trailing)
-            }
-            if !message.text.isEmpty {
-                SearchableText(text: message.text)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.quinary, in: .rect(cornerRadius: ChatMetrics.surfaceRadius, style: .continuous))
+        TrailingShare(share: Self.widthShare) {
+            VStack(alignment: .trailing, spacing: 6) {
+                let chips = message.attachments.compactMap(AttachmentChip.Item.init(block:))
+                if !chips.isEmpty {
+                    AttachmentFlow(items: chips, alignment: .trailing)
+                }
+                if !message.text.isEmpty {
+                    SearchableText(text: message.text)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.quinary, in: .rect(cornerRadius: ChatMetrics.surfaceRadius, style: .continuous))
+                }
             }
         }
-        .frame(maxWidth: maximumWidth, alignment: .trailing)
-        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("You: \(message.text)")
         .accessibilityIdentifier("chat.message.user")
@@ -158,7 +160,7 @@ struct ThoughtRow: View {
                     .chatDetailIndent()
                     .padding(.top, 2)
                     .padding(.bottom, 10)
-                    .transition(.opacity)
+                    .transition(.disclosure)
             }
         }
     }

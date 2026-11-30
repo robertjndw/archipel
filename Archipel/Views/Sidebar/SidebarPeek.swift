@@ -104,7 +104,9 @@ final class SidebarPeekModel {
     func openTarget(in model: AppModel, window: NSWindow?) {
         guard let target else { return }
         // Taken before closing: once the popover starts to go away there is nothing left to draw.
-        let snapshot = snapshotSources[target.worktreeID]?.view?.peekSnapshot()
+        let source = snapshotSources[target.worktreeID]?.view
+        let snapshot = source?.peekSnapshot()
+        let popover = source?.window
         close()
         let select = {
             if let session = target.sessionID {
@@ -117,7 +119,9 @@ final class SidebarPeekModel {
         zoom.run(
             from: snapshot,
             over: window,
+            above: popover,
             background: PaneSurface(target: target, in: model).color,
+            predicted: model.predictedPeekZoomDestination(for: target, in: window),
             select: select,
             destination: { [weak model, weak window] in
                 guard let model, let window else { return nil }
@@ -154,7 +158,31 @@ extension AppModel {
         } else {
             pane = worktree.focusedPane
         }
-        guard let pane, let frame = paneFrames[pane.id], frame.width > 1, frame.height > 1 else { return nil }
+        guard let pane, let frame = paneFrames[pane.id] else { return nil }
+        return peekZoomDestination(frame: frame, in: window)
+    }
+
+    /// Where that pane will be, worked out before the selection changes. Nil when only layout can
+    /// tell, like for a worktree with several panes that is not on screen.
+    fileprivate func predictedPeekZoomDestination(for target: SessionPeek.Target, in window: NSWindow) -> PeekZoomDestination? {
+        guard let current = selectedWorktree else { return nil }
+        let frame: CGRect?
+        if current.id == target.worktreeID {
+            let showing = target.sessionID.flatMap { id in
+                current.panes.first { $0.tabs.contains { $0.content == .session(id) } }
+            }
+            frame = (showing ?? current.focusedPane).flatMap { paneFrames[$0.id] }
+        } else if workspace.worktree(id: target.worktreeID)?.panes.count == 1 {
+            // A single pane gets the space the visible panes share now.
+            frame = current.panes.compactMap { paneFrames[$0.id] }.reduce(nil) { $0?.union($1) ?? $1 }
+        } else {
+            frame = nil
+        }
+        return frame.flatMap { peekZoomDestination(frame: $0, in: window) }
+    }
+
+    private func peekZoomDestination(frame: CGRect, in window: NSWindow) -> PeekZoomDestination? {
+        guard frame.width > 1, frame.height > 1 else { return nil }
         let windowRadius = window.cornerRadius ?? WindowMetrics().cornerRadius
         let radius = Chrome.paneRadius(for: settings.paneStyle, windowRadius: windowRadius)
         return PeekZoomDestination(frame: frame, radius: radius)

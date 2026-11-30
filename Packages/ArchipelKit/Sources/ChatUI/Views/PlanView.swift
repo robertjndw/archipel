@@ -37,10 +37,10 @@ struct PlanView: View {
                     if !isExpanded {
                         Text(verbatim: current?.content ?? "Plan complete")
                             .lineLimit(1)
-                            .transition(.opacity)
+                            .transition(Self.titleSwap)
                     } else {
                         Text("Plan")
-                            .transition(.opacity)
+                            .transition(Self.titleSwap)
                     }
                     DisclosureChevron(isExpanded: isExpanded)
                 }
@@ -57,7 +57,9 @@ struct PlanView: View {
                 checklist
                     .padding(.top, 2)
                     .padding(.bottom, 10)
-                    .transition(.opacity)
+                    // Clipped at the glass edge while it grows: the steps are laid out in full at
+                    // once, and with a plain fade they show below the pill.
+                    .transition(.disclosure)
             }
         }
         .padding(.horizontal, 12)
@@ -65,6 +67,9 @@ struct PlanView: View {
         // steps wrap inside it instead of stretching it.
         .frame(maxWidth: isExpanded ? 440 : nil, alignment: .leading)
         .fixedSize(horizontal: !isExpanded, vertical: false)
+        // The steps are laid out at full width from the first frame while the glass still grows to
+        // it. Without the clip their text sticks out past the side of the glass.
+        .clipShape(.rect(cornerRadius: CornerRadius.panel))
         // The panel radius rather than a capsule: closed, it is more than half the pill's height,
         // so the pill is round at the ends anyway; open, a capsule would keep rounding the whole
         // side as the checklist grows.
@@ -73,6 +78,13 @@ struct PlanView: View {
     }
 
     private static let pillHeight: CGFloat = 30
+
+    /// Both titles sit in the same spot, so the outgoing one is gone before the incoming one
+    /// becomes readable. Cross-faded at the same pace, the two words overlap.
+    private static let titleSwap = AnyTransition.asymmetric(
+        insertion: .opacity.animation(.easeOut(duration: 0.12).delay(0.06)),
+        removal: .opacity.animation(.easeOut(duration: 0.06))
+    )
 
     private var checklist: some View {
         CappedHeight(maximum: 220) {

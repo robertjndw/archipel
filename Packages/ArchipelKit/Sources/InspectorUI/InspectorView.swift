@@ -48,6 +48,10 @@ public struct InspectorView: View {
                 // Lines the switcher up with the app's pane tab row, 36pt tall.
                 .frame(height: 36)
             content
+                // The switcher changes the tab inside the spring that slides its selection. The
+                // lists should swap at once: animated with it, they cross-fade for the whole
+                // spring.
+                .transaction(value: tab) { $0.animation = nil }
         }
         .background(Color.inspectorBackground)
     }
@@ -158,6 +162,9 @@ private struct InspectorTabSwitcher: View {
                         .fill(.tint.opacity(0.18))
                         .frame(width: rect.width, height: rect.height)
                         .offset(x: rect.minX, y: rect.minY)
+                        // Needed on top of the button's withAnimation, which a mouse click skips:
+                        // the fill then jumps to the other segment instead of sliding there.
+                        .animation(reduceMotion ? nil : Motion.selection, value: selection)
                 }
             }
         }

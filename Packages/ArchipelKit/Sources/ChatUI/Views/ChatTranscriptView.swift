@@ -10,6 +10,7 @@ struct ChatTranscriptView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatGutter) private var gutter
+    @Environment(\.contentZoom) private var zoom
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var isFollowing = true
     /// Room kept free above the first row while the find bar floats there.
@@ -33,8 +34,6 @@ struct ChatTranscriptView: View {
         _expanded = State(initialValue: expanded)
     }
 
-    @State private var columnWidth: CGFloat = ChatMetrics.columnWidth
-
     var body: some View {
         let items = session.transcript.items
         let rows = placedRows(openFolds: expanded)
@@ -57,7 +56,6 @@ struct ChatTranscriptView: View {
                         ChatRowView(
                             row: placed.row,
                             expanded: placed.row.expandedIDs(in: expanded),
-                            bubbleWidth: (columnWidth * 0.8).rounded(),
                             mark: marks.mark(for: placed.row),
                             toggle: toggle,
                             openFile: actions.openFile
@@ -74,7 +72,7 @@ struct ChatTranscriptView: View {
                         }
                         // A row that left the screen may be somewhere else when it comes back.
                         .onDisappear { scrolled.tops[placed.id] = nil }
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
+                        .transition(transition(for: placed))
                     }
                     if let error = session.turnError {
                         TurnErrorView(message: error)
@@ -86,10 +84,12 @@ struct ChatTranscriptView: View {
                             anchor: session.viewState.turnClock.anchor
                         )
                         .padding(.top, ChatRow.statusSpacing(after: rows.last?.row))
+                        // A new row fades in where this line was. If the line eased down it would
+                        // overlap that row for the whole move, so it jumps out of the way.
+                        .transaction(value: rows.count) { $0.animation = nil }
                         .transition(.opacity)
                     }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
                 .chatColumn()
                 .padding(.top, 20 + topInset)
                 .padding(.bottom, 16)
@@ -101,6 +101,12 @@ struct ChatTranscriptView: View {
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
+            // Keep the end in place when the content height changes while following. A lazy stack
+            // estimates the height of rows it has not built and corrects the estimate as it builds
+            // the last ones. With a top anchor the scroll view was then no longer at the end and
+            // built about ten rows above the viewport for nothing, every time a chat came on
+            // screen.
+            .defaultScrollAnchor(isFollowing ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position)
             .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
                 ScrollMetrics(
@@ -110,15 +116,26 @@ struct ChatTranscriptView: View {
                 )
             } action: { old, new in
                 scrolled.metrics = new
-                let follows = ScrollFollowing.isFollowing(was: isFollowing, old: old, new: new)
+                // While a toggled row settles, the reported heights are intermediate and say
+                // nothing about where the reader is. `toggle` decides once they are final.
+                let follows = scrolled.togglesInFlight > 0 ? isFollowing : ScrollFollowing.isFollowing(was: isFollowing, old: old, new: new)
                 if follows != isFollowing { isFollowing = follows }
                 // Content grew or the pane changed size (a permission card opening takes room from
                 // below): stay on the last line. Without animation, or it would lag behind the text.
                 // Not while Find scrolls to a hit: in its first frames that scroll is still within
                 // reach of the end, and a reply streaming in would pull it straight back.
                 let resized = new.contentHeight != old.contentHeight || new.viewportHeight != old.viewportHeight
-                if follows, resized, new.distanceFromBottom > 0, scrolled.revealsInFlight == 0 {
-                    position.scrollTo(edge: .bottom)
+                if follows, resized, new.distanceFromBottom > 0, scrolled.revealsInFlight == 0, scrolled.togglesInFlight == 0 {
+                    if new.viewportHeight != old.viewportHeight {
+                        // scrollTo(edge:) uses the viewport height from before the resize, and a
+                        // card docking over the composer takes its room in several steps, so the
+                        // last lines ended up under the card. Aim with the reported height instead
+                        // and check again once the pane has its final one.
+                        position.scrollTo(y: new.contentHeight - new.viewportHeight)
+                        followEndOnceSettled()
+                    } else {
+                        position.scrollTo(edge: .bottom)
+                    }
                 }
             }
             // The initial anchor alone leaves a transcript that is only a little taller than the pane
@@ -212,7 +229,11 @@ struct ChatTranscriptView: View {
     }
 
     private func placedRows(openFolds: Set<String>) -> [PlacedRow] {
-        PlacedRow.place(ChatRow.rows(for: session.transcript.items, isTurnRunning: session.isTurnRunning, openFolds: openFolds))
+        PlacedRow.place(
+            ChatRow.rows(for: session.transcript.items, isTurnRunning: session.isTurnRunning, openFolds: openFolds),
+            heights: scrolled.heights,
+            zoom: zoom
+        )
     }
 
     /// Brings the hit Find is on into view, opening what hides it first: the fold its step is
@@ -287,7 +308,32 @@ struct ChatTranscriptView: View {
         }
     }
 
+    private func followEndOnceSettled() {
+        scrolled.followCheck?.cancel()
+        scrolled.followCheck = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, isFollowing, scrolled.revealsInFlight == 0, scrolled.togglesInFlight == 0 else { return }
+            guard let metrics = scrolled.metrics, metrics.distanceFromBottom > 0 else { return }
+            position.scrollTo(edge: .bottom)
+        }
+    }
+
+    private func transition(for placed: PlacedRow) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        if let place = placed.reveal { return FoldStepReveal.transition(place) }
+        // A row the lazy stack builds because something above it closed has nowhere to slide in
+        // from: it appears at its final spot, which is still covered by what is closing. So it
+        // waits until that is nearly gone.
+        if scrolled.togglesInFlight > 0 { return .opacity.animation(.easeOut(duration: 0.15).delay(0.12)) }
+        return .opacity.combined(with: .offset(y: 6))
+    }
+
     private func toggle(_ id: String) {
+        // The opened content grows down from the clicked row, which should stay under the pointer.
+        // Following would scroll it away by the opened height, off screen for a long diff.
+        // Following resumes below if the end is still within reach.
+        if !expanded.contains(id), isFollowing { isFollowing = false }
+        scrolled.togglesInFlight += 1
         withAnimation(reduceMotion ? nil : Motion.disclosure) {
             if expanded.contains(id) {
                 expanded.remove(id)
@@ -298,6 +344,21 @@ struct ChatTranscriptView: View {
         // From here on the row is open or closed because the reader said so.
         openedByFind.remove(id)
         actions.userInteracted()
+        // The lazy stack reports its new height in several steps, and not always in the same
+        // direction. A scroll to the end issued in between overshoots when the content then
+        // shrinks, and the scroll view bounces back. An intermediate height can also be within the
+        // follow threshold when the final one is not. So following is decided after the rows have
+        // settled, and the scroll is animated because nothing else is moving by then.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 250))
+            scrolled.togglesInFlight -= 1
+            guard scrolled.togglesInFlight == 0, let metrics = scrolled.metrics else { return }
+            if metrics.distanceFromBottom <= ScrollFollowing.threshold { isFollowing = true }
+            guard isFollowing, metrics.distanceFromBottom > 0 else { return }
+            withAnimation(reduceMotion ? nil : Motion.disclosure) {
+                position.scrollTo(edge: .bottom)
+            }
+        }
     }
 
     private func jumpToLatest(animated: Bool) {
@@ -322,6 +383,10 @@ private final class ScrollState {
     var tops: [String: CGFloat] = [:]
     /// Scrolls to a hit that have not finished yet.
     var revealsInFlight = 0
+    /// Rows the reader opened or closed that are still animating.
+    var togglesInFlight = 0
+    /// See `followEndOnceSettled()`.
+    var followCheck: Task<Void, Never>?
 }
 
 /// A row with the room above it, which depends on the row before.
@@ -330,24 +395,91 @@ private struct PlacedRow: Identifiable {
     var spacing: CGFloat
     /// A step of an open fold, which is set in under the fold's line.
     var isInFold = false
+    /// For a step of an open fold: its offset below the fold's line and the combined height of all
+    /// steps, as far as that is known before layout.
+    var reveal: FoldStepReveal.Place?
 
     var id: String { row.id }
 
-    static func place(_ rows: [ChatRow]) -> [PlacedRow] {
+    /// `heights` are the heights rows were last laid out with, for those that have been. The rest
+    /// get a guess, scaled by `zoom` like the rows themselves.
+    static func place(_ rows: [ChatRow], heights: [String: CGFloat] = [:], zoom: CGFloat = 1) -> [PlacedRow] {
         var placed: [PlacedRow] = []
         placed.reserveCapacity(rows.count)
         var foldSteps: Set<String> = []
+        /// Steps of the fold currently being walked, and their height so far.
+        var steps: Range<Int> = 0..<0
+        var stepsHeight: CGFloat = 0
+        func closeFold() {
+            for index in steps { placed[index].reveal?.total = stepsHeight }
+            steps = placed.count..<placed.count
+            stepsHeight = 0
+        }
         for row in rows {
             if let fold = row.fold { foldSteps = Set(fold.itemIDs) }
             // A thought's row and a tool group are both named after their first item.
             let isInFold = row.fold == nil && foldSteps.contains(row.id)
-            placed.append(PlacedRow(row: row, spacing: row.spacing(after: placed.last?.row), isInFold: isInFold))
+            if !isInFold { closeFold() }
+            var next = PlacedRow(row: row, spacing: row.spacing(after: placed.last?.row), isInFold: isInFold)
+            if isInFold {
+                next.reveal = FoldStepReveal.Place(top: stepsHeight, total: 0)
+                stepsHeight += heights[row.id] ?? next.spacing + row.closedHeight * zoom
+                steps = steps.lowerBound..<placed.count + 1
+            }
+            placed.append(next)
         }
+        closeFold()
         return placed
     }
 }
 
+/// Transition for a fold's steps: revealed from the top as the rows after the fold move down to
+/// make room, and covered again as they move back up. The steps enter or leave the layout at once
+/// while those rows are still moving, so with a plain fade the rows slide across the steps and text
+/// overlaps.
+///
+/// The clip edge sits where the first row after the steps is, so as far down the steps as the
+/// animation has come. Each step shows what it has above that edge.
+private struct FoldStepReveal: ViewModifier, Animatable {
+    struct Place: Equatable {
+        /// From the first step's top to this one's.
+        var top: CGFloat
+        /// Combined height of the fold's steps.
+        var total: CGFloat
+    }
+
+    var progress: CGFloat
+    let place: Place
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        // At rest the step is not clipped at all: opening one of its calls can make it taller than
+        // the height it was placed with.
+        let shown = progress >= 1 ? 100_000 : max(0, place.total * progress - place.top)
+        content
+            // Wider than the step, for the hover fills that reach past the column's edges.
+            .clipShape(Rectangle().size(width: 10_000, height: shown).offset(x: -100))
+            .opacity(min(1, progress * 2))
+    }
+
+    static func transition(_ place: Place) -> AnyTransition {
+        .modifier(active: FoldStepReveal(progress: 0, place: place), identity: FoldStepReveal(progress: 1, place: place))
+    }
+}
+
 private extension ChatRow {
+    /// Height of the row with nothing opened, at 100% zoom: one line for a thought, one per call.
+    var closedHeight: CGFloat {
+        switch self {
+        case let .tools(_, calls, _): CGFloat(calls.count) * ChatMetrics.activityRowHeight
+        case .user, .agent, .thought, .fold: ChatMetrics.activityRowHeight
+        }
+    }
+
     /// The open items that belong to this row, so a row is only redrawn for its own.
     func expandedIDs(in expanded: Set<String>) -> Set<String> {
         guard !expanded.isEmpty else { return [] }
@@ -443,13 +575,12 @@ struct FindMarks {
 private struct ChatRowView: View, Equatable {
     let row: ChatRow
     let expanded: Set<String>
-    let bubbleWidth: CGFloat
     let mark: RowFindMark?
     let toggle: (String) -> Void
     let openFile: (URL, Int?) -> Void
 
     nonisolated static func == (lhs: ChatRowView, rhs: ChatRowView) -> Bool {
-        lhs.row == rhs.row && lhs.expanded == rhs.expanded && lhs.bubbleWidth == rhs.bubbleWidth && lhs.mark == rhs.mark
+        lhs.row == rhs.row && lhs.expanded == rhs.expanded && lhs.mark == rhs.mark
     }
 
     var body: some View {
@@ -461,7 +592,7 @@ private struct ChatRowView: View, Equatable {
     @ViewBuilder private var content: some View {
         switch row {
         case let .user(message):
-            UserMessageView(message: message, maximumWidth: bubbleWidth)
+            UserMessageView(message: message)
         case let .agent(message, isStreaming, endsTurn):
             AgentMessageView(message: message, showsCopyButton: endsTurn && !isStreaming)
         case let .thought(message, _):
