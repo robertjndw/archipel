@@ -226,7 +226,7 @@ private struct SwitcherCard: View {
             )
         case .orchestrator(let runID)?:
             return Label(
-                title: OrchestratorTab.defaultTitle,
+                title: model.runTitle(runID),
                 symbol: OrchestratorTab.symbolName,
                 place: where_,
                 project: project,

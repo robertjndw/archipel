@@ -248,6 +248,11 @@ extension AppModel {
         if case .orchestrator(let id)? = focusedTab?.content { id } else { nil }
     }
 
+    /// The chat the focused run's tab is showing, which Find, Zoom and the keyboard go to.
+    var focusedRunChat: ChatSession? {
+        focusedRunID.flatMap { orchestrator.entry(for: $0) }.flatMap(OrchestratorTab.displayedChat(of:))
+    }
+
     /// The title of a run's tab, wherever tabs are named.
     func runTitle(_ id: UUID) -> String {
         guard let run = orchestrator.engine(for: id)?.run, !run.goal.isEmpty || run.title != nil else {
@@ -280,5 +285,63 @@ extension AppModel {
     func resolve(_ request: RunStopRequest) {
         orchestrator.engine(for: request.runID)?.stop()
         closeConfirmed(request.tab)
+    }
+}
+
+/// What the menus say and do about a run, in one place so the tab's menu, the Tab menu and the
+/// palette cannot drift apart.
+extension OrchestratorTab {
+    static let unavailableHint = "A run needs an agent that can chat. Enable one in Settings."
+
+    /// Shown under the tab's title in its tooltip.
+    static func tooltip(for run: OrchestratorRun?) -> String {
+        guard let run, !run.goal.isEmpty else { return kindName }
+        let progress = run.progress
+        let counts = progress.total > 0 ? "\n\(progress.done) of \(progress.total) tasks" : ""
+        return kindName + "\n" + run.goal + counts
+    }
+
+    enum PauseAction {
+        case pause, resume
+
+        var title: String {
+            switch self {
+            case .pause: "Pause Run"
+            case .resume: "Resume Run"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .pause: "pause"
+            case .resume: "play"
+            }
+        }
+    }
+
+    /// Whether the run can be paused or resumed right now. Nil while it waits on a decision that a
+    /// bare Resume would not answer, and before and after it works.
+    static func pauseAction(for run: OrchestratorRun) -> PauseAction? {
+        guard run.isActive, !run.plan.isEmpty else { return nil }
+        switch run.hold {
+        case nil:
+            switch run.phase {
+            case .executing, .reviewing, .replanning, .finalReview: return .pause
+            case .planning, .awaitingPlanApproval, .completed, .stopped: return nil
+            }
+        case .userPaused, .interrupted, .stalled, .limit, .checkpointFailed, .agentUnavailable:
+            return .resume
+        case .blocker, .signOff, .reviewCapReached, .checkFailed, .plannerNeedsUser:
+            return nil
+        }
+    }
+
+    /// Pausing lets the task at hand finish. Stopping it at once is a choice made in the run's tab.
+    @MainActor
+    static func perform(_ action: PauseAction, on engine: RunEngine) {
+        switch action {
+        case .pause: engine.pause(now: false)
+        case .resume: engine.resume()
+        }
     }
 }

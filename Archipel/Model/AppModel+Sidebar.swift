@@ -133,7 +133,9 @@ extension AppModel {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
             guard let self, NSApp.keyWindow?.attachedSheet == nil else { return }
-            if let id = focusedSessionID {
+            if let chat = focusedRunChat {
+                chat.requestComposerFocus()
+            } else if let id = focusedSessionID {
                 if let chat = chats[id] {
                     chat.requestComposerFocus()
                 } else {

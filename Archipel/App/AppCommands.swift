@@ -153,7 +153,7 @@ struct AppActions {
     /// The chat in the focused tab, which Find in the menu bar searches instead of sending the
     /// text finder actions up the responder chain.
     var focusedChat: ChatSession? {
-        model.focusedSessionID.flatMap { model.chats[$0] }
+        model.focusedSessionID.flatMap { model.chats[$0] } ?? model.focusedRunChat
     }
 
     /// Opens Find in the focused chat, or puts the cursor back into its field.
@@ -170,6 +170,11 @@ struct AppActions {
             NSSound.beep()
             return
         }
+    }
+
+    /// The run in the focused tab.
+    var focusedRun: RunEngine? {
+        model.focusedRunID.flatMap { model.orchestrator.engine(for: $0) }
     }
 
     var focusedWebTab: ArchipelCore.Tab? {
@@ -196,7 +201,8 @@ struct AppActions {
     }
 
     var zoomTarget: ZoomTarget? {
-        guard let id = model.focusedSessionID else { return nil }
+        // A run's tab shows chats too, at the size every chat is shown at.
+        guard let id = model.focusedSessionID else { return model.focusedRunID == nil ? nil : .chat }
         if model.chats[id] != nil { return .chat }
         return model.terminals[id].map(ZoomTarget.terminal)
     }
@@ -398,6 +404,13 @@ private struct FileMenuItems: View {
         }
         PresetMenu(model: model, actions: actions, worktree: worktree?.id)
         OpenInMenu(model: model, worktree: worktree?.id)
+        // Control-Command, where the presets already are: the T keys with Command, Option and
+        // Shift belong to the first three agents.
+        Button("New Orchestrator Run", systemImage: OrchestratorTab.symbolName) {
+            if let worktree { actions.inMainWindow { model.newOrchestratorRun(in: worktree.id) } }
+        }
+        .keyboardShortcut("t", modifiers: [.command, .control])
+        .disabled(worktree == nil || !model.canStartOrchestrator)
         Divider()
         Button("Add Project…", systemImage: "folder.badge.plus") { actions.addProject() }
             .keyboardShortcut("o", modifiers: [.command, .shift])
@@ -718,6 +731,15 @@ private struct TabMenuItems: View {
             Button("Switch to \(target.title)", systemImage: target.symbolName) { actions.switchFocusedSessionInterface() }
                 .keyboardShortcut("c", modifiers: [.command, .control])
                 .disabled(actions.focusedSessionSwitchTarget == nil)
+        }
+        Section("Run") {
+            let run = actions.focusedRun
+            let pause = run.flatMap { OrchestratorTab.pauseAction(for: $0.run) }
+            // Named even when disabled, so the item does not read as missing.
+            Button(pause?.title ?? "Pause Run", systemImage: pause?.symbol ?? "pause") {
+                if let run, let pause { OrchestratorTab.perform(pause, on: run) }
+            }
+            .disabled(pause == nil)
         }
         Divider()
         Button("Next Session Needing Attention", systemImage: "bell.badge") { model.selectNextNeedingAttention() }

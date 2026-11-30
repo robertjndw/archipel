@@ -14,9 +14,9 @@ extension AppModel {
         endTextFieldEditing()
         focus(pane: pane)
         switch focusedTab?.content {
-        case .session, .file:
+        case .session, .file, .orchestrator:
             focusFocusedTabSoon()
-        case .diff, .web, .orchestrator, nil:
+        case .diff, .web, nil:
             guard let window = NSApp.keyWindow, Self.isMainWindow(window), window.attachedSheet == nil else { return }
             if focusFocusedDiff(in: window) { return }
             // A web page or an empty pane has nothing to hand the keyboard to by name. It still

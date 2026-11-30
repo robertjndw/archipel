@@ -67,6 +67,8 @@ final class TabSwitcherModel {
         // would just be clutter.
         let candidates = app.recentTabs.candidates(in: app.workspace, includesUnvisited: { (tab: ArchipelCore.Tab) in
             if case .session(let id) = tab.content { return app.terminals[id] != nil || app.chats[id] != nil }
+            // A run that is still going is as worth switching to as a running session.
+            if case .orchestrator(let id) = tab.content { return app.orchestrator.engine(for: id)?.run.isActive == true }
             return false
         }, limit: Self.limit)
         guard var gesture = TabSwitch(candidates: candidates, current: app.focusedTab?.id) else {
@@ -139,6 +141,11 @@ final class TabSwitcherModel {
     private func refreshTerminals() {
         guard let gesture, let app else { return }
         for id in gesture.candidates {
+            if case .orchestrator(let runID)? = app.workspace.tab(id: id)?.content, let run = app.orchestrator.engine(for: runID)?.run {
+                let text = RunOutline.text(of: run, limit: Self.previewLines)
+                if !text.isEmpty { previews[id] = .chat(text) }
+                continue
+            }
             guard case .session(let sessionID)? = app.workspace.tab(id: id)?.content else { continue }
             let preview: TabPreview
             if let terminal = app.terminals[sessionID] {

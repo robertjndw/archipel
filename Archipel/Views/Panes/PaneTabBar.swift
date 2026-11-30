@@ -370,6 +370,15 @@ struct PaneTabBar: View {
             Button("Open in Browser", systemImage: "safari") { NSWorkspace.shared.open(url) }
             Button("Copy URL", systemImage: "document.on.document") { model.copyToPasteboard(url.absoluteString) }
         }
+        if case .orchestrator(let runID) = tab.content, let engine = model.orchestrator.engine(for: runID) {
+            Divider()
+            Button("Rename Run…", systemImage: "pencil") {
+                renaming = RenameTarget(kind: .run(runID), name: engine.run.displayTitle)
+            }
+            if let pause = OrchestratorTab.pauseAction(for: engine.run) {
+                Button(pause.title, systemImage: pause.symbol) { OrchestratorTab.perform(pause, on: engine) }
+            }
+        }
         Divider()
         Button("Close Tab", systemImage: "xmark") { model.close(tab: tab.id) }
         let others = pane.tabs.filter { $0.id != tab.id }
@@ -413,6 +422,9 @@ struct TabLabel: Equatable {
     var activity: SessionActivity?
     /// Set on a chat session's tab. Its icon and title match the terminal's, so VoiceOver says it.
     var isChat = false
+    /// What kind of tab this is, said by VoiceOver after the title, where the icon alone tells a
+    /// sighted user. Nil for the kinds whose title says it.
+    var kindName: String?
     var hasUnsavedChanges = false
     var devServers: [DevServerLink] = []
 }
@@ -486,11 +498,14 @@ private struct TabButton: View {
                 activity: nil
             )
         case .orchestrator(let runID):
+            // The title and counts only. A worker's live status changes several times a second
+            // and would redraw the tab with it.
             return TabLabel(
-                title: OrchestratorTab.defaultTitle,
+                title: model.runTitle(runID),
                 symbol: OrchestratorTab.symbolName,
-                detail: OrchestratorTab.kindName,
-                activity: model.activity(for: runID)
+                detail: OrchestratorTab.tooltip(for: model.orchestrator.engine(for: runID)?.run),
+                activity: model.activity(for: runID),
+                kindName: OrchestratorTab.kindName
             )
         }
     }
@@ -657,7 +672,7 @@ private struct TabButtonContent: View, Equatable {
         let tasks = label.activity?.backgroundTasks ?? 0
         let subagents = label.activity?.subagents.count ?? 0
         return [
-            label.isChat ? SessionInterface.acp.title : nil,
+            label.isChat ? SessionInterface.acp.title : label.kindName,
             tasks > 0 ? BackgroundTaskBadge.description(tasks) : nil,
             subagents > 0 ? SubagentBadge.description(subagents) : nil,
         ].compactMap(\.self).joined(separator: ", ")
@@ -1030,6 +1045,13 @@ private struct NewSessionMenu: View {
             menu.addItem(.separator())
             menu.addItem(presetsItem)
         }
+        menu.addItem(.separator())
+        let run = actions.item("New Orchestrator Run", enabled: model.canStartOrchestrator) {
+            model.newOrchestratorRun(in: worktree)
+        }
+        run.identifier = NSUserInterfaceItemIdentifier("pane.newSession.orchestrator")
+        if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
+        menu.addItem(run)
         // popUp blocks until the menu closes, so `actions` lives long enough.
         anchor.popUp(menu)
     }
