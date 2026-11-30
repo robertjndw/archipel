@@ -401,8 +401,8 @@ private struct PlacedRow: Identifiable {
 
     var id: String { row.id }
 
-    /// `heights` are the heights rows were last laid out with, for those that have been. `zoom`
-    /// scales the guess for the rest, as it scales the rows they will be drawn as.
+    /// `heights` are the heights rows were last laid out with, for those that have been. The rest
+    /// get a guess, scaled by `zoom` like the rows themselves.
     static func place(_ rows: [ChatRow], heights: [String: CGFloat] = [:], zoom: CGFloat = 1) -> [PlacedRow] {
         var placed: [PlacedRow] = []
         placed.reserveCapacity(rows.count)
@@ -472,7 +472,7 @@ private struct FoldStepReveal: ViewModifier, Animatable {
 }
 
 private extension ChatRow {
-    /// Height of the row with nothing opened at actual size: one line for a thought, one per call.
+    /// Height of the row with nothing opened, at 100% zoom: one line for a thought, one per call.
     var closedHeight: CGFloat {
         switch self {
         case let .tools(_, calls, _): CGFloat(calls.count) * ChatMetrics.activityRowHeight
