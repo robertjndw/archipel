@@ -86,6 +86,11 @@ public struct Workspace: Codable, Equatable, Sendable {
         Set(islands.lazy.flatMap(\.projects).flatMap(\.worktrees).flatMap(\.sessions).map(\.id))
     }
 
+    /// Everything with a status, in sidebar order: each worktree's sessions, then its runs.
+    public var allAttentionIDs: [UUID] {
+        allWorktrees.flatMap(\.attentionIDs)
+    }
+
     public var allOrchestratorRunIDs: Set<UUID> {
         Set(allWorktrees.lazy.flatMap(\.orchestratorRunIDs))
     }

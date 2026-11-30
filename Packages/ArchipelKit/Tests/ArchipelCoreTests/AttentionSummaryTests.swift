@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ArchipelCore
 
@@ -152,5 +153,33 @@ struct AttentionTests {
         let summary = attentionSummary(of: [a], activities: [a.id: activity])
         #expect(summary == .init(working: 1))
         #expect(summary.dominant == .working)
+    }
+
+    // MARK: Orchestrator runs
+
+    /// A run reports under its own id through the same activities, so every roll-up has to count
+    /// it with the sessions around it.
+    @Test func aRunCountsLikeASessionInEveryRollUp() throws {
+        var ws = Workspace()
+        let island = ws.islands[0].id
+        ws.addProject(makeProject("p1", sessions: [a]), to: island)
+        ws.addProject(makeProject("p2"), to: island)
+        let withSession = ws.allWorktrees[0].id
+        let onlyRun = ws.allWorktrees[1].id
+        let run = UUID(), quietRun = UUID()
+        ws.openTab(.orchestrator(runID: run), in: onlyRun, preview: false)
+        ws.openTab(.orchestrator(runID: quietRun), in: withSession, preview: false)
+        let activities: [Session.ID: SessionActivity] = [
+            a.id: SessionActivity(status: .working),
+            run: SessionActivity(status: .needsAttention(.question)),
+        ]
+
+        let worktree = try #require(ws.worktree(id: onlyRun))
+        #expect(attentionSummary(of: worktree, activities: activities) == AttentionSummary(needsAttention: 1))
+        #expect(attentionSummary(of: ws, activities: activities) == AttentionSummary(needsAttention: 1, working: 1))
+        #expect(mostPressing(of: worktree.attentionIDs, activities: activities) == run)
+        #expect(worktreesNeedingAttention(in: ws, activities: activities) == [onlyRun])
+        #expect(nextSessionNeedingAttention(after: a.id, in: ws, activities: activities) == run)
+        #expect(ws.allAttentionIDs == [a.id, quietRun, run])
     }
 }
