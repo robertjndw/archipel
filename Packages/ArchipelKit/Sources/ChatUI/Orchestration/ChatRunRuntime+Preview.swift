@@ -1,4 +1,3 @@
-#if DEBUG
 import ArchipelCore
 import Foundation
 
@@ -14,4 +13,3 @@ extension ChatRunRuntime {
         chats[session] = chat
     }
 }
-#endif
