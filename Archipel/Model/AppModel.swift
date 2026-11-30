@@ -1239,6 +1239,10 @@ final class AppModel {
                 await registeredBranch(ofWorktreeAt: worktree.path, in: project)
             }
         }
+        // A run's agents work in this folder. They are stopped before it goes, not after: an agent
+        // still at work would write into a folder that is being deleted, and can bring parts of
+        // it back.
+        if isGone || deleteFolder { await stopRuns(in: worktree) }
         if isGone {
             // git still lists the worktree, and its branch counts as checked out there, so it could
             // not be used anywhere else. Asked whatever `deleteFolder` says, since there is no folder

@@ -117,8 +117,30 @@ struct OrchestratorPermissionPolicyTests {
         }
     }
 
+    @Test func aReadThatNamesNothingAsksUserButThinkingDoesNot() {
+        for tool in [PermissionToolKind.read, .search] {
+            let d = PermissionPolicy.decide(
+                ask(tool, paths: []), role: .worker, taskKind: .write, autonomy: .handsOff, worktree: root)
+            #expect(d == .askUser)
+        }
+        let thinking = PermissionPolicy.decide(
+            ask(.think, paths: []), role: .planner, taskKind: nil, autonomy: .handsOff, worktree: root)
+        #expect(thinking == .answer(optionID: "allow"))
+    }
+
+    @Test func changingTheWorktreeRootItselfAsksUser() {
+        for (tool, paths) in [(PermissionToolKind.delete, ["/repo"]), (.move, ["/repo", "/repo/elsewhere"]), (.edit, ["/repo/."])] {
+            let d = PermissionPolicy.decide(
+                ask(tool, paths: paths), role: .worker, taskKind: .write, autonomy: .handsOff, worktree: root)
+            #expect(d == .askUser)
+        }
+        let reading = PermissionPolicy.decide(
+            ask(.read, paths: ["/repo"]), role: .reviewer, taskKind: nil, autonomy: .handsOff, worktree: root)
+        #expect(reading == .answer(optionID: "allow"))
+    }
+
     @Test func aReadInsideTheWorktreeIncludingItsGitDirectoryIsAllowed() {
-        for paths in [["/repo/a.swift"], ["/repo/.git/HEAD"], []] {
+        for paths in [["/repo/a.swift"], ["/repo/.git/HEAD"]] {
             let d = PermissionPolicy.decide(
                 ask(.read, paths: paths), role: .reviewer, taskKind: nil, autonomy: .handsOff, worktree: root)
             #expect(d == .answer(optionID: "allow"))
@@ -176,9 +198,12 @@ struct OrchestratorPermissionPolicyTests {
         #expect(PermissionPolicy.isInside(s.path("src/nested/file.swift"), worktree: s.tree))
     }
 
-    @Test func rootItselfIsInside() throws {
+    /// The root can be read, but a change has to name something in it: deleting or moving the
+    /// root would take the whole worktree.
+    @Test func rootItselfCanBeReadButNotChanged() throws {
         let s = try Sandbox()
-        #expect(PermissionPolicy.isInside(s.tree.path, worktree: s.tree))
+        #expect(!PermissionPolicy.isInside(s.tree.path, worktree: s.tree))
+        #expect(PermissionPolicy.isInside(s.tree.path, worktree: s.tree, allowingGitDirectory: true, allowingRoot: true))
     }
 
     @Test func siblingSharingPrefixIsOutside() throws {
@@ -220,6 +245,16 @@ struct OrchestratorPermissionPolicyTests {
     @Test func newFileOutsideStaysOutside() throws {
         let s = try Sandbox()
         #expect(!PermissionPolicy.isInside(s.base.path + "/nope/a/new.swift", worktree: s.tree))
+    }
+
+    /// A tool that tidies the path before writing would turn `missing/../link` into `link` and
+    /// write through the symlink, which was never looked at on the way.
+    @Test func steppingBackOverAMissingFolderOntoASymlinkIsOutside() throws {
+        let s = try Sandbox()
+        try FileManager.default.createSymbolicLink(
+            at: s.tree.appendingPathComponent("link"), withDestinationURL: s.outside)
+        #expect(!PermissionPolicy.isInside(s.path("nope/../link/authorized_keys"), worktree: s.tree))
+        #expect(!PermissionPolicy.isInside(s.path("nope/deeper/../../link/x"), worktree: s.tree))
     }
 
     @Test func symlinkedDirectoryPointingOutsideIsOutside() throws {

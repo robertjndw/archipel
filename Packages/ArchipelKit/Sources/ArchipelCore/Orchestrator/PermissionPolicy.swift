@@ -83,13 +83,18 @@ public enum PermissionPolicy {
             // other: too little is known to judge it.
             return .askUser
 
-        case .read, .search, .think:
+        case .think:
+            // Reasoning touches nothing.
+            return answer(ask, with: .allowOnce)
+
+        case .read, .search:
             // An agent's own mode reads freely, so a read it asks about is unusual. Inside the
             // worktree (its `.git` included) that is harmless; anything else on the disk, such as
-            // keys and tokens, is the user's call.
-            guard ask.paths.allSatisfy({ isInside($0, worktree: worktree, allowingGitDirectory: true) }) else {
-                return .askUser
-            }
+            // keys and tokens, is the user's call. So is a read that does not say what it reads:
+            // with no path there is nothing to have checked.
+            guard !ask.paths.isEmpty,
+                  ask.paths.allSatisfy({ isInside($0, worktree: worktree, allowingGitDirectory: true, allowingRoot: true) })
+            else { return .askUser }
             return answer(ask, with: .allowOnce)
 
         case .edit, .delete, .move:
@@ -118,10 +123,12 @@ public enum PermissionPolicy {
     /// resolves to false. Paths are resolved physically (symlinks and `..` applied in order, so
     /// `link/../x` follows the link first, as the kernel would) and compared component-wise.
     public static func isInside(_ path: String, worktree: URL) -> Bool {
-        isInside(path, worktree: worktree, allowingGitDirectory: false)
+        isInside(path, worktree: worktree, allowingGitDirectory: false, allowingRoot: false)
     }
 
-    static func isInside(_ path: String, worktree: URL, allowingGitDirectory: Bool) -> Bool {
+    /// `allowingRoot` is for reads. A change has to name something below the root: deleting or
+    /// moving the root itself would take the whole worktree, uncommitted work and all.
+    static func isInside(_ path: String, worktree: URL, allowingGitDirectory: Bool, allowingRoot: Bool) -> Bool {
         // A relative path depends on a working directory we do not know.
         guard path.hasPrefix("/"), worktree.isFileURL,
               let root = resolve(worktree.path),
@@ -130,6 +137,7 @@ public enum PermissionPolicy {
 
         guard target.count >= root.count, Array(target.prefix(root.count)) == root else { return false }
         let rest = target.dropFirst(root.count)
+        if rest.isEmpty, !allowingRoot { return false }
         // The default macOS volume is case-insensitive, so ".GIT" is the same directory as ".git".
         if !allowingGitDirectory, let first = rest.first, first.lowercased() == ".git" { return false }
         return true
@@ -147,6 +155,10 @@ public enum PermissionPolicy {
         for component in path.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
             if component == "." { continue }
             if component == ".." {
+                // Past a missing component nothing has been checked against the disk, so stepping
+                // back up from there could land on a symlink that was never followed. The kernel
+                // would refuse such a path anyway; a tool that tidies it first would not.
+                if missing { return nil }
                 if !resolved.isEmpty { resolved.removeLast() }
                 continue
             }

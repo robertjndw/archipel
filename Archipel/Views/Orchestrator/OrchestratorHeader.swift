@@ -99,7 +99,17 @@ struct OrchestratorHeader: View, Equatable {
                     .layoutPriority(Priority.autonomy)
             }
             if summary.isEditingPlan {
-                Button("Start Run", systemImage: "play.fill") { engine.approvePlan() }
+                Button("Start Run", systemImage: "play.fill") {
+                    // A task being edited hands its text over when its field loses the keyboard.
+                    // The button does not take the keyboard by itself, so without this the last
+                    // words typed before the click would stay behind and the run would start
+                    // without them.
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(50))
+                        engine.approvePlan()
+                    }
+                }
                     .buttonStyle(.glassProminent)
                     .fixedSize()
                     .disabled(!summary.canApprove)

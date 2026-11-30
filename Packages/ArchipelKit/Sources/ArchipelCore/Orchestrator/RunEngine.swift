@@ -149,11 +149,14 @@ public final class RunEngine {
         listener = nil
         cancelAllWork()
         guard !isReadOnly else { return }
+        // Saved before the sessions are ended, which takes a while. A run tab that is closed and
+        // reopened in that time is loaded by another engine, and a save after it would put this
+        // one's older state back over the file.
+        save(run)
         // A session still starting is ended when its start returns.
         for session in run.agentSessions where session.endedAt == nil && !starting.contains(session.id) {
             await runtime.endSession(session.id)
         }
-        save(run)
     }
 
     /// Saves again after a failure. Work in flight when the save failed may not match the file, so

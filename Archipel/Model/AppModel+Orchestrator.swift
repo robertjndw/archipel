@@ -3,6 +3,7 @@ import AppKit
 import ArchipelCore
 import ChatUI
 import Foundation
+import GitKit
 
 /// Orchestrator runs: a tab that takes a goal, plans it with an agent and works through the plan in
 /// agent sessions of its own. The run's logic is `RunEngine`; this is what ties one to its tab, to
@@ -59,7 +60,7 @@ extension AppModel {
     /// user says what it is for.
     func newOrchestratorRun(in worktreeID: Worktree.ID? = nil) {
         guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? selectedWorktree else { return }
-        let run = OrchestratorRun(goal: "", settings: defaultRunSettings())
+        let run = OrchestratorRun(goal: "", settings: defaultRunSettings(), workspaceRoot: worktree.path)
         do {
             try runStore.save(run)
         } catch {
@@ -100,9 +101,39 @@ extension AppModel {
 
     /// Removes the files of runs no tab shows any more. Only at launch: until then a closed run tab
     /// can still be reopened, and needs its file.
+    ///
+    /// Careful on purpose, since a run file is the only copy of its run. Nothing is removed while
+    /// the workspace is empty: that is also what a workspace file that failed to load looks like,
+    /// and its runs must still be there when the file is restored. And nothing is removed that
+    /// was written in the last week, which leaves time to notice a tab that went missing.
     func removeOrphanedRuns() {
-        guard persistsRuns else { return }
-        _ = try? runStore.removeOrphans(keeping: workspace.allOrchestratorRunIDs)
+        guard persistsRuns, !workspace.allWorktrees.isEmpty else { return }
+        let store = runStore
+        let kept = workspace.allOrchestratorRunIDs
+        let git = git
+        Task.detached(priority: .utility) {
+            let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+            for id in (try? store.storedRunIDs()) ?? [] where !kept.contains(id) {
+                let file = store.directory(for: id).appending(path: "run.json")
+                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                guard let modified, modified < cutoff else { continue }
+                // The run's snapshots go with it. They hold every file the run saw, and nothing
+                // else would ever remove them from the repository.
+                if let root = (try? store.load(id))?.workspaceRoot {
+                    try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: root)
+                }
+                try? store.delete(id)
+            }
+        }
+    }
+
+    /// Stops every run of `worktree` and waits for their agents to be gone.
+    func stopRuns(in worktree: Worktree) async {
+        for id in worktree.orchestratorRunIDs {
+            guard let entry = orchestrator.entry(for: id) else { continue }
+            entry.engine.stop()
+            await entry.runtime.endAll()
+        }
     }
 
     private func makeEntry(for run: OrchestratorRun, in worktree: Worktree) -> OrchestratorStore.Entry {
@@ -287,6 +318,8 @@ extension AppModel {
     func resolve(_ request: RunStopRequest) {
         orchestrator.engine(for: request.runID)?.stop()
         closeConfirmed(request.tab)
+        // Close Other Tabs and the like wait behind this question, as behind any other.
+        continueQueuedTabCloses(after: request.tab.id)
     }
 }
 

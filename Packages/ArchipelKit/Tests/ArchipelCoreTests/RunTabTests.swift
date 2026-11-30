@@ -197,3 +197,39 @@ struct RunTabTests {
         #expect(ws.worktree(containingRun: UUID()) == nil)
     }
 }
+
+struct LossyTabDecodingTests {
+    private func pane(tabs: String) throws -> Pane {
+        let json = #"{"id":"\#(UUID().uuidString)","tabs":[\#(tabs)]}"#
+        return try JSONDecoder().decode(Pane.self, from: Data(json.utf8))
+    }
+
+    /// The decoder passes over kinds it does not list, so a case added to `TabContent` without
+    /// being listed there would be dropped by the very build that wrote it.
+    @Test func everyTabKindIsKnownToTheLossyDecoder() throws {
+        let contents: [TabContent] = [
+            .session(UUID()), .file(URL(fileURLWithPath: "/tmp/a")), .diff(path: "a", staged: false),
+            .web(URL(string: "https://example.com")!), .orchestrator(runID: UUID()),
+        ]
+        for content in contents {
+            let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(content)) as? [String: Any]
+            let kind = try #require(object?.keys.first)
+            #expect(Pane.knownTabKinds.contains(kind))
+        }
+        #expect(Pane.knownTabKinds.count == contents.count)
+    }
+
+    @Test func aTabOfAnUnknownKindIsPassedOver() throws {
+        let known = #"{"id":"\#(UUID().uuidString)","content":{"web":{"_0":"https://example.com"}},"isPreview":false}"#
+        let unknown = #"{"id":"\#(UUID().uuidString)","content":{"whiteboard":{"boardID":"x"}},"isPreview":false}"#
+        #expect(try pane(tabs: "\(unknown),\(known)").tabs.count == 1)
+    }
+
+    /// Damage is not a newer version. It fails the file, which the store then keeps a backup of.
+    @Test func aDamagedTabOfAKnownKindStillFailsTheFile() {
+        let missingID = #"{"content":{"orchestrator":{"runID":"\#(UUID().uuidString)"}},"isPreview":false}"#
+        let badPayload = #"{"id":"\#(UUID().uuidString)","content":{"orchestrator":{"runID":"not-a-uuid"}},"isPreview":false}"#
+        #expect(throws: (any Error).self) { _ = try pane(tabs: missingID) }
+        #expect(throws: (any Error).self) { _ = try pane(tabs: badPayload) }
+    }
+}

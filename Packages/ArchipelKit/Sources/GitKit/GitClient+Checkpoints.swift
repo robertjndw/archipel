@@ -5,7 +5,9 @@ import Foundation
 /// where it began.
 extension GitClient {
     /// Where a run keeps its snapshots. Under `refs/` so git never collects them, outside
-    /// `refs/heads` and `refs/tags` so no branch list, push or fetch ever shows them.
+    /// `refs/heads` and `refs/tags` so no branch list and no ordinary push or fetch shows them.
+    /// A mirror push, or a refspec that names every ref, would send them along, which is one more
+    /// reason they are removed with their run.
     public static func checkpointRefPrefix(runID: UUID) -> String {
         "refs/archipel/runs/\(runID.uuidString.lowercased())/"
     }
@@ -61,6 +63,23 @@ extension GitClient {
             throw GitError(message: "There is nothing to commit yet.")
         }
         return head
+    }
+
+    /// Why the working tree is no place to start committing into, or nil when it is clean and at
+    /// rest. A run that commits its work stages everything there is, so anything already
+    /// uncommitted would go into its first commit, and a commit made in the middle of a merge or
+    /// a rebase would conclude or extend that instead.
+    public func obstacleToCommitting(in folder: URL) async -> String? {
+        for (marker, what) in [("MERGE_HEAD", "a merge"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"), ("CHERRY_PICK_HEAD", "a cherry-pick")] {
+            guard let path = try? await run(["rev-parse", "--path-format=absolute", "--git-path", marker], in: folder) else { continue }
+            if FileManager.default.fileExists(atPath: path.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return "The worktree is in the middle of \(what)."
+            }
+        }
+        guard let status = try? await run(["status", "--porcelain=v1"], in: folder) else {
+            return "The state of the worktree could not be read."
+        }
+        return status.contains(where: { !$0.isWhitespace }) ? "The worktree has changes that are not committed." : nil
     }
 
     /// Removes every ref under `prefix`, such as a finished run's snapshots. The commits they kept

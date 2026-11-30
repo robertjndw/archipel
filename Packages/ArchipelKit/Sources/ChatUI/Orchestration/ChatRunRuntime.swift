@@ -32,6 +32,8 @@ public final class ChatRunRuntime: RunRuntime {
     @ObservationIgnored private var engineTurns: [UUID: CheckedContinuation<TurnResult, Never>] = [:]
     /// Sessions in which the user's own prompt is running.
     @ObservationIgnored private var userTurns: Set<UUID> = []
+    /// Engine prompts held back until the user's running turn in that session is over.
+    @ObservationIgnored private var idleWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     /// Permission requests already passed on, to notice the ones the user answered in the chat.
     @ObservationIgnored private var reportedAsks: [UUID: Set<String>] = [:]
     @ObservationIgnored private var ended: Set<UUID> = []
@@ -73,19 +75,25 @@ public final class ChatRunRuntime: RunRuntime {
         case .ready:
             break
         case .failed(let failure):
-            ended.insert(id)
+            await abandon(chat, in: id)
             if case .signInRequired = failure.reason { throw RunRuntimeError.signInRequired(failure.message) }
             throw StartError(message: failure.message)
         case .ended(let ending):
-            ended.insert(id)
+            await abandon(chat, in: id)
             throw StartError(message: ending.message)
         case .starting:
-            ended.insert(id)
+            await abandon(chat, in: id)
             throw StartError(message: "\(chat.agentName) did not finish starting.")
         }
 
         var notes: [String] = []
-        let mode = await applyMode(for: request.access, agent: request.agent, to: chat, notes: &notes)
+        let mode: String?
+        do {
+            mode = try await applyMode(for: request, to: chat, notes: &notes)
+        } catch {
+            await abandon(chat, in: id)
+            throw error
+        }
         let model = await applyModel(request.model, to: chat, notes: &notes)
         return AgentSessionInfo(
             agentSessionID: chat.isAgentSessionIDConfirmed ? chat.agentSessionID : nil,
@@ -95,8 +103,21 @@ public final class ChatRunRuntime: RunRuntime {
         )
     }
 
+    /// A start that failed leaves a chat that may still have its agent process, waiting at a
+    /// sign-in for instance. Nothing else would ever end it: the run never got a session to end.
+    private func abandon(_ chat: ChatSession, in id: UUID) async {
+        ended.insert(id)
+        await chat.shutDown()
+    }
+
     public func runTurn(_ prompt: String, displayedAs line: String?, in session: UUID) async -> TurnResult {
         guard let chat = chats[session], !ended.contains(session) else { return TurnResult(outcome: .processExited) }
+        // A chat takes one prompt at a time. While the user's own is running, the engine's waits
+        // its turn instead of failing: the user answering in a chat must not cost a task an attempt.
+        if userTurns.contains(session) {
+            await withCheckedContinuation { idle in idleWaiters[session, default: []].append(idle) }
+            guard !ended.contains(session) else { return TurnResult(outcome: .processExited) }
+        }
         // One turn at a time per chat. The engine never sends two, so a second one means the first
         // was abandoned; ending it keeps its caller from waiting forever.
         engineTurns.removeValue(forKey: session)?.resume(returning: TurnResult(outcome: .cancelled))
@@ -119,6 +140,7 @@ public final class ChatRunRuntime: RunRuntime {
         // A chat that is shutting down reports nothing more, so whoever waits for its turn hears it here.
         engineTurns.removeValue(forKey: session)?.resume(returning: TurnResult(outcome: .cancelled))
         userTurns.remove(session)
+        releaseIdleWaiters(of: session)
         reportedAsks[session] = nil
         await chat.shutDown()
     }
@@ -129,10 +151,26 @@ public final class ChatRunRuntime: RunRuntime {
         await chat.respond(to: request, optionId: optionID)
     }
 
+    /// Ends every session and waits for the agents to be gone, for when what they work on is
+    /// about to be removed.
+    public func endAll() async {
+        for (id, chat) in chats {
+            if ended.insert(id).inserted {
+                engineTurns.removeValue(forKey: id)?.resume(returning: TurnResult(outcome: .cancelled))
+                userTurns.remove(id)
+                releaseIdleWaiters(of: id)
+                reportedAsks[id] = nil
+            }
+            // A chat already asked to end returns at once here; its agent was told to stop then.
+            await chat.shutDown(exitWithin: .seconds(3))
+        }
+    }
+
     /// At app quit: stops every agent process at once, without waiting for any of them.
     public func terminateAll() {
         for (id, chat) in chats where ended.insert(id).inserted {
             engineTurns.removeValue(forKey: id)?.resume(returning: TurnResult(outcome: .cancelled))
+            releaseIdleWaiters(of: id)
             chat.terminateNow()
         }
         continuation.finish()
@@ -153,6 +191,7 @@ public final class ChatRunRuntime: RunRuntime {
         case .agent(.processExited):
             ended.insert(id)
             finishTurn(TurnResult(outcome: .processExited, text: chat.lastAgentText ?? ""), in: id)
+            releaseIdleWaiters(of: id)
             continuation.yield(.sessionEnded(sessionID: id))
         case .agent:
             break
@@ -174,7 +213,12 @@ public final class ChatRunRuntime: RunRuntime {
             waiting.resume(returning: result)
         } else if userTurns.remove(id) != nil {
             continuation.yield(.userTurnFinished(sessionID: id, result: result))
+            releaseIdleWaiters(of: id)
         }
+    }
+
+    private func releaseIdleWaiters(of id: UUID) {
+        for waiter in idleWaiters.removeValue(forKey: id) ?? [] { waiter.resume() }
     }
 
     private func result(of chat: ChatSession) -> TurnResult {
@@ -248,16 +292,35 @@ public final class ChatRunRuntime: RunRuntime {
 
     // MARK: Mode and model
 
-    /// Puts the session in the first mode the agent offers among those that fit `access`. The
-    /// agent's answer is what counts, so the mode it ends up in is read back.
-    private func applyMode(for access: AccessLevel, agent: AgentKind, to chat: ChatSession, notes: inout [String]) async -> String? {
-        guard let control = chat.controls.first(where: { $0.category == .mode }) else { return nil }
+    /// Puts the session in the first mode the agent offers among those that fit the request's
+    /// access. The agent's answer is what counts, so the mode it ends up in is read back.
+    ///
+    /// A role that must not change anything, and every role when the user asked to be asked about
+    /// everything, only starts once such a mode is confirmed. Starting it in whatever mode the
+    /// agent happens to be in could hand a reviewer the right to edit, or skip the questions the
+    /// user asked for. A worker that edits anyway is let through with a note.
+    private func applyMode(for request: AgentSessionRequest, to chat: ChatSession, notes: inout [String]) async throws -> String? {
+        // Asking about everything is a matter for the roles that change things. A planner or a
+        // reviewer under that setting still belongs in its read-only mode.
+        let access: AccessLevel = request.access == .ask && request.role != .worker ? .readOnly : request.access
+        let mustConfirm = access != .edit
+        func refuse(_ reason: String) -> StartError {
+            let need = request.access == .ask ? "asks before each change" : "cannot change files"
+            return StartError(message: "\(chat.agentName) \(reason), so this role cannot be sure it is in a mode that \(need).")
+        }
+        guard let control = chat.controls.first(where: { $0.category == .mode }) else {
+            if mustConfirm { throw refuse("does not let Archipel choose its mode") }
+            notes.append("\(chat.agentName) does not let Archipel choose its mode, so it runs in its own.")
+            return nil
+        }
         let offered = control.choices.map(\.value)
-        guard let mode = modes.candidates(for: agent, access: access).first(where: offered.contains) else {
+        guard let mode = modes.candidates(for: request.agent, access: access).first(where: offered.contains) else {
+            if mustConfirm { throw refuse("offers no mode Archipel knows for this") }
             notes.append("\(chat.agentName) offers no mode Archipel knows for this role, so it runs in its own: \(control.currentChoiceName ?? "default").")
             return control.currentValue
         }
         if control.currentValue != mode, await !chat.setControl(control.id, to: mode) {
+            if mustConfirm { throw refuse("would not switch modes") }
             notes.append("\(chat.agentName) would not switch to the mode this role needs.")
         }
         return chat.controls.first { $0.id == control.id }?.currentValue
@@ -316,8 +379,15 @@ public struct AccessModes: Sendable {
         table[agent.rawValue]?[access] ?? []
     }
 
-    /// No entry ever names a mode that skips the agent's own checks, such as Codex's full access:
-    /// a run works unattended, and those checks are what is left when nobody is watching.
+    /// No entry names a mode whose point is to skip the agent's own checks, such as Codex's full
+    /// access: a run works unattended, and those checks are what is left when nobody is watching.
+    ///
+    /// What "edit" means still differs by agent, and the difference matters. Claude's auto mode
+    /// and Codex's agent mode decide by themselves which commands are safe to run and ask about
+    /// the rest, which is what lets a run go on without the user. OpenCode's build mode asks about
+    /// nothing, so a run's own permission rules never see what an OpenCode worker does. It also
+    /// has no mode that asks before each change, so it has no entry for `.ask` and cannot take a
+    /// worker's role when the user wants to be asked about everything.
     ///
     /// Claude's plan mode is left out on purpose. It ends with a request to leave the mode, which
     /// a run would have to refuse, and a planner or reviewer in the manual mode cannot edit
@@ -339,7 +409,6 @@ public struct AccessModes: Sendable {
             .explore: ["plan"],
             .readOnly: ["plan"],
             .edit: ["build"],
-            .ask: ["build"],
         ],
     ])
 }

@@ -39,6 +39,9 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
     /// A checkpoint the engine asked for and has not had back. Nothing else starts until it arrives,
     /// and it survives a relaunch so the request can be made again.
     public var pendingCheckpoint: PendingCheckpoint?
+    /// The folder the run works in. Kept with the run so that what it left there, its snapshot
+    /// refs, can be removed once the run itself is, when no tab says where that was any more.
+    public var workspaceRoot: URL?
 
     public init(
         formatVersion: Int = OrchestratorRun.currentFormatVersion,
@@ -63,7 +66,8 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         planProblems: [String] = [],
         draftEdited: Bool = false,
         newerProposalAvailable: Bool = false,
-        pendingCheckpoint: PendingCheckpoint? = nil
+        pendingCheckpoint: PendingCheckpoint? = nil,
+        workspaceRoot: URL? = nil
     ) {
         self.formatVersion = formatVersion
         self.id = id
@@ -88,6 +92,7 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         self.draftEdited = draftEdited
         self.newerProposalAvailable = newerProposalAvailable
         self.pendingCheckpoint = pendingCheckpoint
+        self.workspaceRoot = workspaceRoot
     }
 
     public init(from decoder: any Decoder) throws {
@@ -115,6 +120,7 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         draftEdited = try c.decodeIfPresent(Bool.self, forKey: .draftEdited) ?? false
         newerProposalAvailable = try c.decodeIfPresent(Bool.self, forKey: .newerProposalAvailable) ?? false
         pendingCheckpoint = try c.decodeIfPresent(PendingCheckpoint.self, forKey: .pendingCheckpoint)
+        workspaceRoot = try c.decodeIfPresent(URL.self, forKey: .workspaceRoot)
     }
 
     private static let maxTitleLength = 60

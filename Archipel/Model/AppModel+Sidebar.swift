@@ -160,7 +160,7 @@ extension AppModel {
 
     func removalMessage(for project: Project) -> String {
         let sessions = project.worktrees.flatMap(\.sessions)
-        let working = sessions.count { activity(for: $0.id).hasWorkInFlight }
+        let working = project.worktrees.flatMap(\.attentionIDs).count { activity(for: $0).hasWorkInFlight }
         let closing = switch working {
         case 0: sessions.isEmpty ? "" : " and its sessions are closed"
         case 1: " and its sessions are closed, including an agent that is still running"

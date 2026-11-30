@@ -54,6 +54,56 @@ struct ChatRunRuntimeTests {
         #expect(second.notes[0].contains("nonexistent"))
     }
 
+    /// A reviewer started in whatever mode the agent happens to be in could be one that edits.
+    @Test func aReadOnlyRoleDoesNotStartWithoutAConfirmedMode() async throws {
+        // The default script offers no modes at all.
+        let id = UUID()
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.startSession(harness.request(id, role: .reviewer, access: .readOnly))
+        }
+        #expect(!runtime.isOpen(id))
+        #expect(runtime.chat(for: id)?.phase.ending != nil)
+    }
+
+    @Test func aWorkerWithoutAModeToChooseStartsWithANote() async throws {
+        let info = try await runtime.startSession(harness.request(UUID(), role: .worker, access: .edit))
+        #expect(info.notes.count == 1)
+    }
+
+    /// Asking about everything is for the roles that change things: a planner stays read-only.
+    @Test func aPlannerUnderAskEverythingIsReadOnlyAndAWorkerNeedsAnAskingMode() async throws {
+        harness.script.newSession = [.result(["sessionId": "s-new", "configOptions": RuntimeHarness.options])]
+        let planner = UUID()
+        let info = try await runtime.startSession(harness.request(planner, role: .planner, access: .ask))
+        #expect(info.resolvedMode == "plan")
+        // The scripted agent, like OpenCode, has no mode that asks before each change.
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.startSession(harness.request(UUID(), role: .worker, access: .ask))
+        }
+    }
+
+    @Test func theEnginesPromptWaitsForTheUsersRunningTurn() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        let chat = try #require(runtime.chat(for: id))
+
+        chat.draft = "my own question"
+        #expect(chat.send())
+        try await waitUntil("the user's prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        async let result = runtime.runTurn("the engine's prompt", displayedAs: nil, in: id)
+        // Nothing of the engine's goes out while the user's turn runs.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
+        try agent.agentText("s-new", "Answer to you.")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+
+        try await waitUntil("the engine's prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 2 }
+        try agent.agentText("s-new", "Handoff.", messageId: "second")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[1].id)
+        #expect(await result == TurnResult(outcome: .endTurn, text: "Handoff."))
+    }
+
     @Test func anAgentWithoutAChatCannotStart() async throws {
         harness.available = false
         await #expect(throws: (any Error).self) {
@@ -115,7 +165,9 @@ struct ChatRunRuntimeTests {
         try agent.agentText("s-new", "Renamed too.", messageId: "second")
         try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[1].id)
 
-        // One end for the engine, after what the user typed ahead: the reply it parses is the last.
+        // One end for the engine, after what the user typed ahead. What they typed may have
+        // changed the work, so a result written before it is not the task's result. The reply the
+        // engine reads is the last one, and when that lacks its result the engine asks for it.
         #expect(await result.text == "Renamed too.")
     }
 
@@ -279,7 +331,7 @@ final class RuntimeHarness {
             return chat
         },
         // The scripted agent's modes are OpenCode's, the simplest pair: one that edits, one that reads.
-        modes: AccessModes(["fake": [.explore: ["plan"], .readOnly: ["plan"], .edit: ["build"], .ask: ["build"]]])
+        modes: AccessModes(["fake": [.explore: ["plan"], .readOnly: ["plan"], .edit: ["build"]]])
     )
 
     func request(

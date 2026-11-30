@@ -49,19 +49,45 @@ public struct Pane: Codable, Equatable, Identifiable, Sendable {
         // A tab of a kind this build does not know is dropped rather than failing the file: the
         // store quarantines the whole workspace on any decoding error, so without this every new
         // tab kind would make older builds unable to read it. The dangling selection and a pane left
-        // empty are repaired by `Worktree.normalize`.
+        // empty are repaired by `Worktree.normalize`. A tab that is damaged in any other way still
+        // fails the file, which keeps a backup of it: dropping it quietly would lose the tab, and
+        // with it whatever only that tab pointed to.
         tabs = try c.decode([FailableTab].self, forKey: .tabs).compactMap(\.tab)
         selectedTabID = try c.decodeIfPresent(Tab.ID.self, forKey: .selectedTabID)
         widthShare = try c.decodeIfPresent(Double.self, forKey: .widthShare)
     }
 
-    /// Never throws, so the array decoder moves on to the next element after a bad one.
     private struct FailableTab: Decodable {
         var tab: Tab?
+
+        private enum Keys: String, CodingKey { case content }
+        private struct AnyKey: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+
+        /// The cases of `TabContent` as they are written. A test keeps this in step with the enum.
+        static let knownKinds: Set<String> = ["session", "file", "diff", "web", "orchestrator"]
+
         init(from decoder: any Decoder) throws {
-            tab = try? Tab(from: decoder)
+            do {
+                tab = try Tab(from: decoder)
+            } catch {
+                // An enum with payloads is written as one key naming the case. A name this build
+                // has never heard of is a newer kind of tab, and only that is passed over.
+                guard let container = try? decoder.container(keyedBy: Keys.self),
+                      let content = try? container.nestedContainer(keyedBy: AnyKey.self, forKey: .content),
+                      content.allKeys.count == 1, !Self.knownKinds.contains(content.allKeys[0].stringValue)
+                else { throw error }
+                tab = nil
+            }
         }
     }
+
+    /// For the test that every case of `TabContent` is known to the lossy decoder.
+    static var knownTabKinds: Set<String> { FailableTab.knownKinds }
 
     /// The stored selection if it exists, otherwise the first tab.
     public var selectedTab: Tab? {
