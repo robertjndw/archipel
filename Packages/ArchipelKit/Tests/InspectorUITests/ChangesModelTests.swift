@@ -1,6 +1,7 @@
 import Foundation
 import GitKit
 import Testing
+import TestSupport
 @testable import InspectorUI
 
 @MainActor
@@ -9,21 +10,21 @@ final class ChangesModelTests {
     /// What the app keeps per worktree. Shared by every model of the test, as it is in the app.
     let state: GitWorktreeState
 
-    init() throws {
+    init() async throws {
         let temp = realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) } ?? NSTemporaryDirectory()
         repo = URL(filePath: temp).appending(path: "InspectorUITests-\(UUID().uuidString)")
         state = GitWorktreeState(root: repo)
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try git("init", "-q", "-b", "main")
-        try git("config", "user.name", "InspectorUI Tests")
-        try git("config", "user.email", "tests@example.invalid")
-        try git("config", "commit.gpgsign", "false")
+        try await git("init", "-q", "-b", "main")
+        try await git("config", "user.name", "InspectorUI Tests")
+        try await git("config", "user.email", "tests@example.invalid")
+        try await git("config", "commit.gpgsign", "false")
         // The default, spelled out so a global core.hooksPath cannot run the user's own hooks here.
-        try git("config", "core.hooksPath", ".git/hooks")
+        try await git("config", "core.hooksPath", ".git/hooks")
         try write("a.txt", "a\n")
         try write("b.txt", "b\n")
-        try git("add", "-A")
-        try git("commit", "-q", "-m", "first")
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", "first")
         try write("a.txt", "a2\n")
         try write("b.txt", "b2\n")
     }
@@ -45,7 +46,7 @@ final class ChangesModelTests {
         try await idle(model)
 
         #expect(model.actionError == nil)
-        #expect(try git("show", "--name-only", "--format=%s", "HEAD") == "only a\n\na.txt")
+        #expect(try await git("show", "--name-only", "--format=%s", "HEAD") == "only a\n\na.txt")
         #expect(model.status.unstaged.map(\.path) == ["b.txt"])
         #expect(model.message.isEmpty)
     }
@@ -72,7 +73,7 @@ final class ChangesModelTests {
         try await until { model.status.staged.map(\.path) == ["b.txt"] }
 
         #expect(model.actionError == nil)
-        #expect(try git("show", "--name-only", "--format=%s", "HEAD") == "slow\n\na.txt")
+        #expect(try await git("show", "--name-only", "--format=%s", "HEAD") == "slow\n\na.txt")
     }
 
     @Test func aModelCreatedDuringACommitDoesNotKeepTheCommittedMessage() async throws {
@@ -169,7 +170,7 @@ final class ChangesModelTests {
         let a = try #require(confirmed.first { $0.path == "a.txt" })
 
         // What an agent's commit does behind the dialog.
-        try git("commit", "-q", "-m", "by the agent", "a.txt")
+        try await git("commit", "-q", "-m", "by the agent", "a.txt")
         await model.refresh()
 
         model.discard(a, staged: false)
@@ -178,7 +179,7 @@ final class ChangesModelTests {
         model.discardAll([a])
         #expect(model.actionError == "Nothing was discarded: the file has no unstaged changes any more.")
         model.actionError = nil
-        #expect(try git("log", "-1", "--format=%s") == "by the agent")
+        #expect(try await git("log", "-1", "--format=%s") == "by the agent")
     }
 
     @Test func aRefusedDiscardKeepsItsNoticeWhenAnEarlierActionFinishes() async throws {
@@ -252,20 +253,20 @@ final class ChangesModelTests {
 
     @Test func commitDoesNotBecomeCommitAllWhenTheStagedFilesAreGone() async throws {
         try write("new.txt", "never offered\n")
-        try git("add", "a.txt")
+        try await git("add", "a.txt")
         let model = ChangesModel(state: state)
         await model.refresh()
         model.message = "only a"
         #expect(model.commitControl.mode == .commit)
 
         // What an agent's own `git reset` (or commit) does between the last poll and the click.
-        try git("reset", "-q")
+        try await git("reset", "-q")
         model.commit()
         try await idle(model)
 
         let error = try #require(model.actionError)
         #expect(error.contains("no longer what the list showed"))
-        #expect(try git("log", "--format=%s") == "first")
+        #expect(try await git("log", "--format=%s") == "first")
         // Nothing was staged on the way either.
         #expect(model.status.staged.isEmpty)
         #expect(model.status.unstaged.map(\.path) == ["a.txt", "b.txt", "new.txt"])
@@ -275,12 +276,12 @@ final class ChangesModelTests {
     }
 
     @Test func stageAllLeavesConflictedFilesUnstaged() async throws {
-        try git("commit", "-q", "-am", "ours")
-        try git("checkout", "-q", "-b", "other", "HEAD~1")
+        try await git("commit", "-q", "-am", "ours")
+        try await git("checkout", "-q", "-b", "other", "HEAD~1")
         try write("a.txt", "theirs\n")
-        try git("commit", "-q", "-am", "theirs")
-        try git("checkout", "-q", "main")
-        try git("merge", "-q", "other")
+        try await git("commit", "-q", "-am", "theirs")
+        try await git("checkout", "-q", "main")
+        try await git("merge", "-q", "other")
         try write("b.txt", "b3\n")
         try write("new.txt", "new\n")
 
@@ -300,14 +301,14 @@ final class ChangesModelTests {
     /// A rename git only sees in the working tree (the new name added with `git add -N`) is one
     /// entry with two paths. Staging just the new name would leave the old one deleted and unstaged.
     @Test func stageAllAroundAConflictStagesBothNamesOfARename() async throws {
-        try git("commit", "-q", "-am", "ours")
-        try git("checkout", "-q", "-b", "other", "HEAD~1")
+        try await git("commit", "-q", "-am", "ours")
+        try await git("checkout", "-q", "-b", "other", "HEAD~1")
         try write("a.txt", "theirs\n")
-        try git("commit", "-q", "-am", "theirs")
-        try git("checkout", "-q", "main")
-        try git("merge", "-q", "other")
+        try await git("commit", "-q", "-am", "theirs")
+        try await git("checkout", "-q", "main")
+        try await git("merge", "-q", "other")
         try FileManager.default.moveItem(at: repo.appending(path: "b.txt"), to: repo.appending(path: "moved.txt"))
-        try git("add", "-N", "moved.txt")
+        try await git("add", "-N", "moved.txt")
 
         let model = ChangesModel(state: state)
         await model.refresh()
@@ -378,7 +379,7 @@ final class ChangesModelTests {
         try await idle(model)
 
         #expect(model.actionError == nil)
-        #expect(try git("show", "--name-only", "--format=%s", "HEAD") == "everything\n\na.txt\nb.txt")
+        #expect(try await git("show", "--name-only", "--format=%s", "HEAD") == "everything\n\na.txt\nb.txt")
         #expect(model.status.staged.isEmpty && model.status.unstaged.isEmpty)
         #expect(model.commitCompletions == 1)
     }
@@ -395,7 +396,7 @@ final class ChangesModelTests {
         #expect(error.hasPrefix("All changes were staged, but the commit failed. They remain staged."))
         #expect(error.contains("lint failed"))
         #expect(model.status.staged.map(\.path) == ["a.txt", "b.txt"])
-        #expect(try git("log", "--format=%s") == "first")
+        #expect(try await git("log", "--format=%s") == "first")
         // The draft stays for the next attempt, and no checkmark is shown.
         #expect(model.message == "rejected")
         #expect(model.commitCompletions == 0)
@@ -403,12 +404,12 @@ final class ChangesModelTests {
     }
 
     @Test func aMergeConflictBlocksTheCommit() async throws {
-        try git("commit", "-q", "-am", "ours")
-        try git("checkout", "-q", "-b", "other", "HEAD~1")
+        try await git("commit", "-q", "-am", "ours")
+        try await git("checkout", "-q", "-b", "other", "HEAD~1")
         try write("a.txt", "theirs\n")
-        try git("commit", "-q", "-am", "theirs")
-        try git("checkout", "-q", "main")
-        try git("merge", "-q", "other")
+        try await git("commit", "-q", "-am", "theirs")
+        try await git("checkout", "-q", "main")
+        try await git("merge", "-q", "other")
 
         let model = ChangesModel(state: state)
         await model.refresh()
@@ -419,7 +420,7 @@ final class ChangesModelTests {
 
         model.commit()
         #expect(model.activity == nil)
-        #expect(try git("rev-parse", "-q", "--verify", "MERGE_HEAD").isEmpty == false)
+        #expect(try await git("rev-parse", "-q", "--verify", "MERGE_HEAD").isEmpty == false)
         #expect(try String(contentsOf: repo.appending(path: "a.txt"), encoding: .utf8).contains("<<<<<<<"))
         model.message = ""
     }
@@ -456,8 +457,8 @@ final class ChangesModelTests {
     }
 
     @Test func unstagingARenameUnstagesBothNames() async throws {
-        try git("checkout", "-q", "--", ".")
-        try git("mv", "a.txt", "moved.txt")
+        try await git("checkout", "-q", "--", ".")
+        try await git("mv", "a.txt", "moved.txt")
         let model = ChangesModel(state: state)
         await model.refresh()
         let rename = try #require(model.status.staged.first)
@@ -496,15 +497,7 @@ final class ChangesModelTests {
     }
 
     @discardableResult
-    private func git(_ arguments: String...) throws -> String {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments = ["-C", repo.path] + arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    private func git(_ arguments: String...) async throws -> String {
+        try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path] + arguments).text
     }
 }

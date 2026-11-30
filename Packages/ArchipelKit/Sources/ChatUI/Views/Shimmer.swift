@@ -1,4 +1,5 @@
 import SwiftUI
+import UISupport
 
 /// Where the band of light is on its way across the text, worked out from the time alone.
 ///
@@ -74,7 +75,7 @@ extension View {
         Text("Reading ChatTranscriptView.swift").shimmer()
         Text("Standing still").shimmer(isActive: false)
     }
-    .font(.callout)
+    .zoomedFont(.callout)
     .padding(30)
     .frame(width: 320, alignment: .leading)
     .background(Color(nsColor: .textBackgroundColor))
@@ -85,7 +86,7 @@ extension View {
         Text("Working").shimmer()
         Text("Reading ChatTranscriptView.swift").shimmer()
     }
-    .font(.callout)
+    .zoomedFont(.callout)
     .padding(30)
     .frame(width: 320, alignment: .leading)
     .background(Color(nsColor: .textBackgroundColor))

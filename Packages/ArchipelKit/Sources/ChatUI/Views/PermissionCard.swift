@@ -48,14 +48,14 @@ struct PermissionCard: View {
             HStack(spacing: ChatMetrics.symbolSpacing) {
                 Image(systemName: call.kind.symbolName)
                     .foregroundStyle(.secondary)
-                    .frame(width: ChatMetrics.symbolColumn)
+                    .zoomedFrame(width: ChatMetrics.symbolColumn)
                 Text(verbatim: "\(agentName) \(call.kind.permissionPhrase)")
-                    .font(.headline)
+                    .zoomedFont(.headline)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if queued > 1 {
                     Text("1 of \(queued)")
-                        .font(.callout.monospacedDigit())
+                        .zoomedFont(.callout, monospacedDigit: true)
                         .foregroundStyle(.secondary)
                         .help("\(queued - 1) more waiting")
                 }
@@ -67,7 +67,7 @@ struct PermissionCard: View {
                     summaryLine(summary)
                 }
             }
-            .padding(.leading, ChatMetrics.detailIndent)
+            .chatDetailIndent()
         }
     }
 
@@ -77,7 +77,7 @@ struct PermissionCard: View {
         let lines = LineDiff.splitLines(command).count
         if lines <= 8, command.count <= 600 {
             Text(verbatim: command)
-                .font(ChatMetrics.codeFont)
+                .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
                 .lineSpacing(2)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -86,7 +86,7 @@ struct PermissionCard: View {
             CappedHeight(maximum: 140) {
                 ScrollView {
                     Text(verbatim: command)
-                        .font(ChatMetrics.codeFont)
+                        .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
                         .lineSpacing(2)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -101,7 +101,7 @@ struct PermissionCard: View {
         } label: {
             HStack(spacing: 6) {
                 Text(verbatim: summary)
-                    .font(ChatMetrics.codeFont)
+                    .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if !call.diffs.isEmpty {

@@ -26,13 +26,16 @@ enum ChatMetrics {
     static let codeLineHeight: CGFloat = 17
     static let codeFontSize: CGFloat = 12
 
+    /// `codeLineHeight` for zoomed text, on whole points so the tints keep sharp edges.
+    static func codeLineHeight(zoom: CGFloat) -> CGFloat {
+        (codeLineHeight * zoom).rounded()
+    }
+
     /// Room between the column and the pane's edges. A narrow pane gives most of it up.
     static func gutter(forPaneWidth width: CGFloat) -> CGFloat {
         width < 560 ? 14 : 24
     }
 
-    static var detailIndent: CGFloat { symbolColumn + symbolSpacing }
-    static var codeFont: Font { .system(size: codeFontSize, design: .monospaced) }
 }
 
 extension EnvironmentValues {
@@ -56,15 +59,33 @@ extension View {
     func chatColumn(maxWidth: CGFloat = ChatMetrics.columnWidth) -> some View {
         modifier(ChatColumn(maxWidth: maxWidth))
     }
+
+    /// Indents by the symbol column of tool and thought rows and its spacing, where their details
+    /// start.
+    func chatDetailIndent(_ isIndented: Bool = true) -> some View {
+        modifier(ChatDetailIndent(isIndented: isIndented))
+    }
+}
+
+private struct ChatDetailIndent: ViewModifier {
+    let isIndented: Bool
+    @Environment(\.contentZoom) private var zoom
+
+    func body(content: Content) -> some View {
+        // Only the column follows the zoom: the symbol in it is a glyph, the spacing is not.
+        content.padding(.leading, isIndented ? ChatMetrics.symbolColumn * zoom + ChatMetrics.symbolSpacing : 0)
+    }
 }
 
 private struct ChatColumn: ViewModifier {
     let maxWidth: CGFloat
     @Environment(\.chatGutter) private var gutter
+    @Environment(\.contentZoom) private var zoom
 
     func body(content: Content) -> some View {
         content
-            .frame(maxWidth: maxWidth)
+            // Wider with the text, so a line holds as many words as it was designed to.
+            .frame(maxWidth: maxWidth * zoom)
             .padding(.horizontal, gutter)
             .frame(maxWidth: .infinity)
     }

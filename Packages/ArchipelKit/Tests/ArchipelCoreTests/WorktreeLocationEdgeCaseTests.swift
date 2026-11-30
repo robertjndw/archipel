@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import ArchipelCore
 
 struct WorktreeLocationEdgeCaseTests {
@@ -78,7 +79,7 @@ struct WorktreeLocationEdgeCaseTests {
         #expect(WorktreeLocation.defaultParentFolder(for: other, defaultRoot: root, among: projects).path == "/tmp/worktrees/app-2")
     }
 
-    @Test func aWorktreeRenamedInPlaceIsFoundAndADeletedOneIsNot() throws {
+    @Test func aWorktreeRenamedInPlaceIsFoundAndADeletedOneIsNot() async throws {
         let base = URL(fileURLWithPath: realpath(NSTemporaryDirectory(), nil).map { String(cString: $0) } ?? NSTemporaryDirectory())
             .appending(path: "ArchipelMoved-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: base) }
@@ -87,23 +88,20 @@ struct WorktreeLocationEdgeCaseTests {
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: worktrees, withIntermediateDirectories: true)
 
-        func git(_ arguments: String...) throws {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.arguments = ["-C", repo.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + arguments
-            process.environment = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            #expect(process.terminationStatus == 0, "git \(arguments.joined(separator: " "))")
+        func git(_ arguments: String...) async throws {
+            let result = try await runProcess(
+                URL(fileURLWithPath: "/usr/bin/git"),
+                ["-C", repo.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + arguments,
+                environment: ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+            )
+            #expect(result.status == 0, "git \(arguments.joined(separator: " "))")
         }
-        try git("init", "-q", "-b", "main")
-        try git("commit", "-q", "--allow-empty", "-m", "init")
+        try await git("init", "-q", "-b", "main")
+        try await git("commit", "-q", "--allow-empty", "-m", "init")
         let renamed = worktrees.appending(path: "renamed", directoryHint: .isDirectory)
         let deleted = worktrees.appending(path: "deleted", directoryHint: .isDirectory)
-        try git("worktree", "add", "-q", "-b", "renamed", renamed.path)
-        try git("worktree", "add", "-q", "-b", "deleted", deleted.path)
+        try await git("worktree", "add", "-q", "-b", "renamed", renamed.path)
+        try await git("worktree", "add", "-q", "-b", "deleted", deleted.path)
 
         // In place, neither has gone anywhere. Its own registration points at itself, not at a neighbour.
         #expect(WorktreeLocation.movedWorktree(from: renamed) == nil)
@@ -121,28 +119,25 @@ struct WorktreeLocationEdgeCaseTests {
         #expect(WorktreeLocation.movedWorktree(from: base.appending(path: "gone")) == nil)
     }
 
-    @Test func registrationsTellWhereAWorktreeWasAndWhatARepositoryHas() throws {
+    @Test func registrationsTellWhereAWorktreeWasAndWhatARepositoryHas() async throws {
         let base = URL(fileURLWithPath: realpath(NSTemporaryDirectory(), nil).map { String(cString: $0) } ?? NSTemporaryDirectory())
             .appending(path: "ArchipelLocate-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: base) }
         let repo = base.appending(path: "repo", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
 
-        func git(_ arguments: String...) throws {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.arguments = ["-C", repo.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + arguments
-            process.environment = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            #expect(process.terminationStatus == 0, "git \(arguments.joined(separator: " "))")
+        func git(_ arguments: String...) async throws {
+            let result = try await runProcess(
+                URL(fileURLWithPath: "/usr/bin/git"),
+                ["-C", repo.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + arguments,
+                environment: ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+            )
+            #expect(result.status == 0, "git \(arguments.joined(separator: " "))")
         }
-        try git("init", "-q", "-b", "main")
-        try git("commit", "-q", "--allow-empty", "-m", "init")
+        try await git("init", "-q", "-b", "main")
+        try await git("commit", "-q", "--allow-empty", "-m", "init")
         let feature = base.appending(path: "feature", directoryHint: .isDirectory)
-        try git("worktree", "add", "-q", "-b", "feature", feature.path)
+        try await git("worktree", "add", "-q", "-b", "feature", feature.path)
 
         let moved = base.appending(path: "elsewhere/feature", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: true)

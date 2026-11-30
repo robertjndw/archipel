@@ -1,4 +1,5 @@
 import SwiftUI
+import UISupport
 import TipKit
 
 /// Hints for the composer's keyboard habits, which nothing on screen gives away: Shift-Tab for
@@ -245,13 +246,13 @@ private struct ChatTipStyle: TipViewStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             configuration.image?
-                .font(.callout)
+                .zoomedFont(.callout)
                 .foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 2) {
                 configuration.title
-                    .font(.callout.weight(.semibold))
+                    .zoomedFont(.callout, weight: .semibold)
                 configuration.message?
-                    .font(.footnote)
+                    .zoomedFont(.footnote)
                     .foregroundStyle(.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -260,14 +261,14 @@ private struct ChatTipStyle: TipViewStyle {
                 configuration.tip.invalidate(reason: .tipClosed)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
+                    .zoomedFont(.caption2, weight: .semibold)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.tertiary)
             .accessibilityLabel("Close")
             .accessibilityIdentifier("chat.tip.close")
         }
-        .frame(width: 240, alignment: .leading)
+        .zoomedFrame(width: 240, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
     }

@@ -1,5 +1,6 @@
 import EditorUI
 import SwiftUI
+import UISupport
 
 /// A compact unified diff of one edit: tinted lines, no line numbers, capped in height.
 ///
@@ -14,6 +15,7 @@ struct InlineDiffView: View, Equatable {
     var showsBackground = true
 
     @Environment(\.chatDiffCache) private var cache
+    @Environment(\.contentZoom) private var zoom
 
     nonisolated static func == (lhs: InlineDiffView, rhs: InlineDiffView) -> Bool {
         lhs.oldText == rhs.oldText && lhs.newText == rhs.newText && lhs.maximumHeight == rhs.maximumHeight
@@ -29,7 +31,7 @@ struct InlineDiffView: View, Equatable {
                 ProgressView()
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
-                    .frame(height: min(Self.placeholderHeight, maximumHeight))
+                    .frame(height: min(placeholderHeight, maximumHeight * zoom))
                     .accessibilityLabel("Loading changes")
             }
         }
@@ -37,8 +39,8 @@ struct InlineDiffView: View, Equatable {
         .clipShape(.rect(cornerRadius: ChatMetrics.blockRadius, style: .continuous))
     }
 
-    private static var placeholderHeight: CGFloat {
-        3 * ChatMetrics.codeLineHeight + verticalPadding * 2
+    private var placeholderHeight: CGFloat {
+        3 * ChatMetrics.codeLineHeight(zoom: zoom) + Self.verticalPadding * 2
     }
 
     private func diff(_ analysis: DiffAnalysis) -> some View {
@@ -56,14 +58,17 @@ private struct DiffLines: View {
     let maximumHeight: CGFloat
 
     @Environment(\.textHighlight) private var highlight
+    @Environment(\.contentZoom) private var zoom
     @State private var position = ScrollPosition(edge: .top)
 
     var body: some View {
+        let lineHeight = ChatMetrics.codeLineHeight(zoom: zoom)
         let lines = analysis.lines
         let hidden = analysis.hiddenLineCount
         let rowCount = lines.count + (hidden > 0 ? 1 : 0)
-        let height = CGFloat(rowCount) * ChatMetrics.codeLineHeight + InlineDiffView.verticalPadding * 2
-        let shownHeight = min(height, maximumHeight)
+        let height = CGFloat(rowCount) * lineHeight + InlineDiffView.verticalPadding * 2
+        // The cap grows with the text, so a zoomed diff shows as many lines as it did before.
+        let shownHeight = min(height, maximumHeight * zoom)
         // The line Find is on. Lines that read alike share the mark, and the first is shown.
         let currentRow = highlight?.current.flatMap { current in lines.firstIndex { $0.kind != .gap && $0.text == current.text } }
 
@@ -73,7 +78,7 @@ private struct DiffLines: View {
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
                     ForEach(lines) { line in
-                        DiffLineBackground(kind: line.kind)
+                        DiffLineBackground(kind: line.kind, height: lineHeight)
                     }
                 }
                 ScrollView(.horizontal) {
@@ -83,17 +88,17 @@ private struct DiffLines: View {
                             SearchableText(text: line.text)
                                 .lineLimit(1)
                                 .fixedSize()
-                                .frame(height: ChatMetrics.codeLineHeight)
+                                .frame(height: lineHeight)
                         }
                         if hidden > 0 {
                             Text("\(hidden) more lines")
                                 .foregroundStyle(.secondary)
-                                .frame(height: ChatMetrics.codeLineHeight)
+                                .frame(height: lineHeight)
                         }
                     }
-                    .font(ChatMetrics.codeFont)
+                    .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
                     .textSelection(.enabled)
-                    .padding(.leading, InlineDiffView.markerWidth)
+                    .padding(.leading, InlineDiffView.markerWidth * zoom)
                     .padding(.trailing, 10)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -105,7 +110,9 @@ private struct DiffLines: View {
         // Also when the diff first shows: Find opens the row with the hit already current.
         .onChange(of: currentRow, initial: true) {
             guard let currentRow else { return }
-            position.scrollTo(y: CodeBlockScroll.offset(centering: currentRow, padding: InlineDiffView.verticalPadding, blockHeight: shownHeight))
+            position.scrollTo(y: CodeBlockScroll.offset(
+                centering: currentRow, lineHeight: lineHeight, padding: InlineDiffView.verticalPadding, blockHeight: shownHeight
+            ))
         }
         .frame(height: shownHeight)
         .accessibilityElement(children: .ignore)
@@ -115,16 +122,17 @@ private struct DiffLines: View {
 
 private struct DiffLineBackground: View {
     let kind: DiffLine.Kind
+    let height: CGFloat
 
     var body: some View {
         ZStack(alignment: .leading) {
             Rectangle().fill(tint)
             Text(verbatim: marker)
-                .font(ChatMetrics.codeFont)
+                .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
                 .foregroundStyle(kind == .gap ? .tertiary : .secondary)
-                .frame(width: InlineDiffView.markerWidth)
+                .zoomedFrame(width: InlineDiffView.markerWidth)
         }
-        .frame(height: ChatMetrics.codeLineHeight)
+        .frame(height: height)
     }
 
     private var marker: String {
@@ -163,7 +171,7 @@ struct DiffStatsBadge: View, Equatable {
             let ready = analyses.compactMap(\.self)
             if ready.contains(where: \.isApproximate) {
                 Text("Large change")
-                    .font(.caption)
+                    .zoomedFont(.caption)
                     .foregroundStyle(.tertiary)
             } else {
                 DiffStatsLabel(stats: ready.reduce(into: LineDiff.Stats(added: 0, removed: 0)) { total, analysis in
@@ -188,7 +196,7 @@ struct DiffStatsLabel: View {
                 Text(verbatim: "-\(stats.removed)").foregroundStyle(.red)
             }
         }
-        .font(.caption.monospacedDigit())
+        .zoomedFont(.caption, monospacedDigit: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(stats.added) lines added, \(stats.removed) removed")
     }

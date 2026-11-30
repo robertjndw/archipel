@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 @testable import GitKit
 
 /// Stands in for the Trash, so a test run leaves nothing in the real one: files are moved into a
@@ -40,7 +41,7 @@ final class GitClientTests {
     let trash: TestTrash
     let git: GitClient
 
-    init() throws {
+    init() async throws {
         // git reports /private/var paths; resolvingSymlinksInPath would map them back to /var, realpath does not.
         let temp = realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) } ?? NSTemporaryDirectory()
         base = URL(filePath: temp).appending(path: "GitKitTests-\(UUID().uuidString)")
@@ -48,10 +49,10 @@ final class GitClientTests {
         trash = TestTrash(in: base)
         git = trash.client()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try sh("init", "-q", "-b", "main")
-        try sh("config", "user.name", "GitKit Tests")
-        try sh("config", "user.email", "tests@example.invalid")
-        try sh("config", "commit.gpgsign", "false")
+        try await sh("init", "-q", "-b", "main")
+        try await sh("config", "user.name", "GitKit Tests")
+        try await sh("config", "user.email", "tests@example.invalid")
+        try await sh("config", "commit.gpgsign", "false")
     }
 
     deinit {
@@ -63,15 +64,15 @@ final class GitClientTests {
         try write("old name.txt", "rename me\n")
         try write("doomed.txt", "bye\n")
         try write("staged del.txt", "bye\n")
-        try commitAll()
+        try await commitAll()
 
         try write("keep.txt", "two\n")
-        try sh("mv", "old name.txt", "new name.txt")
+        try await sh("mv", "old name.txt", "new name.txt")
         try FileManager.default.removeItem(at: repo.appending(path: "doomed.txt"))
-        try sh("rm", "-q", "staged del.txt")
+        try await sh("rm", "-q", "staged del.txt")
         try write("dir with space/fresh file.txt", "hi\n")
         try write("added.txt", "a\n")
-        try sh("add", "added.txt")
+        try await sh("add", "added.txt")
 
         let status = try await git.status(in: repo)
 
@@ -86,7 +87,7 @@ final class GitClientTests {
 
     @Test func stageAndUnstageRoundTrip() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         try write("a.txt", "changed\n")
         try write("b [1].txt", "glob characters\n")
         try write("c.txt", "c\n")
@@ -131,7 +132,7 @@ final class GitClientTests {
     @Test func discardUnstagedRestoresTrackedAndTrashesUntracked() async throws {
         try write("a.txt", "a\n")
         try write("gone.txt", "g\n")
-        try commitAll()
+        try await commitAll()
         try write("a.txt", "changed\n")
         try FileManager.default.removeItem(at: repo.appending(path: "gone.txt"))
         try write("new [1].txt", "n\n")
@@ -150,10 +151,10 @@ final class GitClientTests {
 
     @Test func discardUnstagedTrashesIntentToAddFilesInsteadOfEmptyingThem() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         try write("intended [1].txt", "not committed anywhere\n")
         try write("kept.txt", "also intended\n")
-        try sh("add", "-N", "intended [1].txt", "kept.txt")
+        try await sh("add", "-N", "intended [1].txt", "kept.txt")
 
         var status = try await git.status(in: repo)
         let intended = GitFileChange(path: "intended [1].txt", kind: .added)
@@ -171,7 +172,7 @@ final class GitClientTests {
 
     @Test func discardUnstagedHandlesIntentToAddWithoutCommits() async throws {
         try write("first.txt", "first\n")
-        try sh("add", "-N", "first.txt")
+        try await sh("add", "-N", "first.txt")
 
         let status = try await git.status(in: repo)
         try await git.discardUnstaged(status.unstaged, in: repo)
@@ -183,16 +184,16 @@ final class GitClientTests {
     @Test func fileDiffFlagsConflictedFiles() async throws {
         try write("both.txt", "one\ntwo\nthree\n")
         try write("gone.txt", "one\n")
-        try commitAll()
-        try sh("switch", "-q", "-c", "other")
+        try await commitAll()
+        try await sh("switch", "-q", "-c", "other")
         try write("both.txt", "one\ntheirs\nthree\n")
-        try sh("rm", "-q", "gone.txt")
-        try commitAll()
-        try sh("switch", "-q", "main")
+        try await sh("rm", "-q", "gone.txt")
+        try await commitAll()
+        try await sh("switch", "-q", "main")
         try write("both.txt", "one\nours\nthree\n")
         try write("gone.txt", "changed\n")
-        try commitAll()
-        #expect(throws: GitError.self) { try self.sh("merge", "-q", "other") }
+        try await commitAll()
+        await #expect(throws: GitError.self) { try await self.sh("merge", "-q", "other") }
 
         let status = try await git.status(in: repo)
         #expect(status.unstaged.map(\.kind) == [.conflicted, .conflicted])
@@ -280,10 +281,10 @@ final class GitClientTests {
 
     @Test func nestedRepositoryIsReportedInsteadOfShowingNoChanges() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let nested = repo.appending(path: "vendor/lib")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try shIn(nested, "init", "-q")
+        try await shIn(nested, "init", "-q")
         try write("vendor/lib/file.txt", "inside\n")
 
         let status = try await git.status(in: repo)
@@ -303,10 +304,10 @@ final class GitClientTests {
     @Test func stagedRenameUsesTheGivenOriginWithoutDetectingIt() async throws {
         try write("keep.txt", "a\nb\n")
         try write("other.txt", "x\n")
-        try commitAll()
-        try sh("mv", "keep.txt", "kept.txt")
+        try await commitAll()
+        try await sh("mv", "keep.txt", "kept.txt")
         try write("other.txt", "y\n")
-        try sh("add", "other.txt")
+        try await sh("add", "other.txt")
 
         let status = try await git.status(in: repo)
         let rename = try #require(status.staged.first { $0.kind == .renamed })
@@ -323,18 +324,18 @@ final class GitClientTests {
     @Test func bareRepositoryIsMarked() async throws {
         let bare = base.appending(path: "bare.git")
         try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: true)
-        try shIn(bare, "init", "-q", "--bare")
+        try await shIn(bare, "init", "-q", "--bare")
         #expect(try await git.worktrees(of: bare).map(\.isBare) == [true])
 
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         #expect(try await git.worktrees(of: repo).map(\.isBare) == [false])
     }
 
     @Test func deletesAndSwitchesWithOptionTerminators() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("branch", "other")
+        try await commitAll()
+        try await sh("branch", "other")
         try await git.switchBranch(to: .new("feat/x", base: "other"), in: repo)
         #expect(await git.currentBranch(in: repo) == "feat/x")
         try await git.switchBranch(to: .local("main"), in: repo)
@@ -372,10 +373,10 @@ final class GitClientTests {
         let renamed = "renamed.txt"
         try write("a.txt", "a\n")
         try write("old.txt", "o\n")
-        try commitAll()
+        try await commitAll()
         try write("a.txt", "changed\n")
         try write(added, "only copy\n")
-        try sh("mv", "old.txt", renamed)
+        try await sh("mv", "old.txt", renamed)
         try await git.stageAll(in: repo)
         // Edited after staging: the index no longer has what is on disk either.
         try write(added, "only copy, edited since\n")
@@ -400,7 +401,7 @@ final class GitClientTests {
         // What `trashItem` reports on network shares and some external volumes.
         let git = GitClient(moveToTrash: { _ in throw CocoaError(.featureUnsupported) })
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         try write("a.txt", "changed\n")
         try write("new.txt", "only copy\n")
         try await git.stageAll(in: repo)
@@ -437,9 +438,9 @@ final class GitClientTests {
 
     @Test func discardStagedDropsAStagedCopyWithoutTouchingItsSource() async throws {
         try write("source.txt", String(repeating: "line\n", count: 40))
-        try commitAll()
+        try await commitAll()
         try FileManager.default.copyItem(at: repo.appending(path: "source.txt"), to: repo.appending(path: "copy.txt"))
-        try sh("add", "copy.txt")
+        try await sh("add", "copy.txt")
 
         try await git.discardStaged([GitFileChange(path: "copy.txt", originalPath: "source.txt", kind: .copied)], in: repo)
 
@@ -451,12 +452,12 @@ final class GitClientTests {
 
     @Test func discardLeavesANestedRepositoryAlone() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         try write("a.txt", "changed\n")
         try write("loose.txt", "untracked\n")
         let nested = repo.appending(path: ".claude/worktrees/task")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try shIn(nested, "init", "-q")
+        try await shIn(nested, "init", "-q")
         try write(".claude/worktrees/task/work.txt", "an agent is in here\n")
 
         let status = try await git.status(in: repo)
@@ -478,18 +479,18 @@ final class GitClientTests {
 
     @Test func discardingAStagedNestedRepositoryOnlyDropsItsEntry() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let nested = repo.appending(path: "vendor/lib")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try shIn(nested, "init", "-q", "-b", "main")
-        try shIn(nested, "config", "user.name", "GitKit Tests")
-        try shIn(nested, "config", "user.email", "tests@example.invalid")
-        try shIn(nested, "config", "commit.gpgsign", "false")
+        try await shIn(nested, "init", "-q", "-b", "main")
+        try await shIn(nested, "config", "user.name", "GitKit Tests")
+        try await shIn(nested, "config", "user.email", "tests@example.invalid")
+        try await shIn(nested, "config", "commit.gpgsign", "false")
         try write("vendor/lib/file.txt", "inside\n")
-        try shIn(nested, "add", "-A")
-        try shIn(nested, "commit", "-q", "-m", "inner")
+        try await shIn(nested, "add", "-A")
+        try await shIn(nested, "commit", "-q", "-m", "inner")
         // Staged as a gitlink: one added entry that stands for the whole folder.
-        try sh("-c", "advice.addEmbeddedRepo=false", "add", "vendor/lib")
+        try await sh("-c", "advice.addEmbeddedRepo=false", "add", "vendor/lib")
 
         let status = try await git.status(in: repo)
         #expect(status.staged == [GitFileChange(path: "vendor/lib", kind: .added)])
@@ -523,10 +524,12 @@ final class GitClientTests {
         let names = (0..<4500).map { "\(folder)/\(String(repeating: "f", count: 40))-\($0).txt" }
         #expect(names.reduce(0) { $0 + $1.utf8.count } > 1_048_576)
         try FileManager.default.createDirectory(at: repo.appending(path: folder), withIntermediateDirectories: true)
-        for name in names {
-            FileManager.default.createFile(atPath: repo.appending(path: name).path, contents: Data("x\n".utf8))
+        try await blocking { [repo] in
+            for name in names {
+                FileManager.default.createFile(atPath: repo.appending(path: name).path, contents: Data("x\n".utf8))
+            }
         }
-        try commitAll()
+        try await commitAll()
         try FileManager.default.removeItem(at: repo.appending(path: folder))
 
         let status = try await git.status(in: repo)
@@ -610,7 +613,7 @@ final class GitClientTests {
         let inherited = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         GitClient.resolveSearchPATH { "\(marker):\(inherited)" }
 
-        try sh("config", "core.hooksPath", ".git/hooks")
+        try await sh("config", "core.hooksPath", ".git/hooks")
         let hook = repo.appending(path: ".git/hooks/pre-commit")
         try "#!/bin/sh\nprintf '%s' \"$PATH\" > \"$(git rev-parse --show-toplevel)/../hook-path\"\n".write(to: hook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
@@ -635,8 +638,8 @@ final class GitClientTests {
 
     @Test func worktreeLifecycle() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("branch", "existing")
+        try await commitAll()
+        try await sh("branch", "existing")
 
         let fresh = base.appending(path: "wt fresh")
         let existing = base.appending(path: "wt-existing")
@@ -667,10 +670,10 @@ final class GitClientTests {
 
     @Test func worktreeOnARemoteOnlyBranchTracksIt() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("branch", "feature/remote")
+        try await commitAll()
+        try await sh("branch", "feature/remote")
         let clone = base.appending(path: "clone")
-        try sh("clone", "-q", repo.path, clone.path)
+        try await sh("clone", "-q", repo.path, clone.path)
 
         #expect(try await git.localBranches(in: clone) == ["main"])
         let path = base.appending(path: "wt remote")
@@ -689,8 +692,8 @@ final class GitClientTests {
 
     @Test func worktreeAddFailureKeepsOnlyTheReason() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("branch", "taken")
+        try await commitAll()
+        try await sh("branch", "taken")
 
         do {
             try await git.addWorktree(repository: repo, path: base.appending(path: "wt"), branch: "taken", createBranch: true)
@@ -712,7 +715,7 @@ final class GitClientTests {
 
     @Test func forceRemovesDirtyWorktree() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let wt = base.appending(path: "wt-dirty")
         try await git.addWorktree(repository: repo, path: wt, branch: "dirty", createBranch: true)
         try "dirty\n".write(to: wt.appending(path: "a.txt"), atomically: true, encoding: .utf8)
@@ -725,14 +728,14 @@ final class GitClientTests {
 
     @Test func deleteBranchReportsMergedAndUnmerged() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("branch", "merged")
+        try await commitAll()
+        try await sh("branch", "merged")
 
         let wt = base.appending(path: "wt-ahead")
         try await git.addWorktree(repository: repo, path: wt, branch: "ahead", createBranch: true)
         try "extra\n".write(to: wt.appending(path: "extra.txt"), atomically: true, encoding: .utf8)
-        try shIn(wt, "add", "-A")
-        try shIn(wt, "commit", "-q", "-m", "extra")
+        try await shIn(wt, "add", "-A")
+        try await shIn(wt, "commit", "-q", "-m", "extra")
         try await git.removeWorktree(repository: repo, path: wt)
 
         #expect(try await git.deleteBranch("merged", in: repo) == .deleted)
@@ -742,7 +745,7 @@ final class GitClientTests {
 
     @Test func renameBranchChangesWhatTheLinkedWorktreeReports() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let wt = base.appending(path: "wt-rename")
         try await git.addWorktree(repository: repo, path: wt, branch: "quiet-harbor", createBranch: true)
 
@@ -754,8 +757,8 @@ final class GitClientTests {
 
     @Test func renameBranchToAnExistingNameThrowsAndKeepsBoth() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("branch", "taken")
+        try await commitAll()
+        try await sh("branch", "taken")
         let wt = base.appending(path: "wt-clash")
         try await git.addWorktree(repository: repo, path: wt, branch: "quiet-harbor", createBranch: true)
 
@@ -768,7 +771,7 @@ final class GitClientTests {
 
     @Test func worktreeCreatedFromABaseHasNoUpstream() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let wt = base.appending(path: "wt-base")
         try await git.addWorktree(repository: repo, path: wt, branch: "quiet-harbor", createBranch: true, base: "main")
         #expect(try await git.summary(in: wt).upstream == nil)
@@ -776,7 +779,7 @@ final class GitClientTests {
 
     @Test func deleteBranchThrowsForUnknownBranch() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         await #expect(throws: GitError.self) {
             _ = try await self.git.deleteBranch("nope", in: self.repo)
         }
@@ -784,7 +787,7 @@ final class GitClientTests {
 
     @Test func worktreeWithMissingFolderIsPrunable() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let wt = base.appending(path: "wt-gone")
         try await git.addWorktree(repository: repo, path: wt, branch: "gone", createBranch: true)
         try FileManager.default.removeItem(at: wt)
@@ -796,7 +799,7 @@ final class GitClientTests {
 
     @Test func repairReconnectsMovedWorktreesAndRepository() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let wt = base.appending(path: "wt")
         try await git.addWorktree(repository: repo, path: wt, branch: "feature", createBranch: true)
 
@@ -822,15 +825,15 @@ final class GitClientTests {
         #expect(await git.currentBranch(in: plain) == nil)
 
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("checkout", "-q", "--detach")
+        try await commitAll()
+        try await sh("checkout", "-q", "--detach")
         #expect(await git.currentBranch(in: repo) == nil)
         await #expect(throws: GitError.self) { try await self.git.status(in: plain) }
     }
 
     @Test func diffsTrackedStagedAndUntrackedFiles() async throws {
         try write("tracked.txt", "old\n")
-        try commitAll()
+        try await commitAll()
         try write("tracked.txt", "new\n")
         try write("caf\u{e9} notes.txt", "fresh\n")
 
@@ -850,7 +853,7 @@ final class GitClientTests {
 
     @Test func readsLargeOutputWithoutDeadlocking() async throws {
         try write("big.txt", "")
-        try commitAll()
+        try await commitAll()
         let line = String(repeating: "x", count: 99) + "\n"
         try write("big.txt", String(repeating: line, count: 20_000))
 
@@ -861,7 +864,7 @@ final class GitClientTests {
     @Test func fileDiffCoversTheWholeFile() async throws {
         let lines = (1...200).map { "line \($0)" }
         try write("long.txt", lines.joined(separator: "\n") + "\n")
-        try commitAll()
+        try await commitAll()
         var changed = lines
         changed[99] = "line 100 changed"
         try write("long.txt", changed.joined(separator: "\n") + "\n")
@@ -882,7 +885,7 @@ final class GitClientTests {
     @Test func fileDiffForUntrackedDeletedAndStagedRename() async throws {
         try write("keep.txt", "a\nb\n")
         try write("doomed.txt", "bye\n")
-        try commitAll()
+        try await commitAll()
 
         try write("dir/new [1].txt", "fresh\r\nline")
         let untracked = try #require(try await git.fileDiff(path: "dir/new [1].txt", staged: false, in: repo))
@@ -895,7 +898,7 @@ final class GitClientTests {
         #expect(deleted.status == .deleted)
         #expect(deleted.hunks.first?.lines == [GitDiffLine(.removed, "bye")])
 
-        try sh("mv", "keep.txt", "kept.txt")
+        try await sh("mv", "keep.txt", "kept.txt")
         let renamed = try #require(try await git.fileDiff(path: "kept.txt", staged: true, in: repo))
         #expect(renamed.status == .renamed)
         #expect(renamed.oldPath == "keep.txt")
@@ -912,11 +915,11 @@ final class GitClientTests {
 
         try write("big.txt", String(repeating: "y", count: 1_000))
         try write("sub/file.txt", "12345")
-        try commitAll()
+        try await commitAll()
         // The working tree shrank: the index side is the larger one.
         try write("big.txt", "y")
         #expect(try await git.fileDiffSize(path: "big.txt", staged: false, in: repo) == 1_000)
-        try sh("add", "big.txt")
+        try await sh("add", "big.txt")
         #expect(try await git.fileDiffSize(path: "big.txt", staged: true, in: repo) == 1_000)
         // Paths count from the top of the repository, wherever the folder asked from is.
         #expect(try await git.fileDiffSize(path: "sub/file.txt", staged: false, in: repo.appending(path: "sub")) == 5)
@@ -929,10 +932,10 @@ final class GitClientTests {
         // To git, `:2:notes.txt` is "our" side of a conflicted notes.txt, which does not exist here.
         try write("2:notes.txt", String(repeating: "z", count: 700))
         try write("notes.txt", "short")
-        try commitAll()
+        try await commitAll()
         try write("2:notes.txt", "z")
         #expect(try await git.fileDiffSize(path: "2:notes.txt", staged: false, in: repo) == 700)
-        try sh("add", "-A")
+        try await sh("add", "-A")
         try write("2:notes.txt", String(repeating: "z", count: 900))
         #expect(try await git.fileDiffSize(path: "2:notes.txt", staged: true, in: repo) == 700)
         #expect(try await git.fileDiffSize(path: "2:notes.txt", staged: false, in: repo) == 900)
@@ -955,11 +958,11 @@ final class GitClientTests {
 
         try write("a.txt", "1\n2\n3\n")
         try write("b.txt", "x\n")
-        try commitAll()
+        try await commitAll()
         #expect(try await git.diffStat(in: repo) == .zero)
 
         try write("a.txt", "1\nchanged\n3\nnew\n")
-        try sh("add", "a.txt")
+        try await sh("add", "a.txt")
         try write("b.txt", "")
         try write("untracked.txt", "ignored by the stat\n")
         #expect(try await git.diffStat(in: repo) == GitDiffStat(insertions: 2, deletions: 2))
@@ -973,27 +976,22 @@ final class GitClientTests {
         try contents.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func commitAll() throws {
-        try sh("add", "-A")
-        try sh("commit", "-q", "-m", "commit")
+    private func commitAll() async throws {
+        try await sh("add", "-A")
+        try await sh("commit", "-q", "-m", "commit")
     }
 
-    private func sh(_ arguments: String...) throws {
-        try shIn(repo, arguments)
+    private func sh(_ arguments: String...) async throws {
+        try await shIn(repo, arguments)
     }
 
-    private func shIn(_ directory: URL, _ arguments: String...) throws {
-        try shIn(directory, arguments)
+    private func shIn(_ directory: URL, _ arguments: String...) async throws {
+        try await shIn(directory, arguments)
     }
 
-    private func shIn(_ directory: URL, _ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments = ["-C", directory.path] + arguments
-        process.standardOutput = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
+    private func shIn(_ directory: URL, _ arguments: [String]) async throws {
+        let result = try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", directory.path] + arguments)
+        guard result.status == 0 else {
             throw GitError(message: "git \(arguments.joined(separator: " ")) failed")
         }
     }

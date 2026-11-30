@@ -30,7 +30,7 @@ struct PlanView: View {
             } label: {
                 HStack(spacing: 8) {
                     ProgressRing(fraction: Double(completed) / Double(max(entries.count, 1)))
-                        .frame(width: 14, height: 14)
+                        .zoomedFrame(width: 14, height: 14)
                     Text("\(completed) of \(entries.count)")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -44,8 +44,8 @@ struct PlanView: View {
                     }
                     DisclosureChevron(isExpanded: isExpanded)
                 }
-                .font(.callout)
-                .frame(height: Self.pillHeight)
+                .zoomedFont(.callout)
+                .zoomedFrame(height: Self.pillHeight)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -99,7 +99,7 @@ struct PlanView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: symbol(for: entry.status))
                         .foregroundStyle(entry.status == .inProgress ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                        .frame(width: 14)
+                        .zoomedFrame(width: 14)
                     Text(verbatim: entry.content)
                         .fontWeight(entry.status == .inProgress ? .medium : .regular)
                         .foregroundStyle(entry.status == .completed ? .secondary : .primary)
@@ -109,7 +109,7 @@ struct PlanView: View {
                 .accessibilityLabel("\(entry.content), \(spokenStatus(entry.status))")
             }
         }
-        .font(.callout)
+        .zoomedFont(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

@@ -10,6 +10,7 @@ struct ChatTranscriptView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatGutter) private var gutter
+    @Environment(\.contentZoom) private var zoom
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var isFollowing = true
     /// Room kept free above the first row while the find bar floats there.
@@ -46,7 +47,7 @@ struct ChatTranscriptView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if session.isHistoryUnavailable {
                         Text("Earlier messages aren't available")
-                            .font(.callout)
+                            .zoomedFont(.callout)
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity)
                             .padding(.bottom, 20)
@@ -60,7 +61,7 @@ struct ChatTranscriptView: View {
                             openFile: actions.openFile
                         )
                         .equatable()
-                        .padding(.leading, placed.isInFold ? ChatMetrics.detailIndent : 0)
+                        .chatDetailIndent(placed.isInFold)
                         .padding(.top, placed.spacing)
                         // Find aims with these. Measured on the view the row's id names, room
                         // above included, in the content's own space, where scrolling changes
@@ -167,7 +168,7 @@ struct ChatTranscriptView: View {
                     } label: {
                         Image(systemName: "arrow.down")
                             .fontWeight(.medium)
-                            .frame(width: 18, height: 18)
+                            .zoomedFrame(width: 18, height: 18)
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
@@ -188,6 +189,10 @@ struct ChatTranscriptView: View {
         .overlay(alignment: .topTrailing) {
             if find.isPresented {
                 ChatFindBar(find: find, close: { session.dismissFind() })
+                    // Kept out of the zoom, like a browser's find bar: it stays the size of every
+                    // other field in the app.
+                    .environment(\.contentZoom, ContentZoom.actualSize)
+                    .font(.body)
                     .padding(.top, 10)
                     .padding(.horizontal, gutter)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
@@ -226,7 +231,8 @@ struct ChatTranscriptView: View {
     private func placedRows(openFolds: Set<String>) -> [PlacedRow] {
         PlacedRow.place(
             ChatRow.rows(for: session.transcript.items, isTurnRunning: session.isTurnRunning, openFolds: openFolds),
-            heights: scrolled.heights
+            heights: scrolled.heights,
+            zoom: zoom
         )
     }
 
@@ -395,8 +401,9 @@ private struct PlacedRow: Identifiable {
 
     var id: String { row.id }
 
-    /// `heights` are the heights rows were last laid out with, for those that have been.
-    static func place(_ rows: [ChatRow], heights: [String: CGFloat] = [:]) -> [PlacedRow] {
+    /// `heights` are the heights rows were last laid out with, for those that have been. `zoom`
+    /// scales the guess for the rest, as it scales the rows they will be drawn as.
+    static func place(_ rows: [ChatRow], heights: [String: CGFloat] = [:], zoom: CGFloat = 1) -> [PlacedRow] {
         var placed: [PlacedRow] = []
         placed.reserveCapacity(rows.count)
         var foldSteps: Set<String> = []
@@ -416,7 +423,7 @@ private struct PlacedRow: Identifiable {
             var next = PlacedRow(row: row, spacing: row.spacing(after: placed.last?.row), isInFold: isInFold)
             if isInFold {
                 next.reveal = FoldStepReveal.Place(top: stepsHeight, total: 0)
-                stepsHeight += heights[row.id] ?? next.spacing + row.closedHeight
+                stepsHeight += heights[row.id] ?? next.spacing + row.closedHeight * zoom
                 steps = steps.lowerBound..<placed.count + 1
             }
             placed.append(next)
@@ -465,7 +472,7 @@ private struct FoldStepReveal: ViewModifier, Animatable {
 }
 
 private extension ChatRow {
-    /// Height of the row with nothing opened: one line for a thought, one per call.
+    /// Height of the row with nothing opened at actual size: one line for a thought, one per call.
     var closedHeight: CGFloat {
         switch self {
         case let .tools(_, calls, _): CGFloat(calls.count) * ChatMetrics.activityRowHeight

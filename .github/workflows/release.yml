@@ -1,7 +1,8 @@
 name: Release
 
-# Publishing a GitHub release (or prerelease) runs the UI tests, then builds
-# Archipel and attaches Archipel-<version>.dmg to it. Running the workflow by
+# Publishing a GitHub release (or prerelease) runs the UI tests unless they
+# already passed on its commit, then builds Archipel and attaches
+# Archipel-<version>.dmg to it. Running the workflow by
 # hand builds a DMG as a workflow artifact instead, without touching any
 # release.
 #
@@ -25,18 +26,76 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # CI runs the UI tests on every push to main, and they take about half an hour. If they passed
+  # on this commit, in CI or an earlier release run, there's no need to run them again. If CI is
+  # still on them, wait. Otherwise (failed, cancelled, never ran) ui-tests below runs them, so a
+  # flaky failure gets another go.
+  tested:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.check.outputs.passed }}
+    steps:
+      - name: Look for passed UI tests on this commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          THIS_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # One line per ui-tests job on this commit: success, failure, cancelled or pending.
+          # The job is called "ui-tests / ui-tests" in both ci.yml and release.yml.
+          statuses() {
+            gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+              --jq ".workflow_runs[]
+                    | select(.id != $THIS_RUN)
+                    | select(.path == \".github/workflows/ci.yml\" or .path == \".github/workflows/release.yml\")
+                    | .id" |
+            while read -r run; do
+              gh api "repos/$REPO/actions/runs/$run/jobs" \
+                --jq '.jobs[] | select(.name == "ui-tests / ui-tests")
+                      | if .status == "completed" then .conclusion else "pending" end'
+            done
+          }
+
+          deadline=$(( $(date +%s) + 70 * 60 ))
+          while :; do
+            found=$(statuses)
+            if grep -qx success <<<"$found"; then
+              echo "UI tests already passed on $SHA, skipping them."
+              echo "passed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if ! grep -qx pending <<<"$found" || (( $(date +%s) > deadline )); then
+              echo "No passing UI test run on $SHA, running them here."
+              echo "passed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "UI tests on $SHA still running, waiting."
+            sleep 30
+          done
+
   # A release that fails the UI tests gets no DMG and never reaches the appcast. A run by hand
   # skips them, since its DMG is only an artifact.
   ui-tests:
-    if: github.event_name == 'release'
+    needs: tested
+    if: github.event_name == 'release' && needs.tested.outputs.passed != 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/ui-tests.yml
 
   dmg:
-    needs: ui-tests
-    # A skipped job counts as not succeeded, which would skip this one too on a run by hand.
-    if: ${{ !cancelled() && (needs.ui-tests.result == 'success' || needs.ui-tests.result == 'skipped') }}
+    needs: [tested, ui-tests]
+    # A skipped job counts as not succeeded, which would skip this one too on a run by hand or
+    # when the tests already passed. If tested fails, passed is empty and nothing ships.
+    if: >-
+      ${{ !cancelled() && needs.ui-tests.result != 'failure' &&
+          (github.event_name != 'release' || needs.tested.outputs.passed == 'true' || needs.ui-tests.result == 'success') }}
     # The app targets macOS 27, which needs Xcode 27. The macos-26 images don't have it.
     runs-on: xcode-27
     timeout-minutes: 60

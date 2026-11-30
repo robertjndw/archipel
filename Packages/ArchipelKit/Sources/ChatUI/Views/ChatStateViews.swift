@@ -64,7 +64,7 @@ struct ChatStartingView: View {
                 ProgressView()
                     .controlSize(.small)
                 Text(label)
-                    .font(.callout)
+                    .zoomedFont(.callout)
                     .foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .combine)
@@ -107,7 +107,7 @@ private struct InstallProgress: View {
                 }
             if let fraction {
                 Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                    .font(.callout.monospacedDigit())
+                    .zoomedFont(.callout, monospacedDigit: true)
                     .foregroundStyle(.secondary)
             }
         }
@@ -255,7 +255,7 @@ private struct FailureDetails: View {
                 CappedHeight(maximum: 160) {
                     ScrollView {
                         Text(verbatim: details)
-                            .font(ChatMetrics.codeFont)
+                            .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.leading)
                             .textSelection(.enabled)
@@ -268,7 +268,7 @@ private struct FailureDetails: View {
                 .transition(.opacity)
             }
         }
-        .font(.callout)
+        .zoomedFont(.callout)
     }
 }
 
@@ -296,7 +296,7 @@ struct ChatEndedBar: View {
                         CappedHeight(maximum: 240) {
                             ScrollView {
                                 Text(verbatim: details)
-                                    .font(ChatMetrics.codeFont)
+                                    .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(14)
@@ -330,12 +330,12 @@ struct ChatWelcome: View {
     var body: some View {
         VStack(spacing: 14) {
             agentSymbol
-                .font(.system(size: 40, weight: .regular))
+                .zoomedFont(size: 40, weight: .regular)
                 .foregroundStyle(.secondary)
-                .frame(height: 48)
+                .zoomedFrame(height: 48)
                 .accessibilityHidden(true)
             Text("Chat with \(agentName)")
-                .font(.title2.weight(.semibold))
+                .zoomedFont(.title2, weight: .semibold)
         }
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
@@ -360,7 +360,7 @@ struct NoticeCapsule: View {
                 Image(systemName: "exclamationmark.circle")
                     .foregroundStyle(.secondary)
             }
-            .font(.callout)
+            .zoomedFont(.callout)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .contentShape(.capsule)

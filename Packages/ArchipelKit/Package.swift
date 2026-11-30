@@ -44,13 +44,15 @@ let package = Package(
         // Manual verification harness; see Sources/editor-demo/main.swift for usage.
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
-        .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore"]),
-        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit"]),
-        .testTarget(name: "GitKitTests", dependencies: ["GitKit"]),
-        .testTarget(name: "ACPKitTests", dependencies: ["ACPKit"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "EditorUITests", dependencies: ["EditorUI"]),
-        .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI"]),
-        .testTarget(name: "ChatUITests", dependencies: ["ChatUI"]),
+        // Helpers shared by the test targets; see Tests/TestSupport/Blocking.swift.
+        .target(name: "TestSupport", path: "Tests/TestSupport"),
+        .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "TestSupport"]),
+        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "TestSupport"]),
+        .testTarget(name: "GitKitTests", dependencies: ["GitKit", "TestSupport"]),
+        .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "TestSupport"]),
+        .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "TestSupport"]),
+        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "TestSupport"]),
     ],
     swiftLanguageModes: [.v6]
 )

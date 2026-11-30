@@ -76,7 +76,7 @@ struct HookServerEdgeCaseTests {
         #expect(read(silent, &byte, 1) == 0)
 
         let sessionID = UUID()
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.stop
         )

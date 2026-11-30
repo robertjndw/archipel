@@ -219,6 +219,20 @@ public final class TerminalSession: Identifiable {
         window.makeFirstResponder(surfaceView)
     }
 
+    public enum FontSizeChange: Sendable {
+        case increase, decrease, reset
+    }
+
+    /// Makes the terminal's text larger or smaller by a point, or puts it back to the configured
+    /// size. What Ghostty binds to ⌘+, ⌘- and ⌘0, for a host whose menu owns those keys.
+    public func changeFontSize(_ change: FontSizeChange) {
+        switch change {
+        case .increase: surfaceView.performBinding("increase_font_size:1")
+        case .decrease: surfaceView.performBinding("decrease_font_size:1")
+        case .reset: surfaceView.performBinding("reset_font_size")
+        }
+    }
+
     /// Sends text to the child with paste semantics: bracketed paste is applied
     /// when the program enabled it, and "\n" arrives as a carriage return.
     public func sendText(_ text: String) {

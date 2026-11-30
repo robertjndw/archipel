@@ -134,17 +134,17 @@ struct ActivityFoldRow: View {
         Button(action: toggle) {
             HStack(spacing: ChatMetrics.symbolSpacing) {
                 Image(systemName: fold.symbolName)
-                    .font(.system(size: 12))
-                    .frame(width: ChatMetrics.symbolColumn)
+                    .zoomedFont(size: 12)
+                    .zoomedFrame(width: ChatMetrics.symbolColumn)
                 Text(fold.summary)
                     .lineLimit(1)
                 // Always there, unlike a tool call's: nothing else says this line holds more.
                 DisclosureChevron(isExpanded: fold.isOpen)
                 Spacer(minLength: 0)
             }
-            .font(.callout)
+            .zoomedFont(.callout)
             .foregroundStyle(.secondary)
-            .frame(height: ChatMetrics.activityRowHeight)
+            .zoomedFrame(height: ChatMetrics.activityRowHeight)
             .contentShape(.rect)
             .background {
                 RoundedRectangle(cornerRadius: ChatMetrics.blockRadius, style: .continuous)
