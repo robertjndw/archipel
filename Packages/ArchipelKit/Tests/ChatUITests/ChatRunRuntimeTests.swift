@@ -1,0 +1,339 @@
+import ACPKit
+import ArchipelCore
+@testable import ChatUI
+import Foundation
+import Testing
+
+/// A run's sessions are chats driven by an engine and typed into by a person at the same time, so
+/// the runtime has to tell the two apart and hand each turn's end to whoever started it.
+@MainActor
+struct ChatRunRuntimeTests {
+    private let harness = RuntimeHarness()
+    private var runtime: ChatRunRuntime { harness.runtime }
+
+    @Test func aSessionStartsInTheModeItsAccessCallsFor() async throws {
+        harness.script.newSession = [.result(["sessionId": "s-new", "configOptions": RuntimeHarness.options])]
+        let id = UUID()
+
+        let info = try await runtime.startSession(harness.request(id, role: .reviewer, access: .readOnly))
+
+        let agent = try harness.agent(id)
+        let changes = agent.requests(ACPMethod.sessionSetConfigOption).map(\.params)
+        #expect(changes == [["sessionId": "s-new", "configId": "mode", "value": "plan"]])
+        #expect(info.resolvedMode == "plan")
+        #expect(info.notes.isEmpty)
+    }
+
+    @Test func anEditingSessionStaysInTheModeItIsAlreadyIn() async throws {
+        harness.script.newSession = [.result(["sessionId": "s-new", "configOptions": RuntimeHarness.options])]
+        let id = UUID()
+
+        let info = try await runtime.startSession(harness.request(id, role: .worker, access: .edit))
+
+        #expect(try harness.agent(id).requests(ACPMethod.sessionSetConfigOption).isEmpty)
+        #expect(info.resolvedMode == "build")
+    }
+
+    @Test func aModelIsFoundByNameAndAMissingOneIsSaid() async throws {
+        harness.script.newSession = [.result(["sessionId": "s-new", "configOptions": RuntimeHarness.options])]
+        let found = UUID(), missing = UUID()
+
+        let first = try await runtime.startSession(
+            harness.request(found, access: .edit, model: ModelPreference(model: "Big Model", thoughtLevel: "high")))
+        let second = try await runtime.startSession(
+            harness.request(missing, access: .edit, model: ModelPreference(model: "nonexistent")))
+
+        let changes = try harness.agent(found).requests(ACPMethod.sessionSetConfigOption).map(\.params)
+        #expect(changes == [
+            ["sessionId": "s-new", "configId": "model", "value": "vendor/big"],
+            ["sessionId": "s-new", "configId": "effort", "value": "high"],
+        ])
+        #expect(first.resolvedModel == "Big Model")
+        #expect(first.notes.isEmpty)
+        #expect(second.notes.count == 1)
+        #expect(second.notes[0].contains("nonexistent"))
+    }
+
+    @Test func anAgentWithoutAChatCannotStart() async throws {
+        harness.available = false
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.startSession(harness.request(UUID()))
+        }
+    }
+
+    @Test func theEnginesTurnComesBackWithTheReplyWhileTheChatShowsOneLine() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+
+        async let result = runtime.runTurn("pages of instructions", displayedAs: "Task T1: Add schema", in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        let prompt = try #require(agent.requests(ACPMethod.sessionPrompt).first)
+        try agent.agentText("s-new", "All done.")
+        try agent.finishPrompt(prompt.id)
+
+        #expect(await result == TurnResult(outcome: .endTurn, text: "All done."))
+        #expect(prompt.params["prompt"] == [["type": "text", "text": "pages of instructions"]])
+        let chat = try #require(runtime.chat(for: id))
+        #expect(chat.transcript.readableItems == ["user: Task T1: Add schema", "agent: All done."])
+    }
+
+    @Test func aTurnTheUserStartedIsReportedAsTheirs() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        let chat = try #require(runtime.chat(for: id))
+        harness.record()
+
+        chat.draft = "one more thing"
+        #expect(chat.send())
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        try agent.agentText("s-new", "Noted.")
+        try agent.finishPrompt(try #require(agent.requests(ACPMethod.sessionPrompt).first).id)
+
+        let finished = try await harness.next { event in
+            if case let .userTurnFinished(session, result) = event { return (session, result) }
+            return nil
+        }
+        #expect(finished.0 == id)
+        #expect(finished.1 == TurnResult(outcome: .endTurn, text: "Noted."))
+    }
+
+    @Test func aMessageTypedDuringTheEnginesTurnEndsWithIt() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        let chat = try #require(runtime.chat(for: id))
+
+        async let result = runtime.runTurn("do the task", displayedAs: nil, in: id)
+        try await waitUntil("the first prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        chat.draft = "also rename it"
+        #expect(chat.send())
+        try agent.agentText("s-new", "First part.")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+        try await waitUntil("the queued prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 2 }
+        try agent.agentText("s-new", "Renamed too.", messageId: "second")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[1].id)
+
+        // One end for the engine, after what the user typed ahead: the reply it parses is the last.
+        #expect(await result.text == "Renamed too.")
+    }
+
+    @Test func aPermissionRequestIsPassedOnAndAnswered() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        harness.record()
+
+        async let result = runtime.runTurn("edit it", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        try agent.requestPermission(id: .int(900), sessionId: "s-new", toolCall: RuntimeHarness.editCall)
+
+        let ask = try await harness.next { event in
+            if case let .permissionAsked(ask) = event { return ask }
+            return nil
+        }
+        #expect(ask.sessionID == id)
+        #expect(ask.toolKind == .edit)
+        #expect(ask.paths == ["/repo/a.swift"])
+        #expect(ask.options.map(\.kind) == [.allowOnce, .allowAlways, .rejectOnce])
+
+        await runtime.respond(to: ask.id, in: id, optionID: "allow")
+        try await waitUntil("the answer arrives") { !agent.responses.isEmpty }
+        #expect(runtime.chat(for: id)?.permissionRequests.isEmpty == true)
+
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+        _ = await result
+    }
+
+    @Test func aRequestTheUserAnswersInTheChatIsTakenBack() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        let chat = try #require(runtime.chat(for: id))
+        harness.record()
+
+        async let result = runtime.runTurn("edit it", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        try agent.requestPermission(id: .int(901), sessionId: "s-new", toolCall: RuntimeHarness.editCall)
+        let ask = try await harness.next { event in
+            if case let .permissionAsked(ask) = event { return ask }
+            return nil
+        }
+
+        await chat.respond(to: try #require(chat.permissionRequests.first), optionId: "reject")
+
+        let withdrawn = try await harness.next { event in
+            if case let .permissionWithdrawn(askID, session) = event { return (askID, session) }
+            return nil
+        }
+        #expect(withdrawn.0 == ask.id)
+        #expect(withdrawn.1 == id)
+
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+        _ = await result
+    }
+
+    @Test func endingASessionMidTurnReleasesWhoeverWaits() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+
+        async let result = runtime.runTurn("long task", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        await runtime.endSession(id)
+
+        #expect(await result.outcome == .cancelled)
+        #expect(!runtime.isOpen(id))
+        // The conversation stays readable after its agent is gone.
+        #expect(runtime.chat(for: id) != nil)
+        #expect(await runtime.runTurn("again", displayedAs: nil, in: id).outcome == .processExited)
+    }
+
+    @Test func anAgentThatDiesEndsTheTurnAndTheSession() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        harness.record()
+
+        async let result = runtime.runTurn("task", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        agent.close()
+
+        #expect(await result.outcome == .processExited)
+        let ended = try await harness.next { event in
+            if case let .sessionEnded(session) = event { return session }
+            return nil
+        }
+        #expect(ended == id)
+    }
+
+    @Test func aStoppedTurnComesBackAsCancelled() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+
+        async let result = runtime.runTurn("task", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        await runtime.cancelTurn(in: id)
+        try await waitUntil("the cancel arrives") { !agent.notifications(ACPMethod.sessionCancel).isEmpty }
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id, stopReason: "cancelled")
+
+        #expect(await result.outcome == .cancelled)
+    }
+
+    @Test func modelsAreMatchedByIdThenByName() {
+        let choices = [
+            ConfigOptionValue(value: "default", name: "Default (recommended)", description: "Opus 5.5"),
+            ConfigOptionValue(value: "opus", name: "Opus 5.5", description: nil),
+            ConfigOptionValue(value: "fable", name: "Fable 5.2", description: nil),
+        ]
+        #expect(ChatRunRuntime.match("opus", among: choices) == "opus")
+        #expect(ChatRunRuntime.match("Fable 5.2", among: choices) == "fable")
+        #expect(ChatRunRuntime.match("fable", among: choices) == "fable")
+        #expect(ChatRunRuntime.match("Default", among: choices) == "default")
+        #expect(ChatRunRuntime.match("sonnet", among: choices) == nil)
+    }
+
+    @Test func noBuiltInModeSkipsTheAgentsOwnChecks() {
+        let unchecked: Set<String> = ["bypassPermissions", "agent-full-access", "danger-full-access", "yolo"]
+        for agent in [AgentKind.claude, .codex, .opencode] {
+            for access in [AccessLevel.explore, .readOnly, .edit, .ask] {
+                #expect(unchecked.isDisjoint(with: AccessModes.builtIn.candidates(for: agent, access: access)))
+            }
+        }
+    }
+}
+
+/// A runtime whose chats each talk to a scripted agent of their own.
+@MainActor
+final class RuntimeHarness {
+    var script = ScriptedAgent.Script()
+    var available = true
+    private var agents: [ObjectIdentifier: Locked<[ScriptedAgent]>] = [:]
+    private(set) lazy var runtime = ChatRunRuntime(
+        makeChat: { [unowned self] _, folder, resuming in
+            guard self.available else { return nil }
+            let launched = Locked<[ScriptedAgent]>([])
+            let script = self.script
+            let chat = ChatSession(configuration: ChatSession.Configuration(
+                agentName: "Fake Agent",
+                workingDirectory: folder.path,
+                existingAgentSessionID: resuming,
+                clientInfo: Implementation(name: "archipel-tests", version: "1.0"),
+                resolveLaunch: { _ in ChatLaunch(executable: URL(fileURLWithPath: "/usr/bin/true")) },
+                connect: { _, _ in
+                    let (client, agentEnd) = InMemoryTransport.pair()
+                    let agent = ScriptedAgent(agentEnd, script: script)
+                    launched.withLock { $0.append(agent) }
+                    return ChatAgentConnection(
+                        transport: client,
+                        stderrText: { "" },
+                        terminateNow: { agentEnd.closeNow() },
+                        waitForExit: { _ in true }
+                    )
+                },
+                timing: ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5))
+            ))
+            self.agents[ObjectIdentifier(chat)] = launched
+            return chat
+        },
+        // The scripted agent's modes are OpenCode's, the simplest pair: one that edits, one that reads.
+        modes: AccessModes(["fake": [.explore: ["plan"], .readOnly: ["plan"], .edit: ["build"], .ask: ["build"]]])
+    )
+
+    func request(
+        _ id: UUID, role: RunRole = .worker, access: AccessLevel = .edit, model: ModelPreference? = nil
+    ) -> AgentSessionRequest {
+        AgentSessionRequest(
+            sessionID: id, runID: UUID(), role: role, taskID: role == .worker ? "T1" : nil,
+            agent: AgentKind(rawValue: "fake"), workingDirectory: URL(fileURLWithPath: "/repo"),
+            access: access, model: model, resumeAgentSessionID: nil
+        )
+    }
+
+    func agent(_ id: UUID, sourceLocation: SourceLocation = #_sourceLocation) throws -> ScriptedAgent {
+        let chat = try #require(runtime.chat(for: id), sourceLocation: sourceLocation)
+        let launched = try #require(agents[ObjectIdentifier(chat)], sourceLocation: sourceLocation)
+        return try #require(launched.withLock { $0.last }, sourceLocation: sourceLocation)
+    }
+
+    private(set) var recorded: [RuntimeEvent] = []
+    private var recorder: Task<Void, Never>?
+
+    /// Starts collecting the runtime's events, from here on.
+    func record() {
+        guard recorder == nil else { return }
+        let events = runtime.events
+        recorder = Task { [weak self] in
+            for await event in events { self?.recorded.append(event) }
+        }
+    }
+
+    /// The first recorded event `pick` accepts, waiting for it. Others, such as activity, are
+    /// skipped: how many there are depends on timing.
+    func next<Value>(sourceLocation: SourceLocation = #_sourceLocation, _ pick: (RuntimeEvent) -> Value?) async throws -> Value {
+        try await waitUntil("an expected runtime event", sourceLocation: sourceLocation) { recorded.contains { pick($0) != nil } }
+        return try #require(recorded.lazy.compactMap(pick).first, sourceLocation: sourceLocation)
+    }
+
+    static let options: JSONValue = [
+        [
+            "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "vendor/small",
+            "options": [["value": "vendor/small", "name": "Small Model"], ["value": "vendor/big", "name": "Big Model"]],
+        ],
+        [
+            "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+            "options": [["value": "low", "name": "Low"], ["value": "medium", "name": "Medium"], ["value": "high", "name": "High"]],
+        ],
+        [
+            "id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build",
+            "options": [["value": "build", "name": "Build"], ["value": "plan", "name": "Plan"]],
+        ],
+    ]
+
+    static let editCall: JSONValue = [
+        "toolCallId": "call-1", "title": "Edit a.swift", "kind": "edit", "status": "pending",
+        "locations": [["path": "/repo/a.swift"]],
+    ]
+}
