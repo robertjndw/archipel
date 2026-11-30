@@ -986,7 +986,6 @@ private struct NewSessionMenu: View {
     }
 
     private func showMenu() {
-        guard let view = anchor.view else { return }
         let actions = MenuActions()
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -1031,53 +1030,7 @@ private struct NewSessionMenu: View {
             menu.addItem(.separator())
             menu.addItem(presetsItem)
         }
-        // Opens below the button like a pull-down. popUp blocks until the menu closes, so `actions`
-        // lives long enough.
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY + 4), in: view)
-    }
-}
-
-/// NSMenuItem holds its target weakly, so the caller has to keep this around.
-@MainActor
-private final class MenuActions: NSObject {
-    private var actions: [() -> Void] = []
-
-    func item(_ title: String, enabled: Bool = true, action: @escaping () -> Void) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: #selector(choose(_:)), keyEquivalent: "")
-        item.target = self
-        item.tag = actions.count
-        item.isEnabled = enabled
-        actions.append(action)
-        return item
-    }
-
-    @objc private func choose(_ sender: NSMenuItem) {
-        actions[sender.tag]()
-    }
-}
-
-/// Gives the menu an NSView to position itself against.
-private final class MenuAnchor {
-    weak var view: NSView?
-}
-
-private struct MenuAnchorView: NSViewRepresentable {
-    let anchor: MenuAnchor
-
-    func makeNSView(context: Context) -> NSView {
-        let view = AnchorView()
-        anchor.view = view
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        anchor.view = view
-    }
-
-    /// Flipped so `bounds.maxY` is the bottom edge of the button. Returns nil from hitTest so clicks
-    /// go to the button.
-    private final class AnchorView: NSView {
-        override var isFlipped: Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        // popUp blocks until the menu closes, so `actions` lives long enough.
+        anchor.popUp(menu)
     }
 }
