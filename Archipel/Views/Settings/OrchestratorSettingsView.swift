@@ -86,7 +86,7 @@ struct OrchestratorSettingsView: View {
                     Text("\(agent.displayName) Models")
                 } footer: {
                     if agent.id == agents.last?.id {
-                        Text("Use a model's name or the agent's id for it. One the agent does not offer falls back to its default. The planner and the reviewer run one level above the run's effort, where judgment pays off and few tokens are spent.")
+                        Text("Use a model's name or the agent's id for it. One the agent does not offer falls back to its default. The planner and the reviewer run one level above the run's effort.")
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
