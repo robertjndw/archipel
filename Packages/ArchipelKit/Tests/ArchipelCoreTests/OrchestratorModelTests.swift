@@ -116,6 +116,36 @@ struct OrchestratorModelTests {
         #expect(run.attempts[0].handoff == nil)
     }
 
+    @Test func engineFieldsRoundTripAndDefaultWhenAbsent() throws {
+        var run = makeFullRun()
+        run.planProblems = ["p"]
+        run.draftEdited = true
+        run.newerProposalAvailable = true
+        run.pendingCheckpoint = PendingCheckpoint(taskID: "T1", index: 2, message: "T1: Model")
+        run.plan.milestones[0].awaitsSignOff = true
+        run.plan.milestones[1].isFinalFixes = true
+        run.attempts[0].isContinuation = true
+        run.agentSessions[0].resumedAgentSessionID = "old"
+        run.agentSessions[0].repairPrompts = 1
+        run.agentSessions[0].awaitingReply = true
+        #expect(try decoder().decode(OrchestratorRun.self, from: encoder().encode(run)) == run)
+
+        let json = """
+        {"id": "\(UUID().uuidString)", "createdAt": "2023-11-14T22:13:20Z",
+         "plan": {"milestones": [{"id": "M1"}]},
+         "attempts": [{"taskID": "T1", "sessionID": "\(UUID().uuidString)", "startedAt": "2023-11-14T22:13:20Z"}],
+         "agentSessions": [{"id": "\(UUID().uuidString)", "agent": "claude", "startedAt": "2023-11-14T22:13:20Z"}],
+         "pendingCheckpoint": {"taskID": "T1"}}
+        """
+        let old = try decode(OrchestratorRun.self, json)
+        #expect(old.planProblems.isEmpty && !old.draftEdited && !old.newerProposalAvailable)
+        #expect(old.pendingCheckpoint == PendingCheckpoint(taskID: "T1", index: 0, message: ""))
+        #expect(!old.plan.milestones[0].awaitsSignOff && !old.plan.milestones[0].isFinalFixes)
+        #expect(!old.attempts[0].isContinuation)
+        #expect(old.agentSessions[0].resumedAgentSessionID == nil)
+        #expect(old.agentSessions[0].repairPrompts == 0 && !old.agentSessions[0].awaitingReply)
+    }
+
     @Test func severityIsOrdered() {
         #expect(FindingSeverity.blocker > .major)
         #expect(FindingSeverity.major >= .major)

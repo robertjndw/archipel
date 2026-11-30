@@ -231,6 +231,12 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
     public var resolvedMode: String?
     public var startedAt: Date
     public var endedAt: Date?
+    /// The agent session this one was asked to reopen, so the engine knows not to send a first prompt.
+    public var resumedAgentSessionID: String?
+    /// Repair prompts sent since the last turn that was not a repair.
+    public var repairPrompts: Int
+    /// The engine sent a prompt and has not had the reply yet.
+    public var awaitingReply: Bool
 
     public init(
         id: UUID = UUID(),
@@ -241,7 +247,10 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
         resolvedModel: String? = nil,
         resolvedMode: String? = nil,
         startedAt: Date = Date(),
-        endedAt: Date? = nil
+        endedAt: Date? = nil,
+        resumedAgentSessionID: String? = nil,
+        repairPrompts: Int = 0,
+        awaitingReply: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -252,6 +261,9 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
         self.resolvedMode = resolvedMode
         self.startedAt = startedAt
         self.endedAt = endedAt
+        self.resumedAgentSessionID = resumedAgentSessionID
+        self.repairPrompts = repairPrompts
+        self.awaitingReply = awaitingReply
     }
 
     public init(from decoder: any Decoder) throws {
@@ -265,6 +277,9 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
         resolvedMode = try c.decodeIfPresent(String.self, forKey: .resolvedMode)
         startedAt = try c.decode(Date.self, forKey: .startedAt)
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
+        resumedAgentSessionID = try c.decodeIfPresent(String.self, forKey: .resumedAgentSessionID)
+        repairPrompts = try c.decodeIfPresent(Int.self, forKey: .repairPrompts) ?? 0
+        awaitingReply = try c.decodeIfPresent(Bool.self, forKey: .awaitingReply) ?? false
     }
 }
 

@@ -42,6 +42,11 @@ public struct Milestone: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var tasks: [PlanTask]
     public var checkpoint: MilestoneCheckpoint?
     public var isReviewed: Bool
+    /// Reviewed under milestone sign-off and waiting for the user; the run holds until it is cleared.
+    public var awaitsSignOff: Bool
+    /// Added by the engine for the final review's fix tasks. The final review covers it, so it gets
+    /// no milestone review and no sign-off of its own.
+    public var isFinalFixes: Bool
 
     public init(
         id: String,
@@ -49,7 +54,9 @@ public struct Milestone: Codable, Equatable, Hashable, Identifiable, Sendable {
         goal: String = "",
         tasks: [PlanTask] = [],
         checkpoint: MilestoneCheckpoint? = nil,
-        isReviewed: Bool = false
+        isReviewed: Bool = false,
+        awaitsSignOff: Bool = false,
+        isFinalFixes: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -57,6 +64,8 @@ public struct Milestone: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.tasks = tasks
         self.checkpoint = checkpoint
         self.isReviewed = isReviewed
+        self.awaitsSignOff = awaitsSignOff
+        self.isFinalFixes = isFinalFixes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -67,6 +76,8 @@ public struct Milestone: Codable, Equatable, Hashable, Identifiable, Sendable {
         tasks = try c.decodeArray(PlanTask.self, forKey: .tasks)
         checkpoint = try c.decodeIfPresent(MilestoneCheckpoint.self, forKey: .checkpoint)
         isReviewed = try c.decodeIfPresent(Bool.self, forKey: .isReviewed) ?? false
+        awaitsSignOff = try c.decodeIfPresent(Bool.self, forKey: .awaitsSignOff) ?? false
+        isFinalFixes = try c.decodeIfPresent(Bool.self, forKey: .isFinalFixes) ?? false
     }
 }
 

@@ -11,6 +11,9 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
     public var failure: AttemptFailure?
     public var startedAt: Date
     public var endedAt: Date?
+    /// Picks up an earlier attempt that was cut off, so the worker gets the resume prompt and is told
+    /// the tree may already hold part of its work.
+    public var isContinuation: Bool
 
     public init(
         taskID: String,
@@ -21,7 +24,8 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
         handoff: Handoff? = nil,
         failure: AttemptFailure? = nil,
         startedAt: Date = Date(),
-        endedAt: Date? = nil
+        endedAt: Date? = nil,
+        isContinuation: Bool = false
     ) {
         self.taskID = taskID
         self.number = number
@@ -32,6 +36,7 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
         self.failure = failure
         self.startedAt = startedAt
         self.endedAt = endedAt
+        self.isContinuation = isContinuation
     }
 
     public init(from decoder: any Decoder) throws {
@@ -45,6 +50,7 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
         failure = try c.decodeIfPresent(AttemptFailure.self, forKey: .failure)
         startedAt = try c.decode(Date.self, forKey: .startedAt)
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
+        isContinuation = try c.decodeIfPresent(Bool.self, forKey: .isContinuation) ?? false
     }
 }
 

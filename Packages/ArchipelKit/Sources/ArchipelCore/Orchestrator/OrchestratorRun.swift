@@ -30,6 +30,15 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
     public var notes: [RunNote]
     public var createdAt: Date
     public var finishedAt: Date?
+    /// Why the last approval was refused, for the approval view. Cleared by the next edit or approval.
+    public var planProblems: [String]
+    /// The user changed the draft during approval, so a newer proposal must not overwrite it.
+    public var draftEdited: Bool
+    /// A proposal arrived after the user edited the draft; the UI offers to replace the edits or keep them.
+    public var newerProposalAvailable: Bool
+    /// A checkpoint the engine asked for and has not had back. Nothing else starts until it arrives,
+    /// and it survives a relaunch so the request can be made again.
+    public var pendingCheckpoint: PendingCheckpoint?
 
     public init(
         formatVersion: Int = OrchestratorRun.currentFormatVersion,
@@ -50,7 +59,11 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         counters: RunCounters = RunCounters(),
         notes: [RunNote] = [],
         createdAt: Date = Date(),
-        finishedAt: Date? = nil
+        finishedAt: Date? = nil,
+        planProblems: [String] = [],
+        draftEdited: Bool = false,
+        newerProposalAvailable: Bool = false,
+        pendingCheckpoint: PendingCheckpoint? = nil
     ) {
         self.formatVersion = formatVersion
         self.id = id
@@ -71,6 +84,10 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         self.notes = notes
         self.createdAt = createdAt
         self.finishedAt = finishedAt
+        self.planProblems = planProblems
+        self.draftEdited = draftEdited
+        self.newerProposalAvailable = newerProposalAvailable
+        self.pendingCheckpoint = pendingCheckpoint
     }
 
     public init(from decoder: any Decoder) throws {
@@ -94,6 +111,10 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         notes = try c.decodeArray(RunNote.self, forKey: .notes)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         finishedAt = try c.decodeIfPresent(Date.self, forKey: .finishedAt)
+        planProblems = try c.decodeArray(String.self, forKey: .planProblems)
+        draftEdited = try c.decodeIfPresent(Bool.self, forKey: .draftEdited) ?? false
+        newerProposalAvailable = try c.decodeIfPresent(Bool.self, forKey: .newerProposalAvailable) ?? false
+        pendingCheckpoint = try c.decodeIfPresent(PendingCheckpoint.self, forKey: .pendingCheckpoint)
     }
 
     private static let maxTitleLength = 60
@@ -131,5 +152,25 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
     /// The newest handoff the task produced, which skips later attempts that failed without one.
     public func latestHandoff(for taskID: String) -> Handoff? {
         attempts(for: taskID).last { $0.handoff != nil }?.handoff
+    }
+}
+
+/// A checkpoint requested from the workspace. `taskID` is nil for the run's base checkpoint.
+public struct PendingCheckpoint: Codable, Equatable, Hashable, Sendable {
+    public var taskID: String?
+    public var index: Int
+    public var message: String
+
+    public init(taskID: String?, index: Int, message: String) {
+        self.taskID = taskID
+        self.index = index
+        self.message = message
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        taskID = try c.decodeIfPresent(String.self, forKey: .taskID)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
     }
 }
