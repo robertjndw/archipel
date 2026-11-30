@@ -11,9 +11,11 @@ public struct ChatViewActions {
     /// the host has no terminal to offer, which hides the button.
     public var signInInTerminal: (@MainActor () -> Void)?
     public var openAgentSettings: @MainActor () -> Void
-    /// Start the agent again after it ended.
-    public var restart: @MainActor () -> Void
-    public var close: @MainActor () -> Void
+    /// Start the agent again after it ended. Nil when the host restarts agents itself, as an
+    /// orchestrator run does for its workers, which hides the button.
+    public var restart: (@MainActor () -> Void)?
+    /// Nil when the chat is not a tab of its own to close, which hides the button.
+    public var close: (@MainActor () -> Void)?
     /// The user typed or clicked in the chat, which counts as having seen what it shows.
     public var userInteracted: @MainActor () -> Void
 
@@ -22,8 +24,8 @@ public struct ChatViewActions {
         openLink: @escaping @MainActor (URL) -> Void = { _ in },
         signInInTerminal: (@MainActor () -> Void)? = nil,
         openAgentSettings: @escaping @MainActor () -> Void = {},
-        restart: @escaping @MainActor () -> Void = {},
-        close: @escaping @MainActor () -> Void = {},
+        restart: (@MainActor () -> Void)? = nil,
+        close: (@MainActor () -> Void)? = nil,
         userInteracted: @escaping @MainActor () -> Void = {}
     ) {
         self.openFile = openFile

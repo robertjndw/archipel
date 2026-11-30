@@ -9,6 +9,7 @@ public struct ChatView: View {
     private let actions: ChatViewActions
     private let agentSymbol: Image
     private let zoom: CGFloat
+    private let presentation: ChatPresentation
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The gutter and not the width it follows from: the width changes on every frame of a resize,
@@ -17,15 +18,17 @@ public struct ChatView: View {
 
     /// `agentSymbol` is the agent's logo, shown before the first message and while the agent is
     /// being set up. The app owns the artwork, so it passes the image in. `zoom` is how large the
-    /// chat is drawn, one of `ChatZoom`'s stops.
+    /// chat is drawn, one of `ChatZoom`'s stops. `presentation` lets a host that uses the chat
+    /// for something more specific than a conversation say so.
     public init(
         session: ChatSession, actions: ChatViewActions = ChatViewActions(), agentSymbol: Image = Image(systemName: "sparkles"),
-        zoom: CGFloat = ChatZoom.actualSize
+        zoom: CGFloat = ChatZoom.actualSize, presentation: ChatPresentation = ChatPresentation()
     ) {
         self.session = session
         self.actions = actions
         self.agentSymbol = agentSymbol
         self.zoom = ChatZoom.clamped(zoom)
+        self.presentation = presentation
     }
 
     public var body: some View {
@@ -40,6 +43,7 @@ public struct ChatView: View {
             .environment(\.chatAgentSymbol, agentSymbol)
             .environment(\.chatWorkingDirectory, session.configuration?.workingDirectory)
             .environment(\.chatAgentName, session.agentName)
+            .environment(\.chatPresentation, presentation)
             .environment(\.chatDiffCache, session.diffCache)
             .environment(\.markdownPathLinker, session.pathLinker)
             // Links in replies go where the app sends links, not straight to the browser.

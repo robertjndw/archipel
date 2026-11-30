@@ -47,6 +47,8 @@ extension EnvironmentValues {
     /// The agent's name as the user knows it. Per-agent state such as favorite models is stored
     /// under it. Nil outside a chat.
     @Entry var chatAgentName: String?
+    /// How the host wants this chat worded and what it wants folded away.
+    @Entry var chatPresentation = ChatPresentation()
     /// False while the composer has text or a permission card is docked there, so tips stay away.
     @Entry var composerHasRoomForTips = true
     /// The chat's diffs; nil outside a chat, where `DiffCache.fallback` stands in. Optional so the

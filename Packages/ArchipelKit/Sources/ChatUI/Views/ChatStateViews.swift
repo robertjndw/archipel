@@ -306,12 +306,16 @@ struct ChatEndedBar: View {
                     }
             }
             Spacer(minLength: 0)
-            Button("Close", systemImage: "xmark", action: actions.close)
-                .buttonStyle(.glass)
-                .accessibilityIdentifier("chat.close")
-            Button("Restart", systemImage: "arrow.clockwise", action: actions.restart)
-                .buttonStyle(.glassProminent)
-                .accessibilityIdentifier("chat.restart")
+            if let close = actions.close {
+                Button("Close", systemImage: "xmark", action: close)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("chat.close")
+            }
+            if let restart = actions.restart {
+                Button("Restart", systemImage: "arrow.clockwise", action: restart)
+                    .buttonStyle(.glassProminent)
+                    .accessibilityIdentifier("chat.restart")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -326,6 +330,9 @@ struct ChatWelcome: View {
     let agentName: String
 
     @Environment(\.chatAgentSymbol) private var agentSymbol
+    @Environment(\.chatPresentation) private var presentation
+
+    private var title: String { presentation.welcomeTitle ?? "Chat with \(agentName)" }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -334,12 +341,12 @@ struct ChatWelcome: View {
                 .foregroundStyle(.secondary)
                 .zoomedFrame(height: 48)
                 .accessibilityHidden(true)
-            Text("Chat with \(agentName)")
+            Text(verbatim: title)
                 .zoomedFont(.title2, weight: .semibold)
         }
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Chat with \(agentName)")
+        .accessibilityLabel(title)
     }
 }
 

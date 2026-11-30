@@ -80,6 +80,15 @@ extension ChatSession {
         return submit([.text(text)], showsBubble: true)
     }
 
+    /// Sends `text` while the transcript shows `line` in its place. An orchestrator's prompt to a
+    /// worker runs to pages of instructions; what the reader wants to see is which task it was.
+    @discardableResult
+    public func send(text: String, displayedAs line: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canAcceptPrompt, !text.isEmpty else { return false }
+        return submit(showing: [.text(line)]) { [.text(text)] }
+    }
+
     @discardableResult
     func submit(_ blocks: [ContentBlock], showsBubble: Bool) -> Bool {
         submit(showing: showsBubble ? blocks : nil) { blocks }
@@ -293,17 +302,20 @@ extension ChatSession {
     }
 
     /// Picks a choice of a select control. The agent's answer, not a guess, updates the state.
-    public func setControl(_ controlID: String, to value: String) async {
+    /// Returns whether the agent made the change; a refusal also sets `notice`.
+    @discardableResult
+    public func setControl(_ controlID: String, to value: String) async -> Bool {
         await changeSetting(controlID, value: .string(value))
     }
 
     /// Turns a toggle control on or off.
-    public func setControl(_ controlID: String, isOn: Bool) async {
+    @discardableResult
+    public func setControl(_ controlID: String, isOn: Bool) async -> Bool {
         await changeSetting(controlID, value: .bool(isOn))
     }
 
-    private func changeSetting(_ controlID: String, value: JSONValue) async {
-        guard let client, let agentSessionID else { return }
+    private func changeSetting(_ controlID: String, value: JSONValue) async -> Bool {
+        guard let client, let agentSessionID else { return false }
         notice = nil
         let name = controls.first { $0.id == controlID }?.name ?? "this setting"
         let launchID = generation
@@ -314,14 +326,14 @@ extension ChatSession {
         }
         do {
             if controlID == ChatControl.modeFallbackID {
-                guard let modeID = value.stringValue else { return }
+                guard let modeID = value.stringValue else { return false }
                 try await client.setMode(sessionId: agentSessionID, modeId: modeID)
-                guard isStillCurrent() else { return }
+                guard isStillCurrent() else { return false }
                 // No `current_mode_update` follows `session/set_mode`.
                 transcript.setCurrentMode(modeID)
             } else {
                 let options = try await client.setConfigOption(sessionId: agentSessionID, configId: controlID, value: value)
-                guard isStillCurrent() else { return }
+                guard isStillCurrent() else { return false }
                 if options.isEmpty {
                     // An agent that answers `{}` still made the change.
                     var updated = transcript.configOptions
@@ -331,13 +343,15 @@ extension ChatSession {
                     transcript.setConfigOptions(options)
                 }
             }
+            return true
         } catch {
-            guard isStillCurrent() else { return }
+            guard isStillCurrent() else { return false }
             if (error as? ACPError)?.code == JSONRPCError.methodNotFound {
                 notice = "\(agentName) can't change \(name.lowercased()) from here."
             } else {
                 notice = "Couldn't change \(name.lowercased()). \(Self.readableMessage(error))"
             }
+            return false
         }
     }
 
