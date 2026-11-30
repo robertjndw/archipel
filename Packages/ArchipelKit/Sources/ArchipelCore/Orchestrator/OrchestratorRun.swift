@@ -160,11 +160,15 @@ public struct PendingCheckpoint: Codable, Equatable, Hashable, Sendable {
     public var taskID: String?
     public var index: Int
     public var message: String
+    /// The request is out and its answer still due. False after a failure or a relaunch, which is
+    /// what makes the next advance ask again instead of waiting for an answer that will not come.
+    public var isRequested: Bool
 
-    public init(taskID: String?, index: Int, message: String) {
+    public init(taskID: String?, index: Int, message: String, isRequested: Bool = true) {
         self.taskID = taskID
         self.index = index
         self.message = message
+        self.isRequested = isRequested
     }
 
     public init(from decoder: any Decoder) throws {
@@ -172,5 +176,6 @@ public struct PendingCheckpoint: Codable, Equatable, Hashable, Sendable {
         taskID = try c.decodeIfPresent(String.self, forKey: .taskID)
         index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
         message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        isRequested = try c.decodeIfPresent(Bool.self, forKey: .isRequested) ?? false
     }
 }

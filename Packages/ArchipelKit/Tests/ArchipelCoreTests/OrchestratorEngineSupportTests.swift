@@ -40,6 +40,33 @@ final class Guarded<Value>: @unchecked Sendable {
     var current: Value { withLock { $0 } }
 }
 
+/// Suspends callers until a test opens it.
+final class AsyncGate: Sendable {
+    private let state = Guarded<(isOpen: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
+
+    var waiting: Int { state.current.waiters.count }
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let pass = state.withLock { s -> Bool in
+                if s.isOpen { return true }
+                s.waiters.append(continuation)
+                return false
+            }
+            if pass { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let waiters = state.withLock { s in
+            s.isOpen = true
+            defer { s.waiters = [] }
+            return s.waiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+}
+
 /// A clock that only moves when a test advances it.
 final class ManualClock: Clock, @unchecked Sendable {
     struct Instant: InstantProtocol {
@@ -124,6 +151,8 @@ final class FakeRuntime: RunRuntime {
     /// Thrown by `startSession` for matching requests.
     var startError: @MainActor (AgentSessionRequest) -> (any Error)? = { _ in nil }
     var reportsAgentIDs = true
+    /// When set, every start waits here before returning.
+    var startGate: AsyncGate?
     /// Runs as a session starts, before anything else, for checks against what was saved.
     var onStart: @MainActor (AgentSessionRequest) -> Void = { _ in }
 
@@ -150,6 +179,7 @@ final class FakeRuntime: RunRuntime {
         requests.append(request)
         onStart(request)
         log.withLock { $0.append("start \(request.role.rawValue) \(request.taskID ?? "-")") }
+        if let startGate { await startGate.wait() }
         await Task.yield()
         if let error = startError(request) { throw error }
         openSessions.insert(request.sessionID)
@@ -221,6 +251,9 @@ final class FakeWorkspace: RunWorkspace, @unchecked Sendable {
     let root: URL
     let log: Guarded<[String]>
     let failures = Guarded(0)
+    /// When set, `branch()` and `checkpoint` wait here.
+    let branchGate = Guarded<AsyncGate?>(nil)
+    let checkpointGate = Guarded<AsyncGate?>(nil)
     /// Runs before each checkpoint, for checks against what was saved.
     let onCheckpoint: @Sendable (Int) -> Void
 
@@ -230,10 +263,14 @@ final class FakeWorkspace: RunWorkspace, @unchecked Sendable {
         self.onCheckpoint = onCheckpoint
     }
 
-    func branch() async -> String? { "feature" }
+    func branch() async -> String? {
+        if let gate = branchGate.current { await gate.wait() }
+        return "feature"
+    }
 
     func checkpoint(mode: CheckpointMode, runID: UUID, index: Int, message: String) async throws -> String {
         onCheckpoint(index)
+        if let gate = checkpointGate.current { await gate.wait() }
         log.withLock { $0.append("checkpoint \(index) \(message)") }
         let fail = failures.withLock { count -> Bool in
             guard count > 0 else { return false }

@@ -63,6 +63,14 @@ struct OrchestratorReconcilerTests {
         #expect(result.plan.milestones[0].tasks.map(\.id) == ["T1", "T2", "T6", "T4", "T7", "T3", "T5"])
     }
 
+    @Test func interruptedWriteTaskKeepsItsSignalOfPartialWork() throws {
+        let current = makePlan(("M1", [makeTask("T1", status: .interrupted), makeTask("R1", .readOnly, status: .interrupted)]))
+        let result = try merge(current, makePlan(("M1", [makeTask("T1"), makeTask("R1", .readOnly)])))
+        #expect(status(result.plan, "T1") == .interrupted)
+        // A reader leaves nothing behind, so it simply starts again.
+        #expect(status(result.plan, "R1") == .pending)
+    }
+
     @Test func idsOfDroppedOrRetiredTasksCannotBeReused() {
         let current = makePlan(("M1", [makeTask("T1", status: .done), makeTask("T2", status: .dropped), makeTask("T3")]))
         #expect(problems(current, makePlan(("M1", [makeTask("T2"), makeTask("T3")]))).contains { $0.contains("T2") && $0.contains("dropped") })

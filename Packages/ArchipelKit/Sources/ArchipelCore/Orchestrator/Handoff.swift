@@ -14,6 +14,9 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
     /// Picks up an earlier attempt that was cut off, so the worker gets the resume prompt and is told
     /// the tree may already hold part of its work.
     public var isContinuation: Bool
+    /// The plan revision the attempt ran under. A continuation reopens the old conversation only
+    /// when the plan has not been revised since, because that conversation holds the old instructions.
+    public var planRevision: Int
 
     public init(
         taskID: String,
@@ -25,7 +28,8 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
         failure: AttemptFailure? = nil,
         startedAt: Date = Date(),
         endedAt: Date? = nil,
-        isContinuation: Bool = false
+        isContinuation: Bool = false,
+        planRevision: Int = 0
     ) {
         self.taskID = taskID
         self.number = number
@@ -37,6 +41,7 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.isContinuation = isContinuation
+        self.planRevision = planRevision
     }
 
     public init(from decoder: any Decoder) throws {
@@ -51,6 +56,7 @@ public struct TaskAttempt: Codable, Equatable, Hashable, Sendable {
         startedAt = try c.decode(Date.self, forKey: .startedAt)
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
         isContinuation = try c.decodeIfPresent(Bool.self, forKey: .isContinuation) ?? false
+        planRevision = try c.decodeIfPresent(Int.self, forKey: .planRevision) ?? 0
     }
 }
 

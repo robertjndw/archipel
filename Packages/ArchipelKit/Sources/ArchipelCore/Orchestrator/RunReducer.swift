@@ -22,8 +22,12 @@ public enum RunEvent: Equatable, Sendable {
     case stalled(UUID)
     /// A session reported stalled showed activity again.
     case activityResumed(UUID)
-    /// The task's turn ran past the hard time limit.
-    case taskTimedOut(String)
+    /// A worker session's task ran past the hard time limit. Ignored unless the session is still
+    /// the task's current one, so a timer left over from an earlier attempt cannot end a later one.
+    case taskTimedOut(session: UUID)
+    /// The engine did not send a prompt after all, because the run paused or the session ended while
+    /// the prompt was being prepared. The run keeps it owed so Resume sends it.
+    case promptWithheld(UUID, PromptRequest)
     /// The app started again with this run loaded. Nothing that was in flight is still running.
     case relaunched
 
@@ -102,7 +106,8 @@ public struct SessionLaunch: Equatable, Sendable {
 }
 
 /// Which prompt to send, described rather than written so the reducer does not depend on wording.
-public enum PromptRequest: Equatable, Sendable {
+/// Encoded as `{"kind": ..., ...fields}` because a held prompt is saved with its session.
+public enum PromptRequest: Codable, Hashable, Sendable {
     /// The planner's role prompt, which carries the goal. Shown in the chat as the goal itself.
     case planner
     case worker(taskID: String)
@@ -111,6 +116,63 @@ public enum PromptRequest: Equatable, Sendable {
     case replanner(ReplanTrigger)
     case repair(StructuredReplyKind, problems: [String])
     case resume(taskID: String, sameSession: Bool, startCheckpoint: String?)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, taskID, milestoneID, from, to, trigger, replyKind, problems, sameSession, startCheckpoint
+    }
+
+    private struct UnknownKind: Error {}
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func string(_ key: CodingKeys) throws -> String { try c.decodeIfPresent(String.self, forKey: key) ?? "" }
+        switch try c.decode(String.self, forKey: .kind) {
+        case "planner": self = .planner
+        case "worker": self = .worker(taskID: try string(.taskID))
+        case "reviewer":
+            self = .reviewer(milestoneID: try c.decodeIfPresent(String.self, forKey: .milestoneID), from: try string(.from), to: try string(.to))
+        case "replanner": self = .replanner(try c.decodeIfPresent(ReplanTrigger.self, forKey: .trigger) ?? .userRequested)
+        case "repair":
+            let kind = StructuredReplyKind(rawValue: try string(.replyKind)) ?? .plan
+            self = .repair(kind, problems: try c.decodeIfPresent([String].self, forKey: .problems) ?? [])
+        case "resume":
+            self = .resume(
+                taskID: try string(.taskID),
+                sameSession: try c.decodeIfPresent(Bool.self, forKey: .sameSession) ?? false,
+                startCheckpoint: try c.decodeIfPresent(String.self, forKey: .startCheckpoint)
+            )
+        // Guessing would send the wrong prompt; the session decodes without one instead.
+        default: throw UnknownKind()
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .planner:
+            try c.encode("planner", forKey: .kind)
+        case .worker(let taskID):
+            try c.encode("worker", forKey: .kind)
+            try c.encode(taskID, forKey: .taskID)
+        case .reviewer(let milestoneID, let from, let to):
+            try c.encode("reviewer", forKey: .kind)
+            try c.encodeIfPresent(milestoneID, forKey: .milestoneID)
+            try c.encode(from, forKey: .from)
+            try c.encode(to, forKey: .to)
+        case .replanner(let trigger):
+            try c.encode("replanner", forKey: .kind)
+            try c.encode(trigger, forKey: .trigger)
+        case .repair(let kind, let problems):
+            try c.encode("repair", forKey: .kind)
+            try c.encode(kind.rawValue, forKey: .replyKind)
+            try c.encode(problems, forKey: .problems)
+        case .resume(let taskID, let sameSession, let startCheckpoint):
+            try c.encode("resume", forKey: .kind)
+            try c.encode(taskID, forKey: .taskID)
+            try c.encode(sameSession, forKey: .sameSession)
+            try c.encodeIfPresent(startCheckpoint, forKey: .startCheckpoint)
+        }
+    }
 }
 
 extension OrchestratorRun {
@@ -198,12 +260,19 @@ private struct RunReducer {
         case .checkpointRecorded(let taskID, let sha): checkpointRecorded(taskID, sha)
         case .checkpointFailed(let taskID, let message):
             guard let pending = run.pendingCheckpoint, pending.taskID == taskID else { return }
+            run.pendingCheckpoint?.isRequested = false
             setHold(.checkpointFailed(taskID: taskID ?? "", message: message))
         case .stalled(let id):
-            guard let session = run.agentSession(id), session.endedAt == nil else { return }
+            guard let session = run.agentSession(id), session.endedAt == nil, session.awaitingReply else { return }
+            // The softest hold: it never replaces another, and any other replaces it.
             if run.hold == nil { run.hold = .stalled(taskID: session.taskID ?? "") }
         case .activityResumed(let id): clearStall(for: id, advancing: true)
-        case .taskTimedOut(let taskID): timedOut(taskID)
+        case .taskTimedOut(let session): timedOut(session)
+        case .promptWithheld(let id, let prompt):
+            guard let i = sessionIndex(id), run.agentSessions[i].endedAt == nil else { return }
+            run.agentSessions[i].awaitingReply = false
+            run.agentSessions[i].heldPrompt = prompt
+            advance()
         case .approvePlan: approve()
         case .editDraft(let plan):
             guard run.phase == .awaitingPlanApproval else { return }
@@ -238,6 +307,7 @@ private struct RunReducer {
         // Each pass either acts and returns or settles a milestone; the bound only guards a bug.
         for _ in 0..<(run.plan.milestones.count * 2 + 8) {
             guard run.hold == nil, run.isActive else { return }
+            flushHeldPrompts()
             switch run.phase {
             case .planning:
                 ensurePlannerChat()
@@ -249,10 +319,18 @@ private struct RunReducer {
                 if openSession(role: .planner) == nil { _ = launch(role: .planner, taskID: nil) }
                 return
             case .reviewing(let milestoneID):
-                ensureReviewSession(scope: milestoneID)
+                if reviewCapReached(scope: milestoneID) {
+                    run.hold = .reviewCapReached(milestoneID: milestoneID)
+                } else {
+                    ensureReviewSession(scope: milestoneID)
+                }
                 return
             case .finalReview:
-                ensureReviewSession(scope: nil)
+                if reviewCapReached(scope: nil) {
+                    run.hold = .reviewCapReached(milestoneID: nil)
+                } else {
+                    ensureReviewSession(scope: nil)
+                }
                 return
             case .completed, .stopped:
                 return
@@ -261,10 +339,14 @@ private struct RunReducer {
                     run.hold = .signOff(milestoneID: waiting.id)
                     return
                 }
-                guard run.pendingCheckpoint == nil else { return }
+                if let pending = run.pendingCheckpoint {
+                    // Asked again only when no request is out, which is what a failure or a
+                    // relaunch leaves behind; Resume from any hold ends up here.
+                    if !pending.isRequested { issueCheckpoint(pending) }
+                    return
+                }
                 guard run.baseCheckpoint != nil else {
-                    run.pendingCheckpoint = PendingCheckpoint(taskID: nil, index: 0, message: "Base")
-                    commands.append(.readBaseCheckpoint)
+                    issueCheckpoint(PendingCheckpoint(taskID: nil, index: 0, message: "Base"))
                     return
                 }
                 switch RunScheduler.situation(run) {
@@ -371,8 +453,18 @@ private struct RunReducer {
                 setHold(.plannerNeedsUser(question: "The planner's plan could not be read: " + problems.joined(separator: " ")))
             }
         case .failed(let failure):
-            // A turn the user stopped leaves the chat open for them to carry on.
-            guard failure != .cancelled else { return }
+            if failure == .cancelled {
+                // The chat stays open. Approval waits on the user anyway; while planning, either the
+                // first prompt never got its answer and is owed again, or the user carries on.
+                guard run.phase == .planning, let i = sessionIndex(id) else { return }
+                if plannerHasReplied {
+                    setHold(.plannerNeedsUser(question: Self.continueInChat))
+                } else {
+                    run.agentSessions[i].heldPrompt = .planner
+                    setHold(.userPaused)
+                }
+                return
+            }
             endSession(id)
             setHold(.agentUnavailable(role: .planner, message: Self.describe(failure)))
         case .handoff, .review:
@@ -477,9 +569,8 @@ private struct RunReducer {
             replanUnreadable(id, problems)
         case .failed(let failure):
             endSession(id)
-            // Stopped by a pause: Resume runs the re-plan again in a fresh session.
-            guard failure != .cancelled else { return }
-            setHold(.agentUnavailable(role: .planner, message: Self.describe(failure)))
+            // Stopped by a pause or from the chat: Resume runs the re-plan again in a fresh session.
+            setHold(failure == .cancelled ? .userPaused : .agentUnavailable(role: .planner, message: Self.describe(failure)))
         case .handoff, .review:
             replanUnreadable(id, ["The reply has no `archipel-plan` block."])
         }
@@ -517,7 +608,8 @@ private struct RunReducer {
         let continuation = task.kind == .write && task.status == .interrupted
             && previous != nil && previous?.endCheckpoint == nil
         var resumeID: String?
-        if continuation, let previous, previous.failure == .cancelled || previous.failure == .signInRequired {
+        if continuation, let previous, previous.planRevision == run.planRevision,
+           previous.failure == .cancelled || previous.failure == .signInRequired {
             resumeID = run.agentSession(previous.sessionID)?.agentSessionID
         }
         guard let sessionID = launch(role: .worker, taskID: taskID, kind: task.kind, resume: resumeID) else { return false }
@@ -530,7 +622,8 @@ private struct RunReducer {
             sessionID: sessionID,
             startCheckpoint: continuation ? previous?.startCheckpoint : run.headCheckpoint,
             startedAt: now,
-            isContinuation: continuation
+            isContinuation: continuation,
+            planRevision: run.planRevision
         ))
         run.plan.milestones[m].tasks[t].status = .running
         return true
@@ -601,7 +694,7 @@ private struct RunReducer {
             setStatus(taskID, .interrupted)
             // Stopped from outside the run's own pause, such as the chat's stop button: the user
             // stepped in, so the task waits for them rather than starting over by itself.
-            if run.hold == nil { run.hold = .userPaused }
+            setHold(.userPaused)
         case .signInRequired:
             setStatus(taskID, .interrupted)
             setHold(.agentUnavailable(role: .worker, message: Self.describe(failure)))
@@ -627,15 +720,16 @@ private struct RunReducer {
         }
     }
 
-    mutating func timedOut(_ taskID: String) {
-        guard let index = run.attempts.lastIndex(where: { $0.taskID == taskID }),
-              activeAttempt(run.attempts[index].sessionID) == index else { return }
-        commands.append(.cancelTurn(run.attempts[index].sessionID))
+    mutating func timedOut(_ session: UUID) {
+        guard let index = activeAttempt(session),
+              run.attempts.lastIndex(where: { $0.taskID == run.attempts[index].taskID }) == index else { return }
+        commands.append(.cancelTurn(session))
         attemptFailed(index, .timedOut)
     }
 
     mutating func blockerAnswered(_ id: UUID, _ handoff: Handoff) {
-        guard openSession(id),
+        // Outside execution (a re-plan, say) the task may be about to change; the answer waits.
+        guard run.phase == .executing, openSession(id),
               let index = run.attempts.lastIndex(where: { $0.sessionID == id }),
               let task = run.plan.task(id: run.attempts[index].taskID),
               task.status == .blocked else { return }
@@ -705,12 +799,13 @@ private struct RunReducer {
         let index = run.attempts.filter { $0.endCheckpoint != nil }.count + 1
         let title = run.plan.task(id: taskID)?.title ?? ""
         let message = title.isEmpty ? taskID : "\(taskID): \(title)"
-        run.pendingCheckpoint = PendingCheckpoint(taskID: taskID, index: index, message: message)
-        commands.append(.recordCheckpoint(taskID: taskID, index: index, message: message))
+        issueCheckpoint(PendingCheckpoint(taskID: taskID, index: index, message: message))
     }
 
-    mutating func reissueCheckpoint() {
-        guard let pending = run.pendingCheckpoint else { return }
+    mutating func issueCheckpoint(_ pending: PendingCheckpoint) {
+        var pending = pending
+        pending.isRequested = true
+        run.pendingCheckpoint = pending
         if let taskID = pending.taskID {
             setStatus(taskID, .running)
             commands.append(.recordCheckpoint(taskID: taskID, index: pending.index, message: pending.message))
@@ -776,6 +871,12 @@ private struct RunReducer {
         run.reviews.append(ReviewRound(milestoneID: scope, round: round, sessionID: sessionID, fromCheckpoint: from, toCheckpoint: to))
     }
 
+    /// The scope's last round found major problems and used up the rounds; the user decides.
+    func reviewCapReached(scope: String?) -> Bool {
+        guard let last = run.reviews.last(where: { $0.milestoneID == scope }), last.verdict != nil else { return false }
+        return last.round >= limits.reviewRounds && last.findings.contains { $0.severity >= .major }
+    }
+
     mutating func reviewerReply(_ id: UUID, _ reply: TurnReply) {
         guard let index = run.reviews.lastIndex(where: { $0.sessionID == id }), run.reviews[index].verdict == nil else { return }
         switch reply {
@@ -789,8 +890,8 @@ private struct RunReducer {
             }
         case .failed(let failure):
             endSession(id)
-            guard failure != .cancelled else { return }
-            setHold(.agentUnavailable(role: .reviewer, message: Self.describe(failure)))
+            // Stopped by a pause or from the chat: Resume reruns the round in a fresh session.
+            setHold(failure == .cancelled ? .userPaused : .agentUnavailable(role: .reviewer, message: Self.describe(failure)))
         case .plan, .handoff, .noBlock:
             let problems = ["The reply has no `archipel-findings` block."]
             if !repair(id, kind: .findings, problems: problems) {
@@ -982,6 +1083,9 @@ private struct RunReducer {
             commands.append(.endSession(id))
             return
         }
+        // A repeated report must not send the first prompt twice.
+        guard !run.agentSessions[i].isReady else { return }
+        run.agentSessions[i].isReady = true
         if let agentID = info.agentSessionID { run.agentSessions[i].agentSessionID = agentID }
         run.agentSessions[i].resolvedMode = info.resolvedMode
         run.agentSessions[i].resolvedModel = info.resolvedModel
@@ -995,38 +1099,73 @@ private struct RunReducer {
         case .planner:
             switch run.phase {
             case .planning:
-                if !reopened { send(id, .planner) }
+                // A reopened chat whose planner already answered carries on with the user; anything
+                // else, including a first prompt that never got its answer, starts with the prompt.
+                if !reopened || !plannerHasReplied {
+                    queuePrompt(id, .planner)
+                } else if run.hold == nil {
+                    run.hold = .plannerNeedsUser(question: Self.continueInChat)
+                }
             case .replanning(let trigger):
-                send(id, .replanner(trigger))
+                queuePrompt(id, .replanner(trigger))
             default:
                 break
             }
         case .reviewer:
             guard let round = run.reviews.last(where: { $0.sessionID == id }) else { return }
-            send(id, .reviewer(milestoneID: round.milestoneID, from: round.fromCheckpoint ?? "", to: round.toCheckpoint ?? ""))
+            queuePrompt(id, .reviewer(milestoneID: round.milestoneID, from: round.fromCheckpoint ?? "", to: round.toCheckpoint ?? ""))
         case .worker:
             guard let attempt = run.attempt(inSession: id) else { return }
             // A reopened blocked chat waits for the user's answer; it gets no prompt.
             guard activeAttempt(id) != nil else { return }
             if attempt.isContinuation {
-                send(id, .resume(taskID: attempt.taskID, sameSession: reopened, startCheckpoint: attempt.startCheckpoint))
+                queuePrompt(id, .resume(taskID: attempt.taskID, sameSession: reopened, startCheckpoint: attempt.startCheckpoint))
             } else {
-                send(id, .worker(taskID: attempt.taskID))
+                queuePrompt(id, .worker(taskID: attempt.taskID))
             }
+        }
+    }
+
+    /// While the user has paused the run, or after a relaunch until they resume, nothing new is said
+    /// to an agent. Other holds are about other work, and a session already under way carries on.
+    var promptsWithheld: Bool {
+        run.hold == .userPaused || run.hold == .interrupted
+    }
+
+    /// Sends the prompt, or keeps it owed on the session until the next advance.
+    mutating func queuePrompt(_ id: UUID, _ prompt: PromptRequest) {
+        guard let i = sessionIndex(id) else { return }
+        if promptsWithheld {
+            run.agentSessions[i].heldPrompt = prompt
+        } else {
+            send(id, prompt)
+        }
+    }
+
+    mutating func flushHeldPrompts() {
+        for session in run.agentSessions where session.endedAt == nil && session.isReady {
+            if let prompt = session.heldPrompt { send(session.id, prompt) }
         }
     }
 
     mutating func send(_ id: UUID, _ prompt: PromptRequest) {
         guard let i = sessionIndex(id) else { return }
         run.agentSessions[i].awaitingReply = true
+        run.agentSessions[i].heldPrompt = nil
         commands.append(.sendPrompt(id, prompt))
     }
+
+    var plannerHasReplied: Bool {
+        run.agentSessions.contains { $0.role == .planner && $0.repliesReceived > 0 }
+    }
+
+    static let continueInChat = "The planning chat was reopened. Continue the conversation there."
 
     /// Sends a repair prompt if the turn has any left. False when the cap is reached.
     mutating func repair(_ id: UUID, kind: StructuredReplyKind, problems: [String]) -> Bool {
         guard let i = sessionIndex(id), run.agentSessions[i].repairPrompts < limits.repairPromptsPerTurn else { return false }
         run.agentSessions[i].repairPrompts += 1
-        send(id, .repair(kind, problems: problems))
+        queuePrompt(id, .repair(kind, problems: problems))
         return true
     }
 
@@ -1038,6 +1177,8 @@ private struct RunReducer {
         guard let i = sessionIndex(id), run.agentSessions[i].endedAt == nil else { return }
         run.agentSessions[i].endedAt = now
         run.agentSessions[i].awaitingReply = false
+        run.agentSessions[i].heldPrompt = nil
+        clearStall(for: id, advancing: false)
         commands.append(.endSession(id))
     }
 
@@ -1052,6 +1193,7 @@ private struct RunReducer {
         } else {
             run.agentSessions[i].awaitingReply = false
         }
+        if case .failed = reply {} else { run.agentSessions[i].repliesReceived += 1 }
         clearStall(for: id, advancing: false)
         switch run.agentSessions[i].role {
         case .planner: plannerReply(id, reply)
@@ -1091,6 +1233,8 @@ private struct RunReducer {
         if let i = sessionIndex(id), run.agentSessions[i].endedAt == nil {
             run.agentSessions[i].endedAt = now
             run.agentSessions[i].awaitingReply = false
+            run.agentSessions[i].heldPrompt = nil
+            clearStall(for: id, advancing: false)
         }
     }
 
@@ -1103,10 +1247,25 @@ private struct RunReducer {
 
     // MARK: Holds
 
-    /// Holds that come from a result replace nothing but the user's own pause, which would otherwise
-    /// hide why the run cannot go on once they resume.
+    /// Hold precedence, softest first:
+    /// 0. `userPaused` and `stalled`: they hide nothing the run needs to remember.
+    /// 1. Decisions (sign-off, a failed check, a blocker, limits, review cap, planner question,
+    ///    interrupted). Most are re-derived by `advance` from the run's state once the run is free.
+    /// 2. Failures of the machinery that block progress: `checkpointFailed`, `agentUnavailable`.
+    /// A hold from a result replaces one of the same or a lower rank, so a failure is never lost
+    /// behind a softer hold. Whatever it replaced either comes back from state on the next advance
+    /// or, for a pause, is answered by the Resume the user gives the harder hold.
     mutating func setHold(_ hold: RunHold) {
-        if run.hold == nil || run.hold == .userPaused { run.hold = hold }
+        if Self.rank(hold) >= Self.rank(run.hold) { run.hold = hold }
+    }
+
+    static func rank(_ hold: RunHold?) -> Int {
+        switch hold {
+        case nil: -1
+        case .userPaused?, .stalled?: 0
+        case .checkpointFailed?, .agentUnavailable?: 2
+        default: 1
+        }
     }
 
     mutating func clearPlannerHold() {
@@ -1140,21 +1299,14 @@ private struct RunReducer {
     /// so Resume leaves them in place and only reopens the chat the answer goes into.
     mutating func resume() {
         switch run.hold {
-        case nil, .userPaused?, .stalled?:
+        case nil, .userPaused?, .stalled?, .interrupted?, .checkpointFailed?, .agentUnavailable?:
+            // A checkpoint request left without an answer is asked again by the advance below.
             run.hold = nil
-        case .interrupted?:
-            run.hold = nil
-            reissueCheckpoint()
-        case .checkpointFailed?:
-            run.hold = nil
-            reissueCheckpoint()
         case .limit(.replansWithoutProgress)?:
             run.counters.replansSinceProgress = 0
             run.hold = nil
         case .limit?:
             // Still over the limit, the run holds again at once; the user raises it in settings first.
-            run.hold = nil
-        case .agentUnavailable?:
             run.hold = nil
         case .reviewCapReached(let scope)?:
             note(scope.map { "Review of \($0) accepted by the user with findings still open." }
@@ -1166,11 +1318,14 @@ private struct RunReducer {
                 // The re-plan starts over in a fresh session.
                 if let open = openSession(role: .planner) { endSession(open) }
                 run.hold = nil
-            } else if openSession(role: .planner) == nil {
+            } else if openSession(role: .planner) != nil {
+                return
+            } else if resumablePlannerID() != nil {
                 reopenPlannerChat()
                 return
             } else {
-                return
+                // Nothing to reopen: a fresh planner starts from the goal.
+                run.hold = nil
             }
         case .blocker(let taskID, _)?:
             reopenBlockedChat(taskID)
@@ -1221,6 +1376,8 @@ private struct RunReducer {
         guard run.isActive else { return }
 
         var inFlight = run.pendingCheckpoint != nil
+        run.pendingCheckpoint?.isRequested = false
+        if case .stalled = run.hold { run.hold = nil }
         for index in run.attempts.indices where run.attempts[index].endedAt == nil && run.attempts[index].failure == nil {
             // An accepted handoff waiting for its checkpoint is not cut off; the checkpoint is asked for again.
             if run.attempts[index].handoff == nil {
@@ -1258,8 +1415,11 @@ private struct RunReducer {
         if inFlight || run.hold == nil {
             run.hold = .interrupted
         }
-        for task in run.plan.allTasks where task.status == .blocked {
-            reopenBlockedChat(task.id)
+        // Only while executing: in a re-plan the task may be about to change or be dropped.
+        if run.phase == .executing {
+            for task in run.plan.allTasks where task.status == .blocked {
+                reopenBlockedChat(task.id)
+            }
         }
     }
 

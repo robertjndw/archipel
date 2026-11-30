@@ -75,6 +75,7 @@ struct OrchestratorReducerTests {
         #expect(d.run.agentSession(planner)?.repairPrompts == 0)
     }
 
+    /// Item 3b: the planner never answered, so the reopened conversation gets the prompt again.
     @Test func plannerFailureHoldsAndResumeReopensTheConversation() throws {
         var d = RunDriver()
         d.startSessions(d.send(.start))
@@ -84,8 +85,8 @@ struct OrchestratorReducerTests {
         let out = d.send(.resume)
         let launch = try #require(out.launches.first)
         #expect(launch.resumeAgentSessionID == "agent-1")
-        // A reopened conversation already has its instructions.
-        #expect(d.startSessions(out).prompts.isEmpty)
+        // The first turn never got its answer, so the prompt goes again.
+        #expect(d.startSessions(out).prompts == [.planner])
         #expect(d.run.hold == nil)
     }
 
@@ -442,7 +443,7 @@ struct OrchestratorReducerTests {
         var d = RunDriver()
         d.approve(threeTasks)
         let session = d.session(of: "T1")
-        let out = d.send(.taskTimedOut("T1"))
+        let out = d.send(.taskTimedOut(session: session))
         #expect(out.cancelled == [session])
         #expect(out.ended.contains(session))
         #expect(d.run.attempts(for: "T1").first?.failure == .timedOut)

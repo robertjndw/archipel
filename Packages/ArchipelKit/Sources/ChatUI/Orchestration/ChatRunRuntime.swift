@@ -21,7 +21,7 @@ public final class ChatRunRuntime: RunRuntime {
 
     /// The run's chats by session id. Ended ones stay, so a finished task's conversation can
     /// still be read for as long as the run is open.
-    public private(set) var chats: [UUID: ChatSession] = [:]
+    public internal(set) var chats: [UUID: ChatSession] = [:]
 
     @ObservationIgnored public let events: AsyncStream<RuntimeEvent>
     @ObservationIgnored private let continuation: AsyncStream<RuntimeEvent>.Continuation

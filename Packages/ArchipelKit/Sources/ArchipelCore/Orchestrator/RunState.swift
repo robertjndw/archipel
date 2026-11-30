@@ -235,8 +235,16 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
     public var resumedAgentSessionID: String?
     /// Repair prompts sent since the last turn that was not a repair.
     public var repairPrompts: Int
-    /// The engine sent a prompt and has not had the reply yet.
+    /// The engine asked for one of its own prompts to be sent and its reply has not arrived. Turns
+    /// the user types into the chat never set it; the chat's own state shows those.
     public var awaitingReply: Bool
+    /// The runtime reported the session started. A second report is ignored.
+    public var isReady: Bool
+    /// A prompt the run owes this session but held back while paused or interrupted; it is sent on
+    /// the next advance.
+    public var heldPrompt: PromptRequest?
+    /// Replies processed from this session, the engine's turns and the user's alike.
+    public var repliesReceived: Int
 
     public init(
         id: UUID = UUID(),
@@ -250,7 +258,10 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
         endedAt: Date? = nil,
         resumedAgentSessionID: String? = nil,
         repairPrompts: Int = 0,
-        awaitingReply: Bool = false
+        awaitingReply: Bool = false,
+        isReady: Bool = false,
+        heldPrompt: PromptRequest? = nil,
+        repliesReceived: Int = 0
     ) {
         self.id = id
         self.role = role
@@ -264,6 +275,9 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
         self.resumedAgentSessionID = resumedAgentSessionID
         self.repairPrompts = repairPrompts
         self.awaitingReply = awaitingReply
+        self.isReady = isReady
+        self.heldPrompt = heldPrompt
+        self.repliesReceived = repliesReceived
     }
 
     public init(from decoder: any Decoder) throws {
@@ -280,6 +294,10 @@ public struct RunAgentSession: Codable, Equatable, Hashable, Identifiable, Senda
         resumedAgentSessionID = try c.decodeIfPresent(String.self, forKey: .resumedAgentSessionID)
         repairPrompts = try c.decodeIfPresent(Int.self, forKey: .repairPrompts) ?? 0
         awaitingReply = try c.decodeIfPresent(Bool.self, forKey: .awaitingReply) ?? false
+        isReady = try c.decodeIfPresent(Bool.self, forKey: .isReady) ?? false
+        // A prompt this build cannot read is dropped: the session is ended at the next relaunch anyway.
+        heldPrompt = try? c.decodeIfPresent(PromptRequest.self, forKey: .heldPrompt)
+        repliesReceived = try c.decodeIfPresent(Int.self, forKey: .repliesReceived) ?? 0
     }
 }
 

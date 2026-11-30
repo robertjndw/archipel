@@ -123,6 +123,10 @@ public struct RunLimits: Codable, Equatable, Hashable, Sendable {
     public var parallelReaders: Int
     public var stallSeconds: Int
     public var taskSeconds: Int
+    /// How long an agent may take to start a session before the start counts as failed.
+    public var sessionStartSeconds: Int
+    /// How long recording a checkpoint may take before it counts as failed.
+    public var checkpointSeconds: Int
 
     public init(
         attemptsPerTask: Int = 2,
@@ -134,7 +138,9 @@ public struct RunLimits: Codable, Equatable, Hashable, Sendable {
         sessionsPerRun: Int = 80,
         parallelReaders: Int = 3,
         stallSeconds: Int = 900,
-        taskSeconds: Int = 3600
+        taskSeconds: Int = 3600,
+        sessionStartSeconds: Int = 120,
+        checkpointSeconds: Int = 120
     ) {
         self.attemptsPerTask = attemptsPerTask
         self.repairPromptsPerTurn = repairPromptsPerTurn
@@ -146,6 +152,8 @@ public struct RunLimits: Codable, Equatable, Hashable, Sendable {
         self.parallelReaders = parallelReaders
         self.stallSeconds = stallSeconds
         self.taskSeconds = taskSeconds
+        self.sessionStartSeconds = sessionStartSeconds
+        self.checkpointSeconds = checkpointSeconds
     }
 
     public init(from decoder: any Decoder) throws {
@@ -161,6 +169,8 @@ public struct RunLimits: Codable, Equatable, Hashable, Sendable {
         parallelReaders = try c.decodeIfPresent(Int.self, forKey: .parallelReaders) ?? d.parallelReaders
         stallSeconds = try c.decodeIfPresent(Int.self, forKey: .stallSeconds) ?? d.stallSeconds
         taskSeconds = try c.decodeIfPresent(Int.self, forKey: .taskSeconds) ?? d.taskSeconds
+        sessionStartSeconds = try c.decodeIfPresent(Int.self, forKey: .sessionStartSeconds) ?? d.sessionStartSeconds
+        checkpointSeconds = try c.decodeIfPresent(Int.self, forKey: .checkpointSeconds) ?? d.checkpointSeconds
     }
 
     public static func defaults(for effort: RunEffort) -> RunLimits {

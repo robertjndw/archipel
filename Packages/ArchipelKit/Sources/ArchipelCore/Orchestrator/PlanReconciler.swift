@@ -96,7 +96,9 @@ public enum PlanReconciler {
                 if let existing = currentByID[task.id] {
                     guard isMutable(existing) else { continue }
                     var updated = task
-                    updated.status = .pending
+                    // An interrupted write task may have left part of its work in the tree; staying
+                    // interrupted gets its next attempt the resume prompt that says so.
+                    updated.status = existing.status == .interrupted && updated.kind == .write ? .interrupted : .pending
                     updated.origin = existing.origin
                     if !sameContent(updated, existing) || existing.status != .pending
                         || currentMilestoneOf[task.id] != revisedMilestone.id {

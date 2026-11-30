@@ -128,6 +128,10 @@ struct OrchestratorModelTests {
         run.agentSessions[0].resumedAgentSessionID = "old"
         run.agentSessions[0].repairPrompts = 1
         run.agentSessions[0].awaitingReply = true
+        run.agentSessions[0].isReady = true
+        run.agentSessions[0].heldPrompt = .repair(.handoff, problems: ["p"])
+        run.agentSessions[0].repliesReceived = 3
+        run.attempts[0].planRevision = 2
         #expect(try decoder().decode(OrchestratorRun.self, from: encoder().encode(run)) == run)
 
         let json = """
@@ -139,11 +143,29 @@ struct OrchestratorModelTests {
         """
         let old = try decode(OrchestratorRun.self, json)
         #expect(old.planProblems.isEmpty && !old.draftEdited && !old.newerProposalAvailable)
-        #expect(old.pendingCheckpoint == PendingCheckpoint(taskID: "T1", index: 0, message: ""))
+        // A request read back from disk is never assumed to still be out.
+        #expect(old.pendingCheckpoint == PendingCheckpoint(taskID: "T1", index: 0, message: "", isRequested: false))
         #expect(!old.plan.milestones[0].awaitsSignOff && !old.plan.milestones[0].isFinalFixes)
         #expect(!old.attempts[0].isContinuation)
         #expect(old.agentSessions[0].resumedAgentSessionID == nil)
         #expect(old.agentSessions[0].repairPrompts == 0 && !old.agentSessions[0].awaitingReply)
+        #expect(!old.agentSessions[0].isReady && old.agentSessions[0].heldPrompt == nil && old.agentSessions[0].repliesReceived == 0)
+        #expect(old.attempts[0].planRevision == 0)
+    }
+
+    @Test func everyPromptRequestRoundTrips() throws {
+        let prompts: [PromptRequest] = [
+            .planner, .worker(taskID: "T1"), .reviewer(milestoneID: "M1", from: "a", to: "b"),
+            .reviewer(milestoneID: nil, from: "a", to: "b"), .replanner(.taskFailed("T1")),
+            .repair(.findings, problems: ["x", "y"]), .resume(taskID: "T1", sameSession: true, startCheckpoint: "a"),
+            .resume(taskID: "T2", sameSession: false, startCheckpoint: nil),
+        ]
+        for prompt in prompts {
+            #expect(try decoder().decode(PromptRequest.self, from: encoder().encode(prompt)) == prompt)
+        }
+        // A held prompt this build cannot read is dropped rather than guessed.
+        let json = #"{"id": "\#(UUID().uuidString)", "agent": "claude", "startedAt": "2023-11-14T22:13:20Z", "heldPrompt": {"kind": "teleport"}}"#
+        #expect(try decode(RunAgentSession.self, json).heldPrompt == nil)
     }
 
     @Test func severityIsOrdered() {
@@ -153,7 +175,7 @@ struct OrchestratorModelTests {
         #expect(RunEffort.economy < .balanced && RunEffort.balanced < .thorough)
     }
 
-    @Test func limitDefaults() {
+    @Test func limitDefaults() throws {
         let limits = RunLimits()
         #expect(limits.attemptsPerTask == 2)
         #expect(limits.repairPromptsPerTurn == 2)
@@ -165,6 +187,9 @@ struct OrchestratorModelTests {
         #expect(limits.parallelReaders == 3)
         #expect(limits.stallSeconds == 900)
         #expect(limits.taskSeconds == 3600)
+        #expect(limits.sessionStartSeconds == 120)
+        #expect(limits.checkpointSeconds == 120)
+        #expect(try decode(RunLimits.self, "{}") == limits)
         #expect(RunLimits.defaults(for: .economy).reviewRounds == 1)
         #expect(RunLimits.defaults(for: .balanced).reviewRounds == 2)
         #expect(RunLimits.defaults(for: .thorough).reviewRounds == 3)
