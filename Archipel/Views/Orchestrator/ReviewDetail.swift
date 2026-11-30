@@ -22,16 +22,14 @@ struct ReviewDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             RunDetailHeader(title: title, subtitle: subtitle) {
-                Picker("Show", selection: Binding(
-                    get: { viewState.reviewShowsTranscript ? Mode.transcript : .findings },
-                    set: { viewState.reviewShowsTranscript = $0 == .transcript }
-                )) {
-                    Text("Findings").tag(Mode.findings)
-                    Text("Transcript").tag(Mode.transcript)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                RunSegmentedSwitch(
+                    segments: [.init(title: "Findings", value: Mode.findings), .init(title: "Transcript", value: Mode.transcript)],
+                    selection: Binding(
+                        get: { viewState.reviewShowsTranscript ? Mode.transcript : .findings },
+                        set: { viewState.reviewShowsTranscript = $0 == .transcript }
+                    ),
+                    label: "Show"
+                )
                 .accessibilityIdentifier("orchestrator.detailMode")
             }
             Divider()

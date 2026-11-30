@@ -193,7 +193,7 @@ struct OrchestratorRunOutlineTests {
         let done = [Milestone(id: "M1", tasks: [task("T1", .done)])]
         #expect(active(hold: .signOff(milestoneID: "M1"), milestones: done, reviews: reviews) == .review(milestoneID: "M1", round: 2))
         #expect(active(hold: .reviewCapReached(milestoneID: "M1"), milestones: done, reviews: reviews) == .review(milestoneID: "M1", round: 2))
-        #expect(active(hold: .signOff(milestoneID: "M9"), milestones: done, reviews: reviews) == nil)
+        #expect(active(hold: .signOff(milestoneID: "M9"), milestones: done, reviews: reviews) == .planner)
 
         let running = [ReviewRound(milestoneID: nil, round: 1)]
         #expect(active(.finalReview, milestones: done, reviews: running) == .review(milestoneID: nil, round: 1))
@@ -204,7 +204,22 @@ struct OrchestratorRunOutlineTests {
         #expect(active(.executing, hold: .plannerNeedsUser(question: "q"), milestones: done) == .planner)
         #expect(active(.completed, milestones: done) == .summary)
         #expect(active(.stopped, milestones: done) == .summary)
-        #expect(active(.executing, milestones: done) == nil)
+        // Nothing at work and nothing run yet: the planner, so a row is always selected.
+        #expect(active(.executing, milestones: done) == .planner)
+    }
+
+    @Test func activeItemAfterRelaunch() {
+        // A relaunch holds the run as interrupted and marks what was running as interrupted.
+        let cut = [Milestone(id: "M1", tasks: [task("T1", .done), task("T2", .interrupted), task("T3", .interrupted)])]
+        #expect(RunOutline.activeItem(of: run(hold: .interrupted, milestones: cut)) == .task("T2"))
+        // Nothing was cut off: the task that ran last, rather than the planner.
+        var between = run(hold: .interrupted, milestones: [Milestone(id: "M1", tasks: [task("T1", .done), task("T2")])])
+        between.attempts = [TaskAttempt(taskID: "T1")]
+        #expect(RunOutline.activeItem(of: between) == .task("T1"))
+        // A dropped task is not shown, so it is never the one that ran last.
+        var dropped = run(milestones: [Milestone(id: "M1", tasks: [task("T1", .done), task("T2", .dropped)])])
+        dropped.attempts = [TaskAttempt(taskID: "T1"), TaskAttempt(taskID: "T2")]
+        #expect(RunOutline.activeItem(of: dropped) == .task("T1"))
     }
 
     @Test func textPreview() {

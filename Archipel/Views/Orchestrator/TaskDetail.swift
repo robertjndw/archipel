@@ -16,19 +16,25 @@ struct TaskDetail: View {
     var body: some View {
         let attempts = run.attempts(for: task.id)
         let handoff = run.latestHandoff(for: task.id)
-        let mode = OrchestratorTab.taskDetailMode(viewState.detail, in: run, taskID: task.id)
+        let hasChat = attempts.last.map { OrchestratorTab.hasConversation($0.sessionID, in: run, runtime: runtime) } ?? false
+        let mode = OrchestratorTab.taskDetailMode(viewState, in: run, taskID: task.id, hasChat: hasChat)
+        let item = RunItemID.task(task.id)
         VStack(spacing: 0) {
             RunDetailHeader(title: run.taskTitle(task.id), subtitle: statusLine(attempts: attempts)) {
-                Picker("Show", selection: Binding(get: { mode }, set: { viewState.detail = $0 })) {
-                    Text("Transcript").tag(OrchestratorViewState.Detail.transcript)
-                        .disabled(attempts.isEmpty)
-                    Text("Handoff").tag(OrchestratorViewState.Detail.handoff)
-                        .disabled(handoff == nil)
-                    Text("Task").tag(OrchestratorViewState.Detail.task)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                RunSegmentedSwitch(
+                    segments: [
+                        .init(title: "Transcript", value: .transcript, isEnabled: !attempts.isEmpty,
+                              help: attempts.isEmpty ? "The task has not started" : "The worker's conversation"),
+                        .init(title: "Handoff", value: .handoff, isEnabled: handoff != nil,
+                              help: handoff == nil ? "The worker has not handed off yet" : "What the worker reported"),
+                        .init(title: "Task", value: .task, help: "The task as planned"),
+                    ],
+                    selection: Binding(get: { mode }, set: { detail in
+                        viewState.detail = detail
+                        viewState.detailChosenFor = item
+                    }),
+                    label: "Show"
+                )
                 .accessibilityIdentifier("orchestrator.detailMode")
             }
             Divider()

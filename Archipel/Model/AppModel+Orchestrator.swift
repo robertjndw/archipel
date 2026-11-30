@@ -109,13 +109,15 @@ extension AppModel {
         let runtime = ChatRunRuntime(makeChat: { [weak self] agent, folder, resuming in
             await self?.makeRunChat(agent: agent, folder: folder, resuming: resuming)
         })
-        let profile = settings.orchestratorEffortProfile
         let engine = RunEngine(
             run: run,
             runtime: runtime,
             workspace: GitRunWorkspace(root: worktree.path, git: git),
             store: runStore,
-            modelPreference: { role, agent, settings in
+            modelPreference: { [weak self] role, agent, settings in
+                // Read when a session starts and not when the run was opened, so a model changed in
+                // Settings applies from the next task. The engine only asks from the main actor.
+                let profile = MainActor.assumeIsolated { self?.settings.orchestratorEffortProfile } ?? .builtIn
                 let tier = profile.tier(for: role, assignment: settings.roles[role], agent: agent, effort: settings.effort)
                 guard tier.model != nil || tier.thoughtLevel != nil else { return nil }
                 return ModelPreference(model: tier.model, thoughtLevel: tier.thoughtLevel)

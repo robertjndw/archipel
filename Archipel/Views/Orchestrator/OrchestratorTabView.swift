@@ -55,6 +55,7 @@ struct OrchestratorTabView: View {
         } actions: {
             Button("Close Tab") { model.close(tab: tabID) }
                 .buttonStyle(.glass)
+                .untinted()
                 .controlSize(.large)
         }
         // ContentUnavailableView only takes its ideal height.
@@ -127,16 +128,20 @@ private struct RunTabContent: View {
             .animation(reduceMotion ? nil : Motion.page, value: showsOutline)
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < OrchestratorTab.compactWidth } action: { isCompact = $0 }
-        // While following, the selection goes where the work is. Nil means the run is between
-        // steps; the last row stays shown until the next one starts.
+        // While following, the selection goes where the work is.
         .onChange(of: active, initial: true) { _, active in
-            guard viewState.followsActiveItem, let active else { return }
+            guard viewState.followsActiveItem else { return }
             viewState.selection = active
+        }
+        // A row that is gone, such as a task a re-plan dropped, gives way to the active one, so
+        // some row is always highlighted.
+        .onChange(of: outline) {
+            if let selected = viewState.selection, !run.contains(selected) { viewState.selection = active }
         }
         // A hold is the run asking for something, so it brings its row forward even after the
         // user wandered off.
         .onChange(of: run.hold) { old, new in
-            guard let new, new != old, Self.namesItem(new), let active else { return }
+            guard let new, new != old, Self.namesItem(new) else { return }
             viewState.selection = active
             viewState.followsActiveItem = true
         }
@@ -232,8 +237,10 @@ private struct RunTabContent: View {
     /// with a permission request, oldest first. A pause of the user's own is not news to them.
     static func waitingItems(in run: OrchestratorRun, pending: [PendingPermission]) -> [RunItemID] {
         var items: [RunItemID] = []
-        if let hold = run.hold, hold != .userPaused, let item = RunOutline.activeItem(of: run) {
-            items.append(item)
+        // A pause and a relaunch are quiet everywhere else in the app: the run waits, but for
+        // nothing the user has to decide. The bar at the bottom says so and offers Resume.
+        if let hold = run.hold, hold != .userPaused, hold != .interrupted {
+            items.append(RunOutline.activeItem(of: run))
         }
         for permission in pending {
             let item: RunItemID? = switch permission.role {

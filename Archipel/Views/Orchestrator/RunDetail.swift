@@ -83,17 +83,76 @@ struct RunDetail: View {
         }
     }
 
+    @ViewBuilder
     private var planner: some View {
         let id = run.plannerSessionID
         let isReplanning = if case .replanning = run.phase { true } else { false }
-        return RunChatSlot(
-            runtime: runtime,
-            sessionID: id,
-            session: id.flatMap(run.agentSession),
-            worktreeID: worktreeID,
-            runID: run.id,
-            isRunActive: run.isActive,
-            startingMessage: isReplanning ? "Starting the planner to revise the plan" : "Starting the planner"
-        )
+        if let id, !OrchestratorTab.hasConversation(id, in: run, runtime: runtime) {
+            PlannerRecap(run: run)
+        } else {
+            RunChatSlot(
+                runtime: runtime,
+                sessionID: id,
+                session: id.flatMap(run.agentSession),
+                worktreeID: worktreeID,
+                runID: run.id,
+                isRunActive: run.isActive,
+                startingMessage: isReplanning ? "Starting the planner to revise the plan" : "Starting the planner"
+            )
+        }
     }
 }
+
+/// The planner's row once its conversation is gone, as after a relaunch: what the conversation
+/// came to, which is the goal and the plan's own summary and context.
+struct PlannerRecap: View {
+    let run: OrchestratorRun
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RunDetailHeader(title: "Planner", subtitle: subtitle) { EmptyView() }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    part("Goal", run.goal)
+                    part("Plan", run.plan.summary)
+                    part("Context", run.plan.context)
+                    Label("The planner's conversation is not kept after a relaunch.", systemImage: "text.bubble")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(24)
+                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var subtitle: String {
+        let milestones = run.plan.milestones.count
+        let tasks = run.plan.allTasks.filter { $0.status != .dropped }.count
+        guard tasks > 0 else { return "No plan yet" }
+        return "\(milestones) \(milestones == 1 ? "milestone" : "milestones"), \(tasks) \(tasks == 1 ? "task" : "tasks")"
+    }
+
+    @ViewBuilder
+    private func part(_ title: String, _ text: String) -> some View {
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                RunSectionTitle(title)
+                Text(text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+#if DEBUG
+#Preview("Planner After Relaunch") {
+    PlannerRecap(run: .preview(.running))
+        .frame(width: 640, height: 420)
+        .background(Color(nsColor: .textBackgroundColor))
+        .preferredColorScheme(.dark)
+}
+#endif

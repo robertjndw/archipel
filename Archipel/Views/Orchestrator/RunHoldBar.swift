@@ -221,41 +221,79 @@ struct RunBarAction: Identifiable {
     }
 }
 
-/// A bottom bar with buttons for its actions. When the pane is too narrow for all of them, the
-/// quieter ones go into a menu next to the main one.
+/// A bottom bar with buttons for its actions. When the bar is too narrow for all of them next to
+/// its message, the quieter ones go into a menu beside the main one.
+///
+/// Measured rather than guessed: the buttons' own width, and the message's, which may take two
+/// lines. Everything shows as long as the message still fits in those two lines beside them.
 struct RunActionBar: View {
     let message: String
     let systemImage: String
     let actions: [RunBarAction]
 
-    @State private var isNarrow = false
+    @State private var barWidth: CGFloat = .infinity
+    @State private var buttonsWidth: CGFloat = 0
+    @State private var messageWidth: CGFloat = 0
     @State private var anchor = MenuAnchor()
 
+    /// The bar's padding, the spacing around the message and the message's symbol.
+    private static let chrome: CGFloat = 12 * 2 + 12 * 2 + 24
+
     var body: some View {
-        let shown = isNarrow && actions.count > 2 ? Array(actions.suffix(1)) : actions
-        let folded = isNarrow && actions.count > 2 ? Array(actions.dropLast()) : []
+        let folds = actions.count > 1 && !fitsAll
+        let shown = folds ? Array(actions.suffix(1)) : actions
+        let folded = folds ? Array(actions.dropLast()) : []
         BottomActionBar(message, systemImage: systemImage) {
             if !folded.isEmpty {
                 Button("More Actions", systemImage: "ellipsis") { showMenu(folded) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
+                    // The island's tint would fill a glass button; only the primary action is colored.
+                    .untinted()
                     .background(MenuAnchorView(anchor: anchor))
                     .help("More Actions")
+                    .accessibilityIdentifier("orchestrator.action.more")
             }
-            ForEach(shown) { action in
-                if action.isProminent {
-                    Button(action.title, action: action.perform)
-                        .buttonStyle(.glassProminent)
-                        .accessibilityIdentifier(action.id)
-                } else {
-                    Button(action.title, action: action.perform)
-                        .buttonStyle(.glass)
-                        .accessibilityIdentifier(action.id)
-                }
+            buttons(shown)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+        .background {
+            // What all the buttons and the message would take, measured off screen.
+            VStack {
+                HStack(spacing: 12) { buttons(actions) }
+                    .fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { buttonsWidth = $0 }
+                Text(message)
+                    .fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { messageWidth = $0 }
+            }
+            .hidden()
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var fitsAll: Bool {
+        // Two lines take a little over half the width of one.
+        let messageRoom = min(messageWidth, max(messageWidth / 2 + 24, 120))
+        return barWidth - Self.chrome - buttonsWidth >= messageRoom
+    }
+
+    @ViewBuilder
+    private func buttons(_ actions: [RunBarAction]) -> some View {
+        ForEach(actions) { action in
+            if action.isProminent {
+                Button(action.title, action: action.perform)
+                    .buttonStyle(.glassProminent)
+                    .fixedSize()
+                    .accessibilityIdentifier(action.id)
+            } else {
+                Button(action.title, action: action.perform)
+                    .buttonStyle(.glass)
+                    .untinted()
+                    .fixedSize()
+                    .accessibilityIdentifier(action.id)
             }
         }
-        // Room for the message and about 130 points per button; below that the extras fold away.
-        .onGeometryChange(for: Bool.self) { [needed = 120 + CGFloat(actions.count) * 130] in $0.size.width < needed } action: { isNarrow = $0 }
     }
 
     private func showMenu(_ actions: [RunBarAction]) {

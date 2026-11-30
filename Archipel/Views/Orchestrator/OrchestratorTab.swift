@@ -21,21 +21,21 @@ enum OrchestratorTab {
     @MainActor
     static func displayedChat(of entry: OrchestratorStore.Entry) -> ChatSession? {
         let run = entry.engine.run
-        guard let id = displayedSessionID(in: run, viewState: entry.viewState) else { return nil }
+        guard let id = displayedSessionID(in: run, viewState: entry.viewState, runtime: entry.runtime) else { return nil }
         return entry.runtime.chat(for: id)
     }
 
     /// The session whose chat the detail shows, by the same rules the detail itself follows.
     @MainActor
-    static func displayedSessionID(in run: OrchestratorRun, viewState: OrchestratorViewState) -> UUID? {
+    static func displayedSessionID(in run: OrchestratorRun, viewState: OrchestratorViewState, runtime: ChatRunRuntime) -> UUID? {
         guard run.hasStarted else { return nil }
         switch resolvedSelection(viewState.selection, in: run) {
         case .planner:
             return run.plannerSessionID
         case .task(let id):
-            guard !run.isEditingPlan else { return nil }
-            let mode = taskDetailMode(viewState.detail, in: run, taskID: id)
-            return mode == .transcript ? run.attempts(for: id).last?.sessionID : nil
+            guard !run.isEditingPlan, let session = run.attempts(for: id).last?.sessionID else { return nil }
+            let mode = taskDetailMode(viewState, in: run, taskID: id, hasChat: hasConversation(session, in: run, runtime: runtime))
+            return mode == .transcript ? session : nil
         case .review(let milestoneID, let round):
             guard viewState.reviewShowsTranscript else { return nil }
             return run.review(milestoneID: milestoneID, round: round)?.sessionID
@@ -48,21 +48,33 @@ enum OrchestratorTab {
     /// busy with. A re-plan can drop the selected task, and the detail must not go blank for it.
     static func resolvedSelection(_ selection: RunItemID?, in run: OrchestratorRun) -> RunItemID {
         if let selection, run.contains(selection) { return selection }
-        return RunOutline.activeItem(of: run) ?? .planner
+        return RunOutline.activeItem(of: run)
     }
 
-    /// A task's tab, settled against what the task has: no handoff yet shows the transcript, and
-    /// no attempt yet shows the task itself.
-    static func taskDetailMode(_ requested: OrchestratorViewState.Detail, in run: OrchestratorRun, taskID: String) -> OrchestratorViewState.Detail {
+    /// A task's tab, settled against what the task has. No attempt yet shows the task itself, and
+    /// no handoff yet shows the transcript. A transcript whose chat is gone, as after a relaunch,
+    /// gives way to the handoff or the task, unless the user picked it for this very task.
+    static func taskDetailMode(_ viewState: OrchestratorViewState, in run: OrchestratorRun, taskID: String, hasChat: Bool) -> OrchestratorViewState.Detail {
         let hasAttempt = !run.attempts(for: taskID).isEmpty
-        switch requested {
-        case .handoff where run.latestHandoff(for: taskID) == nil:
-            return hasAttempt ? .transcript : .task
+        let hasHandoff = run.latestHandoff(for: taskID) != nil
+        let chosen = viewState.detailChosenFor == .task(taskID)
+        switch viewState.detail {
+        case .handoff where !hasHandoff:
+            return hasAttempt && hasChat ? .transcript : .task
         case .transcript where !hasAttempt:
             return .task
+        case .transcript where !hasChat && !chosen:
+            return hasHandoff ? .handoff : .task
         default:
-            return requested
+            return viewState.detail
         }
+    }
+
+    /// Whether a session's chat is there to show, or is on its way: one still starting has no chat
+    /// yet but will. One that ended without a chat, as every session does across a relaunch, will not.
+    @MainActor
+    static func hasConversation(_ session: UUID, in run: OrchestratorRun, runtime: ChatRunRuntime) -> Bool {
+        runtime.chat(for: session) != nil || run.agentSession(session).map { $0.endedAt == nil } ?? false
     }
 
     /// Agents end their replies with a block of JSON for the app. In the chat each is one quiet line.
@@ -188,6 +200,15 @@ extension RunAutonomy {
             case .handsOff: "Hands-Off"
             case .milestoneSignOff: "Milestone Sign-Off"
             case .askEverything: "Ask Every Time"
+            }
+        }
+
+        var symbolName: String {
+            switch self {
+            case .startWithoutApproval: "forward"
+            case .handsOff: "hand.raised.slash"
+            case .milestoneSignOff: "flag"
+            case .askEverything: "hand.raised"
             }
         }
 

@@ -13,6 +13,8 @@ struct RunGoalView: View {
     let isFocused: Bool
 
     @State private var goal = ""
+    @State private var textHeight: CGFloat = 0
+    @State private var minimumHeight: CGFloat = 51
     @State private var showsSettings = false
     @FocusState private var fieldFocused: Bool
 
@@ -60,30 +62,37 @@ struct RunGoalView: View {
     private func field(canStart: Bool) -> some View {
         let isEmpty = goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(alignment: .bottom, spacing: 8) {
-            // The text sizes the field and the editor is laid over it, so the field grows a line
-            // at a time as the goal does.
-            Text(goal.isEmpty ? " " : goal + " ")
+            // The editor is as tall as its text, measured by a hidden copy laid out at the same
+            // width: three lines to start with, growing a line at a time, then scrolling.
+            TextEditor(text: $goal)
                 .font(.body)
-                .fixedSize(horizontal: false, vertical: true)
+                .scrollContentBackground(.hidden)
+                .focused($fieldFocused)
+                // The editor's text starts a few points in; this lines it up with the placeholder
+                // and with the copy it is measured by.
+                .padding(.horizontal, -5)
+                .onKeyPress(.return, phases: .down) { press in
+                    // Shift-Return and Option-Return are new lines, as in the chat.
+                    guard press.modifiers.isDisjoint(with: [.shift, .option]) else { return .ignored }
+                    submit()
+                    return .handled
+                }
+                .accessibilityLabel("Goal")
+                .accessibilityIdentifier("orchestrator.goal")
+                .frame(height: min(max(textHeight, minimumHeight), Self.maximumFieldHeight))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .hidden()
-                .frame(maxHeight: Self.maximumFieldHeight, alignment: .top)
-                .overlay(alignment: .topLeading) {
-                    TextEditor(text: $goal)
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
-                        .focused($fieldFocused)
-                        // The editor's text starts a few points in; this lines it up with the
-                        // placeholder and with the text it is measured by.
-                        .padding(.horizontal, -5)
-                        .onKeyPress(.return, phases: .down) { press in
-                            // Shift-Return and Option-Return are new lines, as in the chat.
-                            guard press.modifiers.isDisjoint(with: [.shift, .option]) else { return .ignored }
-                            submit()
-                            return .handled
-                        }
-                        .accessibilityLabel("Goal")
-                        .accessibilityIdentifier("orchestrator.goal")
+                .background(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(goal.isEmpty ? " " : goal + " ")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+                        Text(verbatim: "1\n2\n3")
+                            .fixedSize()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { minimumHeight = $0 }
+                    }
+                    .font(.body)
+                    .hidden()
+                    .accessibilityHidden(true)
                 }
                 .overlay(alignment: .topLeading) {
                     if goal.isEmpty {

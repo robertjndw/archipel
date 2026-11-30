@@ -63,6 +63,9 @@ struct RunOutlineSectionHeader: View {
                     .accessibilityLabel(Self.spoken(progress))
             }
         }
+        // A sidebar list lays its headers out wider than its rows, by the selection's inset. Taking
+        // that back ends the count where the rows' details end, as in Settings' agent list.
+        .padding(.trailing, 12)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }

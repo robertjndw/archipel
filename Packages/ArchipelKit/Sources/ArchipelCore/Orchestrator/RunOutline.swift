@@ -101,9 +101,12 @@ public struct RunOutline: Equatable, Sendable {
     }
 
     /// The row the run is busy with or waiting on, for a selection that follows the work: the task or review
-    /// the hold names, else the first running task, else a running review, else the planner while planning
-    /// or awaiting approval, else the summary when finished.
-    public static func activeItem(of run: OrchestratorRun) -> RunItemID? {
+    /// the hold names (for a run cut off by a relaunch, the first task it cut off), else the first running
+    /// task, else a running review, else the planner while planning or awaiting approval, else the summary
+    /// when finished. Between steps it stays on the task that ran last, so a selection that follows does not
+    /// jump to the planner and back while a checkpoint is recorded; with nothing run yet it is the planner.
+    /// Never nil, so the tab always has a row to show and highlight.
+    public static func activeItem(of run: OrchestratorRun) -> RunItemID {
         let visible = Set(run.plan.allTasks.filter { $0.status != .dropped }.map(\.id))
         switch run.hold {
         case .blocker(let id, _), .stalled(let id), .checkFailed(let id), .checkpointFailed(let id, _):
@@ -114,6 +117,8 @@ public struct RunOutline: Equatable, Sendable {
             if let item = latestReview(of: id, in: run) { return item }
         case .plannerNeedsUser:
             return .planner
+        case .interrupted:
+            if let cut = run.plan.allTasks.first(where: { $0.status == .interrupted }) { return .task(cut.id) }
         default:
             break
         }
@@ -126,8 +131,10 @@ public struct RunOutline: Equatable, Sendable {
         switch run.phase {
         case .planning, .awaitingPlanApproval, .replanning: return .planner
         case .completed, .stopped: return .summary
-        default: return nil
+        default: break
         }
+        if let last = run.attempts.last(where: { visible.contains($0.taskID) }) { return .task(last.taskID) }
+        return .planner
     }
 
     /// A few lines such as "done  Add schema" for a text preview of the run. Rows without a state are left out.

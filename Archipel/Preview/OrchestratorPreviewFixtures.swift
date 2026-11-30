@@ -291,6 +291,25 @@ extension AppModel {
         return model
     }
 
+    /// The running sample as it comes back after a relaunch: held as interrupted, its running task
+    /// cut off, every session ended, and no chats.
+    static func relaunchedRunPreview() -> AppModel {
+        typealias P = OrchestratorPreviews
+        var run = OrchestratorRun.preview(.running)
+        run.hold = .interrupted
+        run.plan = P.withStatuses(["T2": .interrupted], in: run.plan)
+        for index in run.agentSessions.indices where run.agentSessions[index].endedAt == nil {
+            run.agentSessions[index].endedAt = P.start.addingTimeInterval(30 * 60)
+        }
+        for index in run.attempts.indices where run.attempts[index].endedAt == nil {
+            run.attempts[index].endedAt = P.start.addingTimeInterval(30 * 60)
+            run.attempts[index].failure = .cancelled
+        }
+        let model = AppModel.preview()
+        model.orchestrator.add(.preview(run), for: P.runID)
+        return model
+    }
+
     /// A run whose file could not be opened.
     static func unavailableRunPreview() -> AppModel {
         let model = AppModel.preview()

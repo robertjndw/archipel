@@ -58,35 +58,59 @@ struct OrchestratorHeader: View, Equatable {
     @State private var autonomyAnchor = MenuAnchor()
     @State private var pickerAnchor = MenuAnchor()
 
+    /// When the line is short of room, what gives way: first the title truncates, down to a
+    /// short minimum; then the progress drops its count and keeps the bar; then the autonomy setting
+    /// keeps only its symbol. The primary action, the pill and the run's own controls never clip.
+    /// Each step is a layout priority: higher ones are measured first, at their full size, and the
+    /// title's minimum is held back for it.
+    private enum Priority {
+        static let title: Double = 0
+        static let progress: Double = 1
+        static let autonomy: Double = 2
+        static let fixed: Double = 3
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             if summary.hasStarted {
                 RunStatusGlyph(status: summary.status, restingSymbol: summary.statusSymbol)
                     .help(summary.statusLabel)
+                    .layoutPriority(Priority.fixed)
             }
             title
-                .layoutPriority(1)
+                .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(Priority.title)
             if summary.total > 0 {
                 progress
+                    .layoutPriority(Priority.progress)
                     .transition(.opacity)
             }
             if let picker = summary.picker {
                 itemPicker(picker)
+                    .layoutPriority(Priority.progress)
             }
-            Spacer(minLength: 8)
             if !summary.waiting.isEmpty {
                 needsYou
+                    .layoutPriority(Priority.fixed)
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
+            }
+            if summary.hasStarted, summary.isActive {
+                autonomy
+                    .layoutPriority(Priority.autonomy)
             }
             if summary.isEditingPlan {
                 Button("Start Run", systemImage: "play.fill") { engine.approvePlan() }
                     .buttonStyle(.glassProminent)
+                    .fixedSize()
                     .disabled(!summary.canApprove)
                     .help(summary.canApprove ? "Approve the plan and start working through it" : "The plan has no tasks yet")
                     .accessibilityIdentifier("orchestrator.approve")
+                    .layoutPriority(Priority.fixed)
                     .transition(.opacity)
             }
             controls
+                .fixedSize()
+                .layoutPriority(Priority.fixed)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 12)
@@ -94,6 +118,7 @@ struct OrchestratorHeader: View, Equatable {
         .animation(reduceMotion ? nil : Motion.hover, value: summary.waiting.isEmpty)
         .animation(reduceMotion ? nil : Motion.hover, value: summary.isEditingPlan)
         .animation(reduceMotion ? nil : Motion.page, value: summary.total > 0)
+        .animation(reduceMotion ? nil : Motion.hover, value: summary.isActive)
         .confirmationDialog("Stop this run?", isPresented: $confirmsStop) {
             Button("Stop Run", role: .destructive) { engine.stop() }
             Button("Cancel", role: .cancel) {}
@@ -148,20 +173,25 @@ struct OrchestratorHeader: View, Equatable {
     }
 
     private var progress: some View {
-        HStack(spacing: 6) {
-            Text("\(summary.done) of \(summary.total)")
-                .font(.callout)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .contentTransition(.numericText(value: Double(summary.done)))
-            ProgressView(value: Double(summary.done), total: Double(max(summary.total, 1)))
-                .progressViewStyle(.linear)
-                .controlSize(.small)
-                .frame(width: 56)
+        let bar = ProgressView(value: Double(summary.done), total: Double(max(summary.total, 1)))
+            .progressViewStyle(.linear)
+            .controlSize(.small)
+            .frame(width: 56)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                Text("\(summary.done) of \(summary.total)")
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText(value: Double(summary.done)))
+                    .fixedSize()
+                bar
+            }
+            bar
         }
         .animation(reduceMotion ? nil : Motion.page, value: summary.done)
         .animation(reduceMotion ? nil : Motion.page, value: summary.total)
-        .fixedSize()
+        .help("\(summary.done) of \(summary.total) tasks done")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Progress")
         .accessibilityValue("\(summary.done) of \(summary.total) tasks done")
@@ -170,6 +200,9 @@ struct OrchestratorHeader: View, Equatable {
 
     // MARK: Waiting
 
+    /// A quiet capsule in the color the app gives everything that waits for the user, the same
+    /// orange as a tab's or a sidebar row's waiting glyph. Never a filled button: the header's one
+    /// prominent control is its primary action.
     private var needsYou: some View {
         let count = summary.waiting.count
         return Button {
@@ -182,6 +215,7 @@ struct OrchestratorHeader: View, Equatable {
                     .foregroundStyle(.orange)
                     .symbolEffect(.bounce, options: .nonRepeating, value: count)
                 Text("Needs You")
+                    .foregroundStyle(.primary)
                 if count > 1 {
                     Text(count, format: .number)
                         .monospacedDigit()
@@ -189,8 +223,13 @@ struct OrchestratorHeader: View, Equatable {
                         .contentTransition(.numericText(value: Double(count)))
                 }
             }
+            .font(.callout)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(.orange.opacity(0.15), in: .capsule)
+            .contentShape(.capsule)
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.plain)
         .fixedSize()
         .help(count > 1 ? "Show the next of \(count) things waiting for you" : "Show what is waiting for you")
         .accessibilityLabel("Needs You")
@@ -208,12 +247,12 @@ struct OrchestratorHeader: View, Equatable {
             HStack(spacing: 4) {
                 Text(current?.title ?? "Planner")
                     .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .imageScale(.small)
-                    .foregroundStyle(.secondary)
+                RunBarChevron()
             }
+            .foregroundStyle(.secondary)
+            .runBarItem()
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .background(MenuAnchorView(anchor: pickerAnchor))
         .help("Show another part of the run")
         .accessibilityLabel("Shown Item")
@@ -242,36 +281,53 @@ struct OrchestratorHeader: View, Equatable {
 
     // MARK: Controls
 
-    @ViewBuilder
-    private var controls: some View {
-        if summary.hasStarted {
-            Button {
-                showAutonomyMenu()
-            } label: {
+    /// How much the run asks of the user, drawn like the chat composer's mode: a setting, not an
+    /// action, so text and a chevron rather than a button with a fill.
+    private var autonomy: some View {
+        Button {
+            showAutonomyMenu()
+        } label: {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) {
+                    Image(systemName: summary.autonomy.symbolName)
                     Text(summary.autonomy.shortTitle)
-                    Image(systemName: "chevron.down")
-                        .imageScale(.small)
+                        .lineLimit(1)
+                        .fixedSize()
+                    RunBarChevron()
+                }
+                HStack(spacing: 4) {
+                    Image(systemName: summary.autonomy.symbolName)
+                    RunBarChevron()
                 }
             }
-            .buttonStyle(.glass)
-            .fixedSize()
-            .background(MenuAnchorView(anchor: autonomyAnchor))
-            .help("How much the run asks of you")
-            .accessibilityLabel("Autonomy")
-            .accessibilityValue(summary.autonomy.title)
-            .accessibilityIdentifier("orchestrator.autonomy")
+            .foregroundStyle(.secondary)
+            .runBarItem()
         }
+        .buttonStyle(.plain)
+        .background(MenuAnchorView(anchor: autonomyAnchor))
+        .help("\(summary.autonomy.title): \(summary.autonomy.subtitle)")
+        .accessibilityLabel("Autonomy")
+        .accessibilityValue(summary.autonomy.title)
+        .accessibilityIdentifier("orchestrator.autonomy")
+    }
 
+    /// Only what can act now: nothing to pause before the plan is approved, and nothing that
+    /// steers a run that has ended. Settings go with it, since they only shape work still to come.
+    @ViewBuilder
+    private var controls: some View {
         HStack(spacing: 0) {
-            Button("Run Settings", systemImage: "slider.horizontal.3") { showsSettings.toggle() }
-                .help("Run Settings")
-                .accessibilityIdentifier("orchestrator.settings")
-                .popover(isPresented: $showsSettings, arrowEdge: .bottom) {
-                    RunSettingsPopover(engine: engine, settings: summary.settings, canChangeCheckpoints: summary.canChangeCheckpoints)
-                }
+            if summary.isActive {
+                Button("Run Settings", systemImage: "slider.horizontal.3") { showsSettings.toggle() }
+                    .help("Run Settings")
+                    .accessibilityIdentifier("orchestrator.settings")
+                    .popover(isPresented: $showsSettings, arrowEdge: .bottom) {
+                        RunSettingsPopover(engine: engine, settings: summary.settings, canChangeCheckpoints: summary.canChangeCheckpoints)
+                    }
+            }
             if summary.hasStarted, summary.isActive {
-                pauseButton
+                if summary.isPlanApproved {
+                    pauseButton
+                }
                 Button("Stop Run", systemImage: "stop.circle") { confirmsStop = true }
                     .help("Stop Run")
                     .accessibilityIdentifier("orchestrator.stop")
@@ -321,36 +377,36 @@ struct OrchestratorHeader: View, Equatable {
 }
 
 #if DEBUG
-private func previewHeader(_ summary: OrchestratorHeader.Summary) -> some View {
+private func previewHeader(_ summary: OrchestratorHeader.Summary, width: CGFloat = 900) -> some View {
     OrchestratorHeader(engine: OrchestratorStore.Entry.preview(.preview(.running)).engine, summary: summary, select: { _ in }, follow: { _ in })
         .environment(AppModel.preview())
-        .frame(width: 820)
+        .frame(width: width)
         .background(Color(nsColor: .textBackgroundColor))
 }
 
-#Preview("Header") {
+private let longTitle = "Add offline mode to the sync engine, queue changes and replay them on reconnect"
+
+/// The states with the most in the line: a plan waiting for approval with something else waiting
+/// too, and a run at work with progress and two things waiting.
+private func previewWidths(_ width: CGFloat) -> some View {
     VStack(spacing: 0) {
-        previewHeader(.init(title: OrchestratorTab.defaultTitle))
-        Divider()
-        previewHeader(.init(title: "Add offline mode to the sync engine", hasStarted: true, status: .needsUser, isEditingPlan: true, canApprove: true))
+        previewHeader(.init(
+            title: longTitle, hasStarted: true, status: .needsUser, done: 0, total: 5, isEditingPlan: true, canApprove: true,
+            waiting: [.planner]
+        ), width: width)
         Divider()
         previewHeader(.init(
-            title: "Add offline mode to the sync engine", hasStarted: true, status: .working, done: 3, total: 8,
+            title: longTitle, hasStarted: true, status: .working, done: 3, total: 8,
             isPlanApproved: true, waiting: [.task("T2"), .planner], canPause: true
-        ))
+        ), width: width)
         Divider()
-        previewHeader(.init(
-            title: "Add offline mode to the sync engine", hasStarted: true, status: .interrupted, done: 3, total: 8,
-            isPlanApproved: true, canResume: true
-        ))
+        previewHeader(.init(title: longTitle, hasStarted: true, isActive: false, status: .done, done: 8, total: 8, isPlanApproved: true), width: width)
     }
 }
 
-#Preview("Header, Dark") {
-    previewHeader(.init(
-        title: "Add offline mode to the sync engine", hasStarted: true, status: .working, done: 5, total: 8,
-        isPlanApproved: true, waiting: [.task("T2")], canPause: true
-    ))
-    .preferredColorScheme(.dark)
-}
+#Preview("Header, 1200") { previewWidths(1200) }
+#Preview("Header, 900") { previewWidths(900) }
+#Preview("Header, 700") { previewWidths(700) }
+#Preview("Header, 700, Dark") { previewWidths(700).preferredColorScheme(.dark) }
+#Preview("Header, No Goal") { previewHeader(.init(title: OrchestratorTab.defaultTitle)) }
 #endif

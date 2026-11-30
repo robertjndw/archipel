@@ -12,6 +12,9 @@ final class OrchestratorViewState {
     /// True until the user picks a row themselves; the selection then stays where they put it.
     var followsActiveItem = true
     var detail = Detail.transcript
+    /// The task whose tab the user picked last. Only that task shows an empty transcript when its
+    /// chat is gone; any other falls back to what it still has.
+    var detailChosenFor: RunItemID?
     /// A review shows its findings; this flips it to the reviewer's chat.
     var reviewShowsTranscript = false
     var listWidth: CGFloat = 264

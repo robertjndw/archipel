@@ -41,6 +41,9 @@ private struct RunTabPreview: View {
 #Preview("Running") { RunTabPreview(state: .running) }
 #Preview("Running, Dark") { RunTabPreview(state: .running).preferredColorScheme(.dark) }
 #Preview("Running, Narrow") { RunTabPreview(state: .running, width: 480) }
+#Preview("Task with Live Chat") { RunTabPreview(state: .running, selection: .task("T2")) }
+#Preview("Task with Live Chat, Dark") { RunTabPreview(state: .running, selection: .task("T2")).preferredColorScheme(.dark) }
+#Preview("Task After Relaunch") { RunTabPreview(state: .running, model: .relaunchedRunPreview()) }
 #Preview("Handoff") { RunTabPreview(state: .running, selection: .task("T1"), detail: .handoff) }
 #Preview("Handoff, Dark") { RunTabPreview(state: .running, selection: .task("T1"), detail: .handoff).preferredColorScheme(.dark) }
 #Preview("Task Info") { RunTabPreview(state: .running, selection: .task("T4"), detail: .task) }
@@ -55,4 +58,23 @@ private struct RunTabPreview: View {
 #Preview("Finished, Dark") { RunTabPreview(state: .finished).preferredColorScheme(.dark) }
 #Preview("Stopped") { RunTabPreview(state: .stopped) }
 #Preview("Unavailable") { RunTabPreview(state: .noGoal, model: .unavailableRunPreview()) }
+/// The outline arriving. Making the tab wider than `OrchestratorTab.compactWidth` brings the outline
+/// in by the same path the plan's arrival does: `showsOutline` turns true and the list slides in from
+/// the leading edge while the detail gives it room. Use the live canvas and the button.
+private struct OutlineArrivalPreview: View {
+    @State private var isWide = false
+    let model = AppModel.orchestratorPreview(.planProposed)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(isWide ? "Narrow" : "Widen") { isWide.toggle() }
+            OrchestratorTabView(runID: OrchestratorPreviews.runID, tabID: UUID(), worktree: PreviewFixtures.mainWorktree, isFocused: true)
+                .environment(model)
+                .frame(width: isWide ? 900 : 500, height: 560)
+        }
+        .padding(8)
+    }
+}
+
+#Preview("Outline Arriving") { OutlineArrivalPreview() }
 #endif

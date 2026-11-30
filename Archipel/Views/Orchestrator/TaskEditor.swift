@@ -55,13 +55,11 @@ struct TaskEditor: View {
                         .focused($focus, equals: .title)
                         .onSubmit { commit() }
                         .accessibilityIdentifier("orchestrator.task.title")
-                    Picker("Kind", selection: $kind) {
-                        Text("Edits Code").tag(TaskKind.write)
-                        Text("Read-Only").tag(TaskKind.readOnly)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
+                    RunSegmentedSwitch(
+                        segments: [.init(title: "Edits Code", value: TaskKind.write), .init(title: "Read-Only", value: TaskKind.readOnly)],
+                        selection: $kind,
+                        label: "Kind"
+                    )
                     .help("A read-only task may look but not change files, and can run next to other read-only tasks.")
                 }
 
