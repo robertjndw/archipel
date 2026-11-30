@@ -71,6 +71,8 @@ extension AppModel {
 
     /// How many sessions quitting would cut short: the ones closing a tab asks about.
     var sessionsWithWorkInFlight: Int {
-        workspace.allSessionIDs.filter { activities[$0]?.hasWorkInFlight == true || foregroundCommand(of: $0) != nil }.count
+        let sessions = workspace.allSessionIDs.filter { activities[$0]?.hasWorkInFlight == true || foregroundCommand(of: $0) != nil }.count
+        // A run counts once, however many agents it has going.
+        return sessions + workspace.allOrchestratorRunIDs.filter { activities[$0]?.hasWorkInFlight == true }.count
     }
 }

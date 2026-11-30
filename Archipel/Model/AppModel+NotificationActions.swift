@@ -14,16 +14,21 @@ extension AppModel {
 
     // MARK: Posting
 
-    func deliverNotification(session: Session, activity: SessionActivity, title: String, subtitle: String) {
+    func deliverNotification(subject: AttentionSubject, activity: SessionActivity, title: String, subtitle: String) {
         if settings.holdsNotificationsWhileSharingScreen, ScreenSharingDetector.isSharing() {
             // What the session's older notification said is out of date, and the summary will cover it.
-            notifier.clear(sessionID: session.id)
-            notifier.held.hold(session.id)
+            notifier.clear(sessionID: subject.id)
+            notifier.held.hold(subject.id)
             watchForSharingToEnd()
             return
         }
+        // A run's banner only opens it. What it waits for is decided in its tab, with the plan in view.
+        let category: AttentionNotifier.Category? = switch subject {
+        case .session(let session): notificationCategory(for: session, activity: activity)
+        case .run: nil
+        }
         notifier.post(
-            sessionID: session.id,
+            sessionID: subject.id,
             title: title,
             subtitle: subtitle,
             // A request without a summary must not borrow the text of whatever came before it.
@@ -31,7 +36,7 @@ extension AppModel {
             playsSound: settings.playsNotificationSound,
             status: activity.status,
             request: activity.pendingRequest,
-            category: notificationCategory(for: session, activity: activity)
+            category: category
         )
     }
 

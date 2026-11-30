@@ -1,0 +1,87 @@
+import ArchipelCore
+import ChatUI
+import Foundation
+import Observation
+
+/// What the run's tab shows, kept with the run so it outlives the view: a tab that is switched
+/// away from and back comes back to the same task.
+@MainActor @Observable
+final class OrchestratorViewState {
+    /// The row shown on the right. Nil follows the run.
+    var selection: RunItemID?
+    /// True until the user picks a row themselves; the selection then stays where they put it.
+    var followsActiveItem = true
+    var detail = Detail.transcript
+    var listWidth: CGFloat = 264
+
+    enum Detail: Hashable {
+        case transcript, handoff, task
+    }
+}
+
+/// The live runs, one per orchestrator tab. They live here and not in the views for the reason
+/// file buffers and web pages do: a view only exists while its tab is selected, and a run goes on
+/// working when it is not.
+///
+/// Observed, so a tab's title and status appear when its run is loaded.
+@MainActor @Observable
+final class OrchestratorStore {
+    final class Entry {
+        let engine: RunEngine
+        let runtime: ChatRunRuntime
+        let viewState = OrchestratorViewState()
+        /// What the run last reported to the app's attention, to report only changes.
+        var attention = RunAttentionState.idle
+        /// Stops the task that watches the run for its attention to change.
+        var watcher: Task<Void, Never>?
+
+        init(engine: RunEngine, runtime: ChatRunRuntime) {
+            self.engine = engine
+            self.runtime = runtime
+        }
+    }
+
+    private(set) var entries: [UUID: Entry] = [:]
+    /// Runs whose file could not be opened, with the reason to show in their tab.
+    private(set) var unavailable: [UUID: String] = [:]
+
+    func entry(for run: UUID) -> Entry? {
+        entries[run]
+    }
+
+    func engine(for run: UUID) -> RunEngine? {
+        entries[run]?.engine
+    }
+
+    func add(_ entry: Entry, for run: UUID) {
+        unavailable[run] = nil
+        entries[run] = entry
+    }
+
+    func markUnavailable(_ run: UUID, reason: String) {
+        unavailable[run] = reason
+    }
+
+    /// Lets go of the runs whose tab left the workspace, by whatever way: closing the tab, removing
+    /// its worktree, project or island. Their agents are stopped. The run's file stays, so
+    /// reopening the tab brings the run back as it was, held until the user resumes it.
+    func retain(only runs: Set<UUID>) -> [UUID] {
+        let gone = entries.keys.filter { !runs.contains($0) }
+        for id in gone {
+            guard let entry = entries.removeValue(forKey: id) else { continue }
+            entry.watcher?.cancel()
+            Task { await entry.engine.terminate() }
+        }
+        for id in unavailable.keys where !runs.contains(id) { unavailable[id] = nil }
+        return gone
+    }
+
+    /// At app quit, which cannot wait for agents to wind down. Each run was saved at its last
+    /// step, and the next launch settles whatever was in flight.
+    func terminateAll() {
+        for entry in entries.values {
+            entry.watcher?.cancel()
+            entry.runtime.terminateAll()
+        }
+    }
+}

@@ -55,6 +55,6 @@ extension AppModel {
     private func isAskingAboutClosing(_ id: Tab.ID) -> Bool {
         if tabAwaitingCloseDecision?.id == id { return true }
         if case .close(let tab)? = sessionAwaitingInterruptDecision?.action { return tab.id == id }
-        return false
+        return runAwaitingStopDecision?.tab.id == id
     }
 }
