@@ -308,7 +308,11 @@ jobs:
 
   appcast:
     needs: dmg
-    if: github.event_name == 'release' && needs.dmg.outputs.publish-appcast == 'true'
+    # The implicit success() also looks at ui-tests through dmg, and that job is skipped when
+    # the tests already passed on the commit. Check dmg's own result instead.
+    if: >-
+      ${{ !cancelled() && needs.dmg.result == 'success' && github.event_name == 'release' &&
+          needs.dmg.outputs.publish-appcast == 'true' }}
     permissions:
       contents: read
       pages: write
@@ -319,7 +323,10 @@ jobs:
   # the cask would be blocked by Gatekeeper. Only notarized builds go to the tap.
   homebrew:
     needs: dmg
-    if: github.event_name == 'release' && needs.dmg.outputs.notarized == 'true'
+    # Same as appcast: don't let a skipped ui-tests job skip this one.
+    if: >-
+      ${{ !cancelled() && needs.dmg.result == 'success' && github.event_name == 'release' &&
+          needs.dmg.outputs.notarized == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
