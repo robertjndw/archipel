@@ -42,7 +42,7 @@ private struct FindCallMark: View {
     var body: some View {
         RoundedRectangle(cornerRadius: ChatMetrics.blockRadius, style: .continuous)
             .fill(TextHighlight.currentColor.opacity(0.22))
-            .frame(height: ChatMetrics.activityRowHeight)
+            .zoomedFrame(height: ChatMetrics.activityRowHeight)
             .padding(.horizontal, -6)
             .accessibilityHidden(true)
     }
@@ -86,7 +86,7 @@ struct ToolCallRow: View, Equatable {
                     if !steps.isEmpty { SubagentSteps(steps: steps) }
                     if call.hasDetails { ToolCallDetail(call: call, openFile: openFile) }
                 }
-                .padding(.leading, ChatMetrics.detailIndent)
+                .chatDetailIndent()
                 .padding(.top, 4)
                 .padding(.bottom, 10)
                 .transition(.opacity)
@@ -115,8 +115,8 @@ private struct ToolCallHeader: View {
     var body: some View {
         HStack(spacing: ChatMetrics.symbolSpacing) {
             Image(systemName: call.symbolName)
-                .font(.system(size: 12))
-                .frame(width: ChatMetrics.symbolColumn)
+                .zoomedFont(size: 12)
+                .zoomedFrame(width: ChatMetrics.symbolColumn)
             SearchableText(text: call.displayTitle(relativeTo: workingDirectory))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -145,9 +145,9 @@ private struct ToolCallHeader: View {
             Spacer(minLength: 8)
             ToolCallStatusGlyph(status: call.status, runsInBackground: call.isRunningInBackground)
         }
-        .font(.callout)
+        .zoomedFont(.callout)
         .foregroundStyle(.secondary)
-        .frame(height: ChatMetrics.activityRowHeight)
+        .zoomedFrame(height: ChatMetrics.activityRowHeight)
         .contentShape(.rect)
         .background {
             // Reaches past the text on both sides, so the highlight has room around the row
@@ -168,7 +168,7 @@ struct DisclosureChevron: View {
 
     var body: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 9, weight: .semibold))
+            .zoomedFont(size: 9, weight: .semibold)
             .foregroundStyle(.tertiary)
             .rotationEffect(.degrees(isExpanded ? 90 : 0))
             .accessibilityHidden(true)
@@ -190,12 +190,12 @@ struct ToolCallStatusGlyph: View {
         ZStack {
             if let symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: 11, weight: .medium))
+                    .zoomedFont(size: 11, weight: .medium)
                     .foregroundStyle(status == .failed && !isWorking ? AnyShapeStyle(.red) : AnyShapeStyle(.tertiary))
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
             }
         }
-        .frame(width: 16, height: 16)
+        .zoomedFrame(width: 16, height: 16)
         .contentShape(.rect)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: symbol)
         .help(help)
@@ -236,8 +236,8 @@ private struct SubagentSteps: View {
             ForEach(steps) { step in
                 HStack(spacing: ChatMetrics.symbolSpacing) {
                     Image(systemName: step.symbolName)
-                        .font(.system(size: 12))
-                        .frame(width: ChatMetrics.symbolColumn)
+                        .zoomedFont(size: 12)
+                        .zoomedFrame(width: ChatMetrics.symbolColumn)
                     Text(step.displayTitle(relativeTo: workingDirectory))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -245,12 +245,12 @@ private struct SubagentSteps: View {
                     Spacer(minLength: 8)
                     ToolCallStatusGlyph(status: step.status)
                 }
-                .frame(height: ChatMetrics.activityRowHeight)
+                .zoomedFrame(height: ChatMetrics.activityRowHeight)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(step.accessibilityLabel(relativeTo: workingDirectory))
             }
         }
-        .font(.callout)
+        .zoomedFont(.callout)
         .foregroundStyle(.secondary)
     }
 }

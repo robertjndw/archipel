@@ -18,6 +18,7 @@ struct ChatSessionContent: View, Equatable {
     let canSwitchToTerminal: Bool
     /// The agent's own mark, which lives in the app's asset catalog where the chat cannot load it.
     let agentSymbolName: String
+    @AppStorage(LayoutDefaults.chatZoom) private var zoom = Double(ChatZoom.actualSize)
 
     nonisolated static func == (lhs: ChatSessionContent, rhs: ChatSessionContent) -> Bool {
         lhs.chat === rhs.chat && lhs.sessionID == rhs.sessionID && lhs.tabID == rhs.tabID
@@ -25,7 +26,7 @@ struct ChatSessionContent: View, Equatable {
     }
 
     var body: some View {
-        ChatView(session: chat, actions: actions, agentSymbol: Image(symbol: agentSymbolName))
+        ChatView(session: chat, actions: actions, agentSymbol: Image(symbol: agentSymbolName), zoom: zoom)
     }
 
     private var actions: ChatViewActions {

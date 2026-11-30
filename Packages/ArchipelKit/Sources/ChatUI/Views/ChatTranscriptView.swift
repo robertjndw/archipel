@@ -48,7 +48,7 @@ struct ChatTranscriptView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if session.isHistoryUnavailable {
                         Text("Earlier messages aren't available")
-                            .font(.callout)
+                            .zoomedFont(.callout)
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity)
                             .padding(.bottom, 20)
@@ -63,7 +63,7 @@ struct ChatTranscriptView: View {
                             openFile: actions.openFile
                         )
                         .equatable()
-                        .padding(.leading, placed.isInFold ? ChatMetrics.detailIndent : 0)
+                        .chatDetailIndent(placed.isInFold)
                         .padding(.top, placed.spacing)
                         // Find aims with these. Measured on the view the row's id names, room
                         // above included, in the content's own space, where scrolling changes
@@ -151,7 +151,7 @@ struct ChatTranscriptView: View {
                     } label: {
                         Image(systemName: "arrow.down")
                             .fontWeight(.medium)
-                            .frame(width: 18, height: 18)
+                            .zoomedFrame(width: 18, height: 18)
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
@@ -172,6 +172,10 @@ struct ChatTranscriptView: View {
         .overlay(alignment: .topTrailing) {
             if find.isPresented {
                 ChatFindBar(find: find, close: { session.dismissFind() })
+                    // Kept out of the zoom, like a browser's find bar: it stays the size of every
+                    // other field in the app.
+                    .environment(\.contentZoom, ContentZoom.actualSize)
+                    .font(.body)
                     .padding(.top, 10)
                     .padding(.horizontal, gutter)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))

@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 enum LayoutDefaults {
     static let showsInspector = "showInspector"
     static let collapsesSidebar = "sidebarCollapsed"
+    /// How large chats are drawn, one of `ChatZoom`'s stops. One value for every chat, as a
+    /// browser keeps one zoom for a site.
+    static let chatZoom = "chatZoom"
 }
 
 struct RootView: View {

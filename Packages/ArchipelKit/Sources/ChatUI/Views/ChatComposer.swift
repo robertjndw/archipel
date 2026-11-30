@@ -16,7 +16,8 @@ struct ChatComposer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage private var recentModels: String
     @AppStorage private var favoriteModels: String
-    @State private var textHeight = ComposerTextView.lineHeight
+    @State private var textHeight = ComposerTextView.lineHeight(zoom: ContentZoom.actualSize)
+    @Environment(\.contentZoom) private var zoom
     @State private var completionIndex = 0
     /// The draft at which Esc closed the completion list. Typing on brings the list back.
     @State private var dismissedCompletionDraft: String?
@@ -104,7 +105,7 @@ struct ChatComposer: View {
                         .barItemLabel()
                 }
                 .buttonStyle(.plain)
-                .font(.callout.weight(.medium))
+                .zoomedFont(.callout, weight: .medium)
                 .foregroundStyle(.secondary)
                 .barItem(isActive: isAttaching)
                 .padding(.leading, -BarItem.inset)
@@ -205,7 +206,8 @@ struct ChatComposer: View {
             editor: editor,
             onSelectionChange: { selection = $0 },
             onCommand: handle,
-            onFiles: { session.addAttachments($0) }
+            onFiles: { session.addAttachments($0) },
+            zoom: zoom
         )
         .frame(height: textHeight)
         .overlay(alignment: .topLeading) {
@@ -446,11 +448,11 @@ private struct SendButton: View {
             if showsStop { stop() } else { send() }
         } label: {
             Image(systemName: showsStop ? "stop.fill" : "arrow.up")
-                .font(.system(size: showsStop ? 11 : 13, weight: .bold))
+                .zoomedFont(size: showsStop ? 11 : 13, weight: .bold)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .symbolEffect(.pulse, options: .repeat(.continuous), isActive: showsStop && isCancelling && !isCancelIgnored && !reduceMotion)
                 .foregroundStyle(glyphStyle)
-                .frame(width: 28, height: 28)
+                .zoomedFrame(width: 28, height: 28)
                 .background {
                     // Only the fill is animated here. An animation on the whole button would
                     // also take over its position, and on the first send, when the composer
@@ -512,7 +514,7 @@ private struct QueuedPromptList: View {
                         .foregroundStyle(.tertiary)
                         .help("Remove from Queue")
                 }
-                .font(.callout)
+                .zoomedFont(.callout)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Queued: \(Self.summary(of: prompt))")
             }

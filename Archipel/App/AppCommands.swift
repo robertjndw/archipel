@@ -3,6 +3,7 @@ import ArchipelCore
 import ChatUI
 import InspectorUI
 import SwiftUI
+import TerminalKit
 
 /// The menu bar. Every menu's items are a view of their own that reads the model in its own body:
 /// read in the App's scene body instead, any change to the model would rebuild every menu.
@@ -34,7 +35,11 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) { FileMenuItems(model: model, actions: actions) }
         CommandGroup(replacing: .saveItem) { SaveMenuItems(model: model, actions: actions) }
         CommandGroup(after: .pasteboard) { FindMenu(model: model, actions: actions) }
-        CommandGroup(after: .sidebar) { InspectorMenuItems(actions: actions) }
+        CommandGroup(after: .sidebar) {
+            InspectorMenuItems(actions: actions)
+            Divider()
+            ZoomMenuItems(model: model, actions: actions)
+        }
         CommandMenu("Go") { GoMenuItems(model: model, actions: actions) }
         CommandMenu("Project") { ProjectMenuItems(model: model, actions: actions) }
         CommandMenu("Islands") { IslandMenuItems(model: model) }
@@ -175,6 +180,68 @@ struct AppActions {
     func reloadFocusedPage() {
         guard let tab = focusedWebTab else { return }
         _ = model.webPages.page(for: tab.id)?.reload()
+    }
+
+    // MARK: Zoom
+
+    enum ZoomStep {
+        case zoomIn, zoomOut, actualSize
+    }
+
+    /// What Zoom In and Zoom Out change: the focused tab's chat or terminal. Nil for the other
+    /// kinds of tab, where the menu's items are off and their keys go on to the tab.
+    enum ZoomTarget {
+        case chat
+        case terminal(TerminalSession)
+    }
+
+    var zoomTarget: ZoomTarget? {
+        guard let id = model.focusedSessionID else { return nil }
+        if model.chats[id] != nil { return .chat }
+        return model.terminals[id].map(ZoomTarget.terminal)
+    }
+
+    var chatZoom: CGFloat {
+        ChatZoom.clamped(UserDefaults.standard.object(forKey: LayoutDefaults.chatZoom) as? Double ?? ChatZoom.actualSize)
+    }
+
+    /// Whether `step` would change anything. A chat stops at the ends of `ChatZoom`'s stops. A
+    /// terminal does not say what size it is at, so its items stay on.
+    func canZoom(_ step: ZoomStep) -> Bool {
+        switch zoomTarget {
+        case nil: false
+        case .terminal: true
+        case .chat:
+            switch step {
+            case .zoomIn: ChatZoom.step(above: chatZoom) != nil
+            case .zoomOut: ChatZoom.step(below: chatZoom) != nil
+            case .actualSize: chatZoom != ChatZoom.actualSize
+            }
+        }
+    }
+
+    func zoom(_ step: ZoomStep) {
+        // With Settings or a sheet in front, the tab behind it is not what the key is about.
+        guard AppModel.isMainWindow(NSApp.keyWindow), let target = zoomTarget else {
+            NSSound.beep()
+            return
+        }
+        switch target {
+        case .chat:
+            let zoom: CGFloat? = switch step {
+            case .zoomIn: ChatZoom.step(above: chatZoom)
+            case .zoomOut: ChatZoom.step(below: chatZoom)
+            case .actualSize: ChatZoom.actualSize
+            }
+            // Every chat reads this through its AppStorage and redraws.
+            if let zoom { UserDefaults.standard.set(Double(zoom), forKey: LayoutDefaults.chatZoom) }
+        case .terminal(let terminal):
+            switch step {
+            case .zoomIn: terminal.changeFontSize(.increase)
+            case .zoomOut: terminal.changeFontSize(.decrease)
+            case .actualSize: terminal.changeFontSize(.reset)
+            }
+        }
     }
 
     // MARK: Worktrees
@@ -472,6 +539,29 @@ private struct InspectorMenuItems: View {
             .keyboardShortcut("1", modifiers: [.command, .option])
         Button("Show Changes", systemImage: "plus.forwardslash.minus") { actions.revealInspector(.changes) }
             .keyboardShortcut("2", modifiers: [.command, .option])
+    }
+}
+
+/// View > Actual Size, Zoom In and Zoom Out, for the focused chat or terminal.
+///
+/// Ghostty binds the same three keys to its font size and lets the menu have them first, so for a
+/// terminal the items hand the change back to it.
+private struct ZoomMenuItems: View {
+    let model: AppModel
+    let actions: AppActions
+    /// Read so the items at the ends of the stops turn off as the zoom gets there.
+    @AppStorage(LayoutDefaults.chatZoom) private var chatZoom = Double(ChatZoom.actualSize)
+
+    var body: some View {
+        Button("Actual Size", systemImage: "1.magnifyingglass") { actions.zoom(.actualSize) }
+            .keyboardShortcut("0")
+            .disabled(!actions.canZoom(.actualSize))
+        Button("Zoom In", systemImage: "plus.magnifyingglass") { actions.zoom(.zoomIn) }
+            .keyboardShortcut("+")
+            .disabled(!actions.canZoom(.zoomIn))
+        Button("Zoom Out", systemImage: "minus.magnifyingglass") { actions.zoom(.zoomOut) }
+            .keyboardShortcut("-")
+            .disabled(!actions.canZoom(.zoomOut))
     }
 }
 

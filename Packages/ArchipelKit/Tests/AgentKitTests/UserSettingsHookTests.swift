@@ -25,7 +25,7 @@ struct UserSettingsHookTests {
         defer { server.stop() }
 
         let session = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             arguments: [ClaudeUserHooks.modeArgument, socket.path],
             environment: environment(session: session, socket: socket),
             stdin: Self.payload
@@ -45,7 +45,7 @@ struct UserSettingsHookTests {
         try server.start()
         defer { server.stop() }
 
-        let run = try runHook(
+        let run = try await runHook(
             arguments: [ClaudeUserHooks.modeArgument, socket.path],
             environment: environment(socket: socket, extra: [ClaudeUserHooks.launchedByArchipelVariable: "settings"]),
             stdin: Self.payload
@@ -62,7 +62,7 @@ struct UserSettingsHookTests {
         defer { server.stop() }
 
         let other = shortSocketURL()
-        let run = try runHook(
+        let run = try await runHook(
             arguments: [ClaudeUserHooks.modeArgument, other.path],
             environment: environment(socket: socket),
             stdin: Self.payload
@@ -72,19 +72,19 @@ struct UserSettingsHookTests {
         #expect(await received(from: server).isEmpty)
     }
 
-    @Test func staysSilentOutsideAnArchipelTab() throws {
+    @Test func staysSilentOutsideAnArchipelTab() async throws {
         let socket = shortSocketURL()
         for env in [environment(session: nil, socket: socket), environment(socket: nil), [:]] {
-            let run = try runHook(arguments: [ClaudeUserHooks.modeArgument, socket.path], environment: env, stdin: Self.payload)
+            let run = try await runHook(arguments: [ClaudeUserHooks.modeArgument, socket.path], environment: env, stdin: Self.payload)
             #expect(run.status == 0)
             #expect(run.stdout.isEmpty)
         }
     }
 
-    @Test func survivesBadInputAndAnUnreachableSocket() throws {
+    @Test func survivesBadInputAndAnUnreachableSocket() async throws {
         let socket = shortSocketURL()
         for input in ["", "not json", Self.payload] {
-            let run = try runHook(
+            let run = try await runHook(
                 arguments: [ClaudeUserHooks.modeArgument, socket.path],
                 environment: environment(socket: socket),
                 stdin: input
@@ -94,12 +94,12 @@ struct UserSettingsHookTests {
         }
     }
 
-    @Test func reportsItsAncestorsForTheApp() throws {
+    @Test func reportsItsAncestorsForTheApp() async throws {
         let socket = shortSocketURL()
         let listener = socket_listen(at: socket)
         defer { close(listener); unlink(socket.path) }
 
-        let run = try runHook(
+        let run = try await runHook(
             arguments: [ClaudeUserHooks.modeArgument, socket.path],
             environment: environment(socket: socket),
             stdin: Self.payload

@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import GitKit
 import Testing
+import TestSupport
 @testable import EditorUI
 
 /// What the model's loader returns next, swapped between refreshes.
@@ -201,25 +202,25 @@ struct DiffViewerModelTests {
 final class DiffViewerConflictTests {
     let repo: URL
 
-    init() throws {
+    init() async throws {
         let temp = realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) } ?? NSTemporaryDirectory()
         repo = URL(filePath: temp).appending(path: "EditorUITests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try git("init", "-q", "-b", "main")
-        try git("config", "user.name", "EditorUI Tests")
-        try git("config", "user.email", "tests@example.invalid")
-        try git("config", "commit.gpgsign", "false")
-        try git("config", "core.hooksPath", ".git/no-hooks")
+        try await git("init", "-q", "-b", "main")
+        try await git("config", "user.name", "EditorUI Tests")
+        try await git("config", "user.email", "tests@example.invalid")
+        try await git("config", "commit.gpgsign", "false")
+        try await git("config", "core.hooksPath", ".git/no-hooks")
         try write("shared.txt", "base\n")
-        try git("add", "-A")
-        try git("commit", "-q", "-m", "base")
-        try git("checkout", "-q", "-b", "other")
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", "base")
+        try await git("checkout", "-q", "-b", "other")
         try write("shared.txt", "theirs\n")
-        try git("commit", "-q", "-am", "theirs")
-        try git("checkout", "-q", "main")
+        try await git("commit", "-q", "-am", "theirs")
+        try await git("checkout", "-q", "main")
         try write("shared.txt", "ours\n")
-        try git("commit", "-q", "-am", "ours")
-        try git("merge", "-q", "other")
+        try await git("commit", "-q", "-am", "ours")
+        try await git("merge", "-q", "other")
     }
 
     deinit {
@@ -239,16 +240,7 @@ final class DiffViewerConflictTests {
     }
 
     @discardableResult
-    private func git(_ arguments: String...) throws -> String {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments = ["-C", repo.path] + arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    private func git(_ arguments: String...) async throws -> String {
+        try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path] + arguments).text
     }
 }

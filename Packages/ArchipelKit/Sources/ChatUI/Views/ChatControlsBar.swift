@@ -60,7 +60,7 @@ struct ChatControlsBar: View {
             // The row that fits now has no settings button for the popover to belong to.
             if hidden.isEmpty { showsSettings = false }
         }
-        .font(.callout)
+        .zoomedFont(.callout)
         .foregroundStyle(.secondary)
         // Each item has room around its label for the hover highlight. Taking that room back at
         // the leading edge keeps the first label in line with the text above.
@@ -134,7 +134,7 @@ private struct SettingsLabel: View {
         if marksSwitch {
             Circle()
                 .fill(.tint)
-                .frame(width: 5, height: 5)
+                .zoomedFrame(width: 5, height: 5)
                 // Half out of the symbol's corner, like a badge, so it covers none of the gauge.
                 .offset(x: 2.5, y: -1.5)
                 .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
@@ -149,7 +149,7 @@ struct BarItemLabel: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, BarItem.inset)
-            .frame(height: 24)
+            .zoomedFrame(height: 24)
             .contentShape(.rect)
     }
 }
@@ -331,7 +331,7 @@ private struct ChoiceLabel: View {
                 .lineLimit(1)
                 .contentTransition(reduceMotion ? .identity : .interpolate)
             Image(systemName: "chevron.down")
-                .font(.system(size: 7, weight: .bold))
+                .zoomedFont(size: 7, weight: .bold)
                 .foregroundStyle(.tertiary)
         }
         // Only a mode that lets the agent do anything unasked gets a color.
@@ -467,8 +467,8 @@ struct ContextUsageRing: View {
 
     var body: some View {
         ProgressRing(fraction: fraction)
-            .frame(width: 14, height: 14)
-            .frame(width: 20, height: 20)
+            .zoomedFrame(width: 14, height: 14)
+            .zoomedFrame(width: 20, height: 20)
             .contentShape(.rect)
             .help(summary)
             .accessibilityElement()

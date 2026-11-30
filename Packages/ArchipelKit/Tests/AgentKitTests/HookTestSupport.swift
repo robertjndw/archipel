@@ -1,6 +1,7 @@
 import AgentKit
 import Foundation
 import Testing
+import TestSupport
 
 private final class BundleToken {}
 
@@ -26,7 +27,12 @@ struct HookRun {
     var duration: Duration
 }
 
-func runHook(arguments: [String] = [], environment: [String: String], stdin: String = "") throws -> HookRun {
+func runHook(arguments: [String] = [], environment: [String: String], stdin: String = "") async throws -> HookRun {
+    // Timed inside, so the duration is the helper's own and not how long we waited for a thread.
+    try await blocking { try runHookBlocking(arguments: arguments, environment: environment, stdin: stdin) }
+}
+
+private func runHookBlocking(arguments: [String], environment: [String: String], stdin: String) throws -> HookRun {
     let process = Process()
     process.executableURL = try hookBinaryURL()
     process.arguments = arguments

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import GitKit
 
 final class GitClientRemoteTests {
@@ -7,15 +8,15 @@ final class GitClientRemoteTests {
     let repo: URL
     let git = GitClient()
 
-    init() throws {
+    init() async throws {
         let temp = realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) } ?? NSTemporaryDirectory()
         base = URL(filePath: temp).appending(path: "GitKitRemoteTests-\(UUID().uuidString)")
         repo = base.appending(path: "repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try sh("init", "-q", "-b", "main")
-        try sh("config", "user.name", "GitKit Tests")
-        try sh("config", "user.email", "tests@example.invalid")
-        try sh("config", "commit.gpgsign", "false")
+        try await sh("init", "-q", "-b", "main")
+        try await sh("config", "user.name", "GitKit Tests")
+        try await sh("config", "user.email", "tests@example.invalid")
+        try await sh("config", "commit.gpgsign", "false")
     }
 
     deinit {
@@ -26,7 +27,7 @@ final class GitClientRemoteTests {
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
-        #expect(try shOutput("log", "-1", "--format=%s") == "first")
+        #expect(try await shOutput("log", "-1", "--format=%s") == "first")
         #expect(try await git.status(in: repo).staged.isEmpty)
     }
 
@@ -34,13 +35,13 @@ final class GitClientRemoteTests {
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "feat: subject\n\nbody line one\nbody line two", in: repo)
-        #expect(try shOutput("log", "-1", "--format=%B") == "feat: subject\n\nbody line one\nbody line two")
+        #expect(try await shOutput("log", "-1", "--format=%B") == "feat: subject\n\nbody line one\nbody line two")
 
         try write("b.txt", "b\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "--amend -m nope", in: repo)
-        #expect(try shOutput("log", "-1", "--format=%s") == "--amend -m nope")
-        #expect(try shOutput("rev-list", "--count", "HEAD") == "2")
+        #expect(try await shOutput("log", "-1", "--format=%s") == "--amend -m nope")
+        #expect(try await shOutput("rev-list", "--count", "HEAD") == "2")
     }
 
     @Test func commitFailureCarriesGitsMessage() async throws {
@@ -63,8 +64,8 @@ final class GitClientRemoteTests {
     }
 
     @Test func pushSetsUpstreamThenPushesAgain() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         #expect(await git.hasRemote(in: repo))
 
         try write("a.txt", "a\n")
@@ -85,13 +86,13 @@ final class GitClientRemoteTests {
 
         try await git.push(in: repo)
         #expect(try await git.summary(in: repo).ahead == 0)
-        let remoteHead = try shOutput("--git-dir", remote.path, "rev-list", "--count", "main", dir: false)
+        let remoteHead = try await shOutput("--git-dir", remote.path, "rev-list", "--count", "main", dir: false)
         #expect(remoteHead == "2")
     }
 
     @Test func pushAfterRenameLeavesOnlyTheNewNameOnTheRemote() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "one", in: repo)
@@ -101,7 +102,7 @@ final class GitClientRemoteTests {
         try await git.renameBranch("quiet-harbor", to: "feature/real", in: wt)
         try await git.push(in: wt)
 
-        let heads = try shOutput("--git-dir", remote.path, "for-each-ref", "--format=%(refname:short)", "refs/heads/", dir: false)
+        let heads = try await shOutput("--git-dir", remote.path, "for-each-ref", "--format=%(refname:short)", "refs/heads/", dir: false)
         #expect(heads == "feature/real")
     }
 
@@ -118,7 +119,7 @@ final class GitClientRemoteTests {
             #expect(error.message.contains("no remote"))
         }
 
-        try sh("checkout", "-q", "--detach")
+        try await sh("checkout", "-q", "--detach")
         do {
             try await git.push(in: repo)
             Issue.record("expected detached HEAD to be refused")
@@ -132,8 +133,8 @@ final class GitClientRemoteTests {
         try write("src/main.swift", "x\n")
         try write("doomed.txt", "x\n")
         try write("dir with space/é.txt", "x\n")
-        try sh("add", "-A")
-        try sh("commit", "-q", "-m", "init")
+        try await sh("add", "-A")
+        try await sh("commit", "-q", "-m", "init")
 
         try write("untracked.txt", "u\n")
         try write("debug.log", "ignored\n")
@@ -180,7 +181,7 @@ final class GitClientRemoteTests {
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
-        try sh("branch", "other")
+        try await sh("branch", "other")
 
         try await git.switchBranch(to: .local("other"), in: repo)
         #expect(await git.currentBranch(in: repo) == "other")
@@ -199,17 +200,17 @@ final class GitClientRemoteTests {
         try write("b.txt", "b\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
-        try sh("switch", "-q", "-c", "other")
+        try await sh("switch", "-q", "-c", "other")
         try write("a.txt", "theirs\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "change a", in: repo)
-        try sh("switch", "-q", "main")
+        try await sh("switch", "-q", "main")
 
         try write("b.txt", "carried\n")
         try await git.switchBranch(to: .local("other"), in: repo)
         #expect(await git.currentBranch(in: repo) == "other")
         #expect(try String(contentsOf: repo.appending(path: "b.txt"), encoding: .utf8) == "carried\n")
-        try sh("switch", "-q", "main")
+        try await sh("switch", "-q", "main")
 
         try write("a.txt", "mine\n")
         do {
@@ -225,21 +226,21 @@ final class GitClientRemoteTests {
     }
 
     @Test func listsRemoteBranchesAndTracksOne() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
         try await git.push(in: repo)
 
-        let other = try makeOtherClone(of: remote)
-        try run(["-C", other.path, "switch", "-q", "-c", "feature"])
+        let other = try await makeOtherClone(of: remote)
+        try await run(["-C", other.path, "switch", "-q", "-c", "feature"])
         try "x\n".write(to: other.appending(path: "feature.txt"), atomically: true, encoding: .utf8)
-        try run(["-C", other.path, "add", "-A"])
-        try run(["-C", other.path, "commit", "-q", "-m", "feature"])
-        try run(["-C", other.path, "push", "-q", "-u", "origin", "feature"])
+        try await run(["-C", other.path, "add", "-A"])
+        try await run(["-C", other.path, "commit", "-q", "-m", "feature"])
+        try await run(["-C", other.path, "push", "-q", "-u", "origin", "feature"])
         try await git.fetch(in: repo)
-        try sh("remote", "set-head", "origin", "main")
+        try await sh("remote", "set-head", "origin", "main")
 
         #expect(try await git.remoteBranches(in: repo).sorted() == ["origin/feature", "origin/main"])
 
@@ -252,8 +253,8 @@ final class GitClientRemoteTests {
     @Test func remoteDefaultBranchFallsBackWithoutOriginHead() async throws {
         #expect(await git.remoteDefaultBranch(in: repo) == nil)
 
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
@@ -261,20 +262,20 @@ final class GitClientRemoteTests {
         // `remote add` leaves origin/HEAD unset, so this is the main/master guess.
         #expect(await git.remoteDefaultBranch(in: repo) == "origin/main")
 
-        try sh("branch", "trunk")
-        try sh("push", "-q", "origin", "trunk")
-        try sh("remote", "set-head", "origin", "trunk")
+        try await sh("branch", "trunk")
+        try await sh("push", "-q", "origin", "trunk")
+        try await sh("remote", "set-head", "origin", "trunk")
         #expect(await git.remoteDefaultBranch(in: repo) == "origin/trunk")
     }
 
     @Test func remoteTrackingBranchSplitsOnlyRemoteRefs() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
-        try sh("branch", "feature/x")
-        try sh("push", "-q", "origin", "main", "feature/x")
+        try await sh("branch", "feature/x")
+        try await sh("push", "-q", "origin", "main", "feature/x")
         try await git.fetch(in: repo)
 
         let tracking = await git.remoteTrackingBranch("origin/feature/x", in: repo)
@@ -285,13 +286,13 @@ final class GitClientRemoteTests {
     }
 
     @Test func worktreeFromFetchedRemoteBaseHasNoUpstream() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
         try await git.push(in: repo)
-        try commitInOther(try makeOtherClone(of: remote), "theirs.txt")
+        try await commitInOther(try await makeOtherClone(of: remote), "theirs.txt")
 
         try await git.fetch(branch: "main", from: "origin", in: repo)
         let wt = base.appending(path: "wt")
@@ -304,7 +305,7 @@ final class GitClientRemoteTests {
     }
 
     @Test func fetchingAnUnreachableRemoteThrows() async throws {
-        try sh("remote", "add", "origin", base.appending(path: "nowhere.git").path)
+        try await sh("remote", "add", "origin", base.appending(path: "nowhere.git").path)
         await #expect(throws: GitError.self) {
             try await self.git.fetch(branch: "main", from: "origin", in: self.repo)
         }
@@ -327,8 +328,8 @@ final class GitClientRemoteTests {
         let script = base.appending(path: "work-ssh")
         try "#!/bin/sh\necho \"$@\" >> '\(marker.path)'\nexit 1\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        try sh("config", "core.sshCommand", script.path)
-        try sh("remote", "add", "origin", "ssh://git@example.invalid/repo.git")
+        try await sh("config", "core.sshCommand", script.path)
+        try await sh("remote", "add", "origin", "ssh://git@example.invalid/repo.git")
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
@@ -348,32 +349,32 @@ final class GitClientRemoteTests {
     // MARK: Helpers
 
     /// A second clone of the remote, standing in for a teammate who pushes.
-    private func makeOtherClone(of remote: URL) throws -> URL {
+    private func makeOtherClone(of remote: URL) async throws -> URL {
         let other = base.appending(path: "other")
-        try run(["clone", "-q", remote.path, other.path])
-        try run(["-C", other.path, "config", "user.name", "Other"])
-        try run(["-C", other.path, "config", "user.email", "other@example.invalid"])
-        try run(["-C", other.path, "config", "commit.gpgsign", "false"])
+        try await run(["clone", "-q", remote.path, other.path])
+        try await run(["-C", other.path, "config", "user.name", "Other"])
+        try await run(["-C", other.path, "config", "user.email", "other@example.invalid"])
+        try await run(["-C", other.path, "config", "commit.gpgsign", "false"])
         return other
     }
 
-    private func commitInOther(_ other: URL, _ file: String) throws {
+    private func commitInOther(_ other: URL, _ file: String) async throws {
         try "x\n".write(to: other.appending(path: file), atomically: true, encoding: .utf8)
-        try run(["-C", other.path, "add", "-A"])
-        try run(["-C", other.path, "commit", "-q", "-m", file])
-        try run(["-C", other.path, "push", "-q"])
+        try await run(["-C", other.path, "add", "-A"])
+        try await run(["-C", other.path, "commit", "-q", "-m", file])
+        try await run(["-C", other.path, "push", "-q"])
     }
 
     @Test func fetchThenPullFastForwards() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
         try await git.push(in: repo)
 
-        let other = try makeOtherClone(of: remote)
-        try commitInOther(other, "b.txt")
+        let other = try await makeOtherClone(of: remote)
+        try await commitInOther(other, "b.txt")
 
         #expect(try await git.summary(in: repo).behind == 0)
         try await git.fetch(in: repo)
@@ -386,14 +387,14 @@ final class GitClientRemoteTests {
     }
 
     @Test func pullRefusesDivergedBranch() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
         try await git.push(in: repo)
 
-        try commitInOther(try makeOtherClone(of: remote), "theirs.txt")
+        try await commitInOther(try await makeOtherClone(of: remote), "theirs.txt")
         try write("mine.txt", "m\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "mine", in: repo)
@@ -404,7 +405,7 @@ final class GitClientRemoteTests {
         } catch let error as GitError {
             #expect(error.message.contains("diverged"))
         }
-        #expect(try shOutput("log", "-1", "--format=%s") == "mine")
+        #expect(try await shOutput("log", "-1", "--format=%s") == "mine")
     }
 
     @Test func pullWithoutUpstreamExplains() async throws {
@@ -422,19 +423,19 @@ final class GitClientRemoteTests {
     /// A branch pushed to `origin`, whose remote branch is then deleted the way merging its pull
     /// request does. The local tracking ref is still there until a fetch prunes it.
     private func makeBranchDeletedOnTheRemote() async throws -> URL {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "one", in: repo)
         try await git.push(in: repo)
-        try sh("switch", "-q", "-c", "feature")
+        try await sh("switch", "-q", "-c", "feature")
         try write("b.txt", "b\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "two", in: repo)
         try await git.push(in: repo)
         #expect(try await git.summary(in: repo).upstream == "origin/feature")
-        try run(["--git-dir", remote.path, "branch", "-D", "feature"])
+        try await run(["--git-dir", remote.path, "branch", "-D", "feature"])
         return remote
     }
 
@@ -460,7 +461,7 @@ final class GitClientRemoteTests {
         let after = try await git.summary(in: repo)
         #expect(after.upstream == "origin/feature")
         #expect(after.goneUpstream == nil)
-        #expect(try shOutput("--git-dir", remote.path, "rev-list", "--count", "feature", dir: false) == "2")
+        #expect(try await shOutput("--git-dir", remote.path, "rev-list", "--count", "feature", dir: false) == "2")
     }
 
     @Test func pullSaysSoWhenItsOwnFetchFindsTheUpstreamDeleted() async throws {
@@ -476,20 +477,20 @@ final class GitClientRemoteTests {
     }
 
     @Test func aGoneUpstreamOnAnotherRemoteIsPublishedBackThere() async throws {
-        let remote = try makeBareRemote()
+        let remote = try await makeBareRemote()
         let other = base.appending(path: "fork.git")
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        try run(["init", "-q", "--bare", "-b", "main", other.path])
-        try sh("remote", "add", "origin", remote.path)
-        try sh("remote", "add", "fork", other.path)
+        try await run(["init", "-q", "--bare", "-b", "main", other.path])
+        try await sh("remote", "add", "origin", remote.path)
+        try await sh("remote", "add", "fork", other.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "one", in: repo)
         // The fork keeps another branch, as a remote does whose branch was merged and deleted.
-        try sh("push", "-q", "fork", "main:elsewhere")
-        try sh("push", "-q", "-u", "fork", "main")
-        try run(["--git-dir", other.path, "symbolic-ref", "HEAD", "refs/heads/elsewhere"])
-        try run(["--git-dir", other.path, "branch", "-D", "main"])
+        try await sh("push", "-q", "fork", "main:elsewhere")
+        try await sh("push", "-q", "-u", "fork", "main")
+        try await run(["--git-dir", other.path, "symbolic-ref", "HEAD", "refs/heads/elsewhere"])
+        try await run(["--git-dir", other.path, "branch", "-D", "main"])
         try await git.fetch(in: repo)
         #expect(try await git.summary(in: repo).goneUpstream == "fork/main")
 
@@ -500,12 +501,12 @@ final class GitClientRemoteTests {
     @Test func anUpstreamThatWasNeverThereIsPendingNotGone() async throws {
         // What cloning a repository without commits leaves: an upstream in the config and
         // nothing on the remote for it to name.
-        let remote = try makeBareRemote()
+        let remote = try await makeBareRemote()
         try FileManager.default.removeItem(at: repo)
-        try run(["clone", "-q", remote.path, repo.path])
-        try sh("config", "user.name", "GitKit Tests")
-        try sh("config", "user.email", "tests@example.invalid")
-        try sh("config", "commit.gpgsign", "false")
+        try await run(["clone", "-q", remote.path, repo.path])
+        try await sh("config", "user.name", "GitKit Tests")
+        try await sh("config", "user.email", "tests@example.invalid")
+        try await sh("config", "commit.gpgsign", "false")
 
         let unborn = try await git.status(in: repo)
         #expect(unborn.upstream == nil)
@@ -536,13 +537,13 @@ final class GitClientRemoteTests {
     }
 
     @Test func aRemoteBranchIsSplitAtTheRemotesOwnName() async throws {
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "team/mirror", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "team/mirror", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
-        try sh("push", "-q", "team/mirror", "main:feature/x")
-        try sh("fetch", "-q", "team/mirror")
+        try await sh("push", "-q", "team/mirror", "main:feature/x")
+        try await sh("fetch", "-q", "team/mirror")
 
         // Cut at the first slash this would be a remote "team", which does not exist.
         let tracking = await git.remoteTrackingBranch("team/mirror/feature/x", in: repo)
@@ -555,8 +556,8 @@ final class GitClientRemoteTests {
         let script = base.appending(path: "silent-ssh")
         try "#!/bin/sh\nexec sleep 30\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        try sh("config", "core.sshCommand", script.path)
-        try sh("remote", "add", "origin", "ssh://git@example.invalid/repo.git")
+        try await sh("config", "core.sshCommand", script.path)
+        try await sh("remote", "add", "origin", "ssh://git@example.invalid/repo.git")
 
         let clock = ContinuousClock()
         let start = clock.now
@@ -570,9 +571,9 @@ final class GitClientRemoteTests {
         #expect(clock.now - start < .seconds(15))
 
         // A remote that answers in time is fetched as without a timeout.
-        let remote = try makeBareRemote()
-        try sh("config", "--unset", "core.sshCommand")
-        try sh("remote", "set-url", "origin", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("config", "--unset", "core.sshCommand")
+        try await sh("remote", "set-url", "origin", remote.path)
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
         try await git.commit(message: "first", in: repo)
@@ -592,8 +593,8 @@ final class GitClientRemoteTests {
         #expect(GitClient.publishRemote(among: ["team", "team/mirror"], goneUpstream: "team/mirror/feature") == "team/mirror")
         #expect(GitClient.publishRemote(among: ["origin", "fork"], goneUpstream: "removed/feature") == "origin")
 
-        let remote = try makeBareRemote()
-        try sh("remote", "add", "github", remote.path)
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "github", remote.path)
         #expect(await git.remoteNames(in: repo) == ["github"])
         try write("a.txt", "a\n")
         try await git.stageAll(in: repo)
@@ -601,8 +602,8 @@ final class GitClientRemoteTests {
         try await git.push(in: repo)
         #expect(try await git.summary(in: repo).upstream == "github/main")
 
-        try sh("remote", "add", "gitlab", remote.path)
-        try sh("switch", "-q", "-c", "second")
+        try await sh("remote", "add", "gitlab", remote.path)
+        try await sh("switch", "-q", "-c", "second")
         do {
             try await git.push(in: repo)
             Issue.record("expected a publish with two remotes and no origin to be refused")
@@ -611,10 +612,10 @@ final class GitClientRemoteTests {
         }
     }
 
-    private func makeBareRemote() throws -> URL {
+    private func makeBareRemote() async throws -> URL {
         let remote = base.appending(path: "remote.git")
         try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
-        try run(["init", "-q", "--bare", "-b", "main", remote.path])
+        try await run(["init", "-q", "--bare", "-b", "main", remote.path])
         return remote
     }
 
@@ -624,27 +625,20 @@ final class GitClientRemoteTests {
         try contents.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func sh(_ arguments: String...) throws {
-        try run(["-C", repo.path] + arguments)
+    private func sh(_ arguments: String...) async throws {
+        try await run(["-C", repo.path] + arguments)
     }
 
-    private func shOutput(_ arguments: String..., dir: Bool = true) throws -> String {
-        try run((dir ? ["-C", repo.path] : []) + arguments)
+    private func shOutput(_ arguments: String..., dir: Bool = true) async throws -> String {
+        try await run((dir ? ["-C", repo.path] : []) + arguments)
     }
 
     @discardableResult
-    private func run(_ arguments: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
+    private func run(_ arguments: [String]) async throws -> String {
+        let result = try await runProcess(URL(filePath: "/usr/bin/git"), arguments)
+        guard result.status == 0 else {
             throw GitError(message: "git \(arguments.joined(separator: " ")) failed")
         }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+        return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
     }
 }

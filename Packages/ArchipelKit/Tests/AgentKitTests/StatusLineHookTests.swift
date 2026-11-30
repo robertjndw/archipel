@@ -26,7 +26,7 @@ struct StatusLineHookTests {
         defer { try? FileManager.default.removeItem(at: config) }
 
         let sessionID = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             arguments: ["statusline"],
             environment: [
                 "ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path,
@@ -54,7 +54,7 @@ struct StatusLineHookTests {
 
         // An API key account: no limits, only the context.
         let payload = #"{"session_id":"abc","transcript_path":"/tmp/t.jsonl","model":{"id":"claude-opus-4-5","display_name":"Opus 4.5"},"context_window":{"context_window_size":200000,"total_input_tokens":122000,"used_percentage":61,"current_usage":{"input_tokens":10}}}"#
-        let run = try runHook(
+        let run = try await runHook(
             arguments: ["statusline"],
             environment: [
                 "ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": socket.path,
@@ -71,18 +71,18 @@ struct StatusLineHookTests {
         #expect(messages.first?.context?.transcriptPath == "/tmp/t.jsonl")
     }
 
-    @Test func printsNothingWithoutAStatusLineOfTheirOwn() throws {
+    @Test func printsNothingWithoutAStatusLineOfTheirOwn() async throws {
         let config = try configDirectory(statusLine: nil)
         defer { try? FileManager.default.removeItem(at: config) }
-        let run = try runHook(arguments: ["statusline"], environment: ["CLAUDE_CONFIG_DIR": config.path], stdin: Self.payload)
+        let run = try await runHook(arguments: ["statusline"], environment: ["CLAUDE_CONFIG_DIR": config.path], stdin: Self.payload)
         #expect(run.status == 0)
         #expect(run.stdout.isEmpty)
     }
 
-    @Test func neverRunsItself() throws {
+    @Test func neverRunsItself() async throws {
         let config = try configDirectory(statusLine: "/somewhere/archipel-hook statusline")
         defer { try? FileManager.default.removeItem(at: config) }
-        let run = try runHook(arguments: ["statusline"], environment: ["CLAUDE_CONFIG_DIR": config.path], stdin: Self.payload)
+        let run = try await runHook(arguments: ["statusline"], environment: ["CLAUDE_CONFIG_DIR": config.path], stdin: Self.payload)
         #expect(run.status == 0)
         #expect(run.stdout.isEmpty)
     }

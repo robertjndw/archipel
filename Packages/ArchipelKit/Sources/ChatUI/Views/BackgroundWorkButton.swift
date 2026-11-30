@@ -26,7 +26,7 @@ struct BackgroundWorkButton: View {
         }
         .buttonStyle(.plain)
         .barItem(isActive: isOpen)
-        .font(.callout)
+        .zoomedFont(.callout)
         .help(Self.summary(of: work))
         .accessibilityLabel(Self.summary(of: work))
         .accessibilityIdentifier("chat.backgroundWork")
@@ -57,7 +57,7 @@ private struct BackgroundWorkList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Running in the Background")
-                .font(.headline)
+                .zoomedFont(.headline)
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(work) { call in
                     row(call)
@@ -65,13 +65,13 @@ private struct BackgroundWorkList: View {
             }
         }
         .padding(14)
-        .frame(width: 320, alignment: .leading)
+        .zoomedFrame(width: 320, alignment: .leading)
     }
 
     private func row(_ call: ToolCall) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: ChatMetrics.symbolSpacing) {
             Image(systemName: call.symbolName)
-                .font(.system(size: 12))
+                .zoomedFont(size: 12)
                 .frame(width: ChatMetrics.symbolColumn)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
@@ -83,12 +83,12 @@ private struct BackgroundWorkList: View {
                     Text(step.displayTitle(relativeTo: workingDirectory))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .font(.caption)
+                        .zoomedFont(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
         }
-        .font(.callout)
+        .zoomedFont(.callout)
         .accessibilityElement(children: .combine)
     }
 }

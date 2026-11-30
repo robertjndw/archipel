@@ -4,6 +4,7 @@ import AgentKit
 import CryptoKit
 import Foundation
 import Testing
+import TestSupport
 
 @Suite(.timeLimit(.minutes(1)))
 struct ChatLauncherTests {
@@ -30,14 +31,14 @@ struct ChatLauncherTests {
         }
 
         /// A zip holding `./agent`, a script that prints `output`. Returns its file URL and sha256.
-        func archive(version: String) throws -> (url: URL, sha256: String) {
+        func archive(version: String) async throws -> (url: URL, sha256: String) {
             let tree = directory.appendingPathComponent("tree-\(version)")
             try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
             let script = tree.appendingPathComponent("agent")
             try "#!/bin/sh\necho \(version)\n".write(to: script, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
             let zip = directory.appendingPathComponent("agent-\(version).zip")
-            try Self.run("/usr/bin/ditto", ["-c", "-k", tree.path, zip.path])
+            try await Self.run("/usr/bin/ditto", ["-c", "-k", tree.path, zip.path])
             let sha = SHA256.hash(data: try Data(contentsOf: zip)).map { String(format: "%02x", $0) }.joined()
             return (zip, sha)
         }
@@ -109,12 +110,8 @@ struct ChatLauncherTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         }
 
-        static func run(_ tool: String, _ arguments: [String]) throws {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: tool)
-            process.arguments = arguments
-            try process.run()
-            process.waitUntilExit()
+        static func run(_ tool: String, _ arguments: [String]) async throws {
+            _ = try await runProcess(URL(fileURLWithPath: tool), arguments)
         }
     }
 
@@ -178,7 +175,7 @@ struct ChatLauncherTests {
     @Test func binaryIsInstalledThenStartsOfflineAndUpdatesOnRequest() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let first = try box.archive(version: "1.0.0")
+        let first = try await box.archive(version: "1.0.0")
         try box.writeRegistry(box.binaryEntry(version: "1.0.0", archive: first))
         let launcher = box.launcher(support: Self.registrySupport)
 
@@ -200,7 +197,7 @@ struct ChatLauncherTests {
         #expect(steps.last == .done)
 
         // The registry moves on, but a start keeps using what is installed and never downloads.
-        let second = try box.archive(version: "2.0.0")
+        let second = try await box.archive(version: "2.0.0")
         try box.writeRegistry(box.binaryEntry(version: "2.0.0", archive: second))
         progress.withLock { $0 = [] }
         let again = try await launcher.resolve { step in progress.withLock { $0.append(step) } }
@@ -227,7 +224,7 @@ struct ChatLauncherTests {
     @Test func updatesNeedTheRegistryItself() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let first = try box.archive(version: "1.0.0")
+        let first = try await box.archive(version: "1.0.0")
         try box.writeRegistry(box.binaryEntry(version: "1.0.0", archive: first))
         let launcher = box.launcher(support: Self.registrySupport)
         _ = try await launcher.resolve()
@@ -242,11 +239,11 @@ struct ChatLauncherTests {
     @Test func updateNeverGoesBackToAnOlderVersion() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let newer = try box.archive(version: "2.0.0")
+        let newer = try await box.archive(version: "2.0.0")
         try box.writeRegistry(box.binaryEntry(version: "2.0.0", archive: newer))
         _ = try await box.launcher(support: Self.registrySupport).resolve()
 
-        let older = try box.archive(version: "1.9.0")
+        let older = try await box.archive(version: "1.9.0")
         try box.writeRegistry(box.binaryEntry(version: "1.9.0", archive: older))
         #expect(try await box.launcher(support: Self.registrySupport).update() == "2.0.0")
         #expect(await ACPInstaller(root: box.root).installedVersions(of: "demo") == ["2.0.0"])
@@ -255,7 +252,7 @@ struct ChatLauncherTests {
     @Test func cliVariableIsOnlySetWhenTheCLIIsKnown() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        try box.writeRegistry(box.binaryEntry(version: "1.0.0", archive: try box.archive(version: "1.0.0")))
+        try box.writeRegistry(box.binaryEntry(version: "1.0.0", archive: try await box.archive(version: "1.0.0")))
         let launch = try await box.launcher(support: Self.registrySupport, cliPath: nil).resolve()
         #expect(launch.environment["DEMO_EXECUTABLE"] == nil)
         #expect(launch.environment["PATH"] == Self.loginPATH)
@@ -264,7 +261,7 @@ struct ChatLauncherTests {
     @Test func badChecksumIsAnInstallFailure() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.archive(version: "1.0.0")
+        let archive = try await box.archive(version: "1.0.0")
         try box.writeRegistry(box.binaryEntry(version: "1.0.0", archive: (archive.url, String(repeating: "0", count: 64))))
         do {
             _ = try await box.launcher(support: Self.registrySupport).resolve()

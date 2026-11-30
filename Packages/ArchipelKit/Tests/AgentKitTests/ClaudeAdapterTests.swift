@@ -2,6 +2,7 @@ import AgentKit
 import ArchipelCore
 import Foundation
 import Testing
+import TestSupport
 
 struct ClaudeAdapterTests {
     let claude = ClaudeAdapter()
@@ -85,20 +86,13 @@ struct ClaudeAdapterTests {
         }
     }
 
-    @Test func commandLineRoundTripsThroughShell() throws {
+    @Test func commandLineRoundTripsThroughShell() async throws {
         let command = claude.launchCommand(
             for: LaunchFixture.context(agentSessionID: "0F8E3C2A-5B6D-4E7F-8091-A2B3C4D5E6F7")
         )
         let printer = LaunchCommand(executable: "/usr/bin/printf", arguments: ["%s\\0"] + command.arguments, environment: [:])
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", printer.shellCommandLine]
-        let output = Pipe()
-        process.standardOutput = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        let data = try await runProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", printer.shellCommandLine]).stdout
 
         let words = data.split(separator: 0, omittingEmptySubsequences: false).dropLast().map { String(decoding: $0, as: UTF8.self) }
         #expect(words == command.arguments)

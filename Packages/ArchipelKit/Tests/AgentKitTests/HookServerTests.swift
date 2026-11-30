@@ -15,7 +15,7 @@ struct HookServerTests {
         #expect((attributes[.posixPermissions] as? NSNumber)?.int16Value == 0o600)
 
         let sessionID = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.permissionRequest
         )
@@ -39,7 +39,7 @@ struct HookServerTests {
         defer { server.stop() }
 
         let sessionID = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             arguments: ["event", "echo"],
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: #"{"id": "echo-1", "said": "done"}"#
@@ -58,7 +58,7 @@ struct HookServerTests {
         defer { server.stop() }
 
         let sessionID = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             arguments: ["event", "claude"],
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.permissionRequest
@@ -94,7 +94,7 @@ struct HookServerTests {
         defer { server.stop() }
 
         let sessionID = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             arguments: ["codex-notify", Fixtures.codexTurnComplete],
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path]
         )
@@ -120,7 +120,7 @@ struct HookServerTests {
         try await withThrowingTaskGroup(of: Int32.self) { group in
             for id in ids {
                 group.addTask {
-                    try runHook(
+                    try await runHook(
                         environment: ["ARCHIPEL_SESSION_ID": id.uuidString, "ARCHIPEL_SOCKET": socket.path],
                         stdin: Fixtures.stop
                     ).status
@@ -141,19 +141,19 @@ struct HookServerTests {
         defer { server.stop() }
 
         // Not JSON on stdin: the helper drops it silently.
-        let bad = try runHook(
+        let bad = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: "not json"
         )
         #expect(bad.status == 0)
         // Not a UUID: the server drops the envelope.
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": "nope", "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.stop
         )
 
         let sessionID = UUID()
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.sessionStart
         )
@@ -184,7 +184,7 @@ struct HookServerTests {
         #expect(FileManager.default.fileExists(atPath: socket.path))
 
         let sessionID = UUID()
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.stop
         )
@@ -205,7 +205,7 @@ struct HookServerTests {
         #expect(FileManager.default.fileExists(atPath: socket.path))
 
         let sessionID = UUID()
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.stop
         )
@@ -230,7 +230,7 @@ struct HookServerTests {
         #expect(clock.now - start < .seconds(3))
 
         let sessionID = UUID()
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.stop
         )
@@ -256,7 +256,7 @@ struct HookServerTests {
         close(first)
         try await Task.sleep(for: .milliseconds(200))
         let sessionID = UUID()
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: Fixtures.stop
         )
@@ -279,7 +279,7 @@ struct HookServerTests {
         #expect(json.utf8.count > 4 << 20)
 
         let sessionID = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: json
         )
@@ -308,7 +308,7 @@ struct HookServerTests {
         #expect(json.utf8.count > 512 << 10)
 
         let sessionID = UUID()
-        let run = try runHook(
+        let run = try await runHook(
             arguments: ["event", "opencode"],
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: json
@@ -336,7 +336,7 @@ struct HookServerTests {
             "background_tasks": [["id": "b1", "type": "shell", "status": "running", "description": "build"]],
         ]
         let sessionID = UUID()
-        _ = try runHook(
+        _ = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
             stdin: String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         )
@@ -356,8 +356,8 @@ struct HookServerTests {
         #expect(throws: HookServerError.pathTooLong(path: path, limit: 103)) { try server.start() }
     }
 
-    @Test func helperExitsQuietlyWithoutApp() throws {
-        let missing = try runHook(
+    @Test func helperExitsQuietlyWithoutApp() async throws {
+        let missing = try await runHook(
             environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": "/tmp/ahk-missing.sock"],
             stdin: Fixtures.stop
         )
@@ -365,7 +365,7 @@ struct HookServerTests {
         #expect(missing.stdout.isEmpty)
         #expect(missing.duration < .seconds(1.5))
 
-        let noEnvironment = try runHook(environment: [:], stdin: Fixtures.stop)
+        let noEnvironment = try await runHook(environment: [:], stdin: Fixtures.stop)
         #expect(noEnvironment.status == 0)
         #expect(noEnvironment.stdout.isEmpty)
     }

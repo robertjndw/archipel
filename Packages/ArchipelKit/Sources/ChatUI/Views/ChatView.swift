@@ -8,23 +8,32 @@ public struct ChatView: View {
     private let session: ChatSession
     private let actions: ChatViewActions
     private let agentSymbol: Image
+    private let zoom: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var paneWidth: CGFloat = 900
 
     /// `agentSymbol` is the agent's logo, shown before the first message and while the agent is
-    /// being set up. The app owns the artwork, so it passes the image in.
-    public init(session: ChatSession, actions: ChatViewActions = ChatViewActions(), agentSymbol: Image = Image(systemName: "sparkles")) {
+    /// being set up. The app owns the artwork, so it passes the image in. `zoom` is how large the
+    /// chat is drawn, one of `ChatZoom`'s stops.
+    public init(
+        session: ChatSession, actions: ChatViewActions = ChatViewActions(), agentSymbol: Image = Image(systemName: "sparkles"),
+        zoom: CGFloat = ChatZoom.actualSize
+    ) {
         self.session = session
         self.actions = actions
         self.agentSymbol = agentSymbol
+        self.zoom = ChatZoom.clamped(zoom)
     }
 
     public var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // What text without a font of its own is drawn in: the messages, most of all.
+            .zoomedFont(.body)
             .background(Color(nsColor: .textBackgroundColor))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+            .environment(\.contentZoom, zoom)
             .environment(\.chatGutter, ChatMetrics.gutter(forPaneWidth: paneWidth))
             .environment(\.chatAgentSymbol, agentSymbol)
             .environment(\.chatWorkingDirectory, session.configuration?.workingDirectory)

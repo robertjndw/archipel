@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import GitKit
 
 @MainActor
@@ -7,12 +8,12 @@ final class GitMetadataWatcherTests {
     let base: URL
     let repo: URL
 
-    init() throws {
+    init() async throws {
         base = FileManager.default.temporaryDirectory.appending(path: "GitMetadataWatcherTests-\(UUID().uuidString)")
         repo = base.appending(path: "repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try git("init", "-q", "-b", "main")
-        try git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "--allow-empty", "-m", "first")
+        try await git("init", "-q", "-b", "main")
+        try await git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "--allow-empty", "-m", "first")
     }
 
     deinit {
@@ -21,7 +22,7 @@ final class GitMetadataWatcherTests {
 
     @Test func commonDirectoryIsSharedByLinkedWorktrees() async throws {
         let linked = base.appending(path: "linked")
-        try git("worktree", "add", "-q", "-b", "feature", linked.path)
+        try await git("worktree", "add", "-q", "-b", "feature", linked.path)
         let client = GitClient()
 
         let fromMain = try #require(await client.commonDirectory(of: repo))
@@ -35,10 +36,10 @@ final class GitMetadataWatcherTests {
     /// What tells a push (remote branch where the local one is) from a fetch of someone else's commits.
     @Test func refsMatchComparesCommits() async throws {
         let client = GitClient()
-        try git("update-ref", "refs/remotes/origin/main", "HEAD")
+        try await git("update-ref", "refs/remotes/origin/main", "HEAD")
         #expect(await client.refsMatch("refs/remotes/origin/main", "refs/heads/main", in: repo))
 
-        try git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "--allow-empty", "-m", "second")
+        try await git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-q", "--allow-empty", "-m", "second")
         #expect(await !client.refsMatch("refs/remotes/origin/main", "refs/heads/main", in: repo))
         #expect(await !client.refsMatch("refs/remotes/origin/missing", "refs/heads/main", in: repo))
     }
@@ -54,11 +55,11 @@ final class GitMetadataWatcherTests {
         try await Task.sleep(for: .milliseconds(300))
         changes.removeAll()
 
-        try git("status")
+        try await git("status")
         try await Task.sleep(for: .milliseconds(500))
         #expect(changes.isEmpty)
 
-        try git("switch", "-q", "-c", "feature")
+        try await git("switch", "-q", "-c", "feature")
         try await waitUntil { changes.contains(.head(worktree: nil)) }
         #expect(changes.contains(.localBranch("feature")))
     }
@@ -77,14 +78,8 @@ final class GitMetadataWatcherTests {
         #expect(condition())
     }
 
-    private func git(_ arguments: String...) throws {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments = ["-C", repo.path] + arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
+    private func git(_ arguments: String...) async throws {
+        let result = try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path] + arguments)
+        guard result.status == 0 else { throw CocoaError(.executableLoad) }
     }
 }
