@@ -89,7 +89,7 @@ struct ToolCallRow: View, Equatable {
                 .padding(.leading, ChatMetrics.detailIndent)
                 .padding(.top, 4)
                 .padding(.bottom, 10)
-                .transition(.opacity)
+                .transition(.disclosure)
             }
         }
     }

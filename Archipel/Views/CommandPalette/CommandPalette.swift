@@ -130,6 +130,10 @@ private struct PalettePanel: View {
                         }
                     }
                     .padding(rowInset)
+                    // Only the panel height animates when the result count changes. Every keystroke
+                    // brings different rows, so animating them makes rows cross each other, and the
+                    // removed ones fade out below the panel as it shrinks.
+                    .transaction { $0.animation = nil }
                 }
                 .frame(height: min(CGFloat(palette.rows.count), CGFloat(maxVisibleRows)) * rowHeight + rowInset * 2)
                 .onChange(of: palette.selection) { _, selection in

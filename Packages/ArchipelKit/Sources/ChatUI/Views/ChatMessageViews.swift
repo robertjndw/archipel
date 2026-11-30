@@ -159,7 +159,7 @@ struct ThoughtRow: View {
                     .padding(.leading, ChatMetrics.detailIndent)
                     .padding(.top, 2)
                     .padding(.bottom, 10)
-                    .transition(.opacity)
+                    .transition(.disclosure)
             }
         }
     }

@@ -206,7 +206,7 @@ private struct PermissionButtons: View {
         }
         if let primary = choices.primary {
             button(primary, compact: compact)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
         }
     }
