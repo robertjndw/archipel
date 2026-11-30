@@ -1,0 +1,256 @@
+import ArchipelCore
+import ChatUI
+import SwiftUI
+
+/// An orchestrator run in a tab: one header over the outline and the detail. The same structure
+/// in every phase, so nothing jumps when the run moves on: before there is a plan the outline is
+/// simply not there yet, and when the plan comes it slides in and the detail makes room.
+struct OrchestratorTabView: View {
+    @Environment(AppModel.self) private var model
+    private let runID: UUID
+    private let tabID: ArchipelCore.Tab.ID
+    private let worktreeID: Worktree.ID
+    private let worktreeRoot: URL
+    private let isFocused: Bool
+
+    init(runID: UUID, tabID: ArchipelCore.Tab.ID, worktree: Worktree, isFocused: Bool) {
+        self.runID = runID
+        self.tabID = tabID
+        // The worktree itself changes with every session in it; the tab needs where it is.
+        worktreeID = worktree.id
+        worktreeRoot = worktree.path
+        self.isFocused = isFocused
+    }
+
+    var body: some View {
+        Group {
+            if let reason = model.orchestrator.unavailable[runID] {
+                unavailable(reason)
+            } else if let entry = model.orchestrator.entry(for: runID) {
+                if entry.engine.isReadOnly {
+                    unavailable("This run was made by a newer version of Archipel. Update Archipel to open it.")
+                } else {
+                    RunTabContent(
+                        entry: entry,
+                        worktreeID: worktreeID,
+                        worktreeRoot: worktreeRoot,
+                        isFocused: isFocused
+                    )
+                }
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The pane's own surface, the one a chat is drawn on.
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private func unavailable(_ reason: String) -> some View {
+        ContentUnavailableView {
+            Label("Run Unavailable", systemImage: OrchestratorTab.symbolName)
+        } description: {
+            Text(reason)
+        } actions: {
+            Button("Close Tab") { model.close(tab: tabID) }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+        }
+        // ContentUnavailableView only takes its ideal height.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The run itself. Reads the run once and hands each part the values it shows, so a part redraws
+/// only when its own values change; the chat on the right redraws only for its own session.
+private struct RunTabContent: View {
+    let entry: OrchestratorStore.Entry
+    let worktreeID: Worktree.ID
+    let worktreeRoot: URL
+    let isFocused: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isCompact = false
+    /// The outline's width while its divider is dragged; the view state keeps it once let go.
+    @State private var dragWidth: CGFloat?
+    @State private var dragOrigin: CGFloat?
+
+    var body: some View {
+        let engine = entry.engine
+        let viewState = entry.viewState
+        let run = engine.run
+        let outline = RunOutline(run)
+        let active = RunOutline.activeItem(of: run)
+        let selection = OrchestratorTab.resolvedSelection(viewState.selection, in: run)
+        let showsOutline = run.hasStarted && (run.hasPlan || !run.isActive) && !isCompact
+        let waiting = Self.waitingItems(in: run, pending: engine.pendingPermissions)
+        VStack(spacing: 0) {
+            OrchestratorHeader(
+                engine: engine,
+                summary: Self.summary(of: run, waiting: waiting, picker: isCompact && run.hasStarted
+                    ? .init(outline: outline, current: selection) : nil),
+                select: select,
+                follow: follow
+            )
+            .equatable()
+            Divider()
+            HStack(spacing: 0) {
+                if showsOutline {
+                    RunOutlineList(
+                        engine: engine,
+                        viewState: viewState,
+                        outline: outline,
+                        milestoneIDs: run.plan.milestones.map(\.id),
+                        isEditing: run.isEditingPlan,
+                        planProblems: run.planProblems
+                    )
+                    .equatable()
+                    .frame(width: dragWidth ?? viewState.listWidth)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                    divider(viewState: viewState)
+                        .transition(.opacity)
+                }
+                RunDetail(
+                    engine: engine,
+                    runtime: entry.runtime,
+                    viewState: viewState,
+                    run: run,
+                    outline: outline,
+                    selection: selection,
+                    worktreeID: worktreeID,
+                    worktreeRoot: worktreeRoot,
+                    isFocused: isFocused,
+                    select: select
+                )
+            }
+            .animation(reduceMotion ? nil : Motion.page, value: showsOutline)
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < OrchestratorTab.compactWidth } action: { isCompact = $0 }
+        // While following, the selection goes where the work is. Nil means the run is between
+        // steps; the last row stays shown until the next one starts.
+        .onChange(of: active, initial: true) { _, active in
+            guard viewState.followsActiveItem, let active else { return }
+            viewState.selection = active
+        }
+        // A hold is the run asking for something, so it brings its row forward even after the
+        // user wandered off.
+        .onChange(of: run.hold) { old, new in
+            guard let new, new != old, Self.namesItem(new), let active else { return }
+            viewState.selection = active
+            viewState.followsActiveItem = true
+        }
+    }
+
+    private func select(_ item: RunItemID) {
+        let viewState = entry.viewState
+        viewState.selection = item
+        viewState.followsActiveItem = item == RunOutline.activeItem(of: entry.engine.run)
+    }
+
+    private func follow(_ item: RunItemID) {
+        entry.viewState.selection = item
+        entry.viewState.followsActiveItem = true
+    }
+
+    // MARK: Divider
+
+    /// Drawn and dragged the way the panes' own divider is in `PaneStack`.
+    private func divider(viewState: OrchestratorViewState) -> some View {
+        Divider()
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(.rect)
+                    .pointerStyle(.columnResize)
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                let origin = dragOrigin ?? viewState.listWidth
+                                dragOrigin = origin
+                                dragWidth = min(max(origin + drag.translation.width, OrchestratorTab.minimumListWidth), OrchestratorTab.maximumListWidth)
+                            }
+                            .onEnded { _ in
+                                if let dragWidth { viewState.listWidth = dragWidth }
+                                dragWidth = nil
+                                dragOrigin = nil
+                            }
+                    )
+                    .accessibilityHidden(true)
+            }
+            // Above the detail, which would otherwise take the clicks on its side of the hairline.
+            .zIndex(1)
+    }
+
+    // MARK: Summaries
+
+    private static func summary(of run: OrchestratorRun, waiting: [RunItemID], picker: OrchestratorHeader.ItemPicker?) -> OrchestratorHeader.Summary {
+        let progress = run.progress
+        let (status, symbol, label) = headerStatus(of: run, waiting: !waiting.isEmpty)
+        return OrchestratorHeader.Summary(
+            title: run.hasStarted ? run.displayTitle : OrchestratorTab.defaultTitle,
+            hasStarted: run.hasStarted,
+            isActive: run.isActive,
+            status: status,
+            statusSymbol: symbol,
+            statusLabel: label,
+            done: progress.done,
+            total: progress.total,
+            isEditingPlan: run.isEditingPlan,
+            canApprove: !run.plan.isEmpty,
+            isPlanApproved: run.hasStarted && run.phase != .planning && run.phase != .awaitingPlanApproval,
+            waiting: waiting,
+            autonomy: RunAutonomy.Choice(run.settings),
+            canPause: OrchestratorTab.pauseAction(for: run) == .pause,
+            canResume: OrchestratorTab.pauseAction(for: run) == .resume,
+            settings: run.settings,
+            canChangeCheckpoints: run.attempts.isEmpty,
+            picker: picker
+        )
+    }
+
+    private static func headerStatus(of run: OrchestratorRun, waiting: Bool) -> (RunItemStatus?, String?, String) {
+        switch run.phase {
+        case .completed: return (.done, nil, "Finished")
+        case .stopped: return (nil, "stop.circle", "Stopped")
+        default: break
+        }
+        switch run.hold {
+        case .userPaused?, .interrupted?: return (.interrupted, nil, "Paused")
+        case .some: return (.needsUser, nil, "Needs you")
+        case nil: break
+        }
+        if waiting || run.isEditingPlan { return (.needsUser, nil, "Needs you") }
+        if run.phase == .planning {
+            let thinking = run.agentSessions.last { $0.role == .planner }?.awaitingReply ?? true
+            return thinking ? (.working, nil, "Planning") : (nil, "text.bubble", "Your turn")
+        }
+        return (.working, nil, "Working")
+    }
+
+    /// What waits for the user, for the "needs you" pill: the row a hold names, then every row
+    /// with a permission request, oldest first. A pause of the user's own is not news to them.
+    static func waitingItems(in run: OrchestratorRun, pending: [PendingPermission]) -> [RunItemID] {
+        var items: [RunItemID] = []
+        if let hold = run.hold, hold != .userPaused, let item = RunOutline.activeItem(of: run) {
+            items.append(item)
+        }
+        for permission in pending {
+            let item: RunItemID? = switch permission.role {
+            case .planner: .planner
+            case .worker: permission.taskID.map { .task($0) }
+            case .reviewer: run.reviews.last { $0.sessionID == permission.ask.sessionID }
+                .map { .review(milestoneID: $0.milestoneID, round: $0.round) }
+            }
+            if let item, !items.contains(item) { items.append(item) }
+        }
+        return items
+    }
+
+    static func namesItem(_ hold: RunHold) -> Bool {
+        switch hold {
+        case .blocker, .signOff, .stalled, .reviewCapReached, .checkFailed, .checkpointFailed, .plannerNeedsUser: true
+        case .userPaused, .interrupted, .limit, .agentUnavailable: false
+        }
+    }
+}

@@ -12,6 +12,8 @@ final class OrchestratorViewState {
     /// True until the user picks a row themselves; the selection then stays where they put it.
     var followsActiveItem = true
     var detail = Detail.transcript
+    /// A review shows its findings; this flips it to the reviewer's chat.
+    var reviewShowsTranscript = false
     var listWidth: CGFloat = 264
 
     enum Detail: Hashable {

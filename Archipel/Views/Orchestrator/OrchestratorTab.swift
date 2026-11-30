@@ -1,3 +1,6 @@
+import AgentKit
+import ArchipelCore
+import ChatUI
 import SwiftUI
 
 /// How an orchestrator tab names itself wherever tabs are listed: the tab row, the tab switcher,
@@ -7,4 +10,239 @@ enum OrchestratorTab {
     static let kindName = "Orchestrator"
     /// A run's title until it has a goal.
     static let defaultTitle = "New Run"
+
+    /// Below this width the outline gives its room to the detail, and the header picks the item.
+    nonisolated static let compactWidth: CGFloat = 520
+    static let minimumListWidth: CGFloat = 200
+    static let maximumListWidth: CGFloat = 420
+
+    /// The chat on the right, for the commands that act on "the chat in front of you": Find, Zoom
+    /// and the keyboard focus. Nil when the right side shows something other than a chat.
+    @MainActor
+    static func displayedChat(of entry: OrchestratorStore.Entry) -> ChatSession? {
+        let run = entry.engine.run
+        guard let id = displayedSessionID(in: run, viewState: entry.viewState) else { return nil }
+        return entry.runtime.chat(for: id)
+    }
+
+    /// The session whose chat the detail shows, by the same rules the detail itself follows.
+    @MainActor
+    static func displayedSessionID(in run: OrchestratorRun, viewState: OrchestratorViewState) -> UUID? {
+        guard run.hasStarted else { return nil }
+        switch resolvedSelection(viewState.selection, in: run) {
+        case .planner:
+            return run.plannerSessionID
+        case .task(let id):
+            guard !run.isEditingPlan else { return nil }
+            let mode = taskDetailMode(viewState.detail, in: run, taskID: id)
+            return mode == .transcript ? run.attempts(for: id).last?.sessionID : nil
+        case .review(let milestoneID, let round):
+            guard viewState.reviewShowsTranscript else { return nil }
+            return run.review(milestoneID: milestoneID, round: round)?.sessionID
+        case .revision, .summary:
+            return nil
+        }
+    }
+
+    /// The row the detail shows: what is selected while it still exists, else what the run is
+    /// busy with. A re-plan can drop the selected task, and the detail must not go blank for it.
+    static func resolvedSelection(_ selection: RunItemID?, in run: OrchestratorRun) -> RunItemID {
+        if let selection, run.contains(selection) { return selection }
+        return RunOutline.activeItem(of: run) ?? .planner
+    }
+
+    /// A task's tab, settled against what the task has: no handoff yet shows the transcript, and
+    /// no attempt yet shows the task itself.
+    static func taskDetailMode(_ requested: OrchestratorViewState.Detail, in run: OrchestratorRun, taskID: String) -> OrchestratorViewState.Detail {
+        let hasAttempt = !run.attempts(for: taskID).isEmpty
+        switch requested {
+        case .handoff where run.latestHandoff(for: taskID) == nil:
+            return hasAttempt ? .transcript : .task
+        case .transcript where !hasAttempt:
+            return .task
+        default:
+            return requested
+        }
+    }
+
+    /// Agents end their replies with a block of JSON for the app. In the chat each is one quiet line.
+    static let foldedBlocks: [String: String] = [
+        StructuredReplyKind.plan.rawValue: "Plan proposed",
+        StructuredReplyKind.handoff.rawValue: "Handoff",
+        StructuredReplyKind.findings.rawValue: "Review findings",
+    ]
+
+    static func presentation(for role: RunRole) -> ChatPresentation {
+        let placeholder = switch role {
+        case .planner: "Reply to the planner"
+        case .worker: "Message this task's agent"
+        case .reviewer: "Message the reviewer"
+        }
+        return ChatPresentation(welcomeTitle: nil, composerPlaceholder: placeholder, foldedBlocks: foldedBlocks)
+    }
+}
+
+extension OrchestratorRun {
+    /// The user has said what the run is for. Before that the tab only asks for the goal.
+    var hasStarted: Bool {
+        !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !agentSessions.isEmpty
+    }
+
+    var hasPlan: Bool { !plan.milestones.isEmpty }
+
+    /// The draft is the user's to change only while it waits for their approval.
+    var isEditingPlan: Bool { phase == .awaitingPlanApproval }
+
+    /// The planner chat the planner row shows: the current re-plan while one runs, else the
+    /// planning conversation, which is the last planner session from before the first task. A
+    /// conversation reopened after a relaunch is a new session of the same conversation.
+    var plannerSessionID: UUID? {
+        let planners = agentSessions.filter { $0.role == .planner }
+        if case .replanning = phase { return planners.last?.id }
+        let firstTask = attempts.map(\.startedAt).min() ?? .distantFuture
+        return planners.last { $0.startedAt <= firstTask }?.id ?? planners.first?.id
+    }
+
+    func review(milestoneID: String?, round: Int) -> ReviewRound? {
+        reviews.first { $0.milestoneID == milestoneID && $0.round == round }
+    }
+
+    func taskTitle(_ id: String) -> String {
+        guard let task = plan.task(id: id) else { return id }
+        return task.title.isEmpty ? task.id : task.title
+    }
+
+    func milestoneTitle(_ id: String?) -> String {
+        guard let id else { return "The run" }
+        guard let milestone = plan.milestones.first(where: { $0.id == id }) else { return id }
+        return milestone.title.isEmpty ? milestone.id : milestone.title
+    }
+
+    func contains(_ item: RunItemID) -> Bool {
+        switch item {
+        case .planner: true
+        case .task(let id): plan.task(id: id).map { $0.status != .dropped } ?? false
+        case .review(let milestoneID, let round): review(milestoneID: milestoneID, round: round) != nil
+        case .revision(let number): revisions.contains { $0.revision == number }
+        case .summary: phase == .completed || phase == .stopped
+        }
+    }
+
+    /// The agent a session runs, for its logo.
+    func agentSymbolName(ofSession id: UUID) -> String {
+        agentSession(id)?.agent.adapter.symbolName ?? "sparkles"
+    }
+}
+
+extension RunItemStatus {
+    /// How a row's state is said: its accessibility value and the detail's status line.
+    var word: String {
+        switch self {
+        case .queued: "queued"
+        case .working: "working"
+        case .needsUser: "needs you"
+        case .done: "done"
+        case .failed: "failed"
+        case .blocked: "blocked"
+        case .interrupted: "interrupted"
+        }
+    }
+}
+
+extension RunItemID {
+    /// What kind of row this is, for VoiceOver.
+    var kindName: String {
+        switch self {
+        case .planner: "Planner"
+        case .task: "Task"
+        case .review: "Review"
+        case .revision: "Plan change"
+        case .summary: "Summary"
+        }
+    }
+
+    var taskID: String? {
+        if case .task(let id) = self { id } else { nil }
+    }
+}
+
+extension RunAutonomy {
+    /// The four ways a run can be supervised, as the autonomy menu offers them. The first exists
+    /// only before the plan is approved: it is about the approval itself.
+    nonisolated enum Choice: CaseIterable {
+        case startWithoutApproval, handsOff, milestoneSignOff, askEverything
+
+        var title: String {
+            switch self {
+            case .startWithoutApproval: "Start Without Approval"
+            case .handsOff: "Approve Plan, Then Hands-Off"
+            case .milestoneSignOff: "Also Pause at Each Milestone"
+            case .askEverything: "Ask for Every Permission"
+            }
+        }
+
+        /// The header's short name for it.
+        var shortTitle: String {
+            switch self {
+            case .startWithoutApproval: "No Approval"
+            case .handsOff: "Hands-Off"
+            case .milestoneSignOff: "Milestone Sign-Off"
+            case .askEverything: "Ask Every Time"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .startWithoutApproval: "The plan runs as soon as the planner has one."
+            case .handsOff: "You approve the plan; the run then works on its own."
+            case .milestoneSignOff: "The run waits for you after each milestone's review."
+            case .askEverything: "Every file change and command waits for your answer."
+            }
+        }
+
+        func apply(to settings: inout RunSettings) {
+            switch self {
+            case .startWithoutApproval:
+                settings.requiresPlanApproval = false
+                settings.autonomy = .handsOff
+            case .handsOff:
+                settings.requiresPlanApproval = true
+                settings.autonomy = .handsOff
+            case .milestoneSignOff:
+                settings.requiresPlanApproval = true
+                settings.autonomy = .milestoneSignOff
+            case .askEverything:
+                settings.requiresPlanApproval = true
+                settings.autonomy = .askEverything
+            }
+        }
+
+        init(_ settings: RunSettings) {
+            switch settings.autonomy {
+            case .handsOff: self = settings.requiresPlanApproval ? .handsOff : .startWithoutApproval
+            case .milestoneSignOff: self = .milestoneSignOff
+            case .askEverything: self = .askEverything
+            }
+        }
+    }
+}
+
+extension RunEffort {
+    var title: String {
+        switch self {
+        case .economy: "Economy"
+        case .balanced: "Balanced"
+        case .thorough: "Thorough"
+        }
+    }
+}
+
+extension RunRole {
+    var title: String {
+        switch self {
+        case .planner: "Planner"
+        case .worker: "Worker"
+        case .reviewer: "Reviewer"
+        }
+    }
 }
