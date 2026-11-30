@@ -181,7 +181,7 @@ struct RootView: View {
             // Not a bottom safeAreaInset: the panes sit in an NSSplitView that ignores it,
             // so the terminal would extend under the status bar and hide its last row.
             VStack(spacing: 0) {
-                WorktreeContentView(toggleSidebar: toggleSidebar)
+                WorktreeContentView(toggleSidebar: toggleSidebar, addProject: { isAddingProject = true })
                     // The tab row replaces the title bar, so the content has to
                     // reach the top edge of the window.
                     .ignoresSafeArea(edges: .top)

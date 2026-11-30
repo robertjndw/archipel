@@ -137,6 +137,9 @@ final class AppSettings {
     var worktreesRoot: URL { didSet { defaults.set(worktreesRoot.path, forKey: Key.worktreesRoot) } }
     /// Prepended to the name typed for a new branch, e.g. `alex/`.
     var branchPrefix: String { didSet { defaults.set(branchPrefix, forKey: Key.branchPrefix) } }
+    /// Set once the welcome has been walked through, so emptying the workspace later goes straight
+    /// to its last step instead of the whole tour.
+    var hasSeenWelcome: Bool { didSet { defaults.set(hasSeenWelcome, forKey: Key.hasSeenWelcome) } }
     var confirmsQuitWhileWorking: Bool { didSet { defaults.set(confirmsQuitWhileWorking, forKey: Key.confirmsQuitWhileWorking) } }
     /// Background `git fetch` per project, so behind counts and Pull reflect the remote.
     var fetchesAutomatically: Bool { didSet { defaults.set(fetchesAutomatically, forKey: Key.fetchesAutomatically) } }
@@ -288,6 +291,7 @@ final class AppSettings {
         worktreesRoot = defaults.string(forKey: Key.worktreesRoot)
             .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.standardWorktreesRoot
         branchPrefix = defaults.string(forKey: Key.branchPrefix) ?? ""
+        hasSeenWelcome = bool(Key.hasSeenWelcome, false)
         confirmsQuitWhileWorking = bool(Key.confirmsQuitWhileWorking, true)
         fetchesAutomatically = bool(Key.fetchesAutomatically, true)
         externalEditorBundleID = defaults.string(forKey: Key.externalEditorBundleID)
@@ -354,6 +358,7 @@ final class AppSettings {
         static let defaultAgentID = "settings.defaultAgentID"
         static let worktreesRoot = "settings.worktreesRoot"
         static let branchPrefix = "settings.branchPrefix"
+        static let hasSeenWelcome = "settings.hasSeenWelcome"
         static let confirmsQuitWhileWorking = "settings.confirmsQuitWhileWorking"
         static let fetchesAutomatically = "settings.fetchesAutomatically"
         static let externalEditorBundleID = "settings.externalEditorBundleID"
