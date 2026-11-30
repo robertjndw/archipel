@@ -7,7 +7,7 @@ struct WorkspaceTests {
         let ws = Workspace()
         #expect(ws.islands.map(\.name) == ["Personal"])
         #expect(ws.selectedIslandID == ws.islands[0].id)
-        #expect(ws.schemaVersion == Workspace.currentSchemaVersion)
+        #expect(ws.schemaVersion == Workspace.baseSchemaVersion)
     }
 
     @Test func lastIslandCannotBeRemoved() {

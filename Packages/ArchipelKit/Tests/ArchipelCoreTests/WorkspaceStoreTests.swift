@@ -238,7 +238,7 @@ struct WorkspaceStoreTests {
         try Data(v1.utf8).write(to: url)
 
         let ws = try WorkspaceStore(fileURL: url).load()
-        #expect(ws.schemaVersion == Workspace.currentSchemaVersion)
+        #expect(ws.schemaVersion == Workspace.baseSchemaVersion)
         let project = try #require(ws.islands.first?.projects.first)
         #expect(project.worktrees.count == 2)
         #expect(project.worktrees[0].isMain)

@@ -8,6 +8,10 @@ public enum TabContent: Codable, Hashable, Sendable {
     /// The page first opened. Navigating inside the tab doesn't change it, so opening that URL
     /// again finds this tab.
     case web(URL)
+    /// An orchestrator run. The run's state lives in its own file keyed by this id, not in the
+    /// workspace. The id shares the keyspace of session ids for status tracking, so it must never
+    /// collide with one.
+    case orchestrator(runID: UUID)
 }
 
 public struct Tab: Codable, Equatable, Identifiable, Sendable {
@@ -37,6 +41,26 @@ public struct Pane: Codable, Equatable, Identifiable, Sendable {
         self.tabs = tabs
         self.selectedTabID = selectedTabID
         self.widthShare = widthShare
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        // A tab of a kind this build does not know is dropped rather than failing the file: the
+        // store quarantines the whole workspace on any decoding error, so without this every new
+        // tab kind would make older builds unable to read it. The dangling selection and a pane left
+        // empty are repaired by `Worktree.normalize`.
+        tabs = try c.decode([FailableTab].self, forKey: .tabs).compactMap(\.tab)
+        selectedTabID = try c.decodeIfPresent(Tab.ID.self, forKey: .selectedTabID)
+        widthShare = try c.decodeIfPresent(Double.self, forKey: .widthShare)
+    }
+
+    /// Never throws, so the array decoder moves on to the next element after a bad one.
+    private struct FailableTab: Decodable {
+        var tab: Tab?
+        init(from decoder: any Decoder) throws {
+            tab = try? Tab(from: decoder)
+        }
     }
 
     /// The stored selection if it exists, otherwise the first tab.

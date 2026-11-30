@@ -35,7 +35,7 @@ public struct WorkspaceStore: Sendable {
                 return try decoder.decode(LegacyWorkspaceV1.self, from: data).migrated()
             }
             var workspace = try decoder.decode(Workspace.self, from: data)
-            workspace.schemaVersion = Workspace.currentSchemaVersion
+            workspace.schemaVersion = Workspace.baseSchemaVersion
             return workspace
         } catch is DecodingError {
             throw LoadError.quarantined(backup: try quarantineCorruptFile())

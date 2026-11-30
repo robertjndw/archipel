@@ -16,7 +16,7 @@ extension AppModel {
         switch focusedTab?.content {
         case .session, .file:
             focusFocusedTabSoon()
-        case .diff, .web, nil:
+        case .diff, .web, .orchestrator, nil:
             guard let window = NSApp.keyWindow, Self.isMainWindow(window), window.attachedSheet == nil else { return }
             if focusFocusedDiff(in: window) { return }
             // A web page or an empty pane has nothing to hand the keyboard to by name. It still

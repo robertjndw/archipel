@@ -95,7 +95,7 @@ struct PaneTabBar: View {
             switch tab.content {
             case .file(let url): (tab.id, url.path, nil)
             case .diff(let path, let staged): (tab.id, path, staged)
-            case .session, .web: nil
+            case .session, .web, .orchestrator: nil
             }
         }
         let byName = Dictionary(grouping: paths) { ($0.path as NSString).lastPathComponent }
@@ -484,6 +484,13 @@ private struct TabButton: View {
                 symbol: "globe",
                 detail: url.absoluteString,
                 activity: nil
+            )
+        case .orchestrator(let runID):
+            return TabLabel(
+                title: OrchestratorTab.defaultTitle,
+                symbol: OrchestratorTab.symbolName,
+                detail: OrchestratorTab.kindName,
+                activity: model.activity(for: runID)
             )
         }
     }

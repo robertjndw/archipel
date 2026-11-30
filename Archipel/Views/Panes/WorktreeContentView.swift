@@ -370,6 +370,8 @@ private struct PaneView: View {
             }
         case .web(let url):
             if let tab = pane.selectedTab { WebTabView(tabID: tab.id, url: url) }
+        case .orchestrator:
+            ContentUnavailableView(OrchestratorTab.kindName, systemImage: OrchestratorTab.symbolName)
         case nil:
             ContentUnavailableView {
                 Label("No Tabs", systemImage: "terminal")

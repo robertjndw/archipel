@@ -1,7 +1,12 @@
 import Foundation
 
 public struct Workspace: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 3
+    /// The newest version this build reads. Builds that shipped before orchestrator tabs cannot
+    /// decode that tab kind, so they must refuse such a file (`newerSchema`) instead of quarantining it.
+    public static let currentSchemaVersion = 4
+    /// What a workspace without an orchestrator tab is written as, so that users who never open the
+    /// feature can still go back to an older build.
+    public static let baseSchemaVersion = 3
 
     public var schemaVersion: Int
     public var islands: [Island]
@@ -9,7 +14,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var selectedWorktreeIDByIsland: [Island.ID: Worktree.ID]
 
     public init(
-        schemaVersion: Int = Workspace.currentSchemaVersion,
+        schemaVersion: Int = Workspace.baseSchemaVersion,
         islands: [Island],
         selectedIslandID: Island.ID? = nil,
         selectedWorktreeIDByIsland: [Island.ID: Worktree.ID] = [:]
@@ -18,6 +23,10 @@ public struct Workspace: Codable, Equatable, Sendable {
         self.islands = islands
         self.selectedIslandID = selectedIslandID ?? islands.first?.id
         self.selectedWorktreeIDByIsland = selectedWorktreeIDByIsland
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, islands, selectedIslandID, selectedWorktreeIDByIsland
     }
 
     private struct LegacyKeys: CodingKey {
@@ -51,6 +60,17 @@ public struct Workspace: Codable, Equatable, Sendable {
         }
     }
 
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        // Raised only while an orchestrator tab exists, and decided here rather than stored, so
+        // closing the last one makes the next save readable by older builds again.
+        let written = allOrchestratorRunIDs.isEmpty ? schemaVersion : max(schemaVersion, Self.currentSchemaVersion)
+        try c.encode(written, forKey: .schemaVersion)
+        try c.encode(islands, forKey: .islands)
+        try c.encodeIfPresent(selectedIslandID, forKey: .selectedIslandID)
+        try c.encode(selectedWorktreeIDByIsland, forKey: .selectedWorktreeIDByIsland)
+    }
+
     /// One default island, because the sidebar needs somewhere to put the first project.
     public init() {
         self.init(islands: [Island(name: "Personal", symbol: "person.crop.circle", tint: .blue)])
@@ -64,6 +84,10 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public var allSessionIDs: Set<Session.ID> {
         Set(islands.lazy.flatMap(\.projects).flatMap(\.worktrees).flatMap(\.sessions).map(\.id))
+    }
+
+    public var allOrchestratorRunIDs: Set<UUID> {
+        Set(allWorktrees.lazy.flatMap(\.orchestratorRunIDs))
     }
 
     public var allSessions: [Session] {
@@ -99,6 +123,10 @@ public struct Workspace: Codable, Equatable, Sendable {
         allWorktrees.lazy.compactMap { $0.tabShowing(sessionID) }.first
     }
 
+    public func tab(showingRun runID: UUID) -> Tab? {
+        allWorktrees.lazy.compactMap { $0.tabShowing(run: runID) }.first
+    }
+
     public func worktree(containingPane paneID: Pane.ID) -> Worktree? {
         allWorktrees.first { $0.panes.contains { $0.id == paneID } }
     }
@@ -122,6 +150,10 @@ public struct Workspace: Codable, Equatable, Sendable {
     public func worktree(containing sessionID: Session.ID) -> Worktree? {
         guard let loc = locate(sessionID: sessionID) else { return nil }
         return islands[loc.island].projects[loc.project].worktrees[loc.worktree]
+    }
+
+    public func worktree(containingRun runID: UUID) -> Worktree? {
+        allWorktrees.first { $0.tabShowing(run: runID) != nil }
     }
 
     public func project(containingWorktree worktreeID: Worktree.ID) -> Project? {
