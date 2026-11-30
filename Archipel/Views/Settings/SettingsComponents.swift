@@ -448,11 +448,14 @@ struct SidebarDensityPreview: View {
 /// Two panes side by side in each pane style, the second one dimmed the way an unfocused pane is.
 struct PaneStylePreview: View {
     let style: AppSettings.PaneStyle
+    /// Room around the comfortable cards. Pass less when scaling the tile up, otherwise the gap
+    /// looks much wider than in the real window.
+    var gap: CGFloat = 3
 
     private var isComfortable: Bool { style == .comfortable }
 
     var body: some View {
-        let gap: CGFloat = isComfortable ? 3 : 0
+        let gap: CGFloat = isComfortable ? gap : 0
         HStack(spacing: gap) {
             pane(lines: [24, 16, 20], isDimmed: false)
             if !isComfortable { Divider() }
@@ -490,7 +493,7 @@ struct PaneStylePreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(surface)
         .overlay { surface.opacity(isDimmed ? Chrome.unfocusedPaneDim : 0) }
-        .clipShape(.rect(cornerRadius: isComfortable ? 4 : 0, style: .continuous))
+        .clipShape(.rect(cornerRadius: isComfortable ? gap + 1 : 0, style: .continuous))
     }
 }
 

@@ -5,12 +5,12 @@ import GitKit
 import SwiftUI
 
 /// What a newcomer sees in place of the panes until the first project is added: a short tour that
-/// checks the tools, asks the few choices worth making up front and ends at Add Project. It takes
-/// plain values rather than the model, so every step and every combination of missing tools can
-/// be previewed.
+/// checks the tools, asks the few choices worth making up front and ends at Add Project. What it
+/// checks comes in as plain values, so every combination of missing tools can be previewed. The
+/// choices go straight to the settings, so they show up in Settings and can be changed there later.
 struct WelcomeView: View {
     enum Step: Int, CaseIterable {
-        case welcome, setup, interface, layout, ready
+        case welcome, setup, interface, sidebar, panes, ready
     }
 
     struct Agent: Identifiable, Equatable {
@@ -32,16 +32,10 @@ struct WelcomeView: View {
         var hasInstalledAgent: Bool { agents.contains(where: \.isInstalled) }
     }
 
-    /// The settings the tour asks about. They are the real settings, so a choice here shows up in
-    /// Settings straight away and can be changed there later.
-    struct Choices: Equatable {
-        var interface: SessionInterface
-        var density: AppSettings.SidebarDensity
-        var paneStyle: AppSettings.PaneStyle
-    }
-
     let checks: Checks
-    @Binding var choices: Choices
+    let settings: AppSettings
+    /// Stored per agent in the settings, so the caller decides which agents a choice here covers.
+    @Binding var interface: SessionInterface
     var onAddProject: () -> Void = {}
     var onMakeDefault: (String) -> Void = { _ in }
     var onStepChange: (Step) -> Void = { _ in }
@@ -52,14 +46,16 @@ struct WelcomeView: View {
 
     init(
         checks: Checks,
-        choices: Binding<Choices>,
+        settings: AppSettings,
+        interface: Binding<SessionInterface>,
         startingAt step: Step = .welcome,
         onAddProject: @escaping () -> Void = {},
         onMakeDefault: @escaping (String) -> Void = { _ in },
         onStepChange: @escaping (Step) -> Void = { _ in }
     ) {
         self.checks = checks
-        _choices = choices
+        self.settings = settings
+        _interface = interface
         _step = State(initialValue: step)
         self.onAddProject = onAddProject
         self.onMakeDefault = onMakeDefault
@@ -76,7 +72,7 @@ struct WelcomeView: View {
                             .transition(transition)
                     }
                     // A fixed height keeps the footer still while steps of different heights slide by.
-                    .frame(height: 520)
+                    .frame(height: 540)
                     .clipped()
                     footer
                 }
@@ -143,29 +139,31 @@ struct WelcomeView: View {
         case .interface:
             StepLayout(symbol: "bubble.left.and.text.bubble.right.fill", title: "Chat or Terminal", message: "How new agent sessions open. Each session can switch later from the Tab menu.") {
                 VStack(spacing: 14) {
-                    TilePicker(selection: $choices.interface, options: SessionInterface.allCases, title: \.title, previewRadius: Chrome.controlRadius) {
+                    TilePicker(selection: $interface, options: SessionInterface.allCases, title: \.title, previewRadius: Chrome.controlRadius) {
                         InterfacePreview(interface: $0)
                     }
-                    Text(choices.interface.welcomeSummary)
+                    Text(interface.welcomeSummary)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .contentTransition(.opacity)
                 }
             }
 
-        case .layout:
-            StepLayout(symbol: "rectangle.split.2x1.fill", title: "Layout", message: "Choose how much fits on screen. You can change this later in Settings > Appearance.") {
-                VStack(spacing: 22) {
-                    tiles("Sidebar", summary: choices.density.summary) {
-                        TilePicker(selection: $choices.density, options: AppSettings.SidebarDensity.allCases, title: \.title) {
-                            SidebarDensityPreview(density: $0).enlarged()
-                        }
+        case .sidebar:
+            StepLayout(symbol: "sidebar.left", title: "Sidebar", message: "How much room each worktree gets, and what its row shows.") {
+                sidebarChoices
+            }
+
+        case .panes:
+            StepLayout(symbol: "rectangle.split.2x1.fill", title: "Panes", message: "Split the window to keep a diff or a file next to an agent. You can change this later in Settings > Appearance.") {
+                @Bindable var settings = settings
+                VStack(spacing: 14) {
+                    TilePicker(selection: $settings.paneStyle, options: AppSettings.PaneStyle.allCases, title: \.title) {
+                        PaneStylePreview(style: $0, gap: 1.5).enlarged(by: 2.2)
                     }
-                    tiles("Panes", summary: choices.paneStyle.summary) {
-                        TilePicker(selection: $choices.paneStyle, options: AppSettings.PaneStyle.allCases, title: \.title) {
-                            PaneStylePreview(style: $0).enlarged()
-                        }
-                    }
+                    Text(settings.paneStyle.summary)
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
                 }
             }
 
@@ -178,6 +176,24 @@ struct WelcomeView: View {
                     shortcut("⇧⌘U", "Jump to the next session that needs you")
                 }
             }
+        }
+    }
+
+    /// Density tiles plus the row preview from Settings. The row parts get checkboxes here because
+    /// in Settings they are only in the preview's context menu, which new users won't find.
+    private var sidebarChoices: some View {
+        @Bindable var settings = settings
+        return VStack(spacing: 16) {
+            TilePicker(selection: $settings.sidebarDensity, options: AppSettings.SidebarDensity.allCases, title: \.title) {
+                SidebarDensityPreview(density: $0)
+            }
+            SidebarRowsPreview(settings: settings)
+            HStack(spacing: 18) {
+                Toggle("Git status", isOn: $settings.showsGitStatusInSidebar)
+                Toggle("Pull requests", isOn: $settings.showsPullRequests)
+                Toggle("Agent messages", isOn: $settings.showsAgentMessagesInSidebar)
+            }
+            .toggleStyle(.checkbox)
         }
     }
 
@@ -234,16 +250,6 @@ struct WelcomeView: View {
             rows()
         }
         .multilineTextAlignment(.leading)
-    }
-
-    private func tiles<Picker: View>(_ title: String, summary: String, @ViewBuilder picker: () -> Picker) -> some View {
-        VStack(spacing: 8) {
-            picker()
-            Text("\(Text(title).fontWeight(.semibold)): \(summary)")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .contentTransition(.opacity)
-        }
     }
 
     private func agentRow(_ agent: Agent) -> some View {
@@ -339,9 +345,9 @@ private extension SessionInterface {
 private extension View {
     /// The Settings tiles are drawn for a narrow form. Scaling the drawing, rather than giving it more
     /// room, keeps every proportion the same as what Settings shows.
-    func enlarged() -> some View {
-        scaleEffect(1.6)
-            .frame(width: AppearancePreview.size.width * 1.6, height: AppearancePreview.size.height * 1.6)
+    func enlarged(by factor: CGFloat) -> some View {
+        scaleEffect(factor)
+            .frame(width: AppearancePreview.size.width * factor, height: AppearancePreview.size.height * factor)
     }
 }
 
@@ -514,7 +520,8 @@ struct WelcomeScreen: View {
     var body: some View {
         WelcomeView(
             checks: checks,
-            choices: choices,
+            settings: model.settings,
+            interface: interface,
             // After the tour, an empty workspace only needs Add Project.
             startingAt: model.settings.hasSeenWelcome ? .ready : .welcome,
             onAddProject: onAddProject,
@@ -549,23 +556,13 @@ struct WelcomeScreen: View {
 
     /// The interface is stored per agent. The tour asks once and sets it for every agent that can
     /// run as a chat; it reads back the default agent's, since that is what ⌘T opens.
-    private var choices: Binding<WelcomeView.Choices> {
+    private var interface: Binding<SessionInterface> {
         let settings = model.settings
         let chatAgents = model.agentRegistry.adapters.filter { $0.acp != nil }
         return Binding(
-            get: {
-                WelcomeView.Choices(
-                    interface: settings.interface(for: model.defaultAgent.id),
-                    density: settings.sidebarDensity,
-                    paneStyle: settings.paneStyle
-                )
-            },
+            get: { settings.interface(for: model.defaultAgent.id) },
             set: { new in
-                if new.interface != settings.interface(for: model.defaultAgent.id) {
-                    for agent in chatAgents { settings.setInterface(new.interface, for: agent.id) }
-                }
-                if new.density != settings.sidebarDensity { settings.sidebarDensity = new.density }
-                if new.paneStyle != settings.paneStyle { settings.paneStyle = new.paneStyle }
+                for agent in chatAgents { settings.setInterface(new, for: agent.id) }
             }
         )
     }
@@ -589,7 +586,8 @@ private func previewAgents(installed: Set<String>, default defaultID: String = "
     }
 }
 
-/// Holds the choices in preview state, so tiles and Make Default can be clicked in the canvas.
+/// The preview model has its own defaults suite, cleared for each preview, so clicking tiles and
+/// checkboxes in the canvas never changes the Debug app's settings.
 private struct WelcomePreview: View {
     var step: WelcomeView.Step = .welcome
     var installed: Set<String> = ["claude", "codex"]
@@ -599,7 +597,8 @@ private struct WelcomePreview: View {
     var size = CGSize(width: 900, height: 760)
 
     @State private var defaultAgent = "claude"
-    @State private var choices = WelcomeView.Choices(interface: .terminal, density: .comfortable, paneStyle: .comfortable)
+    @State private var interface = SessionInterface.terminal
+    @State private var model = AppModel.emptyPreview()
 
     var body: some View {
         WelcomeView(
@@ -609,10 +608,13 @@ private struct WelcomePreview: View {
                 isGitHubCLIInstalled: isGitHubCLIInstalled,
                 isTranslocated: isTranslocated
             ),
-            choices: $choices,
+            settings: model.settings,
+            interface: $interface,
             startingAt: step,
             onMakeDefault: { defaultAgent = $0 }
         )
+        // The sidebar rows read the model.
+        .environment(model)
         .frame(width: size.width, height: size.height)
     }
 }
@@ -623,8 +625,9 @@ private struct WelcomePreview: View {
     WelcomePreview(step: .setup, installed: [], isGitInstalled: false, isGitHubCLIInstalled: false, isTranslocated: true)
 }
 #Preview("3 Chat or Terminal") { WelcomePreview(step: .interface) }
-#Preview("4 Layout") { WelcomePreview(step: .layout) }
-#Preview("5 Add Project") { WelcomePreview(step: .ready) }
+#Preview("4 Sidebar") { WelcomePreview(step: .sidebar) }
+#Preview("5 Panes") { WelcomePreview(step: .panes) }
+#Preview("6 Add Project") { WelcomePreview(step: .ready) }
 #Preview("Short Window") {
     WelcomePreview(step: .setup, isGitHubCLIInstalled: nil, size: CGSize(width: 700, height: 480))
 }
