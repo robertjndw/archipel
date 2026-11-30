@@ -1,6 +1,7 @@
 import AgentKit
 import Foundation
 import Testing
+import TestSupport
 
 struct ScriptLaunchTests {
     let sessionID = UUID(uuidString: "6B1D8B39-2C7C-4F5E-9A3E-0F4C3B2A1D00")!
@@ -60,18 +61,11 @@ struct ScriptLaunchTests {
         #expect(command.environment["ARCHIPEL_BRANCH"] == "feature/login")
     }
 
-    @Test func commandLineKeepsTheScriptOneWord() {
+    @Test func commandLineKeepsTheScriptOneWord() async throws {
         let script = "echo 'it'\\''s' && printf '%s\\n' \"$HOME\"\nexit 3"
         let line = ScriptLaunch.command(script: script, context: context, worktree: worktree).shellCommandLine
         // A POSIX shell must hand zsh the script byte for byte as a single argument.
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "set -- " + line + "; printf '%s' \"$3\""]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        #expect(throws: Never.self) { try process.run() }
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        let output = try await runProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", "set -- " + line + "; printf '%s' \"$3\""]).stdout
         #expect(String(decoding: output, as: UTF8.self) == script)
         #expect(line.hasPrefix("/bin/zsh -c '"))
     }

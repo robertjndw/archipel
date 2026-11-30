@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import GitKit
 
 /// Repositories in awkward states: odd file names, conflicts, intent-to-add entries, missing
@@ -11,7 +12,7 @@ final class GitClientEdgeCaseTests {
     let trash: TestTrash
     let git: GitClient
 
-    init() throws {
+    init() async throws {
         // git reports /private/var paths; realpath keeps the expectations in the same form.
         let temp = realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) } ?? NSTemporaryDirectory()
         base = URL(filePath: temp).appending(path: "GitKitEdgeTests-\(UUID().uuidString)")
@@ -19,13 +20,13 @@ final class GitClientEdgeCaseTests {
         trash = TestTrash(in: base)
         git = trash.client()
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try sh("init", "-q", "-b", "main")
-        try sh("config", "user.name", "GitKit Tests")
-        try sh("config", "user.email", "tests@example.invalid")
-        try sh("config", "commit.gpgsign", "false")
-        try sh("config", "status.renames", "true")
-        try sh("config", "core.autocrlf", "false")
-        try sh("config", "core.hooksPath", "/dev/null")
+        try await sh("init", "-q", "-b", "main")
+        try await sh("config", "user.name", "GitKit Tests")
+        try await sh("config", "user.email", "tests@example.invalid")
+        try await sh("config", "commit.gpgsign", "false")
+        try await sh("config", "status.renames", "true")
+        try await sh("config", "core.autocrlf", "false")
+        try await sh("config", "core.hooksPath", "/dev/null")
     }
 
     deinit {
@@ -37,7 +38,7 @@ final class GitClientEdgeCaseTests {
     @Test func fileDiffKeepsNamesWithQuotesNewlinesAndUnicode() async throws {
         let names = ["say \"hi\".txt", "line\nbreak.txt", "back\\slash.txt", "-dash.txt", "caf\u{e9} [1] *.txt"]
         for name in names { try write(name, "one\n") }
-        try commitAll()
+        try await commitAll()
         for name in names { try write(name, "two\n") }
         try write("new\ttab \u{1F600}.txt", "fresh\n")
 
@@ -57,8 +58,8 @@ final class GitClientEdgeCaseTests {
 
     @Test func stagedRenameBetweenAwkwardNames() async throws {
         try write("old \"name\".txt", "a\nb\nc\n")
-        try commitAll()
-        try sh("mv", "old \"name\".txt", "new\nname.txt")
+        try await commitAll()
+        try await sh("mv", "old \"name\".txt", "new\nname.txt")
 
         let status = try await git.status(in: repo)
         let rename = try #require(status.staged.first)
@@ -74,14 +75,14 @@ final class GitClientEdgeCaseTests {
     @Test func conflictedFileWithSpacesQuotesAndUnicodeKeepsItsName() async throws {
         let name = "sp ace \"q\" \u{e9}.txt"
         try write(name, "one\ntwo\n")
-        try commitAll()
-        try sh("switch", "-q", "-c", "other")
+        try await commitAll()
+        try await sh("switch", "-q", "-c", "other")
         try write(name, "one\ntheirs\n")
-        try commitAll()
-        try sh("switch", "-q", "main")
+        try await commitAll()
+        try await sh("switch", "-q", "main")
         try write(name, "one\nours\n")
-        try commitAll()
-        #expect(throws: GitError.self) { try self.sh("merge", "-q", "other") }
+        try await commitAll()
+        await #expect(throws: GitError.self) { try await self.sh("merge", "-q", "other") }
 
         // Unstaged is a combined diff with quoted headers, staged only a raw "* Unmerged path" line.
         for staged in [false, true] {
@@ -94,7 +95,7 @@ final class GitClientEdgeCaseTests {
 
     @Test func fileDiffFromASubfolderUsesRootRelativePaths() async throws {
         try write("sub/tracked.txt", "one\n")
-        try commitAll()
+        try await commitAll()
         try write("sub/tracked.txt", "two\n")
         try write("sub/untracked.txt", "fresh\n")
         let sub = repo.appending(path: "sub")
@@ -109,7 +110,7 @@ final class GitClientEdgeCaseTests {
 
     @Test func plainFolderIsRefusedAsAFolder() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         try write("loose/one.txt", "1\n")
 
         do {
@@ -128,7 +129,7 @@ final class GitClientEdgeCaseTests {
 
     @Test func untrackedSymlinkToAFolderDiffsAsTheLink() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         try FileManager.default.createDirectory(at: base.appending(path: "elsewhere"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: repo.appending(path: "link").path, withDestinationPath: "../elsewhere")
 
@@ -144,7 +145,7 @@ final class GitClientEdgeCaseTests {
 
     @Test func untrackedDanglingSymlinkHasADiff() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         try FileManager.default.createSymbolicLink(atPath: repo.appending(path: "dangling").path, withDestinationPath: "nowhere")
 
         let status = try await git.status(in: repo)
@@ -164,12 +165,12 @@ final class GitClientEdgeCaseTests {
     @Test func stagedCopyShowsTheCopyNotItsSource() async throws {
         // Copies only show up in status with this setting (or diff.renames=copies), and only from a
         // source that changed too.
-        try sh("config", "status.renames", "copies")
+        try await sh("config", "status.renames", "copies")
         try write("b.txt", "l1\nl2\nl3\nl4\n")
-        try commitAll()
+        try await commitAll()
         try write("c.txt", "l1\nl2\nl3\nl4\n")
         try write("b.txt", "l1\nl2\nl3\nl4\nextra\n")
-        try sh("add", "-A")
+        try await sh("add", "-A")
 
         let status = try await git.status(in: repo)
         let copy = try #require(status.staged.first { $0.kind == .copied })
@@ -190,13 +191,13 @@ final class GitClientEdgeCaseTests {
     @Test func discardingADeletedIntentToAddFileDropsItInsteadOfRecreatingIt() async throws {
         try write("tracked.txt", "kept\n")
         try write("empty.txt", "")
-        try commitAll()
+        try await commitAll()
         // Three deletions that status reports alike: a file git only meant to add, one whose
         // addition is really staged, and committed ones, of which one is empty like the first.
         try write("intended.txt", "never staged\n")
-        try sh("add", "-N", "intended.txt")
+        try await sh("add", "-N", "intended.txt")
         try write("staged.txt", "staged\n")
-        try sh("add", "staged.txt")
+        try await sh("add", "staged.txt")
         for name in ["intended.txt", "staged.txt", "tracked.txt", "empty.txt"] {
             try FileManager.default.removeItem(at: repo.appending(path: name))
         }
@@ -220,9 +221,9 @@ final class GitClientEdgeCaseTests {
 
     @Test func discardingADeletedIntentToAddFileWorksWithoutCommits() async throws {
         try write("intended.txt", "never staged\n")
-        try sh("add", "-N", "intended.txt")
+        try await sh("add", "-N", "intended.txt")
         try write("staged.txt", "staged\n")
-        try sh("add", "staged.txt")
+        try await sh("add", "staged.txt")
         try FileManager.default.removeItem(at: repo.appending(path: "intended.txt"))
         try FileManager.default.removeItem(at: repo.appending(path: "staged.txt"))
 
@@ -235,10 +236,10 @@ final class GitClientEdgeCaseTests {
 
     @Test func discardingAnUnstagedRenameOfAnIntentToAddFileKeepsItsContent() async throws {
         try write("a.txt", "l1\nl2\nl3\n")
-        try commitAll()
+        try await commitAll()
         try FileManager.default.moveItem(at: repo.appending(path: "a.txt"), to: repo.appending(path: "b.txt"))
         try write("b.txt", "l1\nl2\nl3\nextra\n")
-        try sh("add", "-N", "b.txt")
+        try await sh("add", "-N", "b.txt")
 
         let status = try await git.status(in: repo)
         // With intent-to-add, status pairs the new file with the deleted one as a worktree rename.
@@ -258,7 +259,7 @@ final class GitClientEdgeCaseTests {
 
     @Test func gitCallsInADeletedWorktreeFailCleanly() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let worktree = base.appending(path: "wt gone")
         try await git.addWorktree(repository: repo, path: worktree, branch: "gone", createBranch: true)
         try FileManager.default.removeItem(at: worktree)
@@ -272,7 +273,7 @@ final class GitClientEdgeCaseTests {
 
     @Test func worktreePathsWithNewlinesAndQuotesParse() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
+        try await commitAll()
         let odd = base.appending(path: "wt \"q\"\nline \u{e9}")
         try await git.addWorktree(repository: repo, path: odd, branch: "odd", createBranch: true)
 
@@ -284,8 +285,8 @@ final class GitClientEdgeCaseTests {
 
     @Test func pullRefusesDetachedHead() async throws {
         try write("a.txt", "a\n")
-        try commitAll()
-        try sh("checkout", "-q", "--detach")
+        try await commitAll()
+        try await sh("checkout", "-q", "--detach")
 
         #expect(try await git.status(in: repo).branch == nil)
         do {
@@ -333,7 +334,7 @@ final class GitClientEdgeCaseTests {
         #expect(GitError(command: "git x", output: noisy).message == "fatal: nope")
     }
 
-    @Test func pushKeepsAskpassButFetchesStayInBatchMode() {
+    @Test func pushKeepsAskpassButFetchesStayInBatchMode() async {
         let push = GitClient.sshEnvironment(batchMode: false, inherited: [:], configuredCommand: nil)["GIT_SSH_COMMAND"]
         let fetch = GitClient.sshEnvironment(batchMode: true, inherited: [:], configuredCommand: nil)["GIT_SSH_COMMAND"]
         for command in [push, fetch] {
@@ -355,25 +356,18 @@ final class GitClientEdgeCaseTests {
         try contents.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func commitAll() throws {
-        try sh("add", "-A")
-        try sh("commit", "-q", "-m", "commit")
+    private func commitAll() async throws {
+        try await sh("add", "-A")
+        try await sh("commit", "-q", "-m", "commit")
     }
 
-    private func sh(_ arguments: String...) throws {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments = ["-C", repo.path] + arguments
+    private func sh(_ arguments: String...) async throws {
         // The setup commands should not depend on the developer's own git config.
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
         environment["GIT_CONFIG_NOSYSTEM"] = "1"
-        process.environment = environment
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
+        let result = try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path] + arguments, environment: environment)
+        guard result.status == 0 else {
             throw GitError(message: "git \(arguments.joined(separator: " ")) failed")
         }
     }

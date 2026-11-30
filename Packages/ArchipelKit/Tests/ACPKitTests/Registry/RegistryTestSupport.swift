@@ -1,6 +1,7 @@
 @testable import ACPKit
 import CryptoKit
 import Foundation
+import TestSupport
 
 enum RegistryTestSupport {
     static func makeDirectory() throws -> URL {
@@ -14,19 +15,11 @@ enum RegistryTestSupport {
 
     /// Runs a tool to completion and returns its output, failing loudly so a broken fixture is obvious.
     @discardableResult
-    static func run(_ tool: String, _ arguments: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self)
-        guard process.terminationStatus == 0 else {
-            throw FixtureError(message: "\(tool) \(arguments) failed: \(text)")
+    static func run(_ tool: String, _ arguments: [String]) async throws -> String {
+        let result = try await runProcess(URL(fileURLWithPath: tool), arguments)
+        let text = String(decoding: result.stdout, as: UTF8.self)
+        guard result.status == 0 else {
+            throw FixtureError(message: "\(tool) \(arguments) failed: \(text)\(String(decoding: result.stderr, as: UTF8.self))")
         }
         return text
     }
@@ -45,12 +38,12 @@ enum RegistryTestSupport {
         return tree
     }
 
-    static func makeZip(of tree: URL, at destination: URL) throws {
-        try run("/usr/bin/ditto", ["-c", "-k", tree.path, destination.path])
+    static func makeZip(of tree: URL, at destination: URL) async throws {
+        try await run("/usr/bin/ditto", ["-c", "-k", tree.path, destination.path])
     }
 
-    static func makeTarGz(of tree: URL, at destination: URL) throws {
-        try run("/usr/bin/tar", ["-czf", destination.path, "-C", tree.path, "."])
+    static func makeTarGz(of tree: URL, at destination: URL) async throws {
+        try await run("/usr/bin/tar", ["-czf", destination.path, "-C", tree.path, "."])
     }
 
     static func index(agents: String, version: String = "1.0.0") -> Data {

@@ -22,10 +22,10 @@ struct ACPInstallerTests {
         init() throws { directory = try RegistryTestSupport.makeDirectory() }
         func cleanup() { try? FileManager.default.removeItem(at: directory) }
 
-        func zip(script: String = "agent", output: String = "hello") throws -> URL {
+        func zip(script: String = "agent", output: String = "hello") async throws -> URL {
             let tree = try RegistryTestSupport.makeScriptTree(in: directory, at: script, output: output)
             let archive = directory.appendingPathComponent("agent-\(UUID().uuidString).zip")
-            try RegistryTestSupport.makeZip(of: tree, at: archive)
+            try await RegistryTestSupport.makeZip(of: tree, at: archive)
             return archive
         }
 
@@ -37,17 +37,17 @@ struct ACPInstallerTests {
         }
     }
 
-    private func launched(_ agent: ACPInstalledAgent) throws -> String {
+    private func launched(_ agent: ACPInstalledAgent) async throws -> String {
         guard case .file(let url) = agent.launch.command else {
             throw RegistryTestSupport.FixtureError(message: "not a file command")
         }
-        return try RegistryTestSupport.run(url.path, []).trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await RegistryTestSupport.run(url.path, []).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     @Test func zipInstallEndToEnd() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip(output: "from-zip")
+        let archive = try await box.zip(output: "from-zip")
         let sha = try RegistryTestSupport.sha256(of: archive)
         let installer = ACPInstaller(root: box.root)
         let installed = try await installer.installLocal(
@@ -57,7 +57,7 @@ struct ACPInstallerTests {
         #expect(installed.checksumVerified)
         #expect(installed.launch.arguments == ["acp"])
         #expect(installed.launch.environment == ["A": "B"])
-        #expect(try launched(installed) == "from-zip")
+        #expect(try await launched(installed) == "from-zip")
         let marker = installed.installDirectory.appendingPathComponent(ACPInstaller.markerName)
         #expect(FileManager.default.fileExists(atPath: marker.path))
         #expect(await installer.installedVersions(of: "demo") == ["1.0.0"])
@@ -68,7 +68,7 @@ struct ACPInstallerTests {
     @Test func uppercaseChecksumIsAccepted() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let sha = try RegistryTestSupport.sha256(of: archive).uppercased()
         let installed = try await ACPInstaller(root: box.root)
             .installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive, sha256: sha))
@@ -79,7 +79,7 @@ struct ACPInstallerTests {
         let box = try Sandbox()
         defer { box.cleanup() }
         let installer = ACPInstaller(root: box.root)
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let first = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
         #expect(!first.checksumVerified)
         let again = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
@@ -89,7 +89,7 @@ struct ACPInstallerTests {
     @Test func checksumMismatchLeavesNothingBehind() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let installer = ACPInstaller(root: box.root)
         let wrong = String(repeating: "0", count: 64)
         let error = await #expect(throws: ACPInstallError.self) {
@@ -111,12 +111,12 @@ struct ACPInstallerTests {
         defer { box.cleanup() }
         let tree = try RegistryTestSupport.makeScriptTree(in: box.directory, at: "dist-package/cursor-agent", output: "from-tar")
         let archive = box.directory.appendingPathComponent("agent.tar.gz")
-        try RegistryTestSupport.makeTarGz(of: tree, at: archive)
+        try await RegistryTestSupport.makeTarGz(of: tree, at: archive)
         let installed = try await ACPInstaller(root: box.root).installLocal(
             agentID: "cursor", version: "2",
             distribution: box.distribution(archive, cmd: "./dist-package/cursor-agent")
         )
-        #expect(try launched(installed) == "from-tar")
+        #expect(try await launched(installed) == "from-tar")
     }
 
     @Test func rawBinaryInstallGetsExecutableBit() async throws {
@@ -127,39 +127,39 @@ struct ACPInstallerTests {
         let installed = try await ACPInstaller(root: box.root).installLocal(
             agentID: "muse", version: "9", distribution: box.distribution(raw, cmd: "./muse")
         )
-        #expect(try launched(installed) == "raw")
+        #expect(try await launched(installed) == "raw")
     }
 
     @Test func installingAgainNeedsNoSourceOrNetwork() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip(output: "cached")
+        let archive = try await box.zip(output: "cached")
         let counter = Counter()
         let installer = ACPInstaller(root: box.root, onDownload: { _ in await counter.increment() })
         _ = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
         try FileManager.default.removeItem(at: archive)
         let again = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
-        #expect(try launched(again) == "cached")
+        #expect(try await launched(again) == "cached")
         #expect(await counter.value == 1)
     }
 
     @Test func incompleteDirectoryIsNotTreatedAsInstalled() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip(output: "fresh")
+        let archive = try await box.zip(output: "fresh")
         let half = box.root.appendingPathComponent("demo/1")
         try FileManager.default.createDirectory(at: half, withIntermediateDirectories: true)
         try "#!/bin/sh\necho stale\n".write(to: half.appendingPathComponent("agent"), atomically: true, encoding: .utf8)
         let installer = ACPInstaller(root: box.root)
         #expect(await installer.installedVersions(of: "demo").isEmpty)
         let installed = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
-        #expect(try launched(installed) == "fresh")
+        #expect(try await launched(installed) == "fresh")
     }
 
     @Test func traversingCommandsAreRejected() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let installer = ACPInstaller(root: box.root)
         for cmd in ["../../bin/sh", "/bin/sh", "./a/../../b", "", "~/x"] {
             let error = await #expect(throws: ACPInstallError.self) {
@@ -173,7 +173,7 @@ struct ACPInstallerTests {
     @Test func unsafeIdentifiersAreRejected() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let installer = ACPInstaller(root: box.root)
         for (id, version) in [("..", "1"), ("a/b", "1"), ("demo", ".."), ("demo", "")] {
             let error = await #expect(throws: ACPInstallError.self) {
@@ -190,7 +190,7 @@ struct ACPInstallerTests {
         try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: tree.appendingPathComponent("agent").path, withDestinationPath: "/bin/sh")
         let archive = box.directory.appendingPathComponent("link.tar.gz")
-        try RegistryTestSupport.makeTarGz(of: tree, at: archive)
+        try await RegistryTestSupport.makeTarGz(of: tree, at: archive)
         let installer = ACPInstaller(root: box.root)
         let error = await #expect(throws: ACPInstallError.self) {
             try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
@@ -208,7 +208,7 @@ struct ACPInstallerTests {
         try "evil".write(to: work.appendingPathComponent("escape.txt"), atomically: true, encoding: .utf8)
         let archive = box.directory.appendingPathComponent("evil.tar.gz")
         // -P keeps the leading "../" that tar would normally strip when creating the archive.
-        try RegistryTestSupport.run("/usr/bin/tar", ["-czP", "-f", archive.path, "-C", work.appendingPathComponent("inner").path, "agent", "../escape.txt"])
+        try await RegistryTestSupport.run("/usr/bin/tar", ["-czP", "-f", archive.path, "-C", work.appendingPathComponent("inner").path, "agent", "../escape.txt"])
         let installer = ACPInstaller(root: box.root)
         do {
             _ = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
@@ -224,7 +224,7 @@ struct ACPInstallerTests {
     @Test func missingExecutableInArchive() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip(script: "something-else")
+        let archive = try await box.zip(script: "something-else")
         let installer = ACPInstaller(root: box.root)
         let error = await #expect(throws: ACPInstallError.self) {
             try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive))
@@ -287,7 +287,7 @@ struct ACPInstallerTests {
     @Test func concurrentInstallsShareOneDownload() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip(output: "shared")
+        let archive = try await box.zip(output: "shared")
         let counter = Counter()
         let installer = ACPInstaller(root: box.root, onDownload: { _ in
             await counter.increment()
@@ -300,13 +300,13 @@ struct ACPInstallerTests {
         let (a, b) = try await (first, second)
         #expect(a == b)
         #expect(await counter.value == 1)
-        #expect(try launched(a) == "shared")
+        #expect(try await launched(a) == "shared")
     }
 
     @Test func progressReachesOne() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let recorder = Recorder()
         _ = try await ACPInstaller(root: box.root).installLocal(
             agentID: "demo", version: "1", distribution: box.distribution(archive),
@@ -337,7 +337,7 @@ struct ACPInstallerTests {
     @Test func removeOtherVersionsKeepsOnlyTheNamedOne() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let installer = ACPInstaller(root: box.root)
         for version in ["1", "2", "3"] {
             _ = try await installer.installLocal(agentID: "demo", version: version, distribution: box.distribution(archive))
@@ -352,7 +352,7 @@ struct ACPInstallerTests {
     @Test func launchedVersionsSurviveRemovingOtherVersions() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let installer = ACPInstaller(root: box.root)
         _ = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive), forLaunch: true)
         for version in ["2", "3"] {
@@ -365,7 +365,7 @@ struct ACPInstallerTests {
     @Test func aRealRegistryMayNotPointAtLocalFiles() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let error = await #expect(throws: ACPInstallError.self) {
             try await ACPInstaller(root: box.root).install(agentID: "demo", version: "1", distribution: box.distribution(archive))
         }
@@ -375,7 +375,7 @@ struct ACPInstallerTests {
     @Test func installRecordSaysWhetherTheDownloadWasVerified() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let sha = try RegistryTestSupport.sha256(of: archive)
         let installer = ACPInstaller(root: box.root)
         _ = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(archive, sha256: sha))
@@ -388,7 +388,7 @@ struct ACPInstallerTests {
     @Test func aCancelledWaiterLeavesASharedInstallToTheOthers() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip(output: "shared")
+        let archive = try await box.zip(output: "shared")
         let counter = Counter()
         let (gate, open) = AsyncStream.makeStream(of: Void.self)
         let installer = ACPInstaller(root: box.root, onDownload: { _ in
@@ -403,14 +403,14 @@ struct ACPInstallerTests {
         await #expect(throws: CancellationError.self) { try await first.value }
         open.yield()
         let installed = try await second.value
-        #expect(try launched(installed) == "shared")
+        #expect(try await launched(installed) == "shared")
         #expect(await counter.value == 1)
     }
 
     @Test func cancellingTheLastWaiterAbandonsTheInstall() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }
-        let archive = try box.zip()
+        let archive = try await box.zip()
         let counter = Counter()
         let installer = ACPInstaller(root: box.root, onDownload: { _ in
             await counter.increment()

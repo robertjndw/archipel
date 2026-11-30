@@ -381,7 +381,7 @@ struct ACPInstallerPackageTests {
         }
         let tree = try RegistryTestSupport.makeScriptTree(in: box.directory, at: "agent", output: "bin")
         let archive = box.directory.appendingPathComponent("agent.zip")
-        try RegistryTestSupport.makeZip(of: tree, at: archive)
+        try await RegistryTestSupport.makeZip(of: tree, at: archive)
         _ = try await installer.installLocal(
             agentID: "codex", version: "3.0.0",
             distribution: .binary(archive: archive, cmd: "./agent", args: [], env: [:], sha256: nil)
@@ -397,7 +397,7 @@ struct ACPInstallerPackageTests {
         let installer = ACPInstaller(root: box.root)
         let tree = try RegistryTestSupport.makeScriptTree(in: box.directory, at: "agent", output: "bin")
         let archive = box.directory.appendingPathComponent("agent.zip")
-        try RegistryTestSupport.makeZip(of: tree, at: archive)
+        try await RegistryTestSupport.makeZip(of: tree, at: archive)
         _ = try await installer.installLocal(
             agentID: "codex", version: "2.10.0",
             distribution: .binary(archive: archive, cmd: "./agent", args: [], env: [:], sha256: nil)

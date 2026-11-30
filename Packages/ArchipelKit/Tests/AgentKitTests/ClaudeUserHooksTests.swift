@@ -1,6 +1,7 @@
 @testable import AgentKit
 import Foundation
 import Testing
+import TestSupport
 
 struct ClaudeUserHooksTests {
     let link = URL(fileURLWithPath: "/Users/me/Library/Application Support/Archipel/bin/archipel-hook")
@@ -25,22 +26,17 @@ struct ClaudeUserHooksTests {
         #expect(command.hasSuffix("; exit 0"))
     }
 
-    @Test func commandIsSilentWhenTheHelperIsMissing() throws {
+    @Test func commandIsSilentWhenTheHelperIsMissing() async throws {
         let missing = URL(fileURLWithPath: "/nonexistent dir/archipel-hook")
         let command = ClaudeUserHooks.command(link: missing, socket: socket)
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", command]
-        process.environment = ["ARCHIPEL_SESSION_ID": UUID().uuidString, "PATH": "/usr/bin:/bin"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
-        #expect(data.isEmpty)
+        let result = try await runProcess(
+            URL(fileURLWithPath: "/bin/sh"), ["-c", command],
+            environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "PATH": "/usr/bin:/bin"]
+        )
+        #expect(result.status == 0)
+        #expect(result.stdout.isEmpty)
+        #expect(result.stderr.isEmpty)
     }
 
     // MARK: Merge

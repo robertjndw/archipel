@@ -1,22 +1,23 @@
 import Foundation
 import Testing
+import TestSupport
 @testable import GitKit
 
 @MainActor
 final class GitWorktreeStateTests {
     let repo: URL
 
-    init() throws {
+    init() async throws {
         let temp = realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) } ?? NSTemporaryDirectory()
         repo = URL(filePath: temp).appending(path: "GitWorktreeStateTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try git("init", "-q", "-b", "main")
-        try git("config", "user.name", "GitKit Tests")
-        try git("config", "user.email", "tests@example.invalid")
-        try git("config", "commit.gpgsign", "false")
+        try await git("init", "-q", "-b", "main")
+        try await git("config", "user.name", "GitKit Tests")
+        try await git("config", "user.email", "tests@example.invalid")
+        try await git("config", "commit.gpgsign", "false")
         try "a\n".write(to: repo.appending(path: "a.txt"), atomically: true, encoding: .utf8)
-        try git("add", "-A")
-        try git("commit", "-q", "-m", "first")
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", "first")
     }
 
     deinit {
@@ -60,7 +61,7 @@ final class GitWorktreeStateTests {
         let marker = repo.appending(path: ".git/monitor-ran")
         try "#!/bin/sh\ntouch '\(marker.path)'\nsleep 1\nexit 1\n".write(to: monitor, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: monitor.path)
-        try git("config", "core.fsmonitor", monitor.path)
+        try await git("config", "core.fsmonitor", monitor.path)
 
         let state = GitWorktreeState(root: repo)
         let early = Task { await state.refresh() }
@@ -68,7 +69,7 @@ final class GitWorktreeStateTests {
         while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        try git("switch", "-q", "-c", "other")
+        try await git("switch", "-q", "-c", "other")
         state.invalidatePendingReads()
         await early.value
         #expect(state.status == nil)
@@ -114,16 +115,9 @@ final class GitWorktreeStateTests {
     }
 
     @discardableResult
-    private func git(_ arguments: String...) throws -> String {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments = ["-C", repo.path] + arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw GitError(message: "git \(arguments.joined(separator: " ")) failed") }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    private func git(_ arguments: String...) async throws -> String {
+        let result = try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path] + arguments)
+        guard result.status == 0 else { throw GitError(message: "git \(arguments.joined(separator: " ")) failed") }
+        return result.text
     }
 }
