@@ -67,6 +67,9 @@ struct PlanView: View {
         // steps wrap inside it instead of stretching it.
         .frame(maxWidth: isExpanded ? 440 : nil, alignment: .leading)
         .fixedSize(horizontal: !isExpanded, vertical: false)
+        // The steps are laid out at full width from the first frame while the glass still grows to
+        // it. Without the clip their text sticks out past the side of the glass.
+        .clipShape(.rect(cornerRadius: CornerRadius.panel))
         // The panel radius rather than a capsule: closed, it is more than half the pill's height,
         // so the pill is round at the ends anyway; open, a capsule would keep rounding the whole
         // side as the checklist grows.

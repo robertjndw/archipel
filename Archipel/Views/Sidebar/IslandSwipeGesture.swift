@@ -708,7 +708,7 @@ private struct IslandSwipeDriver: ViewModifier {
         let id = strip[target]
         if reduceMotion {
             crossfade(to: id)
-            model.select(island: id)
+            model.select(island: id, holdingPane: true)
             return
         }
         // Re-anchor on the target. Nothing moves on screen, but selecting now lets the switcher
@@ -718,7 +718,7 @@ private struct IslandSwipeDriver: ViewModifier {
         // Selecting keeps the main thread busy for several frames. Sent off first, the settle
         // starts at the speed the fingers had, without the strip standing still in between.
         CATransaction.flush()
-        model.select(island: id)
+        model.select(island: id, holdingPane: true)
     }
 
     // MARK: Switches

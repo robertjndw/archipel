@@ -43,6 +43,11 @@ final class AppModel {
     /// selection, since opening it is what clears its request and the row would vanish under the
     /// pointer otherwise.
     private(set) var needsMePin: Worktree.ID?
+    /// See `shownWorktree`.
+    private(set) var heldWorktreeID: Worktree.ID?
+    @ObservationIgnored private var paneHold: Task<Void, Never>?
+    /// Roughly how long the switcher takes to settle on the new island.
+    private static let paneHoldDuration = Duration.milliseconds(250)
     private(set) var terminals: [Session.ID: TerminalSession] = [:]
     /// Sessions shown as a chat, from the moment their launch starts. A chat that failed or ended
     /// stays here, since its view is where the user reads why and tries again. See AppModel+Chat.
@@ -481,6 +486,16 @@ final class AppModel {
         workspace.selectedWorktreeID.flatMap { workspace.worktree(id: $0) }
     }
 
+    /// The worktree the content area shows. Normally the selection, but right after an island
+    /// switch made with the pointer it is still the worktree of the island being left.
+    ///
+    /// Mounting the new island's panes blocks the main thread for many frames. At the start of the
+    /// switch that lands in the middle of the switcher's animation, so the island name froze while
+    /// its highlight had already moved. At the end of the switch nothing is animating anymore.
+    var shownWorktree: Worktree? {
+        heldWorktreeID.flatMap { workspace.worktree(id: $0) } ?? selectedWorktree
+    }
+
     /// The sessions on screen right now: the selected tab of every pane.
     var visibleSessionIDs: [Session.ID] {
         selectedWorktree.map { workspace.visibleSessionIDs(in: $0.id) } ?? []
@@ -494,9 +509,21 @@ final class AppModel {
         selectedWorktree?.focusedPane?.selectedTab
     }
 
-    func select(island id: Island.ID) {
-        if id != workspace.selectedIslandID { SidebarTips.islandSwitched() }
+    /// - Parameter holdingPane: See `shownWorktree`. Only for switches made with the pointer. After
+    ///   a shortcut the user may keep typing, and until the new pane is mounted those keys would
+    ///   go to the old session.
+    func select(island id: Island.ID, holdingPane: Bool = false) {
+        let isSwitch = id != workspace.selectedIslandID
+        let leaving = shownWorktree?.id
+        if isSwitch { SidebarTips.islandSwitched() }
         changingSelection { $0.selectIsland(id) }
+        guard holdingPane, isSwitch, let leaving, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        heldWorktreeID = leaving
+        paneHold = Task { [weak self] in
+            try? await Task.sleep(for: Self.paneHoldDuration)
+            guard !Task.isCancelled else { return }
+            self?.heldWorktreeID = nil
+        }
     }
 
     func select(worktree id: Worktree.ID?) {
@@ -696,6 +723,9 @@ final class AppModel {
     /// here, so the terminal that left the screen stops rendering and the one
     /// that entered it is started and marked as seen.
     func changingSelection(_ change: (inout Workspace) -> Void) {
+        // Any other selection should show right away.
+        paneHold?.cancel()
+        if heldWorktreeID != nil { heldWorktreeID = nil }
         let previous = Set(visibleSessionIDs)
         let previousPlace = (selectedIsland?.id, selectedWorktree?.id)
         if let islandWillSwitch {

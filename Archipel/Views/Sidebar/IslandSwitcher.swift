@@ -27,6 +27,12 @@ struct IslandSwitcher: View {
     /// Kept by reference: the room changes on every frame while the sidebar is resized, and as
     /// state it would evaluate the switcher again each time. Only `showsName` needs to be state.
     @State private var widths = Widths()
+    /// The island the row draws as selected. It follows the real selection a moment later.
+    ///
+    /// A switch mounts the new island's panes, which blocks the main thread. An animation started
+    /// together with the switch froze for that time and then jumped to its end. Started after the
+    /// main thread is free again, the name animates over its full length.
+    @State private var drawnID: Island.ID?
 
     private final class Widths {
         var available: CGFloat = 0
@@ -43,6 +49,7 @@ struct IslandSwitcher: View {
     var body: some View {
         let islands = model.workspace.islands
         let selectedID = model.selectedIsland?.id
+        let drawnID = drawnID ?? selectedID
         // Known the moment a switch starts, while the selection only follows once the model has
         // changed and the views have caught up.
         let headingID = swipe?.heading.flatMap { model.workspace.island(id: $0) }?.id ?? selectedID
@@ -52,13 +59,13 @@ struct IslandSwitcher: View {
         // ViewThatFits takes the plain row while it fits, so the capsule hugs and centers the islands;
         // only when it does not does the scrolling variant take the full width.
         ViewThatFits(in: .horizontal) {
-            row(islands, selectedID: selectedID, summaries: summaries, showsName: showsName)
+            row(islands, selectedID: drawnID, summaries: summaries, showsName: showsName)
                 .background {
                     if isSwitching { highlight(islands, headingID: headingID, summaries: summaries, showsName: showsName) }
                 }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
-                    row(islands, selectedID: selectedID, summaries: summaries, showsName: false)
+                    row(islands, selectedID: drawnID, summaries: summaries, showsName: false)
                         .background(alignment: .leading) {
                             if isSwitching { highlight(islands, headingID: headingID, summaries: summaries, showsName: false) }
                         }
@@ -76,7 +83,7 @@ struct IslandSwitcher: View {
         .glassEffect(isSwitching ? .regular : .identity, in: .capsule)
         .background {
             // The row as it would be with the name, laid out on its own and never shown.
-            row(islands, selectedID: selectedID, summaries: summaries, showsName: true)
+            row(islands, selectedID: drawnID, summaries: summaries, showsName: true)
                 .fixedSize()
                 .hidden()
                 .accessibilityHidden(true)
@@ -105,7 +112,13 @@ struct IslandSwitcher: View {
         .animation(reduceMotion ? nil : Motion.selection, value: showsName)
         // The bottom line runs through the middle of this, as it does through the status bar.
         .frame(height: 2 * Chrome.bottomLineInset)
-        .animation(reduceMotion ? nil : Motion.page, value: selectedID)
+        .animation(reduceMotion ? nil : Motion.page, value: drawnID)
+        .onChange(of: selectedID, initial: true) { _, id in
+            // Two run loop turns, because the first one can still be part of the mount.
+            DispatchQueue.main.async {
+                DispatchQueue.main.async { self.drawnID = id }
+            }
+        }
         .sheet(item: $editor) { mode in
             IslandEditor(mode: mode)
         }
@@ -137,7 +150,7 @@ struct IslandSwitcher: View {
                     // Felt here, not on every switch: shortcuts and jumps are not under the trackpad,
                     // and a swipe has its own tick at halfway.
                     if island.id != selectedID { Haptics.levelChange() }
-                    model.select(island: island.id)
+                    model.select(island: island.id, holdingPane: true)
                 }
                 if isTemplate {
                     button

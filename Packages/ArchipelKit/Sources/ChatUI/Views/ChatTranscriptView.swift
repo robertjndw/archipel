@@ -100,6 +100,12 @@ struct ChatTranscriptView: View {
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
+            // Keep the end in place when the content height changes while following. A lazy stack
+            // estimates the height of rows it has not built and corrects the estimate as it builds
+            // the last ones. With a top anchor the scroll view was then no longer at the end and
+            // built about ten rows above the viewport for nothing, every time a chat came on
+            // screen.
+            .defaultScrollAnchor(isFollowing ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position)
             .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
                 ScrollMetrics(

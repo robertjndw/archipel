@@ -14,7 +14,7 @@ struct WorktreeContentView: View {
     let toggleSidebar: () -> Void
 
     var body: some View {
-        if let worktree = model.selectedWorktree {
+        if let worktree = model.shownWorktree {
             let style = model.settings.paneStyle
             Group {
                 if #available(macOS 27.2, *) {
@@ -268,13 +268,13 @@ private struct PaneView: View {
 
     /// The tab row and the card take the color of what the pane shows, so they read as one surface.
     private var surface: PaneSurface {
-        PaneSurface(showsTerminal: shownInterface.interface == .terminal, colors: model.terminalColors)
+        PaneSurface(showsTerminal: shownInterface == .terminal, colors: model.terminalColors)
     }
 
-    private var shownInterface: ShownInterface {
-        guard case .session(let id) = pane.selectedTab?.content else { return ShownInterface(sessionID: nil, interface: nil) }
+    private var shownInterface: SessionInterface? {
+        guard case .session(let id) = pane.selectedTab?.content else { return nil }
         // A session that cannot be found is drawn as what sessions are by default, a terminal.
-        return ShownInterface(sessionID: id, interface: worktree.sessions.first { $0.id == id }?.effectiveInterface ?? .terminal)
+        return worktree.sessions.first { $0.id == id }?.effectiveInterface ?? .terminal
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -306,9 +306,10 @@ private struct PaneView: View {
         // A dark terminal in a light window needs light text and dark glass in its tab row, and
         // the other way round. Always set, so a change of tab never changes the view's identity.
         .environment(\.colorScheme, surface.colorScheme ?? colorScheme)
-        // The surface, its light or dark and the content change together when a session switches
-        // between terminal and chat, so they fade as one. A change of tab stays instant.
-        .animation(reduceMotion ? nil : Motion.page, value: shownInterface)
+        // No fade when a session switches between terminal and chat. The terminal is a Metal view
+        // and ignores opacity, so the content always cuts. A fading tab row then showed the wrong
+        // surface color for the length of the fade, or longer while the main thread was busy
+        // mounting a long chat.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             model.paneFrames[pane.id] = frame
         }
@@ -397,20 +398,6 @@ private struct PaneView: View {
     private func startHelp(for agent: any AgentAdapter) -> String {
         guard agent.acp != nil else { return "" }
         return "Option-click to open in \(model.defaultInterface(for: agent).other.title)"
-    }
-}
-
-/// What a pane's selected tab shows, for animating a switch between terminal and chat.
-///
-/// Equal whenever the session differs, which is not a lawful equality but is what
-/// `.animation(_:value:)` needs: it only compares a value with the one before, and only the same
-/// session changing its interface should animate.
-private struct ShownInterface: Equatable {
-    var sessionID: Session.ID?
-    var interface: SessionInterface?
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.sessionID != rhs.sessionID || lhs.interface == rhs.interface
     }
 }
 
@@ -512,10 +499,8 @@ private struct SessionContent: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // One interface's content gives way to the other's as a whole, so a switch fades the
-        // terminal out and the chat in, however long after the switch the chat appears.
+        // One interface's content gives way to the other's as a whole.
         .id(model.workspace.session(id: sessionID)?.effectiveInterface)
-        .transition(.opacity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // The animation stays in here, so the bar fades in while the terminal above it takes
             // its new height at once instead of reflowing its lines on every frame.
