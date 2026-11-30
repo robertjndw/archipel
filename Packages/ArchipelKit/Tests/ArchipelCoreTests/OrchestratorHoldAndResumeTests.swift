@@ -306,4 +306,131 @@ struct OrchestratorHoldAndResumeTests {
         #expect(d.run.hold == .reviewCapReached(milestoneID: "M1"))
         #expect(d.run.reviews.count == 1)
     }
+
+    // MARK: Relaunch at rest: no interrupted hold where nothing was cut off
+
+    @Test func newRunWithoutAGoalRelaunchesUntouched() {
+        var d = RunDriver(goal: "")
+        #expect(d.send(.relaunched).isEmpty)
+        #expect(d.run.hold == nil && d.run.phase == .planning)
+    }
+
+    @Test func runWithAGoalButNoPlannerYetRelaunchesUntouched() {
+        var d = RunDriver()
+        #expect(d.send(.relaunched).isEmpty)
+        #expect(d.run.hold == nil)
+        // Starting it is still possible afterwards.
+        #expect(d.send(.start).launches.count == 1)
+    }
+
+    @Test func plannerQuestionSurvivesARelaunchWithTheChatReopened() {
+        var d = RunDriver()
+        d.startSessions(d.send(.start))
+        d.send(.turnEnded(d.plannerSession!, .noBlock("Which DB?")))
+        let out = d.send(.relaunched)
+        #expect(out.launches.map(\.resumeAgentSessionID) == ["agent-1"])
+        #expect(d.run.hold == .plannerNeedsUser(question: "Which DB?"))
+        #expect(d.startSessions(out).prompts.isEmpty)
+        #expect(d.run.hold == .plannerNeedsUser(question: "Which DB?"))
+    }
+
+    @Test func plannerQuestionWithAnUnresumableChatKeepsTheQuestionAndResumeRestartsIt() {
+        var d = RunDriver()
+        d.startSessions(d.send(.start), agentIDs: false)
+        d.send(.turnEnded(d.plannerSession!, .noBlock("Which DB?")))
+        #expect(d.send(.relaunched).launches.isEmpty)
+        #expect(d.run.hold == .plannerNeedsUser(question: "Which DB?"))
+        #expect(d.startSessions(d.send(.resume)).prompts == [.planner])
+    }
+
+    @Test func planningCutOffWhileThePlannerStartedHolds() {
+        var d = RunDriver()
+        d.send(.start)
+        d.send(.relaunched)
+        #expect(d.run.hold == .interrupted)
+        #expect(d.send(.resume).launches.count == 1)
+    }
+
+    @Test func approvalAtRestRelaunchesWithoutAHold() {
+        var d = RunDriver()
+        d.startSessions(d.send(.start), agentIDs: false)
+        d.send(.turnEnded(d.plannerSession!, .plan(PlanProposal(plan: threeTasks))))
+        #expect(d.send(.relaunched).launches.isEmpty)
+        #expect(d.run.hold == nil && d.run.phase == .awaitingPlanApproval)
+    }
+
+    @Test(arguments: [RunHold.userPaused, .checkFailed(taskID: "T1")])
+    func executingAtRestKeepsItsHold(hold: RunHold) {
+        var d = RunDriver(settings: settings(.askEverything))
+        d.approve(threeTasks)
+        d.finish("T1", Handoff(status: .failed))
+        #expect(d.run.hold == .checkFailed(taskID: "T1"))
+        if hold == .userPaused {
+            d.send(.retry(taskID: "T1"))
+            d.send(.pause(now: false))
+            d.finish("T1")
+        }
+        #expect(d.run.hold == hold)
+        d.send(.relaunched)
+        #expect(d.run.hold == hold)
+    }
+
+    @Test func executingBlockedAtRestKeepsTheBlocker() {
+        var d = RunDriver()
+        d.approve(threeTasks)
+        d.send(.turnEnded(d.session(of: "T1"), .handoff(Handoff(status: .blocked, blocker: "Key?"))))
+        d.send(.relaunched)
+        #expect(d.run.hold == .blocker(taskID: "T1", question: "Key?"))
+    }
+
+    @Test func reviewingAtRestKeepsTheReviewCap() {
+        var d = RunDriver(settings: settings(.handsOff) { $0.reviewRounds = 1 })
+        d.approve(makePlan(("M1", [makeTask("T1")])))
+        d.startSessions(d.finish("T1"))
+        d.review(ReviewReport(verdict: .changesRequested, findings: [ReviewFinding(id: "F1", title: "Bad")]))
+        #expect(d.run.phase == .reviewing(milestoneID: "M1"))
+        d.send(.relaunched)
+        #expect(d.run.hold == .reviewCapReached(milestoneID: "M1"))
+    }
+
+    @Test func finalReviewAtRestKeepsTheReviewCap() {
+        var d = RunDriver(settings: settings(.handsOff) { $0.reviewRounds = 1 })
+        d.approve(makePlan(("M1", [makeTask("T1")]), ("M2", [makeTask("T2")])))
+        d.startSessions(d.finish("T1"))
+        d.startSessions(d.review(ReviewReport(verdict: .pass)))
+        d.startSessions(d.finish("T2"))
+        d.startSessions(d.review(ReviewReport(verdict: .pass)))
+        d.review(ReviewReport(verdict: .changesRequested, findings: [ReviewFinding(id: "F1", title: "Bad")]))
+        #expect(d.run.phase == .finalReview)
+        d.send(.relaunched)
+        #expect(d.run.hold == .reviewCapReached(milestoneID: nil))
+    }
+
+    @Test func replanningAtRestKeepsThePlannersQuestionAndResumeStartsOver() {
+        var d = RunDriver()
+        d.approve(threeTasks)
+        d.startSessions(d.finish("T1", Handoff(status: .failed)))
+        d.send(.turnEnded(d.plannerSession!, .plan(PlanProposal(plan: Plan(), needsUser: "Drop T3?"))))
+        d.send(.relaunched)
+        #expect(d.run.hold == .plannerNeedsUser(question: "Drop T3?"))
+        #expect(d.startSessions(d.send(.resume)).prompts == [.replanner(.taskFailed("T1"))])
+    }
+
+    @Test func completedRunRelaunchesUntouched() {
+        var d = RunDriver()
+        d.approve(makePlan(("M1", [makeTask("T1")])))
+        d.startSessions(d.finish("T1"))
+        d.review(ReviewReport(verdict: .pass))
+        #expect(d.run.phase == .completed)
+        #expect(d.send(.relaunched).isEmpty)
+        #expect(d.run.hold == nil)
+    }
+
+    @Test func stoppedRunRelaunchesUntouched() {
+        var d = RunDriver()
+        d.approve(threeTasks)
+        d.send(.stop)
+        #expect(d.send(.relaunched).isEmpty)
+        #expect(d.run.hold == nil && d.run.phase == .stopped)
+    }
 }

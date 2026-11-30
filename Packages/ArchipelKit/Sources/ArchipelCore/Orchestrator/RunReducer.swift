@@ -1364,18 +1364,25 @@ private struct RunReducer {
         run.finishedAt = now
     }
 
+    /// Settles the run after the app started again. It holds `interrupted` only when the quit cut
+    /// something off (an engine turn awaiting its reply, a session still starting, a running task,
+    /// a checkpoint request out) or when an executing, reviewing or re-planning run has no other
+    /// hold to explain why it stands still. A run at rest keeps the hold it had, or none, so Resume
+    /// is never offered where it would do nothing.
     mutating func relaunched() {
-        let planningTurnInFlight = run.agentSessions.contains { $0.role == .planner && $0.endedAt == nil && $0.awaitingReply }
         let openBefore = run.agentSessions.filter { $0.endedAt == nil }
+        let turnCutOff = openBefore.contains { $0.awaitingReply }
+        let startCutOff = openBefore.contains { !$0.isReady }
+        let checkpointCutOff = run.pendingCheckpoint?.isRequested == true
         for session in openBefore {
             if let i = sessionIndex(session.id) {
                 run.agentSessions[i].endedAt = now
                 run.agentSessions[i].awaitingReply = false
             }
         }
+        // Completed and stopped runs only have their sessions closed.
         guard run.isActive else { return }
 
-        var inFlight = run.pendingCheckpoint != nil
         run.pendingCheckpoint?.isRequested = false
         if case .stalled = run.hold { run.hold = nil }
         for index in run.attempts.indices where run.attempts[index].endedAt == nil && run.attempts[index].failure == nil {
@@ -1385,35 +1392,44 @@ private struct RunReducer {
                 run.attempts[index].endedAt = now
             }
         }
+        var cutOff = turnCutOff || startCutOff || checkpointCutOff
         for task in run.plan.allTasks where task.status == .running {
             setStatus(task.id, .interrupted)
-            inFlight = true
+            cutOff = true
         }
 
         switch run.phase {
         case .planning:
-            if planningTurnInFlight || resumablePlannerID() == nil {
+            let plannerStarted = run.agentSessions.contains { $0.role == .planner }
+            if cutOff {
                 run.hold = .interrupted
-            } else {
+            } else if !plannerStarted {
+                // Planning never began (no goal yet, say): nothing was lost and nothing is owed.
+                return
+            } else if resumablePlannerID() != nil {
+                // The chat comes back as it was, under whatever hold it had (the planner's question).
                 reopenPlannerChat()
+            } else if run.hold == nil {
+                // The chat cannot be reopened and nothing explains the stop; Resume starts it afresh.
+                run.hold = .interrupted
             }
             return
         case .awaitingPlanApproval:
-            if planningTurnInFlight {
+            // Approval does not need the chat; only a planner turn cut off mid-reply is worth a hold.
+            if turnCutOff {
                 run.hold = .interrupted
             } else if resumablePlannerID() != nil {
                 reopenPlannerChat()
             }
             return
-        case .reviewing, .finalReview:
-            if openBefore.contains(where: { $0.role == .reviewer }) { inFlight = true }
-        case .replanning:
-            inFlight = true
-        default:
-            break
-        }
-        if inFlight || run.hold == nil {
-            run.hold = .interrupted
+        case .executing, .reviewing, .replanning, .finalReview:
+            // These phases only move through work in flight. With none cut off, a hold the run
+            // already had (sign-off, a decision, the planner's question) still says why it waits.
+            if cutOff || run.hold == nil {
+                run.hold = .interrupted
+            }
+        case .completed, .stopped:
+            return
         }
         // Only while executing: in a re-plan the task may be about to change or be dropped.
         if run.phase == .executing {
