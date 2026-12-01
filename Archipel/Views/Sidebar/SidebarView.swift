@@ -53,7 +53,7 @@ struct SidebarView: View {
             }
         }
         .islandSwipe(swipe, isEnabled: !model.showsOnlyNeedsMe)
-        .folderDropsAddProjects(to: model)
+        .sidebarDrops(to: model)
         .renameAlert($renaming)
         .sheet(item: $islandEditor) { mode in
             IslandEditor(mode: mode)
@@ -75,16 +75,20 @@ struct SidebarView: View {
                         worktreeRow(worktree, tint: tint, isSelected: worktree.id == selected)
                             .tag(worktree.id)
                             .contextMenu { worktreeMenu(worktree) }
+                            .projectDropFrame(row: worktree.id, in: project.id)
                     }
                     let suggested = model.suggestedWorktrees(for: project)
                     if !suggested.isEmpty {
                         DetectedWorktreesRow(project: project, entries: suggested)
+                            .projectDropFrame(row: project.id, in: project.id)
                     }
                 } header: {
                     SidebarProjectHeader(project: project, renaming: $renaming)
                 }
             }
         }
+        .projectDragSource(island: island?.id, projects: island?.projects ?? [])
+        .sidebarDropTarget()
         // Here as well as on the sidebar: each page of the pager is a hosting view of its own,
         // which animations from outside do not reach.
         .animation(.snappy, value: model.settings.sidebarDensity)

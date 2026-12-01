@@ -315,6 +315,21 @@ struct WorkspaceTests {
         #expect(ws.islands[0].projects.map(\.name) == ["p3", "p1", "p2"])
         ws.moveProject(id: p2.id, by: 1)
         #expect(ws.islands[0].projects.map(\.name) == ["p3", "p1", "p2"])
+        ws.moveProject(id: p2.id, before: p3.id)
+        #expect(ws.islands[0].projects.map(\.name) == ["p2", "p3", "p1"])
+        ws.moveProject(id: p2.id, before: p1.id)
+        #expect(ws.islands[0].projects.map(\.name) == ["p3", "p2", "p1"])
+        ws.moveProject(id: p3.id, before: nil)
+        #expect(ws.islands[0].projects.map(\.name) == ["p2", "p1", "p3"])
+        ws.moveProject(id: p1.id, before: p1.id)
+        #expect(ws.islands[0].projects.map(\.name) == ["p2", "p1", "p3"])
+        // A target in another island counts as unknown: the project goes last in its own.
+        let stranger = makeProject("stranger")
+        ws.addProject(stranger, to: b)
+        ws.moveProject(id: p2.id, before: stranger.id)
+        #expect(ws.islands[0].projects.map(\.name) == ["p1", "p3", "p2"])
+        #expect(ws.islands[1].projects.map(\.name) == ["stranger"])
+        ws.removeProject(id: stranger.id)
         // Never into another island.
         #expect(ws.islands[1].projects.isEmpty)
     }

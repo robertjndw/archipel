@@ -10,9 +10,9 @@ extension UTType {
 }
 
 /// Drag payload for reordering projects in the sidebar. Its own type for the same reason as tabs:
-/// as plain text any text drag would light up a project header, and a header dropped on a session
+/// as plain text any text drag would light up the sidebar, and a header dropped on a session
 /// tab would count as text to paste.
-nonisolated struct ProjectDragItem: Codable, Transferable {
+nonisolated struct ProjectDragItem: Codable, Identifiable, Transferable {
     let id: Project.ID
 
     static var transferRepresentation: some TransferRepresentation {

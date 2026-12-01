@@ -209,16 +209,8 @@ extension AppModel {
         mutate { $0.moveProject(id: id, by: offset) }
     }
 
-    /// A project header dropped on another one of the same island takes its place, so dragging
-    /// down lands below the target and dragging up lands above it. False for anything else.
-    @discardableResult
-    func moveProject(_ id: Project.ID, onto target: Project.ID) -> Bool {
-        guard id != target, let island = workspace.island(containingProject: target),
-              workspace.island(containingProject: id)?.id == island.id,
-              let index = island.projects.firstIndex(where: { $0.id == target })
-        else { return false }
-        mutate { $0.moveProject(id: id, to: island.id, at: index) }
-        return true
+    func moveProject(_ id: Project.ID, before target: Project.ID?) {
+        mutate { $0.moveProject(id: id, before: target) }
     }
 }
 

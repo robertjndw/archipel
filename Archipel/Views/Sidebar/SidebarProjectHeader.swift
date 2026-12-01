@@ -11,7 +11,6 @@ struct SidebarProjectHeader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isConfirmingRemoval = false
-    @State private var isDropTargeted = false
 
     var body: some View {
         let summary = attentionSummary(of: project, activities: model.activities)
@@ -42,20 +41,8 @@ struct SidebarProjectHeader: View {
         .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
         .animation(reduceMotion ? nil : .smooth, value: summary)
         .contextMenu { menu }
-        // Projects are put in order by dragging one header onto another.
-        .draggable(ProjectDragItem(id: project.id))
-        .dropDestination(for: ProjectDragItem.self) { items, _ in
-            guard let item = items.first else { return false }
-            return model.moveProject(item.id, onto: project.id)
-        } isTargeted: { isDropTargeted = $0 }
-        .background {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-                    .fill(model.tint(of: project).color.opacity(0.15))
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(Motion.hover, value: isDropTargeted)
+        // Dragged along the list, it reorders the projects; see ProjectReorderDrop.
+        .projectDragHandle(project.id)
         .accessibilityElement(children: .contain)
         .accessibilityValue(showsCollapsedSignal ? summary.accessibilityDescription : "")
         .accessibilityActions {
@@ -148,7 +135,7 @@ struct SidebarProjectHeader: View {
         }
     }
 
-    /// Dragging a header onto another does the same; these work without a pointer.
+    /// Dragging a header in the sidebar does the same; these work without a pointer.
     @ViewBuilder
     private var orderButtons: some View {
         Button("Move Up", systemImage: "arrow.up") { model.moveProject(project.id, by: -1) }
