@@ -73,6 +73,9 @@ struct OrchestratorHeader: View, Equatable {
                 // The glyph keeps itself out of accessibility, as it should in the outline's rows,
                 // where the row reads its state. Here nothing else says where the run stands.
                 .accessibilityElement(children: .ignore)
+                // On macOS 27.0.1 a plain group drops its value, so VoiceOver never heard it. As
+                // static text it keeps it, like the outline's rows.
+                .accessibilityAddTraits(.isStaticText)
                 .accessibilityLabel("Status")
                 .accessibilityValue(summary.statusLabel)
                 .accessibilityIdentifier("orchestrator.status")
@@ -200,6 +203,8 @@ struct OrchestratorHeader: View, Equatable {
         .animation(reduceMotion ? nil : Motion.page, value: summary.total)
         .help("\(summary.done) of \(summary.total) tasks done")
         .accessibilityElement(children: .ignore)
+        // Static text so it keeps its value, as with the status glyph.
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("Progress")
         .accessibilityValue("\(summary.done) of \(summary.total) tasks done")
         .accessibilityIdentifier("orchestrator.progress")

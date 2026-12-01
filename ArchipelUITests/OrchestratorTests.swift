@@ -252,7 +252,7 @@ final class OrchestratorTests: ArchipelUITestCase {
         orchestratorItem("Add greeting").click()
         let mode = orchestratorDetailMode
         assertExists(mode, "A finished task should offer to show its transcript, handoff or plan.")
-        mode.radioButtons["Handoff"].click()
+        mode.buttons["Handoff"].click()
         assertExists(orchestratorControl("handoff"), "The task's handoff should show.")
         assertExists(staticText(containing: "Done: Add greeting"), "The handoff should carry the worker's summary.")
 
@@ -276,7 +276,7 @@ final class OrchestratorTests: ArchipelUITestCase {
 
         // The question is the task's, so the answer goes in the task's own chat.
         orchestratorItem("Add greeting ask-task").click()
-        let transcript = orchestratorDetailMode.radioButtons["Transcript"]
+        let transcript = orchestratorDetailMode.buttons["Transcript"]
         assertExists(transcript, "The task should offer its transcript.")
         transcript.click()
         sendChatPrompt("use the plain wording")

@@ -149,6 +149,13 @@ private struct RunTabContent: View {
             guard viewState.followsActiveItem else { return }
             viewState.selection = active
         }
+        // Clicking a task while editing the plan turns following off. Starting the run turns it
+        // back on, or a finished run would keep showing that task instead of the summary.
+        .onChange(of: run.isEditingPlan) { wasEditing, isEditing in
+            guard wasEditing, !isEditing else { return }
+            viewState.selection = active
+            viewState.followsActiveItem = true
+        }
         // A row that is gone, such as a task a re-plan dropped, gives way to the active one, so
         // some row is always highlighted.
         .onChange(of: outline) {
