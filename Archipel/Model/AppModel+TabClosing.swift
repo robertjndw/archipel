@@ -47,7 +47,9 @@ extension AppModel {
             guard let self, let current = self.queuedTabCloses, current.id == queued.id, current.asking == nil else { return }
             self.queuedTabCloses = nil
             // Something else is being asked by now. Closing around it would replace that question.
-            guard self.tabAwaitingCloseDecision == nil, self.sessionAwaitingInterruptDecision == nil else { return }
+            guard self.tabAwaitingCloseDecision == nil, self.sessionAwaitingInterruptDecision == nil,
+                  self.runAwaitingStopDecision == nil
+            else { return }
             self.close(tabs: current.rest)
         }
     }
@@ -55,6 +57,6 @@ extension AppModel {
     private func isAskingAboutClosing(_ id: Tab.ID) -> Bool {
         if tabAwaitingCloseDecision?.id == id { return true }
         if case .close(let tab)? = sessionAwaitingInterruptDecision?.action { return tab.id == id }
-        return false
+        return runAwaitingStopDecision?.tab.id == id
     }
 }

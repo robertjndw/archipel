@@ -35,6 +35,7 @@ struct ChatComposer: View {
     @State private var editor = ComposerEditor()
     @State private var recall = PromptRecall(history: [])
     @State private var isAttaching = false
+    @Environment(\.chatPresentation) private var presentation
 
     init(
         session: ChatSession, actions: ChatViewActions,
@@ -224,7 +225,10 @@ struct ChatComposer: View {
 
     /// While a turn runs the placeholder says that Return queues the message.
     private var placeholder: String {
-        session.isTurnRunning ? "Queue a message for \(session.agentName)" : "Message \(session.agentName)"
+        if session.isTurnRunning { return "Queue a message for \(session.agentName)" }
+        // The host's wording only fits the first message: after it, this is a conversation again.
+        if session.transcript.items.isEmpty, let custom = presentation.composerPlaceholder { return custom }
+        return "Message \(session.agentName)"
     }
 
     private var modeControl: ChatControl? {

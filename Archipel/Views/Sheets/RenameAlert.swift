@@ -5,6 +5,7 @@ struct RenameTarget: Identifiable {
     enum Kind {
         case project(Project.ID)
         case session(Session.ID)
+        case run(UUID)
     }
 
     let id = UUID()
@@ -15,6 +16,7 @@ struct RenameTarget: Identifiable {
         switch kind {
         case .project: "Rename Project"
         case .session: "Rename Session"
+        case .run: "Rename Run"
         }
     }
 }
@@ -35,6 +37,7 @@ private struct RenameAlert: ViewModifier {
                 switch target.kind {
                 case .project(let id): model.renameProject(id, to: name)
                 case .session(let id): model.renameSession(id, to: name)
+                case .run(let id): model.orchestrator.engine(for: id)?.rename(name)
                 }
             }
         }

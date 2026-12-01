@@ -208,6 +208,42 @@ final class AppSettings {
         didSet { defaults.set(holdsNotificationsWhileSharingScreen, forKey: Key.holdsNotificationsWhileSharingScreen) }
     }
 
+    // MARK: Orchestrator
+
+    /// Experimental, so off unless turned on. Off only hides the ways to start a run. Runs that
+    /// are already in tabs keep working.
+    var orchestratorEnabled: Bool {
+        didSet { defaults.set(orchestratorEnabled, forKey: Key.orchestratorEnabled) }
+    }
+
+    /// What a new run starts with. Each can be changed for the run in its tab.
+    var orchestratorEffort: RunEffort {
+        didSet { defaults.set(orchestratorEffort.rawValue, forKey: Key.orchestratorEffort) }
+    }
+
+    var orchestratorAutonomy: RunAutonomy {
+        didSet { defaults.set(orchestratorAutonomy.rawValue, forKey: Key.orchestratorAutonomy) }
+    }
+
+    var orchestratorRequiresPlanApproval: Bool {
+        didSet { defaults.set(orchestratorRequiresPlanApproval, forKey: Key.orchestratorRequiresPlanApproval) }
+    }
+
+    var orchestratorCheckpointMode: CheckpointMode {
+        didSet { defaults.set(orchestratorCheckpointMode.rawValue, forKey: Key.orchestratorCheckpointMode) }
+    }
+
+    /// The agent of each role, by role name. A role without an entry, or whose agent is no longer
+    /// available, gets the default agent.
+    var orchestratorRoleAgents: [String: String] {
+        didSet { defaults.set(orchestratorRoleAgents, forKey: Key.orchestratorRoleAgents) }
+    }
+
+    /// Which model and thinking level each effort level means, per agent.
+    var orchestratorEffortProfile: RunEffortProfile {
+        didSet { defaults.set(try? JSONEncoder().encode(orchestratorEffortProfile), forKey: Key.orchestratorEffortProfile) }
+    }
+
     // MARK: Agents
 
     /// Named argument sets for File > New Session with Preset, in the user's order.
@@ -336,6 +372,14 @@ final class AppSettings {
         agentPreferences = defaults.data(forKey: Key.agentPreferences).map(AgentPreferences.decodeAll(from:)) ?? [:]
         // Seeded only while the key is missing, so a list the user emptied stays empty. Data that
         // no longer decodes also falls back to the defaults rather than losing the menu.
+        orchestratorEnabled = bool(Key.orchestratorEnabled, false)
+        orchestratorEffort = defaults.string(forKey: Key.orchestratorEffort).flatMap(RunEffort.init(rawValue:)) ?? .balanced
+        orchestratorAutonomy = defaults.string(forKey: Key.orchestratorAutonomy).flatMap(RunAutonomy.init(rawValue:)) ?? .handsOff
+        orchestratorRequiresPlanApproval = defaults.object(forKey: Key.orchestratorRequiresPlanApproval) as? Bool ?? true
+        orchestratorCheckpointMode = defaults.string(forKey: Key.orchestratorCheckpointMode).flatMap(CheckpointMode.init(rawValue:)) ?? .snapshots
+        orchestratorRoleAgents = defaults.dictionary(forKey: Key.orchestratorRoleAgents) as? [String: String] ?? [:]
+        orchestratorEffortProfile = defaults.data(forKey: Key.orchestratorEffortProfile)
+            .flatMap { try? JSONDecoder().decode(RunEffortProfile.self, from: $0) } ?? .builtIn
         let presets = defaults.data(forKey: Key.launchPresets)
             .flatMap { try? JSONDecoder().decode([LaunchPreset].self, from: $0) } ?? LaunchPreset.defaults
         if let stored = defaults.dictionary(forKey: Key.defaultPresetIDs) as? [String: String] {
@@ -391,6 +435,13 @@ final class AppSettings {
         static let launchPresets = "settings.launchPresets"
         static let defaultPresetIDs = "settings.defaultPresetIDs"
         static let agentPreferences = "settings.agentPreferences"
+        static let orchestratorEnabled = "settings.orchestrator.enabled"
+        static let orchestratorEffort = "settings.orchestrator.effort"
+        static let orchestratorAutonomy = "settings.orchestrator.autonomy"
+        static let orchestratorRequiresPlanApproval = "settings.orchestrator.requiresPlanApproval"
+        static let orchestratorCheckpointMode = "settings.orchestrator.checkpointMode"
+        static let orchestratorRoleAgents = "settings.orchestrator.roleAgents"
+        static let orchestratorEffortProfile = "settings.orchestrator.effortProfile"
     }
 }
 

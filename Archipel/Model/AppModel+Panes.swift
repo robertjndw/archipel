@@ -14,7 +14,7 @@ extension AppModel {
         endTextFieldEditing()
         focus(pane: pane)
         switch focusedTab?.content {
-        case .session, .file:
+        case .session, .file, .orchestrator:
             focusFocusedTabSoon()
         case .diff, .web, nil:
             guard let window = NSApp.keyWindow, Self.isMainWindow(window), window.attachedSheet == nil else { return }

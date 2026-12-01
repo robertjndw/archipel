@@ -79,8 +79,14 @@ public struct AttentionSummary: Equatable, Sendable {
 }
 
 public func attentionSummary(of sessions: [Session], activities: [Session.ID: SessionActivity]) -> AttentionSummary {
-    sessions.reduce(.zero) { total, session in
-        switch activities[session.id]?.attention {
+    attentionSummary(of: sessions.map(\.id), activities: activities)
+}
+
+/// Sums up anything that has a status under its id: sessions, and orchestrator runs, which report
+/// through the same activities so that every count and badge includes them without knowing.
+public func attentionSummary(of ids: [UUID], activities: [Session.ID: SessionActivity]) -> AttentionSummary {
+    ids.reduce(.zero) { total, id in
+        switch activities[id]?.attention {
         case .needsUser: total + AttentionSummary(needsAttention: 1)
         case .working: total + AttentionSummary(working: 1)
         case .unread: total + AttentionSummary(unread: 1)
@@ -90,7 +96,7 @@ public func attentionSummary(of sessions: [Session], activities: [Session.ID: Se
 }
 
 public func attentionSummary(of worktree: Worktree, activities: [Session.ID: SessionActivity]) -> AttentionSummary {
-    attentionSummary(of: worktree.sessions, activities: activities)
+    attentionSummary(of: worktree.attentionIDs, activities: activities)
 }
 
 public func attentionSummary(of project: Project, activities: [Session.ID: SessionActivity]) -> AttentionSummary {
@@ -108,22 +114,29 @@ public func attentionSummary(of workspace: Workspace, activities: [Session.ID: S
 /// The session that stands for a group of them where there is room for one, such as a worktree's
 /// row: the most pressing one, the first of those in the order given.
 public func mostPressingSession(of sessions: [Session], activities: [Session.ID: SessionActivity]) -> Session.ID? {
-    var best: (id: Session.ID, attention: SessionActivity.Attention)?
-    for session in sessions {
-        guard let attention = activities[session.id]?.attention else { continue }
-        if best.map({ attention < $0.attention }) ?? true { best = (session.id, attention) }
+    mostPressing(of: sessions.map(\.id), activities: activities)
+}
+
+/// The same choice among ids of any kind, so a worktree's row can stand for a run as it does for
+/// a session. Pass `Worktree.attentionIDs`.
+public func mostPressing(of ids: [UUID], activities: [Session.ID: SessionActivity]) -> UUID? {
+    var best: (id: UUID, attention: SessionActivity.Attention)?
+    for id in ids {
+        guard let attention = activities[id]?.attention else { continue }
+        if best.map({ attention < $0.attention }) ?? true { best = (id, attention) }
     }
     return best?.id
 }
 
-/// Walks sessions in sidebar order starting after `current`, wrapping around (and ending on
-/// `current` itself). Sessions waiting on the user win over unread ones.
+/// Walks sessions and runs in sidebar order starting after `current`, wrapping around (and ending
+/// on `current` itself). Those waiting on the user win over unread ones. The id may name a run:
+/// resolve it with `Workspace.session(id:)` first and `tab(showingRun:)` second.
 public func nextSessionNeedingAttention(
     after current: Session.ID?,
     in workspace: Workspace,
     activities: [Session.ID: SessionActivity]
 ) -> Session.ID? {
-    let ids = workspace.allSessions.map(\.id)
+    let ids = workspace.allAttentionIDs
     let start = current.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
     let ordered = ids[start...] + ids[..<start]
 
@@ -134,6 +147,6 @@ public func nextSessionNeedingAttention(
 /// The worktrees holding a session that the jump to the next session could land on, in any island.
 public func worktreesNeedingAttention(in workspace: Workspace, activities: [Session.ID: SessionActivity]) -> Set<Worktree.ID> {
     Set(workspace.allWorktrees.filter { worktree in
-        worktree.sessions.contains { activities[$0.id]?.needsMe == true }
+        worktree.attentionIDs.contains { activities[$0]?.needsMe == true }
     }.map(\.id))
 }

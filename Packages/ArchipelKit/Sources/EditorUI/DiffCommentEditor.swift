@@ -122,6 +122,8 @@ private struct ReviewCommentEditor: View {
                     .help(isEditing ? "Save (⌘↩)" : "Add Comment (⌘↩)")
             }
             .controlSize(.small)
+            // Small buttons are rounded rectangles; only large ones are capsules.
+            .buttonBorderShape(.capsule)
         }
         .padding(12)
         .frame(width: 340)

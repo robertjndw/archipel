@@ -1,3 +1,4 @@
+import ArchipelCore
 import Foundation
 import XCTest
 
@@ -34,6 +35,13 @@ struct ChatAgentStub {
         try received("session/prompt").compactMap(\.text)
     }
 
+    /// The prompts of one orchestrator role, oldest first. Every role prompt starts with its marker
+    /// line, which is also what the stub keys on; answers typed into a role's chat have none and
+    /// are not listed here, only in `prompts()`.
+    func prompts(for role: RunRole) throws -> [String] {
+        try prompts().filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(RolePrompts.marker(for: role)) }
+    }
+
     /// The option the app answered each permission request with, or "cancelled".
     func permissionAnswers() throws -> [String] {
         try received("permission-answer").compactMap(\.text)
@@ -62,6 +70,26 @@ extension Sandbox {
     /// - "tool": a read of README.md that completes, then "I read README.md."
     /// - "slow": "Working slowly.", then nothing until session/cancel or `finishSlowTurn()`.
     /// - anything else: "Echo: <prompt>", streamed in two chunks.
+    ///
+    /// The orchestrator's role prompts start with a marker line (`RolePrompts.marker(for:)`) and
+    /// are answered with the structured block each role must end with, whatever else they say.
+    /// What the goal asks for travels through the plan: a keyword in the goal ends up in the first
+    /// task's title, and the stub reads it back from the worker's "Your task:" line (only that
+    /// line: later tasks list their dependencies' titles too).
+    /// - planner: "Here is the plan." and an `archipel-plan` block with milestone "Basics" and two
+    ///   write tasks, "Add greeting" (T1) and "Add farewell" (T2, after T1), one check each. The
+    ///   goal may add `two-milestones` (one task each), `read-only-task` (a read-only T3), and
+    ///   `ask-first` (a plain question first, the plan once the user's answer arrives). A re-plan
+    ///   prompt gets the same plan back, with a rationale.
+    /// - worker: a `done` handoff with every check from the prompt reported as passed. A first task
+    ///   title ending in `check-fail` reports them failed, `ask-task` is `blocked` with a question
+    ///   until the next prompt of the session answers it, `slow-task` holds the turn like "slow"
+    ///   and hands off once released, and `permission-task` asks to edit notes.txt first, like
+    ///   "permission".
+    /// - reviewer: a `pass`. A goal with `finding` gets `changesRequested` with one major finding
+    ///   ("Greeting is not wired up") from the first review of the run, a `pass` from every later one.
+    /// A prompt without a marker in a session whose first prompt had one (an answer, a repair
+    /// request) is answered by the same role as a follow-up.
     ///
     /// Conversations are kept on disk in the sandbox, so `session/load` replays them after a
     /// relaunch, a restart or a switch to the terminal and back. Session ids count up from
@@ -273,6 +301,158 @@ extension Sandbox {
                 # Any other notification, session/cancel outside a turn included, needs no answer.
             }
 
+            # Orchestrator roles
+
+            sub role_of {
+                my ($text) = @_;
+                return $1 if $text =~ /\A\s*\[archipel:(planner|worker|reviewer)\]/;
+                return undef;
+            }
+
+            # What started the session. Every session is a process of its own and the history is on
+            # disk, so the role, the goal and the task come from here and never from memory.
+            sub first_prompt {
+                my ($sessionID) = @_;
+                for my $entry (history($sessionID)) {
+                    return $entry->{text} if $entry->{role} eq 'user';
+                }
+                return '';
+            }
+
+            # A keyword that is not part of a longer one: "finding" is not in "findings".
+            sub has_word {
+                my ($text, $word) = @_;
+                return $text =~ /(?<![\w-])\Q$word\E(?![\w-])/ ? 1 : 0;
+            }
+
+            sub fenced {
+                my ($tag, $data) = @_;
+                return "```$tag\n" . $json->encode($data) . "\n```\n";
+            }
+
+            sub plan_reply {
+                my ($goal, $isRevision) = @_;
+                my $keyword = '';
+                for my $word (qw(slow-task ask-task check-fail permission-task finding)) {
+                    if (has_word($goal, $word)) { $keyword = $word; last; }
+                }
+                my $greeting = {
+                    id => 'T1', title => 'Add greeting' . ($keyword ? " $keyword" : ''), kind => 'write', dependsOn => [],
+                    instructions => 'Add a greeting to the project.', acceptanceChecks => ['The greeting is added'],
+                };
+                my $farewell = {
+                    id => 'T2', title => 'Add farewell', kind => 'write', dependsOn => ['T1'],
+                    instructions => 'Add a farewell to the project.', acceptanceChecks => ['The farewell is added'],
+                };
+                my @milestones;
+                if (has_word($goal, 'two-milestones')) {
+                    @milestones = (
+                        { id => 'M1', title => 'Basics', goal => 'The greeting exists.', tasks => [$greeting] },
+                        { id => 'M2', title => 'Extras', goal => 'The farewell exists.', tasks => [$farewell] },
+                    );
+                } else {
+                    my @tasks = ($greeting, $farewell);
+                    push @tasks, {
+                        id => 'T3', title => 'Check notes', kind => 'readOnly', dependsOn => [],
+                        instructions => 'Read notes.txt and report what it says.', acceptanceChecks => ['The notes were read'],
+                    } if has_word($goal, 'read-only-task');
+                    @milestones = ({ id => 'M1', title => 'Basics', goal => 'The greeting and the farewell exist.', tasks => \@tasks });
+                }
+                return {
+                    summary => 'Add a greeting and a farewell.', context => '', needsUser => undef,
+                    rationale => $isRevision ? 'Kept the plan as it was.' : undef, milestones => \@milestones,
+                };
+            }
+
+            sub planner_turn {
+                my ($id, $sessionID, $messageID, $first, $followup) = @_;
+                my ($goal) = $first =~ /Goal:\n(.*?)\n\nRepository:/s;
+                $goal //= $first;
+                my $revision = $first =~ /called again to revise the plan/ ? 1 : 0;
+                if (!$followup && !$revision && has_word($goal, 'ask-first')) {
+                    finish_turn($id, $sessionID, $messageID, 'end_turn', 'Which language should the greeting be in?');
+                    return;
+                }
+                finish_turn($id, $sessionID, $messageID, 'end_turn', "Here is the plan.\n\n", fenced('archipel-plan', plan_reply($goal, $revision)));
+            }
+
+            sub worker_turn {
+                my ($id, $sessionID, $messageID, $first, $followup) = @_;
+                my ($title) = $first =~ /^Your task: [^:\n]+: (.*)$/m;
+                $title //= 'the task';
+                my ($kind) = $first =~ /^Kind: (\w+)$/m;
+                # The checks as the prompt lists them, so a plan the user edited is reported as edited.
+                my @checks;
+                if ($first =~ /^Acceptance checks:\n(.*?)(?:\n\n|\z)/ms) {
+                    my $block = $1;
+                    for my $line (split /\n/, $block) {
+                        push @checks, $1 if $line =~ /^\d+\. (.*)$/;
+                    }
+                }
+                @checks = ('The check passes') unless @checks;
+                my $outcome = has_word($title, 'check-fail') ? 'fail' : 'pass';
+                my %done = (
+                    status => 'done', summary => "Done: $title", deviations => [], concerns => [], blocker => undef,
+                    filesTouched => ($kind // '') eq 'readOnly' ? [] : ['notes.txt'],
+                    checks => [map { +{ check => $_, command => 'stub', outcome => $outcome, detail => 'Reported by the stand-in agent.' } } @checks],
+                );
+
+                if (has_word($title, 'ask-task') && !$followup) {
+                    my $blocked = fenced('archipel-handoff', { %done, status => 'blocked', summary => 'I need an answer first.', checks => [], filesTouched => [], blocker => 'Which wording should the greeting use?' });
+                    finish_turn($id, $sessionID, $messageID, 'end_turn', "I have a question.\n\n", $blocked);
+                    return;
+                }
+                my $handoff = fenced('archipel-handoff', \%done);
+                if (has_word($title, 'slow-task')) {
+                    slow_turn($id, $sessionID, $messageID, "\n\n$handoff");
+                } elsif (has_word($title, 'permission-task')) {
+                    permission_turn($id, $sessionID, $messageID, "Edited notes.txt.\n\n$handoff");
+                } else {
+                    finish_turn($id, $sessionID, $messageID, 'end_turn', "Finished the task.\n\n", $handoff);
+                }
+            }
+
+            sub reviewer_turn {
+                my ($id, $sessionID, $messageID, $first) = @_;
+                my ($goal) = $first =~ /Goal of the run:\n(.*?)\n\nWorktree:/s;
+                $goal //= '';
+                # One process per session: that the finding was already reported is kept on disk.
+                my $reported = "$state/finding-reported";
+                my $report = { verdict => 'pass', summary => 'Nothing to change.', findings => [] };
+                if (has_word($goal, 'finding') && !(-e $reported)) {
+                    append_line($reported, $sessionID);
+                    $report = {
+                        verdict => 'changesRequested', summary => 'One problem.',
+                        findings => [{
+                            id => 'F1', severity => 'major', title => 'Greeting is not wired up',
+                            detail => 'The greeting is added but nothing calls it.', file => 'notes.txt', line => 1,
+                            verify => 'The greeting is called from the entry point.',
+                        }],
+                    };
+                }
+                finish_turn($id, $sessionID, $messageID, 'end_turn', "Here is my review.\n\n", fenced('archipel-findings', $report));
+            }
+
+            # Answers a prompt of an orchestrator role, or returns false for any other prompt.
+            sub role_turn {
+                my ($id, $sessionID, $messageID, $text) = @_;
+                my $first = first_prompt($sessionID);
+                my $role = role_of($text);
+                my $followup = 0;
+                unless ($role) {
+                    $role = role_of($first) or return 0;
+                    $followup = 1;
+                }
+                if ($role eq 'planner') {
+                    planner_turn($id, $sessionID, $messageID, $first, $followup);
+                } elsif ($role eq 'worker') {
+                    worker_turn($id, $sessionID, $messageID, $first, $followup);
+                } else {
+                    reviewer_turn($id, $sessionID, $messageID, $first);
+                }
+                return 1;
+            }
+
             # The prompts and what each one does are listed on `installChatAgentStub()`.
             sub run_turn {
                 my ($id, $params) = @_;
@@ -280,6 +460,7 @@ extension Sandbox {
                 my $text = prompt_text($params);
                 my $messageID = 'msg_turn' . ++$nextMessageID;
                 remember($sessionID, 'user', $text);
+                return if role_turn($id, $sessionID, $messageID, $text);
 
                 if ($text =~ /crash/) {
                     message_chunk($sessionID, 'agent_message_chunk', $messageID, 'About to crash.');
@@ -313,14 +494,16 @@ extension Sandbox {
             }
 
             # One chunk, then nothing until the app cancels the turn or the test creates the trigger file.
+            # A turn that is released ends with `$final` after "Finished.", when there is one.
             sub slow_turn {
-                my ($id, $sessionID, $messageID) = @_;
+                my ($id, $sessionID, $messageID, $final) = @_;
                 message_chunk($sessionID, 'agent_message_chunk', $messageID, 'Working slowly.');
                 while (1) {
                     if (-e $finishSlow) {
                         unlink($finishSlow);
-                        message_chunk($sessionID, 'agent_message_chunk', $messageID, ' Finished.');
-                        remember($sessionID, 'agent', 'Working slowly. Finished.');
+                        my $rest = ' Finished.' . ($final // '');
+                        message_chunk($sessionID, 'agent_message_chunk', $messageID, $rest);
+                        remember($sessionID, 'agent', 'Working slowly.' . $rest);
                         respond($id, { stopReason => 'end_turn' });
                         return;
                     }
@@ -335,8 +518,9 @@ extension Sandbox {
             }
 
             # An edit that needs the user's approval, with the option ids and names OpenCode sends.
+            # Allowing it ends the turn with `$final`, or "Allowed: edited notes.txt." without one.
             sub permission_turn {
-                my ($id, $sessionID, $messageID) = @_;
+                my ($id, $sessionID, $messageID, $final) = @_;
                 my $call = 'call_write_' . $nextMessageID;
                 my $toolCall = {
                     toolCallId => $call, title => 'Edit notes.txt', kind => 'edit', status => 'pending',
@@ -374,7 +558,7 @@ extension Sandbox {
 
                 if ($answer eq 'once' || $answer eq 'always') {
                     update($sessionID, { sessionUpdate => 'tool_call_update', toolCallId => $call, status => 'completed' });
-                    finish_turn($id, $sessionID, $messageID, 'end_turn', 'Allowed: edited notes.txt.');
+                    finish_turn($id, $sessionID, $messageID, 'end_turn', $final // 'Allowed: edited notes.txt.');
                 } elsif ($answer eq 'reject') {
                     update($sessionID, {
                         sessionUpdate => 'tool_call_update', toolCallId => $call, status => 'failed',

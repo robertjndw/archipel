@@ -48,7 +48,10 @@ struct SessionUpdateDecodingTests {
         #expect(call.status == .inProgress)
 
         let mistyped = try update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t","kind":7,"status":null,"content":null,"locations":"nope"}"#)
-        #expect(mistyped == .toolCallUpdate(ToolCallUpdate(toolCallId: "t", kind: .other)))
+        // The places it names could not be read, and it says so: they are not known to be none.
+        var expected = ToolCallUpdate(toolCallId: "t", kind: .other)
+        expected.hasUnreadableLocations = true
+        #expect(mistyped == .toolCallUpdate(expected))
     }
 
     @Test func badContentElementsAreDropped() throws {

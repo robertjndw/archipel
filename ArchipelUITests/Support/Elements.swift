@@ -193,6 +193,50 @@ extension ArchipelUITestCase {
         assertExists(chatUserMessage(text), "The prompt should show as the user's message.", file: file, line: line)
     }
 
+    // MARK: Orchestrator
+
+    /// The field a new run's goal is typed into. It goes once the goal is sent.
+    var orchestratorGoal: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "orchestrator.goal").element(boundBy: 0)
+    }
+
+    /// One of the run's controls by the end of its identifier: `start`, `approve`, `status`,
+    /// `more`, `progress`, `title`, `handoff`, `summary`. The bars' buttons are `action.<name>`
+    /// (see `orchestratorAction(_:)`). Pausing, autonomy, settings and stopping are items of the
+    /// menu behind `more`, found with `app.menuItems["orchestrator.<name>"]`.
+    func orchestratorControl(_ name: String) -> XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "orchestrator.\(name)").element(boundBy: 0)
+    }
+
+    /// A button of the bar under the detail: `retry`, `accept`, `fix`, `continue`, `resume`,
+    /// `changes`. When the pane is narrow the quieter ones fold into a More Actions menu and do
+    /// not exist as buttons.
+    func orchestratorAction(_ name: String) -> XCUIElement {
+        orchestratorControl("action.\(name)")
+    }
+
+    /// The wrap-up a finished or stopped run ends on.
+    var orchestratorSummary: XCUIElement { orchestratorControl("summary") }
+
+    /// The outline's rows: the planner, tasks, reviews, plan revisions and the summary.
+    var orchestratorItems: XCUIElementQuery {
+        mainWindow.descendants(matching: .any).matching(identifier: "orchestrator.item")
+    }
+
+    /// A row of the outline by its title. It reads its state as its value.
+    func orchestratorItem(_ title: String) -> XCUIElement {
+        orchestratorItems.matching(named(title)).element(boundBy: 0)
+    }
+
+    /// The title field of the task being edited, in the detail, while the plan awaits approval.
+    var orchestratorTaskTitle: XCUIElement { orchestratorControl("task.title") }
+
+    /// The picker over a task or review that shows its transcript, its handoff or the task as
+    /// planned. Pick a part with `orchestratorDetailMode.radioButtons["Handoff"]`.
+    var orchestratorDetailMode: XCUIElement {
+        mainWindow.radioGroups.matching(identifier: "orchestrator.detailMode").element(boundBy: 0)
+    }
+
     // MARK: Sheets
 
     var sheet: XCUIElement { mainWindow.sheets.element(boundBy: 0) }

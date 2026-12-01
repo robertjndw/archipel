@@ -139,6 +139,7 @@ private struct DiffViewerContent: View {
             } actions: {
                 if let openFile {
                     Button("Open in Editor", action: openFile)
+                        .controlSize(.large)
                 }
             }
         case .tooLarge(let size):
@@ -152,6 +153,7 @@ private struct DiffViewerContent: View {
                         NSWorkspace.shared.open(model.root.appending(path: model.path, directoryHint: .notDirectory))
                     }
                     .buttonStyle(.glass)
+                    .controlSize(.large)
                 }
             }
         case .failed(let message):

@@ -1,0 +1,143 @@
+import AgentKit
+import ArchipelCore
+import ChatUI
+import EditorUI
+import SwiftUI
+
+/// One of the run's agent sessions as a chat: the planner's conversation, a task's attempt or a
+/// review. Finding the chat is here; showing it is `RunChatPane`.
+struct RunChatSlot: View {
+    let runtime: ChatRunRuntime
+    /// Nil before the run has started the session.
+    let sessionID: UUID?
+    let session: RunAgentSession?
+    let worktreeID: Worktree.ID
+    let runID: UUID
+    /// A stopped run starts nothing more, so a session it never got to is not "starting".
+    var isRunActive = true
+    /// What is being waited for when there is no session yet, such as "Starting the planner".
+    let startingMessage: String
+
+    var body: some View {
+        if let sessionID, let chat = runtime.chat(for: sessionID) {
+            RunChatPane(
+                chat: chat,
+                role: session?.role ?? .worker,
+                agentSymbolName: session?.agent.adapter.symbolName ?? "sparkles",
+                worktreeID: worktreeID,
+                runID: runID
+            )
+            .equatable()
+            // One worker's scroll position and folds must not carry over to the next.
+            .id(ObjectIdentifier(chat))
+        } else if session?.endedAt != nil {
+            RunQuietMessage("The conversation is not kept after a relaunch.", systemImage: "text.bubble")
+        } else if !isRunActive {
+            RunQuietMessage("This part of the run never started.", systemImage: "text.bubble")
+        } else {
+            VStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(startingMessage)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// Equatable on its inputs, and its body reads nothing from the model, only captures it, the way
+/// `ChatSessionContent` does: a streaming worker redraws its chat and nothing around it, and a
+/// change to the run elsewhere leaves the chat alone.
+struct RunChatPane: View, Equatable {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
+    let chat: ChatSession
+    let role: RunRole
+    let agentSymbolName: String
+    let worktreeID: Worktree.ID
+    let runID: UUID
+    @AppStorage(LayoutDefaults.chatZoom) private var zoom = Double(ChatZoom.actualSize)
+
+    nonisolated static func == (lhs: RunChatPane, rhs: RunChatPane) -> Bool {
+        lhs.chat === rhs.chat && lhs.role == rhs.role && lhs.agentSymbolName == rhs.agentSymbolName
+            && lhs.worktreeID == rhs.worktreeID && lhs.runID == rhs.runID
+    }
+
+    var body: some View {
+        ChatView(
+            session: chat,
+            actions: actions,
+            agentSymbol: Image(symbol: agentSymbolName),
+            zoom: zoom,
+            presentation: OrchestratorTab.presentation(for: role)
+        )
+    }
+
+    /// No restart and no close: the run starts its agents again itself, and the chat is not a
+    /// tab of its own. Leaving both nil hides their buttons.
+    private var actions: ChatViewActions {
+        let model = model
+        let worktreeID = worktreeID
+        let runID = runID
+        let openSettings = openSettings
+        return ChatViewActions(
+            openFile: { url, line in
+                if let line { EditorReveal.request(url, line: line, column: nil) }
+                model.openFile(url, in: worktreeID, preview: false)
+            },
+            openLink: { RunWorkspaceActions.openLink($0, model: model, worktreeID: worktreeID) },
+            signInInTerminal: nil,
+            openAgentSettings: {
+                SettingsView.select(.agents)
+                openSettings()
+            },
+            restart: nil,
+            close: nil,
+            userInteracted: { model.acknowledge(runID) }
+        )
+    }
+}
+
+/// A line in place of content that is not there, quieter than `ContentUnavailableView`: the
+/// missing thing is ordinary, not a problem.
+struct RunQuietMessage: View {
+    let message: String
+    let systemImage: String
+
+    init(_ message: String, systemImage: String) {
+        self.message = message
+        self.systemImage = systemImage
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.title2)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.tertiary)
+            Text(message)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+#if DEBUG
+#Preview("Chat") {
+    RunChatPane(chat: .preview(.finished), role: .worker, agentSymbolName: "claude.logo", worktreeID: PreviewFixtures.mainWorktreeID, runID: OrchestratorPreviews.runID)
+        .environment(AppModel.preview())
+        .frame(width: 640, height: 480)
+}
+
+#Preview("Chat Gone, Dark") {
+    RunQuietMessage("The conversation is not kept after a relaunch.", systemImage: "text.bubble")
+        .frame(width: 480, height: 300)
+        .background(Color(nsColor: .textBackgroundColor))
+        .preferredColorScheme(.dark)
+}
+#endif

@@ -1,0 +1,191 @@
+import ArchipelCore
+import ChatUI
+import SwiftUI
+
+/// The right side of the tab: whatever the selected row is about, with the run's bars under it.
+struct RunDetail: View {
+    let engine: RunEngine
+    let runtime: ChatRunRuntime
+    let viewState: OrchestratorViewState
+    let run: OrchestratorRun
+    let outline: RunOutline
+    let selection: RunItemID
+    let worktreeID: Worktree.ID
+    let worktreeRoot: URL
+    let isFocused: Bool
+    /// Rows other than this one with a permission request that no hold already names.
+    let waitingForPermission: [RunItemID]
+    let select: (RunItemID) -> Void
+
+    var body: some View {
+        let viewState = viewState
+        let select = select
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                RunBars(
+                    engine: engine,
+                    hold: run.hold,
+                    phase: run.phase,
+                    draftEdited: run.draftEdited,
+                    newerProposalAvailable: run.newerProposalAvailable,
+                    persistenceError: engine.persistenceError,
+                    names: RunBars.names(in: run),
+                    waitingForPermission: waitingForPermission,
+                    firstWaitingTitle: waitingForPermission.first.flatMap { item in outline.allRows.first { $0.id == item }?.title },
+                    selection: selection,
+                    shownTranscript: shownTranscript,
+                    select: select,
+                    showTranscript: { item in
+                        select(item)
+                        viewState.showTranscript(of: item)
+                    },
+                    follow: { item in
+                        viewState.selection = item
+                        viewState.followsActiveItem = true
+                    }
+                )
+                .equatable()
+            }
+            // A question is answered in the chat, so a hold that asks one opens it, once: what the
+            // user picks after that stands, also across switching tabs.
+            .onChange(of: run.hold, initial: true) { _, hold in viewState.present(hold) }
+    }
+
+    /// The row whose conversation the detail shows, for a bar that would otherwise lead there.
+    private var shownTranscript: RunItemID? {
+        guard run.hasStarted else { return nil }
+        switch selection {
+        case .planner:
+            return .planner
+        case .task(let id):
+            guard !run.isEditingPlan, let session = run.attempts(for: id).last?.sessionID else { return nil }
+            let hasChat = OrchestratorTab.hasConversation(session, in: run, runtime: runtime)
+            return OrchestratorTab.taskDetailMode(viewState, in: run, taskID: id, hasChat: hasChat) == .transcript ? selection : nil
+        case .review, .revision, .summary:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if !run.hasStarted {
+            RunGoalView(engine: engine, settings: run.settings, isFocused: isFocused)
+        } else {
+            switch selection {
+            case .planner:
+                planner
+            case .task(let id):
+                if let task = run.plan.task(id: id) {
+                    if run.isEditingPlan {
+                        TaskEditor(engine: engine, task: task)
+                            // A new editor per task, so one task's half-typed text never lands in another.
+                            .id(id)
+                    } else {
+                        TaskDetail(
+                            run: run,
+                            task: task,
+                            status: outline.allRows.first { $0.id == selection }?.status,
+                            runtime: runtime,
+                            viewState: viewState,
+                            worktreeID: worktreeID,
+                            worktreeRoot: worktreeRoot
+                        )
+                    }
+                }
+            case .review(let milestoneID, let round):
+                if let review = run.review(milestoneID: milestoneID, round: round) {
+                    ReviewDetail(
+                        run: run,
+                        review: review,
+                        status: outline.allRows.first { $0.id == selection }?.status,
+                        runtime: runtime,
+                        viewState: viewState,
+                        worktreeID: worktreeID,
+                        worktreeRoot: worktreeRoot,
+                        select: select
+                    )
+                }
+            case .revision(let number):
+                if let note = run.revisions.first(where: { $0.revision == number }) {
+                    PlanRevisionView(run: run, note: note, select: select)
+                }
+            case .summary:
+                RunSummaryView(run: run)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var planner: some View {
+        let id = run.plannerSessionID
+        let isReplanning = if case .replanning = run.phase { true } else { false }
+        if let id, !OrchestratorTab.hasConversation(id, in: run, runtime: runtime) {
+            PlannerRecap(run: run)
+        } else {
+            RunChatSlot(
+                runtime: runtime,
+                sessionID: id,
+                session: id.flatMap(run.agentSession),
+                worktreeID: worktreeID,
+                runID: run.id,
+                isRunActive: run.isActive,
+                startingMessage: isReplanning ? "Starting the planner to revise the plan" : "Starting the planner"
+            )
+        }
+    }
+}
+
+/// The planner's row once its conversation is gone, as after a relaunch: what the conversation
+/// came to, which is the goal and the plan's own summary and context.
+struct PlannerRecap: View {
+    let run: OrchestratorRun
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RunDetailHeader(title: "Planner", subtitle: subtitle) { EmptyView() }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    part("Goal", run.goal)
+                    part("Plan", run.plan.summary)
+                    part("Context", run.plan.context)
+                    Label("The planner's conversation is not kept after a relaunch.", systemImage: "text.bubble")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(24)
+                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var subtitle: String {
+        let milestones = run.plan.milestones.count
+        let tasks = run.plan.allTasks.filter { $0.status != .dropped }.count
+        guard tasks > 0 else { return "No plan yet" }
+        return "\(milestones) \(milestones == 1 ? "milestone" : "milestones"), \(tasks) \(tasks == 1 ? "task" : "tasks")"
+    }
+
+    @ViewBuilder
+    private func part(_ title: String, _ text: String) -> some View {
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                RunSectionTitle(title)
+                Text(text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+#if DEBUG
+#Preview("Planner After Relaunch") {
+    PlannerRecap(run: .preview(.running))
+        .frame(width: 640, height: 420)
+        .background(Color(nsColor: .textBackgroundColor))
+        .preferredColorScheme(.dark)
+}
+#endif

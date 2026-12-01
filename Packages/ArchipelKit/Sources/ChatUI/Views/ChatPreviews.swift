@@ -9,7 +9,7 @@ private let previewSize = CGSize(width: 900, height: 700)
 
 @MainActor
 private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.width, terminal: Bool = true) -> some View {
-    var actions = ChatViewActions()
+    var actions = ChatViewActions(restart: {}, close: {})
     if terminal { actions.signInInTerminal = {} }
     return ChatView(session: session, actions: actions)
         .frame(width: width, height: previewSize.height)

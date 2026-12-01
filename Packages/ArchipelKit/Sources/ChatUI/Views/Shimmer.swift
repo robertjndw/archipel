@@ -63,7 +63,7 @@ private struct Shimmer: ViewModifier {
 extension View {
     /// Shows that the text stands for work going on, with a band of light passing over it while
     /// `isActive`. The text is drawn in `base` and reaches `highlight` inside the band.
-    func shimmer(isActive: Bool = true, base: Color = .secondary, highlight: Color = .primary) -> some View {
+    public func shimmer(isActive: Bool = true, base: Color = .secondary, highlight: Color = .primary) -> some View {
         modifier(Shimmer(isActive: isActive, base: base, highlight: highlight))
     }
 }

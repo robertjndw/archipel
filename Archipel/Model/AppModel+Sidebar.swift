@@ -133,7 +133,9 @@ extension AppModel {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
             guard let self, NSApp.keyWindow?.attachedSheet == nil else { return }
-            if let id = focusedSessionID {
+            if let chat = focusedRunChat {
+                chat.requestComposerFocus()
+            } else if let id = focusedSessionID {
                 if let chat = chats[id] {
                     chat.requestComposerFocus()
                 } else {
@@ -158,7 +160,7 @@ extension AppModel {
 
     func removalMessage(for project: Project) -> String {
         let sessions = project.worktrees.flatMap(\.sessions)
-        let working = sessions.count { activity(for: $0.id).hasWorkInFlight }
+        let working = project.worktrees.flatMap(\.attentionIDs).count { activity(for: $0).hasWorkInFlight }
         let closing = switch working {
         case 0: sessions.isEmpty ? "" : " and its sessions are closed"
         case 1: " and its sessions are closed, including an agent that is still running"

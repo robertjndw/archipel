@@ -1,0 +1,395 @@
+import AgentKit
+import AppKit
+import ArchipelCore
+import ChatUI
+import Foundation
+import GitKit
+
+/// Orchestrator runs: a tab that takes a goal, plans it with an agent and works through the plan in
+/// agent sessions of its own. The run's logic is `RunEngine`; this is what ties one to its tab, to
+/// the agents the app can start, and to the attention every session reports through.
+extension AppModel {
+    /// A run the user asked to close while it was still at work.
+    struct RunStopRequest: Identifiable {
+        let runID: UUID
+        let tab: Tab
+        // Worded when the user asked, so the dialog does not change under them as the run goes on.
+        let title: String
+        let message: String
+        var id: UUID { runID }
+    }
+
+    var runStore: RunStore {
+        RunStore(root: runsDirectory)
+    }
+
+    // MARK: Agents
+
+    /// The agents a run's roles can be given to: enabled, installed, and able to run as a chat,
+    /// which is what a run drives.
+    var orchestratorAgents: [any AgentAdapter] {
+        enabledAgents.filter { $0.acp != nil && isInstalled($0) }
+    }
+
+    var canStartOrchestrator: Bool {
+        !orchestratorAgents.isEmpty
+    }
+
+    /// What a new run starts with. Every role gets the default agent when it can chat, otherwise
+    /// the first that can.
+    func defaultRunSettings() -> RunSettings {
+        let agents = orchestratorAgents
+        let fallback = agents.first { $0.id == defaultAgent.id } ?? agents.first
+        var roles: [RunRole: RoleAssignment] = [:]
+        for role in [RunRole.planner, .worker, .reviewer] {
+            let chosen = settings.orchestratorRoleAgents[role.rawValue].flatMap { id in agents.first { $0.id == id } }
+            roles[role] = RoleAssignment(agent: AgentKind(rawValue: (chosen ?? fallback)?.id ?? defaultAgent.id))
+        }
+        return RunSettings(
+            autonomy: settings.orchestratorAutonomy,
+            requiresPlanApproval: settings.orchestratorRequiresPlanApproval,
+            roles: roles,
+            effort: settings.orchestratorEffort,
+            checkpointMode: settings.orchestratorCheckpointMode
+        )
+    }
+
+    // MARK: Creating and loading
+
+    /// Opens a new run in a tab of `worktreeID`, or of the selected worktree. It starts once the
+    /// user says what it is for.
+    func newOrchestratorRun(in worktreeID: Worktree.ID? = nil) {
+        guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? selectedWorktree else { return }
+        let run = OrchestratorRun(goal: "", settings: defaultRunSettings(), workspaceRoot: worktree.path)
+        do {
+            try runStore.save(run)
+        } catch {
+            problem = "The run could not be created. \(error.localizedDescription)"
+            return
+        }
+        orchestrator.add(makeEntry(for: run, in: worktree), for: run.id)
+        open(.orchestrator(runID: run.id), in: worktree.id, preview: false)
+    }
+
+    /// Loads every run a tab shows that is not loaded yet: at launch, and when a closed run tab is
+    /// reopened. A run that was at work comes back held. Nothing starts by itself.
+    func loadOrchestratorRuns() {
+        guard persistsRuns else { return }
+        for worktree in workspace.allWorktrees {
+            for id in worktree.orchestratorRunIDs where orchestrator.entry(for: id) == nil && orchestrator.unavailable[id] == nil {
+                loadRun(id, in: worktree)
+            }
+        }
+    }
+
+    private func loadRun(_ id: UUID, in worktree: Worktree) {
+        do {
+            let run = try runStore.load(id)
+            let entry = makeEntry(for: run, in: worktree)
+            orchestrator.add(entry, for: id)
+            entry.engine.relaunched()
+        } catch RunStore.LoadError.missing {
+            orchestrator.markUnavailable(id, reason: "This run's file is gone.")
+        } catch RunStore.LoadError.newerFormat {
+            orchestrator.markUnavailable(id, reason: "This run was made by a newer version of Archipel.")
+        } catch RunStore.LoadError.damaged {
+            orchestrator.markUnavailable(id, reason: "This run's file could not be read and was moved aside.")
+        } catch {
+            orchestrator.markUnavailable(id, reason: error.localizedDescription)
+        }
+    }
+
+    /// Removes the files of runs no tab shows any more. Only at launch: until then a closed run tab
+    /// can still be reopened, and needs its file.
+    ///
+    /// Careful on purpose, since a run file is the only copy of its run. Nothing is removed while
+    /// the workspace is empty: that is also what a workspace file that failed to load looks like,
+    /// and its runs must still be there when the file is restored. And nothing is removed that
+    /// was written in the last week, which leaves time to notice a tab that went missing.
+    func removeOrphanedRuns() {
+        guard persistsRuns, !workspace.allWorktrees.isEmpty else { return }
+        let store = runStore
+        let kept = workspace.allOrchestratorRunIDs
+        let git = git
+        Task.detached(priority: .utility) {
+            let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+            for id in (try? store.storedRunIDs()) ?? [] where !kept.contains(id) {
+                let file = store.directory(for: id).appending(path: "run.json")
+                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                guard let modified, modified < cutoff else { continue }
+                // The run's snapshots go with it. They hold every file the run saw, and nothing
+                // else would ever remove them from the repository.
+                if let root = (try? store.load(id))?.workspaceRoot {
+                    try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: root)
+                }
+                try? store.delete(id)
+            }
+        }
+    }
+
+    /// Stops every run of `worktree` and waits for their agents to be gone. Their snapshots are
+    /// removed here, while the folder git is asked through still exists.
+    func stopRuns(in worktree: Worktree) async {
+        for id in worktree.orchestratorRunIDs {
+            guard let entry = orchestrator.entry(for: id) else { continue }
+            entry.engine.stop()
+            await entry.runtime.endAll()
+            try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: worktree.path)
+        }
+    }
+
+    /// Removes the snapshots of a run that is over and has left the workspace. They hold a copy
+    /// of every file the run saw and nothing reads them again: the run's changes are in the
+    /// working tree, and a run that was stopped or has finished never reviews another diff.
+    ///
+    /// A run that could still go on keeps them, for the case that its tab is brought back.
+    func removeSnapshots(of run: OrchestratorRun) {
+        guard !run.isActive, let root = run.workspaceRoot, isGitAvailable else { return }
+        let git = git
+        Task { try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: run.id), in: root) }
+    }
+
+    private func makeEntry(for run: OrchestratorRun, in worktree: Worktree) -> OrchestratorStore.Entry {
+        let runtime = ChatRunRuntime(makeChat: { [weak self] agent, folder, resuming in
+            await self?.makeRunChat(agent: agent, folder: folder, resuming: resuming)
+        })
+        let engine = RunEngine(
+            run: run,
+            runtime: runtime,
+            workspace: GitRunWorkspace(root: worktree.path, git: git),
+            store: runStore,
+            modelPreference: { [weak self] role, agent, settings in
+                // Read when a session starts and not when the run was opened, so a model changed in
+                // Settings applies from the next task. The engine only asks from the main actor.
+                let profile = MainActor.assumeIsolated { self?.settings.orchestratorEffortProfile } ?? .builtIn
+                let tier = profile.tier(for: role, assignment: settings.roles[role], agent: agent, effort: settings.effort)
+                guard tier.model != nil || tier.thoughtLevel != nil else { return nil }
+                return ModelPreference(model: tier.model, thoughtLevel: tier.thoughtLevel)
+            }
+        )
+        let entry = OrchestratorStore.Entry(engine: engine, runtime: runtime)
+        let id = run.id
+        let worktreeID = worktree.id
+        engine.onChange = { [weak self] before, after in
+            // A finished task changed files, and the sidebar's counts should say so now and not at
+            // the next poll.
+            if before.progress.done != after.progress.done || before.phase != after.phase {
+                self?.refreshGitStatus(of: [worktreeID], lookingUpPullRequests: false)
+            }
+        }
+        watchAttention(of: id, entry: entry)
+        return entry
+    }
+
+    private func makeRunChat(agent: AgentKind, folder: URL, resuming: String?) async -> ChatSession? {
+        guard let adapter = agentRegistry.adapter(id: agent.rawValue), adapter.acp != nil,
+              let launcher = await chatLauncher(for: adapter)
+        else { return nil }
+        var configuration = ChatSession.Configuration(
+            launcher: launcher,
+            workingDirectory: folder.path(percentEncoded: false),
+            existingAgentSessionID: resuming,
+            clientInfo: Self.chatClientInfo
+        )
+        configuration.listFiles = { [weak self, git] folder in
+            guard await self?.isGitAvailable == true else { throw CocoaError(.featureUnsupported) }
+            return try await git.listFiles(in: folder)
+        }
+        return ChatSession(configuration: configuration)
+    }
+
+    // MARK: Attention
+
+    /// What the run has to say right now, read from everything that can change it.
+    private func attention(of entry: OrchestratorStore.Entry) -> RunAttentionState {
+        let engine = entry.engine
+        let state = RunAttention.state(
+            of: engine.run,
+            pendingPermission: engine.pendingPermissions.first?.ask.title,
+            persistenceFailed: engine.persistenceError != nil
+        )
+        // The planner's chat is also typed into by the user, and the run only hears of such a turn
+        // when it ends. While it runs, the chat itself is what knows.
+        switch state {
+        case .replied, .idle:
+            let plannerIsBusy = engine.run.agentSessions.contains { session in
+                session.role == .planner && session.endedAt == nil && entry.runtime.chat(for: session.id)?.isTurnRunning == true
+            }
+            return plannerIsBusy ? .working : state
+        default:
+            return state
+        }
+    }
+
+    /// Reports the run's attention whenever it changes, for as long as the run is loaded.
+    ///
+    /// Observation tells once that something read has changed and then forgets, so every change
+    /// is followed by reading again. The stream keeps only the latest signal: several changes in
+    /// one step need one read.
+    private func watchAttention(of id: UUID, entry: OrchestratorStore.Entry) {
+        let (changes, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        entry.watcher = Task { [weak self, weak entry] in
+            signal.yield()
+            for await _ in changes {
+                guard let self, let entry, !Task.isCancelled else { return }
+                let state = withObservationTracking {
+                    self.attention(of: entry)
+                } onChange: {
+                    signal.yield()
+                }
+                if state != entry.attention { self.report(state, of: id, entry: entry) }
+            }
+        }
+    }
+
+    private func report(_ state: RunAttentionState, of id: UUID, entry: OrchestratorStore.Entry) {
+        let events = RunAttention.events(from: entry.attention, to: state)
+        entry.attention = state
+        for event in events { apply(event, to: id) }
+    }
+
+    /// Whatever reports a status under an id: a session, or a run under its own.
+    enum AttentionSubject {
+        case session(Session)
+        case run(id: UUID, title: String)
+
+        var id: UUID {
+            switch self {
+            case .session(let session): session.id
+            case .run(let id, _): id
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .session(let session): session.displayTitle
+            case .run(_, let title): title
+            }
+        }
+    }
+
+    func attentionSubject(_ id: UUID) -> AttentionSubject? {
+        if let session = workspace.session(id: id) { return .session(session) }
+        if workspace.tab(showingRun: id) != nil { return .run(id: id, title: runTitle(id)) }
+        return nil
+    }
+
+    func worktree(of subject: AttentionSubject) -> Worktree? {
+        switch subject {
+        case .session(let session): workspace.worktree(containing: session.id)
+        case .run(let id, _): workspace.worktree(containingRun: id)
+        }
+    }
+
+    // MARK: Looking at runs
+
+    /// The runs on screen: the selected tab of each pane of the selected worktree.
+    var visibleRunIDs: [UUID] {
+        (selectedWorktree?.panes ?? []).compactMap { pane in
+            if case .orchestrator(let id)? = pane.selectedTab?.content { id } else { nil }
+        }
+    }
+
+    var focusedRunID: UUID? {
+        if case .orchestrator(let id)? = focusedTab?.content { id } else { nil }
+    }
+
+    /// The chat the focused run's tab is showing, which Find, Zoom and the keyboard go to.
+    var focusedRunChat: ChatSession? {
+        focusedRunID.flatMap { orchestrator.entry(for: $0) }.flatMap(OrchestratorTab.displayedChat(of:))
+    }
+
+    /// The title of a run's tab, wherever tabs are named.
+    func runTitle(_ id: UUID) -> String {
+        guard let run = orchestrator.engine(for: id)?.run, !run.goal.isEmpty || run.title != nil else {
+            return OrchestratorTab.defaultTitle
+        }
+        return run.displayTitle
+    }
+
+    // MARK: Closing
+
+    /// Whether closing the run's tab would cut work short.
+    func stopRequest(forClosing tab: Tab, run id: UUID) -> RunStopRequest? {
+        guard let engine = orchestrator.engine(for: id), engine.run.isActive, !engine.run.goal.isEmpty,
+              engine.run.hold == nil || !engine.run.plan.isEmpty
+        else { return nil }
+        let running = engine.run.plan.allTasks.filter { $0.status == .running }.count
+        let detail = switch running {
+        case 0: "The run is not finished."
+        case 1: "1 task is running."
+        default: "\(running) tasks are running."
+        }
+        return RunStopRequest(
+            runID: id,
+            tab: tab,
+            title: "Stop the run “\(engine.run.displayTitle)” and close it?",
+            message: "\(detail) Changes made so far stay in the worktree."
+        )
+    }
+
+    func resolve(_ request: RunStopRequest) {
+        orchestrator.engine(for: request.runID)?.stop()
+        closeConfirmed(request.tab)
+        // Close Other Tabs and the like wait behind this question, as behind any other.
+        continueQueuedTabCloses(after: request.tab.id)
+    }
+}
+
+/// What the menus say and do about a run, in one place so the tab's menu, the Tab menu and the
+/// palette cannot drift apart.
+extension OrchestratorTab {
+    static let unavailableHint = "A run needs an agent that can chat. Enable one in Settings."
+
+    /// Shown under the tab's title in its tooltip.
+    static func tooltip(for run: OrchestratorRun?) -> String {
+        guard let run, !run.goal.isEmpty else { return kindName }
+        let progress = run.progress
+        let counts = progress.total > 0 ? "\n\(progress.done) of \(progress.total) tasks" : ""
+        return kindName + "\n" + run.goal + counts
+    }
+
+    enum PauseAction {
+        case pause, resume
+
+        var title: String {
+            switch self {
+            case .pause: "Pause Run"
+            case .resume: "Resume Run"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .pause: "pause"
+            case .resume: "play"
+            }
+        }
+    }
+
+    /// Whether the run can be paused or resumed right now. Nil while it waits on a decision that a
+    /// bare Resume would not answer, and before and after it works.
+    static func pauseAction(for run: OrchestratorRun) -> PauseAction? {
+        guard run.isActive, !run.plan.isEmpty else { return nil }
+        switch run.hold {
+        case nil:
+            switch run.phase {
+            case .executing, .reviewing, .replanning, .finalReview: return .pause
+            case .planning, .awaitingPlanApproval, .completed, .stopped: return nil
+            }
+        case .userPaused, .interrupted, .stalled, .limit, .checkpointFailed, .agentUnavailable:
+            return .resume
+        case .blocker, .signOff, .reviewCapReached, .checkFailed, .plannerNeedsUser:
+            return nil
+        }
+    }
+
+    /// Pausing lets the task at hand finish. Stopping it at once is a choice made in the run's tab.
+    @MainActor
+    static func perform(_ action: PauseAction, on engine: RunEngine) {
+        switch action {
+        case .pause: engine.pause(now: false)
+        case .resume: engine.resume()
+        }
+    }
+}

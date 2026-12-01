@@ -95,7 +95,7 @@ struct PaneTabBar: View {
             switch tab.content {
             case .file(let url): (tab.id, url.path, nil)
             case .diff(let path, let staged): (tab.id, path, staged)
-            case .session, .web: nil
+            case .session, .web, .orchestrator: nil
             }
         }
         let byName = Dictionary(grouping: paths) { ($0.path as NSString).lastPathComponent }
@@ -370,6 +370,15 @@ struct PaneTabBar: View {
             Button("Open in Browser", systemImage: "safari") { NSWorkspace.shared.open(url) }
             Button("Copy URL", systemImage: "document.on.document") { model.copyToPasteboard(url.absoluteString) }
         }
+        if case .orchestrator(let runID) = tab.content, let engine = model.orchestrator.engine(for: runID) {
+            Divider()
+            Button("Rename Run…", systemImage: "pencil") {
+                renaming = RenameTarget(kind: .run(runID), name: engine.run.displayTitle)
+            }
+            if let pause = OrchestratorTab.pauseAction(for: engine.run) {
+                Button(pause.title, systemImage: pause.symbol) { OrchestratorTab.perform(pause, on: engine) }
+            }
+        }
         Divider()
         Button("Close Tab", systemImage: "xmark") { model.close(tab: tab.id) }
         let others = pane.tabs.filter { $0.id != tab.id }
@@ -413,6 +422,9 @@ struct TabLabel: Equatable {
     var activity: SessionActivity?
     /// Set on a chat session's tab. Its icon and title match the terminal's, so VoiceOver says it.
     var isChat = false
+    /// What kind of tab this is, said by VoiceOver after the title, where the icon alone tells a
+    /// sighted user. Nil for the kinds whose title says it.
+    var kindName: String?
     var hasUnsavedChanges = false
     var devServers: [DevServerLink] = []
 }
@@ -484,6 +496,16 @@ private struct TabButton: View {
                 symbol: "globe",
                 detail: url.absoluteString,
                 activity: nil
+            )
+        case .orchestrator(let runID):
+            // The title and counts only. A worker's live status changes several times a second
+            // and would redraw the tab with it.
+            return TabLabel(
+                title: model.runTitle(runID),
+                symbol: OrchestratorTab.symbolName,
+                detail: OrchestratorTab.tooltip(for: model.orchestrator.engine(for: runID)?.run),
+                activity: model.activity(for: runID),
+                kindName: OrchestratorTab.kindName
             )
         }
     }
@@ -650,7 +672,7 @@ private struct TabButtonContent: View, Equatable {
         let tasks = label.activity?.backgroundTasks ?? 0
         let subagents = label.activity?.subagents.count ?? 0
         return [
-            label.isChat ? SessionInterface.acp.title : nil,
+            label.isChat ? SessionInterface.acp.title : label.kindName,
             tasks > 0 ? BackgroundTaskBadge.description(tasks) : nil,
             subagents > 0 ? SubagentBadge.description(subagents) : nil,
         ].compactMap(\.self).joined(separator: ", ")
@@ -979,7 +1001,6 @@ private struct NewSessionMenu: View {
     }
 
     private func showMenu() {
-        guard let view = anchor.view else { return }
         let actions = MenuActions()
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -1024,53 +1045,16 @@ private struct NewSessionMenu: View {
             menu.addItem(.separator())
             menu.addItem(presetsItem)
         }
-        // Opens below the button like a pull-down. popUp blocks until the menu closes, so `actions`
-        // lives long enough.
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY + 4), in: view)
-    }
-}
-
-/// NSMenuItem holds its target weakly, so the caller has to keep this around.
-@MainActor
-private final class MenuActions: NSObject {
-    private var actions: [() -> Void] = []
-
-    func item(_ title: String, enabled: Bool = true, action: @escaping () -> Void) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: #selector(choose(_:)), keyEquivalent: "")
-        item.target = self
-        item.tag = actions.count
-        item.isEnabled = enabled
-        actions.append(action)
-        return item
-    }
-
-    @objc private func choose(_ sender: NSMenuItem) {
-        actions[sender.tag]()
-    }
-}
-
-/// Gives the menu an NSView to position itself against.
-private final class MenuAnchor {
-    weak var view: NSView?
-}
-
-private struct MenuAnchorView: NSViewRepresentable {
-    let anchor: MenuAnchor
-
-    func makeNSView(context: Context) -> NSView {
-        let view = AnchorView()
-        anchor.view = view
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        anchor.view = view
-    }
-
-    /// Flipped so `bounds.maxY` is the bottom edge of the button. Returns nil from hitTest so clicks
-    /// go to the button.
-    private final class AnchorView: NSView {
-        override var isFlipped: Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        if model.settings.orchestratorEnabled {
+            menu.addItem(.separator())
+            let run = actions.item("New Orchestrator Run", enabled: model.canStartOrchestrator) {
+                model.newOrchestratorRun(in: worktree)
+            }
+            run.identifier = NSUserInterfaceItemIdentifier("pane.newSession.orchestrator")
+            if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
+            menu.addItem(run)
+        }
+        // popUp blocks until the menu closes, so `actions` lives long enough.
+        anchor.popUp(menu)
     }
 }

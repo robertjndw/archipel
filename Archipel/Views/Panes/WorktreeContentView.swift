@@ -370,6 +370,8 @@ private struct PaneView: View {
             }
         case .web(let url):
             if let tab = pane.selectedTab { WebTabView(tabID: tab.id, url: url) }
+        case .orchestrator(let runID):
+            if let tab = pane.selectedTab { OrchestratorTabView(runID: runID, tabID: tab.id, worktree: worktree, isFocused: isFocused) }
         case nil:
             ContentUnavailableView {
                 Label("No Tabs", systemImage: "terminal")
@@ -530,21 +532,15 @@ private struct ExitedBar: View {
     let close: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Label(
-                code == 0 ? "This session has ended." : "This session exited with code \(code).",
-                systemImage: code == 0 ? "stop.circle" : "exclamationmark.triangle"
-            )
-            .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
+        BottomActionBar(
+            code == 0 ? "This session has ended." : "This session exited with code \(code).",
+            systemImage: code == 0 ? "stop.circle" : "exclamationmark.triangle"
+        ) {
             Button("Close", systemImage: "xmark", action: close)
                 .buttonStyle(.glass)
             Button("Restart", systemImage: "arrow.clockwise", action: restart)
                 .buttonStyle(.glassProminent)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .overlay(alignment: .top) { Divider() }
     }
 }
 

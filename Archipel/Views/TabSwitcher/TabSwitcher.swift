@@ -224,6 +224,14 @@ private struct SwitcherCard: View {
                 place: where_,
                 project: project
             )
+        case .orchestrator(let runID)?:
+            return Label(
+                title: model.runTitle(runID),
+                symbol: OrchestratorTab.symbolName,
+                place: where_,
+                project: project,
+                activity: model.activity(for: runID)
+            )
         case nil:
             return Label(title: "Tab", symbol: "questionmark", place: "")
         }

@@ -126,7 +126,30 @@ struct PaletteCommand: Identifiable {
             },
         ]
 
-        return newSessions + [
+        let focusedRun = actions.focusedRun
+        let runPause = focusedRun.flatMap { OrchestratorTab.pauseAction(for: $0.run) }
+        let runCommands = [
+            PaletteCommand(
+                id: "new-orchestrator-run",
+                title: "New Orchestrator Run",
+                symbol: OrchestratorTab.symbolName,
+                shortcutHint: "⌃⌘T",
+                isAvailable: canStartSession && model.settings.orchestratorEnabled && model.canStartOrchestrator
+            ) {
+                if let worktreeID { model.newOrchestratorRun(in: worktreeID) }
+            },
+            PaletteCommand(
+                id: "pause-run",
+                title: runPause?.title ?? "Pause Run",
+                symbol: runPause?.symbol ?? "pause",
+                isAvailable: runPause != nil,
+                alias: "Pause Run Resume Run"
+            ) {
+                if let focusedRun, let runPause { OrchestratorTab.perform(runPause, on: focusedRun) }
+            },
+        ]
+
+        return newSessions + runCommands + [
             PaletteCommand(id: "add-project", title: "Add Project…", symbol: "folder.badge.plus", shortcutHint: "⇧⌘O", refocusesTab: false) { actions.addProject() },
             PaletteCommand(id: "new-island", title: "New Island…", symbol: "plus.square.on.square", refocusesTab: false) {
                 if model.readyForSheet() { model.isCreatingIsland = true }

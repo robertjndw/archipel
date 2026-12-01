@@ -65,6 +65,15 @@ struct RootView: View {
         } message: { interruption in
             Text(interruption.message)
         }
+        .confirmationDialog(
+            model.runAwaitingStopDecision?.title ?? "",
+            item: $model.runAwaitingStopDecision
+        ) { request in
+            Button("Stop Run", role: .destructive) { model.resolve(request) }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
+        }
         .sheet(item: projectInSettings) { project in
             ProjectSettingsSheet(project: project)
         }

@@ -75,6 +75,7 @@ extension AppModel {
     /// is waiting for an answer. The sheets warn about these since a switch changes files under
     /// them and a removal stops them.
     func busySessionCount(in id: Worktree.ID) -> Int {
-        workspace.worktree(id: id)?.sessions.count { activity(for: $0.id).hasWorkInFlight } ?? 0
+        // A run counts as one, however many agents it has going: it is one thing to interrupt.
+        workspace.worktree(id: id)?.attentionIDs.count { activity(for: $0).hasWorkInFlight } ?? 0
     }
 }

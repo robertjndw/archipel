@@ -97,6 +97,12 @@ final class AppModel {
     let documents = FileDocumentStore()
     /// Pages of web tabs, for the same reason as `documents`.
     let webPages = WebPageStore()
+    /// Orchestrator runs, for the same reason as `documents`: a run goes on while its tab is not shown.
+    let orchestrator = OrchestratorStore()
+    /// The models each agent offers, for the pickers that choose one outside a session.
+    let modelCatalogs: AgentModelCatalogStore
+    /// A run the user asked to close while it was still at work.
+    var runAwaitingStopDecision: RunStopRequest?
     /// Set while a tab is being dragged, in any pane.
     var isDraggingTab = false
     /// A file tab with unsaved edits that the user asked to close.
@@ -259,6 +265,12 @@ final class AppModel {
     /// False when the workspace file could not be read or comes from a newer version. Saving then
     /// would replace the user's real data with the empty default.
     private var canSave = true
+    /// False in previews, which must not read or write the real runs.
+    var persistsRuns: Bool { canSave }
+    /// Where each run keeps its file, next to the workspace file.
+    var runsDirectory: URL {
+        store.fileURL.deletingLastPathComponent().appending(path: "orchestrator", directoryHint: .isDirectory)
+    }
     /// True from a launch that quarantined the workspace file until the user has put something into
     /// the empty workspace that replaced it. Saving is on then, but the worktrees are missing only
     /// from the stand-in, and the review comments kept for them must outlive it: restoring the
@@ -288,6 +300,7 @@ final class AppModel {
     init() {
         let support = Self.supportDirectory
         settings = AppSettings()
+        modelCatalogs = AgentModelCatalogStore(defaults: .standard)
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
         // comments file must never be a reason to quarantine the workspace.
@@ -382,6 +395,8 @@ final class AppModel {
         }
         for id in visibleSessionIDs { ensureRunning(id) }
         openVisibleWebPages()
+        loadOrchestratorRuns()
+        removeOrphanedRuns()
         if let id = focusedTab?.id { recentTabs.visit(id) }
         refreshInstalledEditors()
         refreshAgentAvailability()
@@ -425,6 +440,7 @@ final class AppModel {
         let defaults = UserDefaults(suiteName: "ArchipelPreview")!
         defaults.removePersistentDomain(forName: "ArchipelPreview")
         settings = AppSettings(defaults: defaults)
+        modelCatalogs = AgentModelCatalogStore(defaults: nil, catalogs: AgentModelCatalog.previews)
         stableHookURL = nil
         opencodePluginDirectory = nil
         claudeUserHooks = ClaudeUserHooksController(
@@ -532,7 +548,15 @@ final class AppModel {
     }
 
     func select(session id: Session.ID?) {
-        guard let id, workspace.session(id: id) != nil else { return }
+        guard let id else { return }
+        guard workspace.session(id: id) != nil else {
+            // Wherever sessions are listed by what needs the user, a run is listed under its own id.
+            if let tab = workspace.tab(showingRun: id) {
+                select(tab: tab.id)
+                orchestrator.entry(for: id)?.viewState.followsActiveItem = true
+            }
+            return
+        }
         changingSelection { $0.selectSession(id) }
         // Asking for a session by name is engaging with it, even when it was on screen already.
         markViewed(id)
@@ -544,13 +568,16 @@ final class AppModel {
     }
 
     func selectNextNeedingAttention() {
-        let next = nextSessionNeedingAttention(after: focusedSessionID, in: workspace, activities: activities)
+        let next = nextSessionNeedingAttention(after: focusedSessionID ?? focusedRunID, in: workspace, activities: activities)
         if let next { select(session: next) }
     }
 
     func select(tab id: Tab.ID) {
         changingSelection { $0.selectTab(id: id) }
-        if case .session(let session)? = workspace.tab(id: id)?.content { markViewed(session) }
+        switch workspace.tab(id: id)?.content {
+        case .session(let viewed)?, .orchestrator(let viewed)?: markViewed(viewed)
+        default: break
+        }
     }
 
     func focus(pane id: Pane.ID) {
@@ -727,6 +754,7 @@ final class AppModel {
         paneHold?.cancel()
         if heldWorktreeID != nil { heldWorktreeID = nil }
         let previous = Set(visibleSessionIDs)
+        let previousRuns = Set(visibleRunIDs)
         let previousPlace = (selectedIsland?.id, selectedWorktree?.id)
         if let islandWillSwitch {
             // Tried on a copy first, to know where the change leads before it is made.
@@ -755,6 +783,7 @@ final class AppModel {
         // Only what came on screen. A session that merely stayed visible while the selection moved
         // elsewhere (the other pane of a split, say) was not looked at because of it.
         for id in current.subtracting(previous) { markViewed(id) }
+        for id in Set(visibleRunIDs).subtracting(previousRuns) { markViewed(id) }
     }
 
     /// Creates the page of every web tab on screen, so its view finds the page already there. Making
@@ -788,18 +817,18 @@ final class AppModel {
     }
 
     func hasUnread(in worktree: Worktree) -> Bool {
-        worktree.sessions.contains { activities[$0.id]?.unread == true }
+        worktree.attentionIDs.contains { activities[$0]?.unread == true }
     }
 
     /// Clears the unread state of a worktree's sessions without opening them. Pending requests
     /// are left alone, since nobody looked at the session to answer them.
     func markRead(worktree id: Worktree.ID) {
-        for session in workspace.worktree(id: id)?.sessions ?? [] { clearUnread(session.id) }
+        for id in workspace.worktree(id: id)?.attentionIDs ?? [] { clearUnread(id) }
     }
 
     func isBeingViewed(_ id: Session.ID) -> Bool {
         // Archipel can be active with only Settings in front and the main window closed or in the Dock.
-        NSApp.isActive && isMainWindowVisible && visibleSessionIDs.contains(id)
+        NSApp.isActive && isMainWindowVisible && (visibleSessionIDs.contains(id) || visibleRunIDs.contains(id))
     }
 
     // MARK: Islands
@@ -1214,6 +1243,10 @@ final class AppModel {
                 await registeredBranch(ofWorktreeAt: worktree.path, in: project)
             }
         }
+        // A run's agents work in this folder. They are stopped before it goes, not after: an agent
+        // still at work would write into a folder that is being deleted, and can bring parts of
+        // it back.
+        if isGone || deleteFolder { await stopRuns(in: worktree) }
         if isGone {
             // git still lists the worktree, and its branch counts as checked out there, so it could
             // not be used anywhere else. Asked whatever `deleteFolder` says, since there is no folder
@@ -1428,7 +1461,7 @@ final class AppModel {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
-    private func open(_ content: TabContent, in worktreeID: Worktree.ID? = nil, preview: Bool) {
+    func open(_ content: TabContent, in worktreeID: Worktree.ID? = nil, preview: Bool) {
         guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? selectedWorktree else { return }
         // Read before the change: inside it, `workspace` is exclusively borrowed.
         let isElsewhere = worktree.id != selectedWorktree?.id
@@ -1475,6 +1508,15 @@ final class AppModel {
             sessionAwaitingInterruptDecision = interruption
             return
         }
+        if case .orchestrator(let run) = tab.content, let request = stopRequest(forClosing: tab, run: run) {
+            runAwaitingStopDecision = request
+            return
+        }
+        closeNow(tab)
+    }
+
+    /// Closes a tab whose question, if it had one, has been answered.
+    func closeConfirmed(_ tab: Tab) {
         closeNow(tab)
     }
 
@@ -1674,7 +1716,7 @@ final class AppModel {
     /// The one activity that represents a worktree in the sidebar, ranked the way a collapsed
     /// project and the menu bar rank theirs.
     func activity(for worktree: Worktree) -> SessionActivity? {
-        mostPressingSession(of: worktree.sessions, activities: activities).flatMap { activities[$0] }
+        mostPressing(of: worktree.attentionIDs, activities: activities).flatMap { activities[$0] }
     }
 
     var hasWorkingSessions: Bool {
@@ -2001,7 +2043,7 @@ final class AppModel {
     }
 
     func apply(_ event: AgentEvent, to id: Session.ID) {
-        guard workspace.session(id: id) != nil else { return }
+        guard attentionSubject(id) != nil else { return }
         var activity = activities[id] ?? SessionActivity()
         let before = activity
         let viewed = isBeingViewed(id)
@@ -2012,12 +2054,12 @@ final class AppModel {
     func commit(_ activity: SessionActivity, replacing before: SessionActivity, of id: Session.ID, viewed: Bool) {
         // Most hook events (a tool call while already working) change nothing, and writing anyway would
         // re-render every view that reads `activities`.
-        guard activity != before, let session = workspace.session(id: id) else { return }
+        guard activity != before, let subject = attentionSubject(id) else { return }
         activities[id] = activity
         scheduleSubagentExpiry()
         let statusChanged = activity.status != before.status
-        let worktree = workspace.worktree(containing: id)
-        let siblings = (worktree?.sessions ?? []).lazy.filter { $0.id != id }.compactMap { self.activities[$0.id] }
+        let worktree = worktree(of: subject)
+        let siblings = (worktree?.attentionIDs ?? []).lazy.filter { $0 != id }.compactMap { self.activities[$0] }
         let pulse = StatusPulse.kind(from: before, to: activity, siblings: siblings)
         if let pulse, let worktreeID = worktree?.id {
             if NSApp.isActive {
@@ -2037,9 +2079,10 @@ final class AppModel {
         // The session stays unread while on screen, but a banner about the thing you are looking at
         // is noise.
         if activity.unread, !viewed, worthABanner {
-            notify(session: session, activity: activity)
+            notify(subject, activity: activity)
         }
-        if statusChanged {
+        // What follows a session's status, such as delivering review comments, is about sessions.
+        if statusChanged, case .session = subject {
             sessionStatusChanged(id, from: before.status, to: activity.status)
         }
     }
@@ -2074,7 +2117,7 @@ final class AppModel {
         scheduleSubagentExpiry()
     }
 
-    private func notify(session: Session, activity: SessionActivity) {
+    private func notify(_ subject: AttentionSubject, activity: SessionActivity) {
         if case .needsAttention = activity.status { bounceDock() }
         let enabled = switch activity.status {
         case .needsAttention: settings.notifiesWhenAttentionNeeded
@@ -2084,15 +2127,14 @@ final class AppModel {
         }
         guard enabled else { return }
         if settings.suppressesNotificationsWhileActive, NSApp.isActive { return }
-        let location = [
-            workspace.island(containing: session.id)?.name,
-            workspace.project(containing: session.id)?.name,
-            workspace.worktree(containing: session.id)?.branch,
-        ]
+        let worktree = worktree(of: subject)
+        let project = worktree.flatMap { workspace.project(containingWorktree: $0.id) }
+        let island = project.flatMap { project in workspace.islands.first { $0.projects.contains { $0.id == project.id } } }
+        let location = [island?.name, project?.name, worktree?.branch]
         deliverNotification(
-            session: session,
+            subject: subject,
             activity: activity,
-            title: "\(session.displayTitle): \(activity.status.label)",
+            title: "\(subject.title): \(activity.status.label)",
             subtitle: location.compactMap(\.self).joined(separator: " / ")
         )
     }
@@ -2108,7 +2150,7 @@ final class AppModel {
         // Another request was waiting behind the answered one. Its banner was replaced by the
         // one just used, so without a new one nothing would say that the session still waits.
         if activity.needsUser, let session = workspace.session(id: id), !isBeingViewed(id) {
-            notify(session: session, activity: activity)
+            notify(.session(session), activity: activity)
         }
         if activity.status != before { sessionStatusChanged(id, from: before, to: activity.status) }
     }
@@ -2256,6 +2298,13 @@ final class AppModel {
         // A dirty one is kept: the quit prompt is then the last chance to save those edits.
         for url in filesBefore.subtracting(openFileURLs) where !documents.isDirty(url) { documents.close(url) }
         webPages.retain(only: webTabIDs)
+        for run in orchestrator.retain(only: workspace.allOrchestratorRunIDs) {
+            activities[run.id] = nil
+            notifier.clear(sessionID: run.id)
+            removeSnapshots(of: run)
+        }
+        // A run tab that came back, by undoing its close, finds its run again.
+        loadOrchestratorRuns()
         refreshAttention()
         syncGitWatchers()
         SidebarTips.workspaceChanged(workspace)
@@ -2317,5 +2366,7 @@ final class AppModel {
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
         // terminal's process, nothing else would end a chat's agent when the app goes.
         for chat in chats.values { chat.terminateNow() }
+        orchestrator.terminateAll()
+        modelCatalogs.terminateAll()
     }
 }

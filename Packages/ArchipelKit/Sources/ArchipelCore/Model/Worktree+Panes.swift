@@ -6,8 +6,16 @@ extension Worktree {
     mutating func normalize() {
         let known = Set(sessions.map(\.id))
         var shown = Set<Session.ID>()
+        var shownRuns = Set<UUID>()
         for p in panes.indices {
             panes[p].tabs = panes[p].tabs.compactMap { tab in
+                if case .orchestrator(let runID) = tab.content {
+                    guard shownRuns.insert(runID).inserted else { return nil }
+                    // Like a session, a run is not something the next preview open may replace.
+                    var tab = tab
+                    tab.isPreview = false
+                    return tab
+                }
                 guard case .session(let id) = tab.content else { return tab }
                 guard known.contains(id), shown.insert(id).inserted else { return nil }
                 var tab = tab
@@ -85,6 +93,23 @@ extension Worktree {
 
     func tabShowing(_ sessionID: Session.ID) -> Tab? {
         panes.lazy.flatMap(\.tabs).first { $0.content == .session(sessionID) }
+    }
+
+    func tabShowing(run runID: UUID) -> Tab? {
+        panes.lazy.flatMap(\.tabs).first { $0.content == .orchestrator(runID: runID) }
+    }
+
+    /// The runs shown in this worktree, in pane and tab order.
+    public var orchestratorRunIDs: [UUID] {
+        panes.flatMap(\.tabs).compactMap { tab in
+            guard case .orchestrator(let runID) = tab.content else { return nil }
+            return runID
+        }
+    }
+
+    /// Everything in this worktree that has a status to roll up: sessions, then runs.
+    public var attentionIDs: [UUID] {
+        sessions.map(\.id) + orchestratorRunIDs
     }
 
     mutating func addSession(_ session: Session, pane paneID: Pane.ID?) {

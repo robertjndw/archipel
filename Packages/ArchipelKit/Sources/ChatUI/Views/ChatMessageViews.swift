@@ -49,6 +49,7 @@ struct AgentMessageView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.contentZoom) private var zoom
+    @Environment(\.chatPresentation) private var presentation
     @State private var isHovered = false
     @State private var copied = false
 
@@ -58,7 +59,7 @@ struct AgentMessageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Self.spacing) {
             if !message.text.isEmpty {
-                MarkdownText(message.text)
+                MarkdownText(presentation.folding(message.text))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             let chips = message.attachments.compactMap(AttachmentChip.Item.init(block:))

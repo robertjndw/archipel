@@ -391,6 +391,14 @@ struct NewSessionButtons: View {
                 }
             }
         }
+        if model.settings.orchestratorEnabled {
+            Divider()
+            Button("New Orchestrator Run", systemImage: OrchestratorTab.symbolName) {
+                model.newOrchestratorRun(in: worktree)
+            }
+            .disabled(!model.canStartOrchestrator)
+            .help(model.canStartOrchestrator ? "" : OrchestratorTab.unavailableHint)
+        }
     }
 }
 

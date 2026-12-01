@@ -1,0 +1,176 @@
+import ArchipelCore
+import SwiftUI
+
+/// Where a finished or stopped run ends up: what it did, what its workers worried about, and the
+/// way to the changes. It arrives once, calmly, and then stays put.
+struct RunSummaryView: View {
+    let run: OrchestratorRun
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isShown = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                VStack(spacing: 12) {
+                    Image(systemName: isFinished ? "checkmark.seal" : "stop.circle")
+                        .font(.largeTitle)
+                        .imageScale(.large)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(isFinished ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                        .accessibilityHidden(true)
+                    Text(heading)
+                        .font(.title2.weight(.semibold))
+                    if !run.goal.isEmpty {
+                        Text(run.goal)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(6)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                counts
+
+                if !concerns.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        RunSectionTitle("Concerns")
+                        ForEach(concerns, id: \.text) { concern in
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(concern.text)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(concern.tasks.formatted(.list(type: .and)))
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .symbolRenderingMode(.hierarchical)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                VStack(spacing: 10) {
+                    Button("Show Changes", systemImage: "plus.forwardslash.minus") { RunWorkspaceActions.showChanges() }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("orchestrator.action.changes")
+                    Text(footnote)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding(32)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+            .opacity(isShown ? 1 : 0)
+            .offset(y: isShown || reduceMotion ? 0 : 12)
+        }
+        .defaultScrollAnchor(.center)
+        .accessibilityIdentifier("orchestrator.summary")
+        .onAppear {
+            guard !isShown else { return }
+            if reduceMotion {
+                isShown = true
+            } else {
+                withAnimation(Motion.page.delay(0.05)) { isShown = true }
+            }
+        }
+    }
+
+    private var isFinished: Bool { run.phase == .completed }
+
+    private var heading: String {
+        guard isFinished else { return "Run Stopped" }
+        let failed = run.plan.allTasks.contains { $0.status == .failed }
+        return failed ? "Run Finished with Failures" : "Run Finished"
+    }
+
+    private var counts: some View {
+        let tasks = run.plan.allTasks.filter { $0.status != .dropped }
+        let fixes = tasks.filter { if case .fix = $0.origin { true } else { false } }.count
+        let done = tasks.filter { $0.status == .done }.count
+        let duration = run.finishedAt.map { Duration.seconds($0.timeIntervalSince(run.createdAt)) }
+        return HStack(spacing: 28) {
+            stat("\(done) of \(tasks.count)", "Tasks Done")
+            stat("\(fixes)", fixes == 1 ? "Fix Task" : "Fix Tasks")
+            stat("\(run.reviews.count)", run.reviews.count == 1 ? "Review Round" : "Review Rounds")
+            if let duration {
+                stat(duration.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2)), "Duration")
+            }
+        }
+    }
+
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+            Text(label)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Every worker's concerns, latest handoff per task, in plan order.
+    private var concerns: [Concern] {
+        Self.grouped(run.plan.allTasks.flatMap { task in
+            (run.latestHandoff(for: task.id)?.concerns ?? []).map { (task: run.taskTitle(task.id), text: $0) }
+        })
+    }
+
+    struct Concern: Equatable {
+        let text: String
+        var tasks: [String]
+    }
+
+    /// One entry per distinct concern text, in first-seen order, with every task that raised it.
+    static func grouped(_ raised: [(task: String, text: String)]) -> [Concern] {
+        var result: [Concern] = []
+        var indexByText: [String: Int] = [:]
+        for (task, text) in raised {
+            if let index = indexByText[text] {
+                if !result[index].tasks.contains(task) { result[index].tasks.append(task) }
+            } else {
+                indexByText[text] = result.count
+                result.append(Concern(text: text, tasks: [task]))
+            }
+        }
+        return result
+    }
+
+    private var footnote: String {
+        switch run.settings.checkpointMode {
+        case .snapshots: "Nothing was committed or pushed. Review the changes and commit when you're ready."
+        case .commits: "Each finished task was committed on this branch. Nothing was pushed."
+        }
+    }
+}
+
+#if DEBUG
+#Preview("Finished") {
+    RunSummaryView(run: .preview(.finished))
+        .frame(width: 640, height: 600)
+        .background(Color(nsColor: .textBackgroundColor))
+}
+
+#Preview("Finished, Dark") {
+    RunSummaryView(run: .preview(.finished))
+        .frame(width: 640, height: 600)
+        .background(Color(nsColor: .textBackgroundColor))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Stopped") {
+    RunSummaryView(run: .preview(.stopped))
+        .frame(width: 640, height: 600)
+        .background(Color(nsColor: .textBackgroundColor))
+}
+#endif
