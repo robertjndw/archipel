@@ -67,6 +67,9 @@ struct RunGoalView: View {
             TextEditor(text: $goal)
                 .font(.body)
                 .scrollContentBackground(.hidden)
+                // Left alone, the editor draws a scroll bar even over three empty lines. Only a
+                // goal that has outgrown the field has anything to scroll.
+                .scrollIndicators(textHeight > Self.maximumFieldHeight ? .automatic : .never)
                 .focused($fieldFocused)
                 // The editor's text starts a few points in; this lines it up with the placeholder
                 // and with the copy it is measured by.
