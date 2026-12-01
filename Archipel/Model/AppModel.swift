@@ -99,6 +99,8 @@ final class AppModel {
     let webPages = WebPageStore()
     /// Orchestrator runs, for the same reason as `documents`: a run goes on while its tab is not shown.
     let orchestrator = OrchestratorStore()
+    /// The models each agent offers, for the pickers that choose one outside a session.
+    let modelCatalogs: AgentModelCatalogStore
     /// A run the user asked to close while it was still at work.
     var runAwaitingStopDecision: RunStopRequest?
     /// Set while a tab is being dragged, in any pane.
@@ -298,6 +300,7 @@ final class AppModel {
     init() {
         let support = Self.supportDirectory
         settings = AppSettings()
+        modelCatalogs = AgentModelCatalogStore(defaults: .standard)
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
         // comments file must never be a reason to quarantine the workspace.
@@ -437,6 +440,7 @@ final class AppModel {
         let defaults = UserDefaults(suiteName: "ArchipelPreview")!
         defaults.removePersistentDomain(forName: "ArchipelPreview")
         settings = AppSettings(defaults: defaults)
+        modelCatalogs = AgentModelCatalogStore(defaults: nil, catalogs: AgentModelCatalog.previews)
         stableHookURL = nil
         opencodePluginDirectory = nil
         claudeUserHooks = ClaudeUserHooksController(
@@ -2363,5 +2367,6 @@ final class AppModel {
         // terminal's process, nothing else would end a chat's agent when the app goes.
         for chat in chats.values { chat.terminateNow() }
         orchestrator.terminateAll()
+        modelCatalogs.terminateAll()
     }
 }

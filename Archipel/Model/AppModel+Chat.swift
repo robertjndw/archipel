@@ -129,6 +129,7 @@ extension AppModel {
         guard let session = workspace.session(id: id) else { return }
         switch event {
         case .agent(let event):
+            if event == .sessionStarted, let chat = chats[id] { modelCatalogs.remember(chat.controls, for: session.agent.rawValue) }
             if event == .sessionStarted, activities[id]?.needsUser == true {
                 // Starting after a sign-in is what answers it, and `apply` would leave a request
                 // in place when the session starts.

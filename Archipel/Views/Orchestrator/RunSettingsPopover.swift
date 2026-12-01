@@ -1,5 +1,6 @@
 import AgentKit
 import ArchipelCore
+import ChatUI
 import SwiftUI
 
 /// How the run works: how much effort it spends, which agent plays each part, and how its work is
@@ -14,6 +15,8 @@ struct RunSettingsPopover: View {
     let canChangeCheckpoints: Bool
 
     @State private var settings: RunSettings
+
+    private static let modelWidth: CGFloat = 180
 
     init(engine: RunEngine, settings: RunSettings, canChangeCheckpoints: Bool) {
         self.engine = engine
@@ -33,9 +36,7 @@ struct RunSettingsPopover: View {
                         Text(role.title)
                             .gridColumnAlignment(.trailing)
                         agentPicker(for: role)
-                        TextField("Model", text: modelBinding(for: role), prompt: Text("Decided by effort"))
-                            .frame(width: 130)
-                            .accessibilityLabel("\(role.title) Model")
+                        modelControl(for: role)
                     }
                 }
             }
@@ -61,7 +62,8 @@ struct RunSettingsPopover: View {
                 .foregroundStyle(.secondary)
         }
         .padding(16)
-        .frame(width: 400)
+        .frame(width: 440)
+        .task { model.loadModelCatalogs() }
         // Effort also sets how many review rounds a milestone gets, as it does for a new run.
         .onChange(of: settings.effort) { _, effort in
             settings.limits.reviewRounds = RunLimits.defaults(for: effort).reviewRounds
@@ -88,6 +90,8 @@ struct RunSettingsPopover: View {
             get: { current?.rawValue ?? "" },
             set: { id in
                 var assignment = settings.roles[role] ?? RoleAssignment(agent: AgentKind(rawValue: id))
+                // A model is one agent's. Carried over to another, it would name nothing there.
+                if assignment.agent.rawValue != id { assignment.model = nil }
                 assignment.agent = AgentKind(rawValue: id)
                 settings.roles[role] = assignment
             }
@@ -105,15 +109,44 @@ struct RunSettingsPopover: View {
         .fixedSize()
     }
 
-    private func modelBinding(for role: RunRole) -> Binding<String> {
+    /// The models the role's agent offers, led by the one the run's effort would choose. A field
+    /// to type into while the agent has not said what it offers.
+    @ViewBuilder
+    private func modelControl(for role: RunRole) -> some View {
+        if let agent = settings.roles[role]?.agent, let catalog = model.modelCatalogs.catalogs[agent.rawValue] {
+            let decided = model.settings.orchestratorEffortProfile
+                .tier(for: role, assignment: nil, agent: agent, effort: settings.effort).model
+                .flatMap(catalog.model(matching:))
+            let current = settings.roles[role]?.model.flatMap(catalog.model(matching:))?.value
+            let shortlist = catalog.modelShortlist(current: current, agentName: agent.adapter.displayName)
+            CatalogPicker(
+                title: "\(role.title) Model",
+                defaultTitle: decided.map { "Automatic (\($0.name))" } ?? "Automatic",
+                shown: shortlist.shown,
+                others: shortlist.others,
+                selection: modelBinding(for: role),
+                resolve: catalog.model(matching:)
+            )
+            .labelsHidden()
+            .frame(width: Self.modelWidth)
+            .help("Automatic follows the run's effort.")
+        } else {
+            TextField("Model", text: Binding(
+                get: { settings.roles[role]?.model ?? "" },
+                set: { text in
+                    let trimmed = text.trimmingCharacters(in: .whitespaces)
+                    modelBinding(for: role).wrappedValue = trimmed.isEmpty ? nil : trimmed
+                }
+            ), prompt: Text("Decided by effort"))
+                .frame(width: Self.modelWidth)
+                .accessibilityLabel("\(role.title) Model")
+        }
+    }
+
+    private func modelBinding(for role: RunRole) -> Binding<String?> {
         Binding(
-            get: { settings.roles[role]?.model ?? "" },
-            set: { text in
-                guard var assignment = settings.roles[role] else { return }
-                let trimmed = text.trimmingCharacters(in: .whitespaces)
-                assignment.model = trimmed.isEmpty ? nil : text
-                settings.roles[role] = assignment
-            }
+            get: { settings.roles[role]?.model },
+            set: { settings.roles[role]?.model = $0 }
         )
     }
 }

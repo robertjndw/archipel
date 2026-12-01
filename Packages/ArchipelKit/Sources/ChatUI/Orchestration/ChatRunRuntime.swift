@@ -346,13 +346,8 @@ public final class ChatRunRuntime: RunRuntime {
         return chat.controls.first { $0.category == .model }?.currentChoiceName
     }
 
-    /// The agent's value for what was asked for: the id itself, or a choice named that. Models
-    /// are written down in Settings by people, who know "Opus" and not the agent's id for it.
     static func match(_ wanted: String, among choices: [ConfigOptionValue]) -> String? {
-        if let exact = choices.first(where: { $0.value == wanted }) { return exact.value }
-        let key = wanted.lowercased()
-        if let same = choices.first(where: { $0.value.lowercased() == key || $0.name.lowercased() == key }) { return same.value }
-        return choices.first { $0.name.lowercased().hasPrefix(key + " ") }?.value
+        AgentModelCatalog.match(wanted, among: choices)
     }
 
     struct StartError: LocalizedError {

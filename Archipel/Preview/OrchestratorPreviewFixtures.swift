@@ -318,3 +318,26 @@ extension AppModel {
     }
 }
 #endif
+
+#if DEBUG
+import ACPKit
+
+extension AgentModelCatalog {
+    /// What Claude Code and Codex offer, so the previews show the pickers and not their fallback.
+    static var previews: [String: AgentModelCatalog] {
+        func choices(_ pairs: [(String, String)]) -> [ConfigOptionValue] {
+            pairs.map { ConfigOptionValue(value: $0.0, name: $0.1) }
+        }
+        return [
+            AgentKind.claude.rawValue: AgentModelCatalog(
+                models: [Group(choices: choices([("opus", "Opus 5.5"), ("fable", "Fable 5.2"), ("sonnet", "Sonnet 5.5")]))],
+                thoughtLevels: choices([("low", "Low"), ("medium", "Medium"), ("high", "High")])
+            ),
+            AgentKind.codex.rawValue: AgentModelCatalog(
+                models: [Group(choices: choices([("gpt-6-luna", "6 Luna"), ("gpt-5.6-terra", "5.6 Terra"), ("gpt-5.6-luna", "5.6 Luna")]))],
+                thoughtLevels: choices([("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Xhigh")])
+            ),
+        ]
+    }
+}
+#endif
