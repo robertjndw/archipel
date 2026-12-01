@@ -231,10 +231,11 @@ extension ArchipelUITestCase {
     /// The title field of the task being edited, in the detail, while the plan awaits approval.
     var orchestratorTaskTitle: XCUIElement { orchestratorControl("task.title") }
 
-    /// The picker over a task or review that shows its transcript, its handoff or the task as
-    /// planned. Pick a part with `orchestratorDetailMode.radioButtons["Handoff"]`.
+    /// The switch over a task or review that shows its transcript, its handoff or the task as
+    /// planned. It is a group of buttons, like the inspector's Files | Changes switch, not a radio
+    /// group: pick a part with `orchestratorDetailMode.buttons["Handoff"]`.
     var orchestratorDetailMode: XCUIElement {
-        mainWindow.radioGroups.matching(identifier: "orchestrator.detailMode").element(boundBy: 0)
+        mainWindow.groups.matching(identifier: "orchestrator.detailMode").element(boundBy: 0)
     }
 
     // MARK: Sheets

@@ -33,10 +33,16 @@ done
 results="$derived/ArchipelUITests.xcresult"
 rm -rf "$results"
 
+log_pipe="$(mktemp -u -t archipel-ui-tests)"
+mkfifo "$log_pipe"
+trap 'rm -f "$log_pipe"' EXIT
+
 # No test needs anywhere near 5 minutes. A stuck one fails with a spindump in the result bundle
 # instead of holding the CI job until it times out.
 # ${only[@]+...}: an empty array counts as unset under `set -u` in the bash that macOS ships.
-xcodebuild test \
+# trap - INT: a background job of a non-interactive bash starts with SIGINT ignored, and the
+# check below needs to interrupt it.
+(trap - INT; exec xcodebuild test \
   -project "$root/Archipel.xcodeproj" \
   -scheme ArchipelUITests \
   -destination 'platform=macOS' \
@@ -45,4 +51,35 @@ xcodebuild test \
   -test-timeouts-enabled YES \
   -default-test-execution-time-allowance 300 \
   -maximum-test-execution-time-allowance 300 \
-  ${only[@]+"${only[@]}"}
+  ${only[@]+"${only[@]}"}) > "$log_pipe" 2>&1 &
+xcodebuild_pid=$!
+
+# When testmanagerd wedges on the runner, every later test hangs before any of our code runs
+# and the job sits out its whole timeout. One stuck test can be ours; two in a row with nothing
+# finishing in between means the machine is stuck. SIGINT works like Ctrl-C, so xcodebuild
+# still gets to close the result bundle the failure step uploads.
+timed_out_in_a_row=0
+gave_up=0
+while IFS= read -r line; do
+  printf '%s\n' "$line"
+  case "$line" in
+    "Test Case '"*"' exceeded execution time allowance"*)
+      timed_out_in_a_row=$((timed_out_in_a_row + 1))
+      if (( timed_out_in_a_row >= 2 && ! gave_up )); then
+        echo "error: two tests in a row timed out, XCTest looks stuck. Stopping." >&2
+        gave_up=1
+        kill -INT "$xcodebuild_pid" 2>/dev/null || true
+      fi
+      ;;
+    "Test Case '"*"' passed ("* | "Test Case '"*"' failed ("*)
+      timed_out_in_a_row=0
+      ;;
+  esac
+done < "$log_pipe"
+
+status=0
+wait "$xcodebuild_pid" || status=$?
+if (( gave_up )); then
+  exit 1
+fi
+exit "$status"
