@@ -404,13 +404,15 @@ private struct FileMenuItems: View {
         }
         PresetMenu(model: model, actions: actions, worktree: worktree?.id)
         OpenInMenu(model: model, worktree: worktree?.id)
-        // Control-Command, where the presets already are: the T keys with Command, Option and
-        // Shift belong to the first three agents.
-        Button("New Orchestrator Run", systemImage: OrchestratorTab.symbolName) {
-            if let worktree { actions.inMainWindow { model.newOrchestratorRun(in: worktree.id) } }
+        if model.settings.orchestratorEnabled {
+            // Control-Command, where the presets already are: the T keys with Command, Option and
+            // Shift belong to the first three agents.
+            Button("New Orchestrator Run", systemImage: OrchestratorTab.symbolName) {
+                if let worktree { actions.inMainWindow { model.newOrchestratorRun(in: worktree.id) } }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .control])
+            .disabled(worktree == nil || !model.canStartOrchestrator)
         }
-        .keyboardShortcut("t", modifiers: [.command, .control])
-        .disabled(worktree == nil || !model.canStartOrchestrator)
         Divider()
         Button("Add Project…", systemImage: "folder.badge.plus") { actions.addProject() }
             .keyboardShortcut("o", modifiers: [.command, .shift])
@@ -732,14 +734,17 @@ private struct TabMenuItems: View {
                 .keyboardShortcut("c", modifiers: [.command, .control])
                 .disabled(actions.focusedSessionSwitchTarget == nil)
         }
-        Section("Run") {
-            let run = actions.focusedRun
-            let pause = run.flatMap { OrchestratorTab.pauseAction(for: $0.run) }
-            // Named even when disabled, so the item does not read as missing.
-            Button(pause?.title ?? "Pause Run", systemImage: pause?.symbol ?? "pause") {
-                if let run, let pause { OrchestratorTab.perform(pause, on: run) }
+        // A run left in a tab from when the orchestrator was on can still be paused.
+        if model.settings.orchestratorEnabled || actions.focusedRun != nil {
+            Section("Run") {
+                let run = actions.focusedRun
+                let pause = run.flatMap { OrchestratorTab.pauseAction(for: $0.run) }
+                // Named even when disabled, so the item does not read as missing.
+                Button(pause?.title ?? "Pause Run", systemImage: pause?.symbol ?? "pause") {
+                    if let run, let pause { OrchestratorTab.perform(pause, on: run) }
+                }
+                .disabled(pause == nil)
             }
-            .disabled(pause == nil)
         }
         Divider()
         Button("Next Session Needing Attention", systemImage: "bell.badge") { model.selectNextNeedingAttention() }

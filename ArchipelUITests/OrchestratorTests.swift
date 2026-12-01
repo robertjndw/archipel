@@ -12,6 +12,8 @@ import XCTest
 /// milestone for a sign-off, which `finishRun()` gives.
 final class OrchestratorTests: ArchipelUITestCase {
     private static let goal = "add a greeting and a farewell"
+    /// The orchestrator is experimental and off until it is turned on in Settings.
+    private static let enabled = ["-settings.orchestrator.enabled", "YES"]
 
     /// Starts the app with a project and waits until the app knows OpenCode is installed, which is
     /// what a run needs and what only shows once its first look for agents is over.
@@ -21,7 +23,7 @@ final class OrchestratorTests: ArchipelUITestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
-        try launch(with: repository.workspace(sessions: sessions), defaultAgent: "opencode")
+        try launch(with: repository.workspace(sessions: sessions), defaultAgent: "opencode", arguments: Self.enabled)
         waitForFileMenuItem("New Orchestrator Run", file: file, line: line)
     }
 
@@ -375,7 +377,7 @@ final class OrchestratorTests: ArchipelUITestCase {
         }
 
         quit()
-        try launch(keepingState: true, defaultAgent: "opencode")
+        try launch(keepingState: true, defaultAgent: "opencode", arguments: Self.enabled)
         assertExists(tabs.element(boundBy: 0), "The run's tab should be back.")
         XCTAssertEqual(tabs.count, 1)
         assertExists(orchestratorItem("Add greeting"), "The plan should be back in the outline.")

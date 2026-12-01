@@ -210,6 +210,12 @@ final class AppSettings {
 
     // MARK: Orchestrator
 
+    /// Experimental, so off unless turned on. Off only hides the ways to start a run. Runs that
+    /// are already in tabs keep working.
+    var orchestratorEnabled: Bool {
+        didSet { defaults.set(orchestratorEnabled, forKey: Key.orchestratorEnabled) }
+    }
+
     /// What a new run starts with. Each can be changed for the run in its tab.
     var orchestratorEffort: RunEffort {
         didSet { defaults.set(orchestratorEffort.rawValue, forKey: Key.orchestratorEffort) }
@@ -366,6 +372,7 @@ final class AppSettings {
         agentPreferences = defaults.data(forKey: Key.agentPreferences).map(AgentPreferences.decodeAll(from:)) ?? [:]
         // Seeded only while the key is missing, so a list the user emptied stays empty. Data that
         // no longer decodes also falls back to the defaults rather than losing the menu.
+        orchestratorEnabled = bool(Key.orchestratorEnabled, false)
         orchestratorEffort = defaults.string(forKey: Key.orchestratorEffort).flatMap(RunEffort.init(rawValue:)) ?? .balanced
         orchestratorAutonomy = defaults.string(forKey: Key.orchestratorAutonomy).flatMap(RunAutonomy.init(rawValue:)) ?? .handsOff
         orchestratorRequiresPlanApproval = defaults.object(forKey: Key.orchestratorRequiresPlanApproval) as? Bool ?? true
@@ -428,6 +435,7 @@ final class AppSettings {
         static let launchPresets = "settings.launchPresets"
         static let defaultPresetIDs = "settings.defaultPresetIDs"
         static let agentPreferences = "settings.agentPreferences"
+        static let orchestratorEnabled = "settings.orchestrator.enabled"
         static let orchestratorEffort = "settings.orchestrator.effort"
         static let orchestratorAutonomy = "settings.orchestrator.autonomy"
         static let orchestratorRequiresPlanApproval = "settings.orchestrator.requiresPlanApproval"

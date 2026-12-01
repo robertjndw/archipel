@@ -2,8 +2,8 @@ import AgentKit
 import ArchipelCore
 import SwiftUI
 
-/// What a new orchestrator run starts with. Each of these can be changed for one run in its tab,
-/// so this pane only sets where runs begin.
+/// Turns the orchestrator on, and sets what a new run starts with. Each of these can be changed
+/// for one run in its tab, so this pane only sets where runs begin.
 struct OrchestratorSettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -17,77 +17,87 @@ struct OrchestratorSettingsView: View {
         let agents = model.enabledAgents.filter { $0.acp != nil }
         Form {
             Section {
-                Picker(selection: $settings.orchestratorEffort) {
-                    ForEach(Self.efforts, id: \.self) { Text($0.title).tag($0) }
-                } label: {
-                    Text("Effort")
-                    Text("Which models a run uses. Higher effort plans and reviews with stronger models and reviews each milestone more often.")
+                Toggle(isOn: $settings.orchestratorEnabled) {
+                    Text("Enable Orchestrator")
+                    Text("Experimental. A run plans a goal, gives the tasks to agents and reviews their work. Expect bugs.")
                 }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("settings.orchestrator.effort")
-
-                Picker(selection: autonomy) {
-                    ForEach(RunAutonomy.Choice.allCases, id: \.self) { Text($0.title).tag($0) }
-                } label: {
-                    Text("Autonomy")
-                    Text(autonomy.wrappedValue.subtitle)
-                }
-                .accessibilityIdentifier("settings.orchestrator.autonomy")
-
-                Picker(selection: $settings.orchestratorCheckpointMode) {
-                    Text("Snapshots").tag(CheckpointMode.snapshots)
-                    Text("Commits").tag(CheckpointMode.commits)
-                } label: {
-                    Text("Checkpoints")
-                    Text(settings.orchestratorCheckpointMode == .commits
-                        ? "Each finished task is committed on the run's branch."
-                        : "Your branch stays untouched. You review and commit when the run is done.")
-                }
-                .accessibilityIdentifier("settings.orchestrator.checkpoints")
-            } footer: {
-                Text("A run never pushes, merges or opens a pull request.")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("settings.orchestrator.enabled")
             }
 
-            Section("Agents") {
-                if agents.isEmpty {
-                    Text("A run needs an agent that can chat. Enable one under Agents.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(Self.roles, id: \.self) { role in
-                        Picker(role.title, selection: agent(for: role)) {
-                            Text("Default Agent").tag(Self.defaultAgentTag)
-                            Divider()
-                            ForEach(agents, id: \.id) { agent in
-                                Label(agent.displayName, symbol: agent.symbolName).tag(agent.id)
-                            }
-                        }
-                        .accessibilityIdentifier("settings.orchestrator.\(role.rawValue).agent")
-                    }
-                }
-            }
-
-            ForEach(agents, id: \.id) { agent in
+            if settings.orchestratorEnabled {
                 Section {
-                    ForEach(Self.efforts, id: \.self) { effort in
-                        LabeledContent(effort.title) {
-                            TextField("Model", text: tier(agent.id, effort, \.model), prompt: Text("Agent Default"))
-                                .labelsHidden()
-                                .frame(minWidth: 150)
-                                .accessibilityIdentifier("settings.orchestrator.\(agent.id).\(effort.rawValue).model")
-                            TextField("Thinking", text: tier(agent.id, effort, \.thoughtLevel), prompt: Text("Thinking"))
-                                .labelsHidden()
-                                .frame(width: 90)
-                                .accessibilityLabel("Thinking level")
-                        }
-                        .autocorrectionDisabled()
+                    Picker(selection: $settings.orchestratorEffort) {
+                        ForEach(Self.efforts, id: \.self) { Text($0.title).tag($0) }
+                    } label: {
+                        Text("Effort")
+                        Text("Which models a run uses. Higher effort plans and reviews with stronger models and reviews each milestone more often.")
                     }
-                } header: {
-                    Text("\(agent.displayName) Models")
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.orchestrator.effort")
+
+                    Picker(selection: autonomy) {
+                        ForEach(RunAutonomy.Choice.allCases, id: \.self) { Text($0.title).tag($0) }
+                    } label: {
+                        Text("Autonomy")
+                        Text(autonomy.wrappedValue.subtitle)
+                    }
+                    .accessibilityIdentifier("settings.orchestrator.autonomy")
+
+                    Picker(selection: $settings.orchestratorCheckpointMode) {
+                        Text("Snapshots").tag(CheckpointMode.snapshots)
+                        Text("Commits").tag(CheckpointMode.commits)
+                    } label: {
+                        Text("Checkpoints")
+                        Text(settings.orchestratorCheckpointMode == .commits
+                            ? "Each finished task is committed on the run's branch."
+                            : "Your branch stays untouched. You review and commit when the run is done.")
+                    }
+                    .accessibilityIdentifier("settings.orchestrator.checkpoints")
                 } footer: {
-                    if agent.id == agents.last?.id {
-                        Text("Use a model's name or the agent's id for it. One the agent does not offer falls back to its default. The planner and the reviewer run one level above the run's effort.")
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("A run never pushes, merges or opens a pull request.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Section("Agents") {
+                    if agents.isEmpty {
+                        Text("A run needs an agent that can chat. Enable one under Agents.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Self.roles, id: \.self) { role in
+                            Picker(role.title, selection: agent(for: role)) {
+                                Text("Default Agent").tag(Self.defaultAgentTag)
+                                Divider()
+                                ForEach(agents, id: \.id) { agent in
+                                    Label(agent.displayName, symbol: agent.symbolName).tag(agent.id)
+                                }
+                            }
+                            .accessibilityIdentifier("settings.orchestrator.\(role.rawValue).agent")
+                        }
+                    }
+                }
+
+                ForEach(agents, id: \.id) { agent in
+                    Section {
+                        ForEach(Self.efforts, id: \.self) { effort in
+                            LabeledContent(effort.title) {
+                                TextField("Model", text: tier(agent.id, effort, \.model), prompt: Text("Agent Default"))
+                                    .labelsHidden()
+                                    .frame(minWidth: 150)
+                                    .accessibilityIdentifier("settings.orchestrator.\(agent.id).\(effort.rawValue).model")
+                                TextField("Thinking", text: tier(agent.id, effort, \.thoughtLevel), prompt: Text("Thinking"))
+                                    .labelsHidden()
+                                    .frame(width: 90)
+                                    .accessibilityLabel("Thinking level")
+                            }
+                            .autocorrectionDisabled()
+                        }
+                    } header: {
+                        Text("\(agent.displayName) Models")
+                    } footer: {
+                        if agent.id == agents.last?.id {
+                            Text("Use a model's name or the agent's id for it. One the agent does not offer falls back to its default. The planner and the reviewer run one level above the run's effort.")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
             }

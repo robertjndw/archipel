@@ -134,7 +134,7 @@ struct PaletteCommand: Identifiable {
                 title: "New Orchestrator Run",
                 symbol: OrchestratorTab.symbolName,
                 shortcutHint: "⌃⌘T",
-                isAvailable: canStartSession && model.canStartOrchestrator
+                isAvailable: canStartSession && model.settings.orchestratorEnabled && model.canStartOrchestrator
             ) {
                 if let worktreeID { model.newOrchestratorRun(in: worktreeID) }
             },

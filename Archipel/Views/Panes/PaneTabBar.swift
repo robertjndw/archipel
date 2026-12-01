@@ -1045,13 +1045,15 @@ private struct NewSessionMenu: View {
             menu.addItem(.separator())
             menu.addItem(presetsItem)
         }
-        menu.addItem(.separator())
-        let run = actions.item("New Orchestrator Run", enabled: model.canStartOrchestrator) {
-            model.newOrchestratorRun(in: worktree)
+        if model.settings.orchestratorEnabled {
+            menu.addItem(.separator())
+            let run = actions.item("New Orchestrator Run", enabled: model.canStartOrchestrator) {
+                model.newOrchestratorRun(in: worktree)
+            }
+            run.identifier = NSUserInterfaceItemIdentifier("pane.newSession.orchestrator")
+            if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
+            menu.addItem(run)
         }
-        run.identifier = NSUserInterfaceItemIdentifier("pane.newSession.orchestrator")
-        if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
-        menu.addItem(run)
         // popUp blocks until the menu closes, so `actions` lives long enough.
         anchor.popUp(menu)
     }
