@@ -37,9 +37,7 @@ struct QuestionController {
         case .moved:
             if let text = Self.rowAnnouncement(in: draft) { ChatAnnouncement.post(text) }
         case .paged:
-            if let page = draft.currentPage {
-                ChatAnnouncement.post("Question \(draft.page + 1) of \(draft.pages.count): \(page.prompt ?? page.field.label)")
-            }
+            if let text = QuestionWording.pageAnnouncement(in: draft) { ChatAnnouncement.post(text) }
         case .chose:
             if let page = draft.currentPage, page.options.indices.contains(draft.highlight) {
                 let option = page.options[draft.highlight]
@@ -53,7 +51,7 @@ struct QuestionController {
             submit()
         case .open:
             open()
-        case nil:
+        case .unchanged, nil:
             break
         }
     }
@@ -215,6 +213,16 @@ struct QuestionCard: View {
                 SubagentAttribution(title: subagentTitle)
                     .chatDetailIndent()
             }
+            if draft.hasReview {
+                QuestionStepStrip(steps: draft.steps, current: draft.page) { page in
+                    controller.update { $0.show(page: page) }
+                    controller.perform(.paged)
+                }
+                .chatDetailIndent()
+                // The fills reach past the text, which stays on the card's column.
+                .padding(.horizontal, -QuestionRowMetrics.inset)
+                .zoomedPadding(.top, 4)
+            }
         }
     }
 
@@ -230,12 +238,6 @@ struct QuestionCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .help(message)
             Spacer(minLength: 8)
-            if draft.pages.count > 1 {
-                StepPager(index: draft.page, count: draft.pages.count, noun: "Question") { page in
-                    controller.update { $0.show(page: page) }
-                    controller.perform(.paged)
-                }
-            }
             if queued > 1 {
                 Text("1 of \(queued)")
                     .zoomedFont(.callout, monospacedDigit: true)
@@ -257,11 +259,20 @@ struct QuestionCard: View {
 
     @ViewBuilder private func content(_ draft: QuestionDraft) -> some View {
         switch draft.layout {
-        case let .choices(pages):
+        case .choices:
             ZStack(alignment: .topLeading) {
-                page(pages[min(draft.page, pages.count - 1)], draft: draft)
-                    .id(draft.page)
-                    .transition(pageTransition(direction: draft.direction))
+                Group {
+                    if let current = draft.currentPage {
+                        page(current, draft: draft)
+                    } else {
+                        QuestionReview(rows: draft.reviewRows) { page in
+                            controller.update { $0.show(page: page) }
+                            controller.perform(.paged)
+                        }
+                    }
+                }
+                .id(draft.page)
+                .transition(pageTransition(direction: draft.direction))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(reduceMotion ? nil : Motion.selection, value: draft.page)
@@ -418,24 +429,29 @@ struct QuestionCard: View {
 
     @ViewBuilder private func buttons(_ draft: QuestionDraft) -> some View {
         switch draft.layout {
-        case let .choices(pages):
+        case .choices:
             if !draft.answersOnChoice {
-                let isLast = draft.isLastPage
+                // One place to send from: the review, or the only question when there is one.
+                let next = draft.nextPage
                 buttonRow {
                     skipButton
-                    Button(isLast ? "Submit" : "Next") {
-                        if isLast {
-                            controller.submit()
-                        } else {
-                            controller.update { $0.show(page: draft.page + 1) }
+                    if let next {
+                        Button("Next") {
+                            controller.update { $0.show(page: next) }
                             controller.perform(.paged)
                         }
+                        .buttonStyle(.glassProminent)
+                        .buttonBorderShape(.capsule)
+                        .fixedSize()
+                        .accessibilityIdentifier("chat.question.next")
+                        .help(next == draft.reviewPage ? "Review Answers" : "Next Question")
+                    } else {
+                        Button("Submit", action: controller.submit)
+                            .buttonStyle(.glassProminent)
+                            .buttonBorderShape(.capsule)
+                            .fixedSize()
+                            .accessibilityIdentifier("chat.question.submit")
                     }
-                    .buttonStyle(.glassProminent)
-                    .buttonBorderShape(.capsule)
-                    .fixedSize()
-                    .accessibilityIdentifier(isLast ? "chat.question.submit" : "chat.question.next")
-                    .help(pages.count > 1 && !isLast ? "Next Question" : "")
                 }
             }
         case .form:
@@ -610,7 +626,7 @@ struct QuestionOptionRow: View {
 }
 
 /// The row's padding and, on the highlighted one, its fill.
-private struct QuestionRowChrome: ViewModifier {
+struct QuestionRowChrome: ViewModifier {
     let isHighlighted: Bool
     let highlightSpace: Namespace.ID?
 
@@ -745,15 +761,15 @@ private struct StartingKeys: ViewModifier {
 #if DEBUG
 @MainActor
 private func questionCardPreview(
-    _ elicitation: ChatElicitation, queued: Int = 1, isDone: Bool = false, width: CGFloat = 560, subagentTitle: String? = nil,
-    prepare: (QuestionController) -> Void = { _ in }
+    _ elicitation: ChatElicitation, queued: Int = 1, isDone: Bool = false, width: CGFloat = 560, gutter: CGFloat = 24,
+    subagentTitle: String? = nil, prepare: (QuestionController) -> Void = { _ in }
 ) -> some View {
     let session = ChatSession(previewAgentName: "Claude Code", phase: .ready, elicitations: [elicitation])
     let controller = QuestionController(session: session, elicitation: elicitation, actions: ChatViewActions())
     prepare(controller)
     return QuestionCard(controller: controller, agentName: "Claude Code", queued: queued, isDone: isDone, subagentTitle: subagentTitle)
         .zoomedFont(.body)
-        .padding(24)
+        .padding(gutter)
         .frame(width: width)
         .background(Color(nsColor: .textBackgroundColor))
 }
@@ -840,6 +856,77 @@ private func invalidTitle(_ controller: QuestionController) {
 #Preview("Questions, Page 2, Dark") {
     questionCardPreview(ChatPreviewSamples.severalQuestions, prepare: secondPage)
         .preferredColorScheme(.dark)
+}
+
+/// Database answered, on Migrations.
+@MainActor
+private func secondOfFour(_ controller: QuestionController) {
+    controller.update { _ = $0.activate(row: 1) }
+}
+
+/// Everything answered but the tests, one answer typed, then on to the review.
+@MainActor
+private func reviewWithOneUnanswered(_ controller: QuestionController) {
+    let pages = controller.draft.pages
+    controller.update { draft in
+        _ = draft.activate(row: 0)
+        _ = draft.activate(row: 0)
+        _ = draft.activate(row: 2)
+        if let custom = pages[1].custom { draft.setText("Keep the old SQLite file for one release", for: custom) }
+        _ = draft.handle(.confirm)
+        _ = draft.handle(.right)
+        _ = draft.activate(row: 1)
+    }
+}
+
+/// Two answered, on the third: the strip has scrolled to keep it in sight.
+@MainActor
+private func thirdOfLongHeaders(_ controller: QuestionController) {
+    controller.update { draft in
+        _ = draft.activate(row: 0)
+        _ = draft.activate(row: 1)
+    }
+}
+
+#Preview("Questions, First") {
+    questionCardPreview(ChatPreviewSamples.fourQuestions)
+}
+
+#Preview("Questions, First, Dark") {
+    questionCardPreview(ChatPreviewSamples.fourQuestions)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Questions, Second of Four") {
+    questionCardPreview(ChatPreviewSamples.fourQuestions, prepare: secondOfFour)
+}
+
+#Preview("Questions, Second of Four, Dark") {
+    questionCardPreview(ChatPreviewSamples.fourQuestions, prepare: secondOfFour)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Questions, Review") {
+    questionCardPreview(ChatPreviewSamples.fourQuestions, prepare: reviewWithOneUnanswered)
+}
+
+#Preview("Questions, Review, Dark") {
+    questionCardPreview(ChatPreviewSamples.fourQuestions, prepare: reviewWithOneUnanswered)
+        .preferredColorScheme(.dark)
+}
+
+// A 420pt pane, whose gutter is 14pt.
+#Preview("Questions, Long Headers, Narrow") {
+    questionCardPreview(ChatPreviewSamples.longHeaderQuestions, width: 420, gutter: 14)
+}
+
+#Preview("Questions, Long Headers, Narrow, Dark") {
+    questionCardPreview(ChatPreviewSamples.longHeaderQuestions, width: 420, gutter: 14)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Questions, Long Headers, Narrow, Third") {
+    questionCardPreview(ChatPreviewSamples.longHeaderQuestions, width: 420, gutter: 14, prepare: thirdOfLongHeaders)
 }
 
 #Preview("Question, Form, Invalid") {

@@ -369,6 +369,44 @@ public enum ChatPreviewSamples {
         )
     }
 
+    /// Claude asking as many things as it can at once: `severalQuestions` and one more.
+    public static var fourQuestions: ChatElicitation {
+        let three = severalQuestions
+        guard case let .form(schema) = three.content else { return three }
+        return ChatElicitation(id: .int(8), message: three.message, content: .form(ElicitationSchema(fields: schema.fields + [
+            ElicitationField(name: "question_3", title: "Hosting", description: "Where should the database run in production?", kind: .singleChoice(.init(options: [
+                ElicitationOption(value: "Managed", title: "A managed service", description: "Backups and upgrades are someone else's job"),
+                ElicitationOption(value: "Own server", title: "Our own server", description: "Next to the app, on the machine we already pay for"),
+            ]))),
+            ElicitationField(name: "question_3_custom", title: "Other", kind: .text(.init())),
+        ])), sessionId: three.sessionId, toolCallId: three.toolCallId)
+    }
+
+    /// Four questions whose headers are longer than the short ones Claude is asked for, so the
+    /// steps do not all fit in a narrow pane.
+    public static var longHeaderQuestions: ChatElicitation {
+        func question(_ index: Int, _ title: String, _ description: String, _ options: [String]) -> [ElicitationField] {
+            [
+                ElicitationField(name: "question_\(index)", title: title, description: description, kind: .singleChoice(.init(
+                    options: options.map { ElicitationOption(value: $0, title: $0) }
+                ))),
+                ElicitationField(name: "question_\(index)_custom", title: "Other", kind: .text(.init())),
+            ]
+        }
+        return ChatElicitation(
+            id: .int(9),
+            message: "Claude Code has a few questions about the sync rewrite.",
+            content: .form(ElicitationSchema(fields:
+                question(0, "Conflict resolution", "What should happen when two devices edit the same note?", ["Last write wins", "Keep both copies"])
+                    + question(1, "Offline behavior", "How long may a device stay offline before it has to sync in full?", ["A day", "A week", "No limit"])
+                    + question(2, "Migration of existing data", "When should old notes move to the new format?", ["On first launch", "In the background"])
+                    + question(3, "Error reporting", "Where should sync errors be shown?", ["In the sidebar", "As a notification"])
+            )),
+            sessionId: "preview",
+            toolCallId: "sample-ask"
+        )
+    }
+
     /// `pendingEditConversation` before the edit, with `question` asked and still open.
     public static func askingConversation(_ question: ChatElicitation) -> ChatTranscript {
         var transcript = startedConversation

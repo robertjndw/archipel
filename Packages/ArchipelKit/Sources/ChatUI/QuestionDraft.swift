@@ -106,6 +106,25 @@ enum QuestionLayout: Equatable, Sendable {
     }
 }
 
+/// One step of a card with several questions, as the strip above its pages shows it: a question,
+/// or the review of all answers that comes last.
+struct QuestionStep: Equatable, Sendable, Identifiable {
+    /// The page the step shows.
+    var id: Int
+    var title: String
+    var isAnswered: Bool
+    var isReview: Bool
+}
+
+/// A question's line on the review page: what it was about, and the answer as it will be sent.
+struct QuestionReviewRow: Equatable, Sendable, Identifiable {
+    /// The question's page.
+    var id: Int
+    var title: String
+    /// Nil when the question is left unanswered.
+    var answer: String?
+}
+
 /// A key the composer hands to an open question, while the draft is empty.
 enum QuestionKey: Equatable, Sendable {
     case up
@@ -134,6 +153,9 @@ enum QuestionEffect: Equatable, Sendable {
     case submit
     /// Open the question's page in the browser.
     case open
+    /// The key is the question's, but there is nothing for it to do here. Taken all the same, so
+    /// the composer does not do its own thing with it, like bringing back an earlier prompt.
+    case unchanged
 }
 
 /// The answers to one question while the user gives them. Pure: the card and the composer's keys
@@ -154,6 +176,9 @@ struct QuestionDraft: Equatable, Sendable {
     private(set) var highlight = 0
     /// +1 after moving to a later page, -1 after moving back, so the pages slide the right way.
     private(set) var direction = 1
+    /// The review page was shown once. From then on an answer leads back to it: the user went
+    /// back to change one thing, not to walk through the later questions again.
+    private(set) var hasReviewed = false
     /// Fields the user has been in. Their problems show as they type.
     private(set) var touched: Set<String> = []
     /// After a submit with problems: every field's show.
@@ -181,12 +206,23 @@ struct QuestionDraft: Equatable, Sendable {
         if case let .choices(pages) = layout { pages } else { [] }
     }
 
+    /// The question showing, or nil on the review page.
     var currentPage: QuestionPage? {
         let pages = pages
         return pages.indices.contains(page) ? pages[page] : nil
     }
 
-    var isLastPage: Bool { page >= pages.count - 1 }
+    /// Whether the card ends on a page that lists every answer before anything is sent. Only
+    /// with several questions: one is its own review.
+    var hasReview: Bool { pages.count > 1 }
+
+    /// The review page comes after the questions.
+    var reviewPage: Int? { hasReview ? pages.count : nil }
+
+    var isReviewing: Bool { page == reviewPage }
+
+    /// Pages to go through, the review page included.
+    var stepCount: Int { pages.count + (hasReview ? 1 : 0) }
 
     /// Whether the card asks one thing with one answer, where choosing is answering and there
     /// are no buttons.
@@ -195,10 +231,16 @@ struct QuestionDraft: Equatable, Sendable {
     }
 
     mutating func show(page target: Int) {
-        guard pages.indices.contains(target), target != page else { return }
+        guard (0..<stepCount).contains(target), target != page else { return }
         direction = target > page ? 1 : -1
         page = target
         highlight = initialHighlight(on: target)
+        if isReviewing { hasReviewed = true }
+    }
+
+    /// The page "Next" leads to: the next question, after the last one the review.
+    var nextPage: Int? {
+        page + 1 < stepCount ? page + 1 : nil
     }
 
     mutating func setHighlight(_ row: Int) {
@@ -291,9 +333,11 @@ struct QuestionDraft: Equatable, Sendable {
         return advance(submitsOnLastPage: true)
     }
 
+    /// Where an answer leads. With several questions nothing is sent from a question's page: the
+    /// last one leads to the review, and so does every one once the review was seen.
     private mutating func advance(submitsOnLastPage: Bool) -> QuestionEffect? {
-        if !isLastPage {
-            show(page: page + 1)
+        if let reviewPage {
+            show(page: hasReviewed ? reviewPage : page + 1)
             return .paged
         }
         return submitsOnLastPage ? .submit : .chose
@@ -306,6 +350,7 @@ struct QuestionDraft: Equatable, Sendable {
     mutating func handle(_ key: QuestionKey) -> QuestionEffect? {
         switch layout {
         case let .choices(pages):
+            if isReviewing { return handleOnReview(key) }
             let current = pages[min(page, pages.count - 1)]
             switch key {
             case .up, .down:
@@ -316,8 +361,8 @@ struct QuestionDraft: Equatable, Sendable {
                 show(page: page - 1)
                 return .paged
             case .right:
-                guard page < pages.count - 1 else { return nil }
-                show(page: page + 1)
+                guard let next = nextPage else { return nil }
+                show(page: next)
                 return .paged
             case let .digit(number):
                 return activate(row: number - 1)
@@ -336,6 +381,73 @@ struct QuestionDraft: Equatable, Sendable {
         case .unanswerable:
             return nil
         }
+    }
+
+    /// On the review page a number goes back to that question, and Return sends.
+    private mutating func handleOnReview(_ key: QuestionKey) -> QuestionEffect? {
+        switch key {
+        case .left:
+            show(page: page - 1)
+            return .paged
+        case .right, .space:
+            return nil
+        case .up, .down:
+            return .unchanged
+        case let .digit(number):
+            guard pages.indices.contains(number - 1) else { return nil }
+            show(page: number - 1)
+            return .paged
+        case .confirm:
+            return .submit
+        }
+    }
+
+    // MARK: Steps
+
+    /// The question's short header, as Claude sends one with each ("Database"), or its place.
+    func stepTitle(of page: Int) -> String {
+        let pages = pages
+        let title = pages.indices.contains(page) ? pages[page].field.title?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        if let title, !title.isEmpty { return title }
+        return "Question \(page + 1)"
+    }
+
+    /// The strip's steps: every question, then the review. Empty on a card with one question.
+    var steps: [QuestionStep] {
+        guard hasReview else { return [] }
+        let questions = pages.indices.map { index in
+            QuestionStep(id: index, title: stepTitle(of: index), isAnswered: isAnswered(index), isReview: false)
+        }
+        return questions + [QuestionStep(id: pages.count, title: "Review", isAnswered: false, isReview: true)]
+    }
+
+    /// Whether anything would be sent for the question.
+    func isAnswered(_ page: Int) -> Bool {
+        answer(on: page) != nil
+    }
+
+    /// The answer to a question as the user reads it: the chosen options by their titles, and the
+    /// text typed into "Something else" as typed. Nil when nothing would be sent for it.
+    func answer(on page: Int) -> String? {
+        let pages = pages
+        guard pages.indices.contains(page) else { return nil }
+        let current = pages[page]
+        let sent = submission(for: current, at: page)
+        func title(_ value: String) -> String {
+            current.options.first { $0.value == value }?.title ?? value
+        }
+        var parts: [String] = []
+        switch sent[current.field.name] {
+        case let .string(value)?: parts.append(title(value))
+        case let .strings(values)?: parts += values.map(title)
+        default: break
+        }
+        if let custom = current.custom, case let .string(text)? = sent[custom.name] { parts.append(text) }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    var reviewRows: [QuestionReviewRow] {
+        pages.indices.map { QuestionReviewRow(id: $0, title: stepTitle(of: $0), answer: answer(on: $0)) }
     }
 
     // MARK: Values
@@ -414,23 +526,7 @@ struct QuestionDraft: Equatable, Sendable {
         case let .choices(pages):
             var result: [String: ElicitationValue] = [:]
             for (index, current) in pages.enumerated() {
-                let customText: String? = current.custom.flatMap { custom in
-                    if case let .string(text)? = values[custom.name] {
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.isEmpty ? nil : trimmed
-                    }
-                    return nil
-                }
-                if current.allowsSeveral {
-                    if case let .strings(chosen)? = values[current.field.name], !chosen.isEmpty {
-                        result[current.field.name] = .strings(chosen)
-                    }
-                    if let custom = current.custom, let customText { result[custom.name] = .string(customText) }
-                } else if usesOther.contains(index) {
-                    if let custom = current.custom, let customText { result[custom.name] = .string(customText) }
-                } else if let value = values[current.field.name], !value.isBlank {
-                    result[current.field.name] = value
-                }
+                result.merge(submission(for: current, at: index)) { _, new in new }
             }
             return result
         case .form:
@@ -438,6 +534,28 @@ struct QuestionDraft: Equatable, Sendable {
         case .link, .unanswerable:
             return [:]
         }
+    }
+
+    private func submission(for current: QuestionPage, at index: Int) -> [String: ElicitationValue] {
+        var result: [String: ElicitationValue] = [:]
+        let customText: String? = current.custom.flatMap { custom in
+            if case let .string(text)? = values[custom.name] {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            return nil
+        }
+        if current.allowsSeveral {
+            if case let .strings(chosen)? = values[current.field.name], !chosen.isEmpty {
+                result[current.field.name] = .strings(chosen)
+            }
+            if let custom = current.custom, let customText { result[custom.name] = .string(customText) }
+        } else if usesOther.contains(index) {
+            if let custom = current.custom, let customText { result[custom.name] = .string(customText) }
+        } else if let value = values[current.field.name], !value.isBlank {
+            result[current.field.name] = value
+        }
+        return result
     }
 
     /// What is wrong with the answer as it stands, by field name.
@@ -541,6 +659,25 @@ enum QuestionWording {
         case .unsupported:
             return "This can't be answered here."
         }
+    }
+
+    /// "Database, question 1 of 3, answered", as VoiceOver reads a step of the strip.
+    static func stepLabel(_ step: QuestionStep, of questions: Int) -> String {
+        if step.isReview { return "Review answers" }
+        return "\(step.title), question \(step.id + 1) of \(questions), \(step.isAnswered ? "answered" : "not answered")"
+    }
+
+    /// What VoiceOver hears when another page shows: the cursor stays in the composer, so
+    /// nothing else would say where the card went.
+    static func pageAnnouncement(in draft: QuestionDraft) -> String? {
+        if draft.isReviewing {
+            let answered = draft.pages.indices.filter(draft.isAnswered).count
+            return "Review answers, \(answered) of \(draft.pages.count) answered"
+        }
+        guard let page = draft.currentPage else { return nil }
+        let place = "\(draft.stepTitle(of: draft.page)), question \(draft.page + 1) of \(draft.pages.count)"
+        guard let prompt = page.prompt else { return place }
+        return "\(place): \(prompt)"
     }
 
     private static func number(_ value: Double) -> String {

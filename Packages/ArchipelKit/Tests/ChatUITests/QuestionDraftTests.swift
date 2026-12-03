@@ -159,16 +159,22 @@ import Testing
         #expect(draft.handle(.space) == .chose)
         #expect(draft.handle(.confirm) == .paged)
         #expect(draft.page == 2)
-        // On the last page a choice only chooses; Return sends.
-        #expect(draft.handle(.digit(1)) == .chose)
+        // The last answer leads to the review, not straight to the agent.
+        #expect(draft.handle(.digit(1)) == .paged)
+        #expect(draft.isReviewing)
         #expect(draft.handle(.left) == .paged)
+        #expect(draft.page == 2)
         #expect(draft.direction == -1)
+        #expect(draft.handle(.left) == .paged)
         #expect(draft.handle(.left) == .paged)
         #expect(draft.page == 0)
         #expect(draft.highlight == 1)
         #expect(draft.handle(.left) == nil)
         #expect(draft.handle(.right) == .paged)
         #expect(draft.handle(.right) == .paged)
+        #expect(draft.handle(.right) == .paged)
+        #expect(draft.isReviewing)
+        #expect(draft.handle(.right) == nil)
         #expect(draft.handle(.confirm) == .submit)
         #expect(draft.submission == [
             "question_0": .string("SQLite"),
@@ -180,7 +186,8 @@ import Testing
     @Test func unansweredQuestionsSendNothing() {
         var draft = QuestionDraft(ChatPreviewSamples.severalQuestions)
         draft.show(page: 2)
-        #expect(draft.handle(.digit(2)) == .chose)
+        #expect(draft.handle(.digit(2)) == .paged)
+        #expect(draft.isReviewing)
         #expect(draft.submission == ["question_2": .string("In a container")])
     }
 
@@ -300,6 +307,197 @@ import Testing
         typed.setText("Quince", for: pages[0].custom!)
         #expect(typed.confirmOther() == .submit)
         #expect(typed.submission == ["question_0_custom": .string("Quince")])
+    }
+}
+
+/// The steps of a card that asks several things, and the review that ends it.
+@Suite struct QuestionStepsTests {
+    private func answered(_ draft: QuestionDraft) -> [Bool] {
+        draft.steps.map(\.isAnswered)
+    }
+
+    @Test func eachQuestionIsAStepNamedByItsHeaderAndTheReviewComesLast() {
+        let draft = QuestionDraft(ChatPreviewSamples.severalQuestions)
+        #expect(draft.hasReview)
+        #expect(draft.stepCount == 4)
+        #expect(draft.reviewPage == 3)
+        #expect(draft.steps.map(\.title) == ["Database", "Migrations", "Tests", "Review"])
+        #expect(draft.steps.map(\.isReview) == [false, false, false, true])
+        #expect(answered(draft) == [false, false, false, false])
+    }
+
+    @Test func aQuestionWithoutAHeaderIsNamedByItsPlace() {
+        let options = ElicitationField.SingleChoice(options: [ElicitationOption(value: "x", title: "X")])
+        let fields = [
+            ElicitationField(name: "a", title: "First", kind: .singleChoice(options)),
+            ElicitationField(name: "b", kind: .singleChoice(options)),
+            ElicitationField(name: "c", title: "  ", kind: .singleChoice(options)),
+        ]
+        let draft = QuestionDraft(ChatElicitation(id: .int(1), message: "Three", content: .form(ElicitationSchema(fields: fields))))
+        #expect(draft.steps.map(\.title) == ["First", "Question 2", "Question 3", "Review"])
+    }
+
+    @Test func oneQuestionHasNoStepsAndNoReview() {
+        for question in [ChatPreviewSamples.choiceQuestion, ChatPreviewSamples.multipleChoiceQuestion] {
+            var draft = QuestionDraft(question)
+            #expect(!draft.hasReview)
+            #expect(draft.steps.isEmpty)
+            #expect(draft.stepCount == 1)
+            #expect(draft.nextPage == nil)
+            draft.show(page: 1)
+            #expect(draft.page == 0)
+        }
+        // Still sent from the question itself.
+        var several = QuestionDraft(ChatPreviewSamples.multipleChoiceQuestion)
+        _ = several.handle(.digit(1))
+        #expect(several.handle(.confirm) == .submit)
+    }
+
+    @Test func aStepIsAnsweredWhenSomethingWouldBeSentForIt() {
+        var draft = QuestionDraft(ChatPreviewSamples.severalQuestions)
+        _ = draft.activate(row: 1)
+        #expect(answered(draft) == [true, false, false, false])
+        // Ticked and unticked again is no answer.
+        _ = draft.activate(row: 0)
+        _ = draft.activate(row: 0)
+        #expect(answered(draft) == [true, false, false, false])
+        // Text in "Something else" answers a multiple choice on its own, and clearing it takes
+        // the answer back.
+        let custom = draft.pages[1].custom!
+        draft.setText("Views", for: custom)
+        #expect(answered(draft) == [true, true, false, false])
+        draft.setText("", for: custom)
+        #expect(answered(draft) == [true, false, false, false])
+        // Spaces are not an answer.
+        draft.setText("   ", for: draft.pages[2].custom!)
+        #expect(answered(draft) == [true, false, false, false])
+    }
+
+    @Test func anAnswerLeadsToTheNextQuestionAndTheLastOneToTheReview() {
+        var draft = QuestionDraft(ChatPreviewSamples.fourQuestions)
+        #expect(draft.handle(.digit(1)) == .paged)
+        #expect(draft.page == 1)
+        // A list of ticks is done with Return, and Return leads on too.
+        #expect(draft.handle(.space) == .chose)
+        #expect(draft.page == 1)
+        #expect(draft.handle(.confirm) == .paged)
+        #expect(draft.page == 2)
+        // "Something else" confirmed with Return is an answer like any other.
+        #expect(draft.handle(.digit(3)) == .focusOther)
+        draft.setText("On CI only", for: draft.pages[2].custom!)
+        #expect(draft.confirmOther() == .paged)
+        #expect(draft.page == 3)
+        #expect(draft.nextPage == 4)
+        #expect(draft.handle(.digit(2)) == .paged)
+        #expect(draft.isReviewing)
+        #expect(draft.nextPage == nil)
+        #expect(draft.currentPage == nil)
+    }
+
+    @Test func nothingIsSentFromAQuestionPage() {
+        var draft = QuestionDraft(ChatPreviewSamples.severalQuestions)
+        draft.show(page: 2)
+        // Return on the last question chooses the highlighted row and shows the review.
+        #expect(draft.handle(.confirm) == .paged)
+        #expect(draft.isReviewing)
+        var skipped = QuestionDraft(ChatPreviewSamples.severalQuestions)
+        skipped.show(page: 2)
+        #expect(skipped.confirmOther() == .paged)
+        #expect(skipped.isReviewing)
+        #expect(skipped.submission.isEmpty)
+    }
+
+    @Test func afterTheReviewAnAnswerGoesBackToIt() {
+        var draft = QuestionDraft(ChatPreviewSamples.fourQuestions)
+        draft.show(page: 4)
+        #expect(draft.hasReviewed)
+        // Back to the first question to change it: answering it returns to the review rather
+        // than walking through the other three again.
+        #expect(draft.handle(.digit(1)) == .paged)
+        #expect(draft.page == 0)
+        #expect(draft.handle(.digit(2)) == .paged)
+        #expect(draft.isReviewing)
+        // The same for a list of ticks done with Return.
+        _ = draft.handle(.digit(2))
+        #expect(draft.page == 1)
+        _ = draft.handle(.space)
+        #expect(draft.handle(.confirm) == .paged)
+        #expect(draft.isReviewing)
+        // Moving through the questions is not answering them: the arrows go on page by page.
+        draft.show(page: 0)
+        #expect(draft.handle(.right) == .paged)
+        #expect(draft.page == 1)
+    }
+
+    @Test func onTheReviewNumbersGoBackAndReturnSends() {
+        var draft = QuestionDraft(ChatPreviewSamples.severalQuestions)
+        draft.show(page: 3)
+        #expect(draft.handle(.right) == nil)
+        // Taken, so the composer does not bring back an earlier prompt.
+        #expect(draft.handle(.up) == .unchanged)
+        #expect(draft.handle(.down) == .unchanged)
+        #expect(draft.handle(.space) == nil)
+        #expect(draft.handle(.digit(4)) == nil)
+        #expect(draft.isReviewing)
+        #expect(draft.activate(row: 0) == nil)
+        #expect(draft.handle(.digit(2)) == .paged)
+        #expect(draft.page == 1)
+        #expect(draft.direction == -1)
+        draft.show(page: 3)
+        #expect(draft.handle(.left) == .paged)
+        #expect(draft.page == 2)
+        draft.show(page: 3)
+        #expect(draft.handle(.confirm) == .submit)
+    }
+
+    @Test func theReviewShowsAnswersAsTheUserReadsThem() {
+        var draft = QuestionDraft(ChatPreviewSamples.fourQuestions)
+        _ = draft.activate(row: 1)
+        _ = draft.activate(row: 0)
+        _ = draft.activate(row: 2)
+        draft.setText("  Keep the old file ", for: draft.pages[1].custom!)
+        _ = draft.handle(.confirm)
+        _ = draft.handle(.right)
+        _ = draft.activate(row: 0)
+        #expect(draft.isReviewing)
+        #expect(draft.reviewRows == [
+            QuestionReviewRow(id: 0, title: "Database", answer: "SQLite"),
+            QuestionReviewRow(id: 1, title: "Migrations", answer: "Schema, Indexes, Keep the old file"),
+            QuestionReviewRow(id: 2, title: "Tests", answer: nil),
+            // The option's title, not the value that goes to the agent.
+            QuestionReviewRow(id: 3, title: "Hosting", answer: "A managed service"),
+        ])
+        #expect(draft.submission["question_3"] == .string("Managed"))
+    }
+
+    @Test func aTypedAnswerShowsAsTyped() {
+        var draft = QuestionDraft(ChatPreviewSamples.severalQuestions)
+        _ = draft.activate(row: 0)
+        draft.show(page: 0)
+        draft.setText("CockroachDB", for: draft.pages[0].custom!)
+        #expect(draft.answer(on: 0) == "CockroachDB")
+        #expect(draft.submission == ["question_0_custom": .string("CockroachDB")])
+    }
+
+    @Test func aProblemFoundOnTheReviewShowsItsQuestion() {
+        let required = ElicitationField(name: "b", isRequired: true, kind: .singleChoice(.init(options: [ElicitationOption(value: "x", title: "X")])))
+        let optional = ElicitationField(name: "a", kind: .singleChoice(.init(options: [ElicitationOption(value: "y", title: "Y")])))
+        var draft = QuestionDraft(ChatElicitation(id: .int(1), message: "Two", content: .form(ElicitationSchema(fields: [optional, required]))))
+        draft.show(page: 2)
+        #expect(draft.revealProblems(draft.allProblems) == required)
+        #expect(draft.page == 1)
+    }
+
+    @Test func voiceOverHearsWhichStepAndWhetherItIsAnswered() {
+        var draft = QuestionDraft(ChatPreviewSamples.severalQuestions)
+        _ = draft.activate(row: 0)
+        let steps = draft.steps
+        #expect(QuestionWording.stepLabel(steps[0], of: 3) == "Database, question 1 of 3, answered")
+        #expect(QuestionWording.stepLabel(steps[1], of: 3) == "Migrations, question 2 of 3, not answered")
+        #expect(QuestionWording.stepLabel(steps[3], of: 3) == "Review answers")
+        #expect(QuestionWording.pageAnnouncement(in: draft) == "Migrations, question 2 of 3: What should the first migration set up?")
+        draft.show(page: 3)
+        #expect(QuestionWording.pageAnnouncement(in: draft) == "Review answers, 1 of 3 answered")
     }
 }
 
