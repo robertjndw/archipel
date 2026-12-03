@@ -7,9 +7,14 @@ public enum Motion {
     /// A selection pill sliding between items. A slight bounce so it settles onto the new item.
     public static let selection = Animation.spring(duration: 0.35, bounce: 0.15)
     /// Hover highlights and the reveal of hover-only controls.
-    public static let hover = Animation.easeOut(duration: 0.15)
+    public static let hover = Animation.easeOut(duration: hoverDuration)
+    /// The hover timing for AppKit animations that should feel like it, such as a row fading.
+    public static let hoverDuration: TimeInterval = 0.15
     /// Expanding and collapsing a section in place.
-    public static let disclosure = Animation.snappy(duration: 0.2)
+    public static let disclosure = Animation.snappy(duration: disclosureDuration)
+    /// The disclosure timing for AppKit animations that arrive with an expanding section, such as
+    /// a dropped project header fading in.
+    public static let disclosureDuration: TimeInterval = 0.2
 }
 
 /// Transition for the part of a row that opens in place: it fades and is clipped at an edge that

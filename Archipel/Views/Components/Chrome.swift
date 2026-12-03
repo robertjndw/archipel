@@ -111,12 +111,22 @@ enum Motion {
     /// A selection pill sliding between items. A slight bounce so it settles onto the new item.
     static let selection = Animation.spring(duration: 0.35, bounce: 0.15)
     /// Hover highlights and the reveal of hover-only controls.
-    static let hover = Animation.easeOut(duration: 0.15)
+    static let hover = Animation.easeOut(duration: hoverDuration)
+    /// The hover timing for AppKit animations that should feel like it, such as a row fading.
+    static let hoverDuration: TimeInterval = 0.15
     /// The island switcher's labels. Matches the spring the sidebar strip uses for a shortcut or a
     /// click (same response and damping), so the labels and the lists arrive together.
     static let page = Animation.spring(duration: 0.25, bounce: 0.1)
     /// Expanding and collapsing a section in place.
-    static let disclosure = Animation.snappy(duration: 0.2)
+    static let disclosure = Animation.snappy(duration: disclosureDuration)
+    /// The disclosure timing for AppKit animations that arrive with an expanding section, such as
+    /// a dropped project header fading in.
+    static let disclosureDuration: TimeInterval = 0.2
+    /// Sidebar rows sliding apart to leave room for a dragged project. Core Animation takes plain
+    /// numbers, so this is not an `Animation`.
+    static let makeRoom: (duration: TimeInterval, bounce: CGFloat) = (0.32, 0.12)
+    /// The sidebar scrolling a dropped project into view.
+    static let revealScrollDuration: TimeInterval = 0.25
 }
 
 /// Icon buttons sharing one glass capsule, the way a toolbar group looks in

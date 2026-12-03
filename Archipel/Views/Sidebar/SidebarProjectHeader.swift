@@ -9,9 +9,13 @@ struct SidebarProjectHeader: View {
     @Binding var renaming: RenameTarget?
     @Environment(\.sidebarDensity) private var density
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.projectReorder) private var reorder
     @State private var isHovered = false
+    /// True from a press on the header until the pointer next moves with no button down.
+    @State private var isPressed = false
+    @State private var isOverAddButton = false
+    @State private var pressMonitor: Any?
     @State private var isConfirmingRemoval = false
-    @State private var isDropTargeted = false
 
     var body: some View {
         let summary = attentionSummary(of: project, activities: model.activities)
@@ -24,10 +28,12 @@ struct SidebarProjectHeader: View {
                 .statusSpot(model.projectPulses[project.id], diameter: density.projectIconSize + 12)
                 .frame(width: SidebarWorktreeRow.iconColumnWidth)
             // Primary, unlike a plain section title: the project is an item with an icon of its
-            // own, the way a project or an account heads its group in Xcode and Mail.
+            // own, the way a project or an account heads its group in Xcode and Mail. As the
+            // label color and not the primary style, which comes out empty in the image a header
+            // drag carries: that would be a bare icon following the pointer.
             Text(project.name)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color(nsColor: .labelColor))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .accessibilityIdentifier("sidebar.project")
@@ -38,24 +44,28 @@ struct SidebarProjectHeader: View {
         // Section headers sit a few points further left than rows; this lines the columns up.
         .padding(.leading, SidebarWorktreeRow.headerAlignmentInset)
         .contentShape(.rect)
-        .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
+        // A drag passing over reports that it came but never that it left, which would leave
+        // the hover controls of every header on its way showing.
+        .onHover { hovered in
+            isHovered = hovered && reorder?.lifted == nil
+            watchForPress(isHovered)
+        }
+        // The list keeps the mouse-up of a press to itself, so the press counts as over when the
+        // pointer moves again with no button down.
+        .onContinuousHover { phase in
+            if case .active = phase, isPressed, NSEvent.pressedMouseButtons == 0 { isPressed = false }
+        }
+        .onChange(of: reorder?.lifted) {
+            isHovered = false
+            watchForPress(false)
+        }
+        .onDisappear { watchForPress(false) }
+        // Gone at once on a press: a fade would still be in the picture a drag takes.
+        .animation(reduceMotion || isPressed ? nil : Motion.hover, value: showsHoverControls)
         .animation(reduceMotion ? nil : .smooth, value: summary)
         .contextMenu { menu }
-        // Projects are put in order by dragging one header onto another.
-        .draggable(ProjectDragItem(id: project.id))
-        .dropDestination(for: ProjectDragItem.self) { items, _ in
-            guard let item = items.first else { return false }
-            return model.moveProject(item.id, onto: project.id)
-        } isTargeted: { isDropTargeted = $0 }
-        .background {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-                    .fill(model.tint(of: project).color.opacity(0.15))
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(Motion.hover, value: isDropTargeted)
+        // Dragged along the list, it reorders the projects; see ProjectReorderDrop.
+        .projectDragHandle(project.id)
         .accessibilityElement(children: .contain)
         .accessibilityValue(showsCollapsedSignal ? summary.accessibilityDescription : "")
         .accessibilityActions {
@@ -75,6 +85,23 @@ struct SidebarProjectHeader: View {
             Button("Remove Project", role: .destructive) { model.removeProject(project) }
         } message: {
             Text(removalMessage)
+        }
+    }
+
+    private var showsHoverControls: Bool { isHovered && !isPressed }
+
+    /// The image a header drag carries is a picture of the header as it is when the drag begins,
+    /// with the pointer over it, so the add button would be in that picture. It goes on the press
+    /// instead, which is the last thing seen before the list takes over the mouse. A press on the
+    /// button itself leaves it alone.
+    private func watchForPress(_ watches: Bool) {
+        if let pressMonitor { NSEvent.removeMonitor(pressMonitor) }
+        pressMonitor = nil
+        isPressed = false
+        guard watches else { return }
+        pressMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            if !isOverAddButton { isPressed = true }
+            return event
         }
     }
 
@@ -102,7 +129,7 @@ struct SidebarProjectHeader: View {
     private func trailing(summary: AttentionSummary) -> some View {
         ZStack(alignment: .trailing) {
             collapsedSignal(summary: summary)
-                .opacity(isHovered || isCreatingWorktree ? 0 : 1)
+                .opacity(showsHoverControls || isCreatingWorktree ? 0 : 1)
             // New Worktree has no sheet to show its progress, and git can take a few seconds to
             // fetch the base, so the slot the add button lives in says that it is coming.
             if isCreatingWorktree {
@@ -122,8 +149,9 @@ struct SidebarProjectHeader: View {
                 .foregroundStyle(.secondary)
                 .padding(.trailing, 4)
                 .help("Add a worktree to \(project.name)")
-                .opacity(isHovered && !isCreatingWorktree ? 1 : 0)
+                .opacity(showsHoverControls && !isCreatingWorktree ? 1 : 0)
                 .allowsHitTesting(isHovered && !isCreatingWorktree)
+                .onHover { isOverAddButton = $0 }
                 // Hidden from accessibility even while hovered. Otherwise SwiftUI merges its name
                 // into the title's label ("fixture, Add Worktree"). The header's action covers it.
                 .accessibilityHidden(true)
@@ -148,7 +176,7 @@ struct SidebarProjectHeader: View {
         }
     }
 
-    /// Dragging a header onto another does the same; these work without a pointer.
+    /// Dragging a header in the sidebar does the same; these work without a pointer.
     @ViewBuilder
     private var orderButtons: some View {
         Button("Move Up", systemImage: "arrow.up") { model.moveProject(project.id, by: -1) }

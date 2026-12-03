@@ -18,6 +18,7 @@ struct SidebarWorktreeRow: View {
     @Binding var renaming: RenameTarget?
     @Environment(\.sidebarDensity) private var density
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.projectReorder) private var reorder
     @State private var isHovered = false
 
     /// Icon column plus its gap, which is where the title and everything under it starts.
@@ -74,7 +75,9 @@ struct SidebarWorktreeRow: View {
         .padding(.vertical, density.rowPadding)
         .help(hiddenMessage ?? "")
         .opacity(isMissing ? 0.6 : 1)
-        .onHover { isHovered = $0 }
+        // As for the project headers: a project drag passing over must not leave the row hovered.
+        .onHover { isHovered = $0 && reorder?.lifted == nil }
+        .onChange(of: reorder?.lifted) { isHovered = false }
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: content.trailing)
         .statusGlow(model.statusPulses[worktree.id])
     }

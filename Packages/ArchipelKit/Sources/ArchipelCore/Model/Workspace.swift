@@ -282,6 +282,22 @@ public struct Workspace: Codable, Equatable, Sendable {
         moveProject(id: id, to: islands[loc.island].id, at: loc.project + offset)
     }
 
+    /// Puts the project right before `target` in its own island, or last when `target` is nil,
+    /// which is how a drag in the sidebar says where it ended. A target that is not one of that
+    /// island's projects changes nothing: it may have been removed while the drag was under way.
+    public mutating func moveProject(id: Project.ID, before target: Project.ID?) {
+        guard id != target, let loc = locate(projectID: id) else { return }
+        var projects = islands[loc.island].projects
+        let project = projects.remove(at: loc.project)
+        var index = projects.count
+        if let target {
+            guard let found = projects.firstIndex(where: { $0.id == target }) else { return }
+            index = found
+        }
+        projects.insert(project, at: index)
+        islands[loc.island].projects = projects
+    }
+
     /// Points a worktree at the folder it was moved to. Moving the primary checkout moves the
     /// repository, so the project folder follows, and so does every path of the project that sat
     /// inside it (worktrees kept in the repository, a worktrees folder in it, dismissed paths).
