@@ -368,7 +368,7 @@ struct ChatRowTests {
         ]
         let rows = ChatRow.rows(for: items, isTurnRunning: false)
         #expect(rows.map(\.id) == ["u", "tool:a", "m", "tool:d"])
-        guard case let .tools(_, calls, _) = rows[1] else {
+        guard case let .tools(_, calls, _, _) = rows[1] else {
             Issue.record("expected a tool group")
             return
         }

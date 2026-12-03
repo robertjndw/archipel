@@ -1,4 +1,4 @@
-import AgentKit
+import ArchipelCore
 import Testing
 
 struct ArgumentSplitterTests {

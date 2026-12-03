@@ -65,6 +65,10 @@ public struct JSONRPCError: Error, Sendable, Hashable, Codable, CustomStringConv
 
     public var isAuthenticationRequired: Bool { code == Self.authenticationRequired }
 
+    /// The request was cancelled: the peer answered a `$/cancel_request` with it, or the client
+    /// stopped waiting for an answer to one.
+    public var isCancelled: Bool { code == Self.requestCancelled }
+
     public var description: String {
         message.isEmpty ? "JSON-RPC error \(code)" : "\(message) (\(code))"
     }

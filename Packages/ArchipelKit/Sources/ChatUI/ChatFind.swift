@@ -55,11 +55,36 @@ enum ChatFindSearch {
             return message.text.isEmpty ? [] : [FindField(text: message.text, isInDetails: true)]
         case let .toolCall(call):
             return fields(of: call, workingDirectory: workingDirectory)
+        case let .compaction(compaction):
+            // Only a finished compaction's line opens onto its summary; the line itself is the
+            // app's wording, not the conversation's.
+            guard compaction.status == .completed else { return [] }
+            return MarkdownText.searchableText(of: compaction.summary.text).map { FindField(text: $0, isInDetails: true) }
+        case .turnStop:
+            // The app's own line about how the turn ended, not something anyone said.
+            return []
+        case let .question(question):
+            // As the row shows it: the question's first line and how it ended, then the answers
+            // one by one, which only an opened row lists.
+            var fields = [FindField(text: QuestionRecordRow.firstLine(of: question.message))]
+            if let outcome = QuestionWording.outcome(of: question) { fields.append(FindField(text: outcome)) }
+            if QuestionWording.showsAnswers(of: question), case let .answered(answers) = question.outcome {
+                fields += answers.map { FindField(text: $0.value, isInDetails: true) }
+            }
+            return fields
         }
     }
 
     private static func fields(of call: ToolCall, workingDirectory: String?) -> [FindField] {
         var fields = [FindField(text: call.displayTitle(relativeTo: workingDirectory))]
+        if call.startsSubagent {
+            // A subagent's row opens onto its answer as Markdown, one field per piece the way a
+            // reply is searched. Its steps live with the row, not in the conversation's items.
+            if let reply = call.subagentReply {
+                fields += MarkdownText.searchableText(of: reply).map { FindField(text: $0, isInDetails: true) }
+            }
+            return fields
+        }
         if let name = call.diffFileNameMissingFromTitle { fields.append(FindField(text: name)) }
         func detail(_ text: String) {
             if !text.isEmpty { fields.append(FindField(text: text, isInDetails: true)) }

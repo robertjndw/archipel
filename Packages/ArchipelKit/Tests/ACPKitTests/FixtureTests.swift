@@ -28,6 +28,15 @@ enum Fixture {
         try #require(messages(name).first)
     }
 
+    /// A fixture holding one message, as one wire line with its members in the order the file has
+    /// them. Raw newlines never occur inside JSON strings, so dropping them with the indentation
+    /// after them changes nothing else.
+    static func rawLine(_ name: String) throws -> Data {
+        let text = try String(contentsOf: directory.appending(path: "\(name).json"), encoding: .utf8)
+        let line = text.split(separator: "\n").map { $0.drop { $0 == " " } }.joined()
+        return Data((line + "\n").utf8)
+    }
+
     /// One message as a single wire line.
     static func line(_ message: JSONValue) throws -> Data {
         try ACPCoding.encode(message)
@@ -144,7 +153,7 @@ struct FixtureDecodingTests {
         #expect(options.allSatisfy { $0.type == .select && !$0.options.allValues.isEmpty })
         #expect(options.contains { $0.category == .thoughtLevel })
         if agent == "claude" {
-            #expect(options.first { $0.id == "fast" }?.category == .unknown("speed"))
+            #expect(options.first { $0.id == "fast" }?.category == .speed)
             #expect(options.first { $0.id == "agent" }?.category == nil)
         }
         if agent == "codex" {
@@ -350,6 +359,9 @@ struct FixtureTranscriptTests {
             case let .agentMessage(message): Shown(kind: "agent", text: message.text)
             case let .agentThought(message): Shown(kind: "thought", text: message.text)
             case let .toolCall(call): Shown(kind: "tool \(call.status.rawValue)", text: call.title + (call.terminalOutput ?? ""))
+            case let .turnStop(stop): Shown(kind: "stopped", text: stop.reason.rawString)
+            case let .compaction(compaction): Shown(kind: "compaction \(compaction.status.rawString)", text: compaction.summary.text)
+            case let .question(question): Shown(kind: "question", text: question.message)
             }
         }
     }
@@ -463,13 +475,54 @@ struct FixtureConnectionTests {
         await client.shutdown()
     }
 
-    @Test func elicitationRequestGetsMethodNotFound() async throws {
+    @Test func elicitationRequestGetsMethodNotFoundWhenNotAdvertised() async throws {
         let (client, agent) = makeClient()
         var inbox = agent.inbox.makeAsyncIterator()
         try agent.send(fixture: try Fixture.message("claude-request-elicitation-create-ask-user-question"))
         let response = try await inbox.response()
         #expect(response.id == .int(0))
         if case let .failure(error) = response.result { #expect(error.code == JSONRPCError.methodNotFound) } else { Issue.record("expected an error") }
+        await client.shutdown()
+    }
+
+    /// Claude's AskUserQuestion: one titled single choice per question, each followed by an
+    /// optional free text field named `<question>_custom` for an answer of the user's own or a
+    /// note on the choice. Nothing is required.
+    @Test func claudeElicitationBecomesAFormWithOrderedFields() async throws {
+        let (client, agent) = makeClient()
+        var inbox = agent.inbox.makeAsyncIterator()
+        var events = client.events.makeAsyncIterator()
+        async let initialized = client.initialize(clientInfo: Implementation(name: "archipel", version: "1"), features: [.elicitationForm])
+        let (initializeID, _) = try await inbox.request(ACPMethod.initialize)
+        try agent.respond(to: initializeID, result: try Fixture.message("claude-initialize-response")["result"] ?? [:])
+        _ = try await initialized
+
+        // As the bytes came, since the order of the questions lives only there.
+        try agent.transport.sendRaw(try Fixture.rawLine("claude-request-elicitation-create-ask-user-question"))
+        guard case let .elicitationRequest(id, request) = await events.next() else { Issue.record("expected an elicitation"); return }
+        #expect(id == .int(0))
+        #expect(request.message == "Which fruit do you prefer, apple or pear?")
+        #expect(request.scope == .session(sessionId: "38ff5671-8685-4b47-a016-021efc966fe2", toolCallId: "toolu_014Q6QZJvPmJXsg3SBufai5p"))
+        guard case let .form(schema) = request.mode else { Issue.record("expected a form"); return }
+        #expect(schema.fields == [
+            ElicitationField(name: "question_0", title: "Fruit", kind: .singleChoice(.init(options: [
+                ElicitationOption(value: "Apple", title: "Apple", description: "Choose apple"),
+                ElicitationOption(value: "Pear", title: "Pear", description: "Choose pear"),
+            ]))),
+            ElicitationField(
+                name: "question_0_custom", title: "Other",
+                description: "Type your own answer, or add a note to the option you chose above (optional).",
+                kind: .text(.init())
+            ),
+        ])
+        #expect(schema.isAnswerable)
+
+        let values: [String: ElicitationValue] = ["question_0": .string("Pear"), "question_0_custom": .string("ripe ones")]
+        #expect(schema.problems(in: values) == [:])
+        #expect(await client.respond(toElicitation: id, with: .accept(content: schema.content(for: values))))
+        let response = try await inbox.response()
+        #expect(response.id == .int(0))
+        #expect(response.result == .success(["action": "accept", "content": ["question_0": "Pear", "question_0_custom": "ripe ones"]]))
         await client.shutdown()
     }
 

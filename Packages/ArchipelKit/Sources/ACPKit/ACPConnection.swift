@@ -18,6 +18,11 @@ public enum ACPError: Error, Sendable, Hashable, CustomStringConvertible, Locali
         if case let .rpc(error) = self { error.code } else { nil }
     }
 
+    /// The request ended as cancelled (`-32800`), normally because the task waiting for it was.
+    public var isCancelled: Bool {
+        if case let .rpc(error) = self { error.isCancelled } else { false }
+    }
+
     public var description: String {
         switch self {
         case let .rpc(error): error.description
@@ -42,6 +47,15 @@ public enum ACPEvent: Sendable, Hashable {
     /// The agent withdrew a permission request it sent earlier (Codex does after `session/cancel`).
     /// The connection already answered it as cancelled; the UI should drop the prompt.
     case permissionRequestWithdrawn(id: JSONRPCID)
+    /// The agent asks the user for input, through a form or a page to open. Only for a mode the
+    /// client advertised. Answer through `respond(toElicitation:with:)`.
+    case elicitationRequest(id: JSONRPCID, CreateElicitationRequest)
+    /// The agent withdrew an elicitation, or the request it was tied to ended. The connection
+    /// already answered it with `cancel`; the UI should drop it.
+    case elicitationWithdrawn(id: JSONRPCID)
+    /// The out-of-band part of a URL elicitation is done. The id may be one the client never
+    /// saw or already finished with; ignore those.
+    case elicitationCompleted(elicitationId: String)
     /// The reply to `session/prompt`: the turn is over, and every update of it came before this.
     /// A JSON-RPC error, such as `-32000` from Claude when signed out, arrives as a failure here.
     case promptFinished(sessionId: String, result: Result<PromptResponse, ACPError>)
@@ -55,6 +69,23 @@ public enum ACPEvent: Sendable, Hashable {
     case authStatus(state: String)
     /// Always the last event. Every outstanding request has failed by then.
     case closed(ACPCloseReason)
+}
+
+/// What a request from the agent asks of the client, which decides how it is answered when
+/// nobody chooses: on `session/cancel`, when the agent withdraws it, or for an unknown session.
+public enum AgentRequestKind: Sendable, Hashable {
+    /// `session/request_permission`.
+    case permission
+    /// `elicitation/create`.
+    case elicitation
+}
+
+/// A request from the agent the client has not answered yet.
+public struct OpenAgentRequest: Sendable, Hashable {
+    public let id: JSONRPCID
+    public let kind: AgentRequestKind
+    /// The session it belongs to; nil for a request outside any session.
+    public let sessionId: String?
 }
 
 /// A JSON-RPC connection to an agent, with the ACP specifics of which replies need ordering.
@@ -73,9 +104,16 @@ public actor ACPConnection {
     private let outbox: AsyncStream<Data>.Continuation
     private var nextID = 0
     private var pending: [JSONRPCID: Pending] = [:]
-    /// Open permission requests and their session, so cancelling a session can answer them.
-    private var permissions: [JSONRPCID: (sessionId: String, sequence: Int)] = [:]
-    private var permissionSequence = 0
+    /// Our requests given up on after `$/cancel_request` went unanswered. An answer that still
+    /// comes for one is expected and dropped.
+    private var abandoned: Set<JSONRPCID> = []
+    private let cancellationGrace: Duration
+    /// Requests from the agent still waiting for our answer, so cancelling a session or the agent
+    /// withdrawing one can answer them.
+    private var agentRequests: [JSONRPCID: AgentRequest] = [:]
+    private var agentRequestSequence = 0
+    /// The elicitation modes `initialize` advertised. A request for any other is refused.
+    private var elicitationModes: (form: Bool, url: Bool) = (false, false)
     private var endReason: ACPCloseReason?
     private let maximumMessageSize: Int
     /// Lines queued and lines handed to the transport, so `close()` can let the queue drain.
@@ -93,12 +131,25 @@ public actor ACPConnection {
         let sequence: Int
         var continuation: CheckedContinuation<Data, any Error>?
         var ordered: OrderedReply?
+        /// Runs once `$/cancel_request` was sent, and gives up on the answer when it ends.
+        var cancellationTimer: Task<Void, Never>?
+    }
+
+    private struct AgentRequest {
+        let kind: AgentRequestKind
+        let sessionId: String?
+        let sequence: Int
+        /// One of our requests this one is tied to, which ends it when it ends.
+        var scopeRequest: JSONRPCID?
     }
 
     /// `maximumMessageSize` bounds a single incoming line; a longer one ends the connection.
-    public init(transport: any ACPTransport, maximumMessageSize: Int = 256 << 20) {
+    /// `cancellationGrace` is how long a request whose task was cancelled waits for the agent to
+    /// answer the `$/cancel_request` before it fails with `-32800` on its own.
+    public init(transport: any ACPTransport, maximumMessageSize: Int = 256 << 20, cancellationGrace: Duration = .seconds(2)) {
         self.transport = transport
         self.maximumMessageSize = maximumMessageSize
+        self.cancellationGrace = cancellationGrace
         (events, eventSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
         let (outgoing, outbox) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .unbounded)
         self.outbox = outbox
@@ -109,9 +160,22 @@ public actor ACPConnection {
     /// Why the connection ended, or nil while it is open.
     public var closeReason: ACPCloseReason? { endReason }
 
+    /// Every request from the agent still waiting for an answer, oldest first.
+    public var openAgentRequests: [OpenAgentRequest] {
+        agentRequests
+            .sorted { $0.value.sequence < $1.value.sequence }
+            .map { OpenAgentRequest(id: $0.key, kind: $0.value.kind, sessionId: $0.value.sessionId) }
+    }
+
     /// Oldest first.
     public var openPermissionRequests: [JSONRPCID] {
-        permissions.sorted { $0.value.sequence < $1.value.sequence }.map(\.key)
+        openAgentRequests.filter { $0.kind == .permission }.map(\.id)
+    }
+
+    /// Which elicitation modes to accept from now on. `ACPClient.initialize` sets it from the
+    /// features it advertises, before the agent can send any.
+    func acceptElicitations(form: Bool, url: Bool) {
+        elicitationModes = (form, url)
     }
 
     // MARK: Sending
@@ -167,21 +231,68 @@ public actor ACPConnection {
     /// `cancel(sessionId:)` already answered it, in which case nothing is sent.
     @discardableResult
     public func respond(toPermission id: JSONRPCID, with outcome: RequestPermissionOutcome) -> Bool {
-        guard endReason == nil, permissions.removeValue(forKey: id) != nil else { return false }
+        guard takeAgentRequest(id, ofKind: .permission) != nil else { return false }
         try? respond(to: id, result: RequestPermissionResponse(outcome: outcome))
         return true
     }
 
-    /// Sends `session/cancel` and answers every open permission request of the session with
-    /// `cancelled`, as the protocol requires. Updates keep arriving until the prompt finishes.
+    /// Answers an elicitation. Returns false when it is no longer open, for instance because the
+    /// agent withdrew it or `cancel(sessionId:)` answered it, in which case nothing is sent.
+    @discardableResult
+    public func respond(toElicitation id: JSONRPCID, with response: ElicitationResponse) -> Bool {
+        guard takeAgentRequest(id, ofKind: .elicitation) != nil else { return false }
+        try? respond(to: id, result: response)
+        return true
+    }
+
+    /// Answers an open agent request the way its kind is answered when nobody chose anything:
+    /// a permission request with `cancelled`, an elicitation with `cancel`. Returns false when it
+    /// is no longer open.
+    @discardableResult
+    public func answerAsCancelled(_ id: JSONRPCID) -> Bool {
+        guard let request = takeAgentRequest(id) else { return false }
+        sendCancelledAnswer(to: id, kind: request.kind)
+        return true
+    }
+
+    /// Sends `session/cancel` and answers every open request of the session as cancelled, as the
+    /// protocol requires. Updates keep arriving until the prompt finishes.
     public func cancel(sessionId: String) {
+        cancel(sessionId: sessionId, answeringRequestsOf: [sessionId])
+    }
+
+    /// Sends `session/cancel` for `sessionId` and answers every open request of the sessions in
+    /// `sessions` as cancelled, oldest first. Cancelling a parent leaves a subagent's requests
+    /// open until the subagent reports it stopped: until then the user may still answer them.
+    public func cancel(sessionId: String, answeringRequestsOf sessions: Set<String>) {
         guard endReason == nil else { return }
         try? notify(ACPMethod.sessionCancel, params: SessionIdParams(sessionId: sessionId))
-        let open = permissions
-            .filter { $0.value.sessionId == sessionId }
-            .sorted { $0.value.sequence < $1.value.sequence }
-        for (id, _) in open {
-            respond(toPermission: id, with: .cancelled)
+        let open = openAgentRequests.filter { $0.sessionId.map(sessions.contains) ?? false }
+        for request in open {
+            answerAsCancelled(request.id)
+        }
+    }
+
+    /// Removes an open agent request, of `kind` when given, so it is answered exactly once.
+    private func takeAgentRequest(_ id: JSONRPCID, ofKind kind: AgentRequestKind? = nil) -> AgentRequest? {
+        guard endReason == nil, let request = agentRequests[id], kind == nil || request.kind == kind else { return nil }
+        agentRequests[id] = nil
+        return request
+    }
+
+    private func sendCancelledAnswer(to id: JSONRPCID, kind: AgentRequestKind) {
+        switch kind {
+        case .permission:
+            try? respond(to: id, result: RequestPermissionResponse(outcome: .cancelled))
+        case .elicitation:
+            try? respond(to: id, result: ElicitationResponse.cancel)
+        }
+    }
+
+    private static func withdrawnEvent(_ id: JSONRPCID, kind: AgentRequestKind) -> ACPEvent {
+        switch kind {
+        case .permission: .permissionRequestWithdrawn(id: id)
+        case .elicitation: .elicitationWithdrawn(id: id)
         }
     }
 
@@ -220,17 +331,55 @@ public actor ACPConnection {
         flushWaiters.removeValue(forKey: id)?.continuation.resume()
     }
 
+    /// Cancelling the waiting task does not end the wait at once: the agent is asked to drop the
+    /// request, and its answer, a result or `-32800`, is what the caller gets. Only when none comes
+    /// within `cancellationGrace` does the request fail with `-32800` on its own. Either way the
+    /// request ends through `complete`, so an ordered reply such as `session/load` still closes
+    /// its bracket in `events`.
     private func sendAndWait(_ method: String, params: some Encodable & Sendable, ordered: OrderedReply?) async throws -> Data {
         try ensureOpen()
         let (id, line) = try makeRequest(method, params: params)
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = Pending(sequence: nextID, continuation: continuation, ordered: ordered)
-            // Yielded before the request is even queued, so it precedes every replayed update.
-            if case let .loadSession(sessionId) = ordered {
-                eventSink.yield(.replayStarted(sessionId: sessionId))
+        return try await withTaskCancellationHandler {
+            // No suspension between here and storing the continuation, and the handler below
+            // reaches the actor only through a task of its own, so it always finds the entry.
+            try await withCheckedThrowingContinuation { continuation in
+                pending[id] = Pending(sequence: nextID, continuation: continuation, ordered: ordered)
+                // Yielded before the request is even queued, so it precedes every replayed update.
+                if case let .loadSession(sessionId) = ordered {
+                    eventSink.yield(.replayStarted(sessionId: sessionId))
+                }
+                enqueue(line)
             }
-            enqueue(line)
+        } onCancel: {
+            Task { await self.cancelRequest(id) }
         }
+    }
+
+    private struct CancelRequestParams: Codable, Sendable {
+        let requestId: JSONRPCID
+    }
+
+    private func cancelRequest(_ id: JSONRPCID) {
+        guard endReason == nil, var entry = pending[id], entry.cancellationTimer == nil else { return }
+        try? notify("$/cancel_request", params: CancelRequestParams(requestId: id))
+        let grace = cancellationGrace
+        entry.cancellationTimer = Task { [weak self] in
+            do {
+                try await Task.sleep(for: grace)
+            } catch {
+                return
+            }
+            await self?.abandonRequest(id)
+        }
+        pending[id] = entry
+    }
+
+    private func abandonRequest(_ id: JSONRPCID) {
+        guard let entry = pending.removeValue(forKey: id) else { return }
+        abandoned.insert(id)
+        withdrawRequests(tiedTo: id)
+        let error = JSONRPCError(code: JSONRPCError.requestCancelled, message: "The agent did not answer the cancelled request")
+        complete(entry, with: .failure(.rpc(error)))
     }
 
     private func makeRequest(_ method: String, params: some Encodable) throws -> (JSONRPCID, Data) {
@@ -295,7 +444,12 @@ public actor ACPConnection {
         guard let header = try? ACPCoding.decode(JSONRPCHeader.self, from: line) else { return }
         switch header.kind {
         case let .response(id, error):
-            guard let id, let entry = pending.removeValue(forKey: id) else { return }
+            guard let id, let entry = pending.removeValue(forKey: id) else {
+                if let id { abandoned.remove(id) }
+                return
+            }
+            entry.cancellationTimer?.cancel()
+            withdrawRequests(tiedTo: id)
             complete(entry, with: error.map { .failure(.rpc($0)) } ?? .success(line))
         case let .request(id, method):
             receiveRequest(id: id, method: method, line: line)
@@ -311,16 +465,72 @@ public actor ACPConnection {
                 try? respond(to: id, error: JSONRPCError(code: JSONRPCError.invalidParams, message: "Invalid params for \(method)"))
                 return
             }
-            permissionSequence += 1
-            permissions[id] = (params.sessionId, permissionSequence)
+            openAgentRequest(id, kind: .permission, sessionId: params.sessionId)
             eventSink.yield(.permissionRequest(id: id, params))
+        case ACPMethod.elicitationCreate:
+            receiveElicitation(id: id, line: line)
         default:
             try? respond(to: id, error: JSONRPCError(code: JSONRPCError.methodNotFound, message: "Method not found: \(method)"))
         }
     }
 
-    private struct CancelRequestParams: Decodable {
-        let requestId: JSONRPCID
+    private func openAgentRequest(_ id: JSONRPCID, kind: AgentRequestKind, sessionId: String?, scopeRequest: JSONRPCID? = nil) {
+        agentRequestSequence += 1
+        agentRequests[id] = AgentRequest(kind: kind, sessionId: sessionId, sequence: agentRequestSequence, scopeRequest: scopeRequest)
+    }
+
+    private func receiveElicitation(id: JSONRPCID, line: Data) {
+        let modes = elicitationModes
+        // A client that advertised no mode does not do elicitation at all, the same as before it
+        // knew the method. Claude's adapter only asks when a mode was advertised anyway.
+        guard modes.form || modes.url else {
+            try? respond(to: id, error: JSONRPCError(code: JSONRPCError.methodNotFound, message: "Method not found: \(ACPMethod.elicitationCreate)"))
+            return
+        }
+        func refuse(_ message: String) {
+            try? respond(to: id, error: JSONRPCError(code: JSONRPCError.invalidParams, message: message))
+        }
+        guard let request = try? CreateElicitationRequest(line: line) else {
+            refuse("Invalid params for \(ACPMethod.elicitationCreate)")
+            return
+        }
+        switch request.mode {
+        case .form where !modes.form, .url where !modes.url:
+            // The protocol's answer to a mode the client did not advertise.
+            refuse("This client does not support this elicitation mode")
+            return
+        case let .unknown(mode):
+            // It must not be shown as a mode this client knows, and nothing else could be shown.
+            refuse("Unsupported elicitation mode: \(mode)")
+            return
+        case .form, .url:
+            break
+        }
+        switch request.scope {
+        case let .session(sessionId, _):
+            openAgentRequest(id, kind: .elicitation, sessionId: sessionId)
+        case let .request(requestId):
+            // Tied to a request that is over, or never was ours: nobody is waiting on the answer.
+            guard pending[requestId] != nil else {
+                try? respond(to: id, result: ElicitationResponse.cancel)
+                return
+            }
+            openAgentRequest(id, kind: .elicitation, sessionId: nil, scopeRequest: requestId)
+        }
+        eventSink.yield(.elicitationRequest(id: id, request))
+    }
+
+    /// Answers and withdraws what was asked for the sake of `requestId`, which has just ended:
+    /// the agent answered it, so it no longer needs the user for it.
+    private func withdrawRequests(tiedTo requestId: JSONRPCID) {
+        let tied = agentRequests
+            .filter { $0.value.scopeRequest == requestId }
+            .sorted { $0.value.sequence < $1.value.sequence }
+        for (id, request) in tied {
+            agentRequests[id] = nil
+            sendCancelledAnswer(to: id, kind: request.kind)
+            eventSink.yield(Self.withdrawnEvent(id, kind: request.kind))
+        }
     }
 
     private struct AuthStatusParams: Decodable {
@@ -341,9 +551,13 @@ public actor ACPConnection {
             // Ours live in `pending` and are never confused with it, even when both are 0.
             guard
                 let params = (try? ACPCoding.decode(ParamsEnvelope<CancelRequestParams>.self, from: line))?.params,
-                respond(toPermission: params.requestId, with: .cancelled)
+                let request = takeAgentRequest(params.requestId)
             else { return }
-            eventSink.yield(.permissionRequestWithdrawn(id: params.requestId))
+            sendCancelledAnswer(to: params.requestId, kind: request.kind)
+            eventSink.yield(Self.withdrawnEvent(params.requestId, kind: request.kind))
+        case ACPMethod.elicitationComplete:
+            guard let params = (try? ACPCoding.decode(ParamsEnvelope<CompleteElicitationNotification>.self, from: line))?.params else { return }
+            eventSink.yield(.elicitationCompleted(elicitationId: params.elicitationId))
         case "auth/status_update", "_auth/status_update":
             guard let params = (try? ACPCoding.decode(ParamsEnvelope<AuthStatusParams>.self, from: line))?.params else { return }
             eventSink.yield(.authStatus(state: params.state))
@@ -384,8 +598,10 @@ public actor ACPConnection {
         let error = ACPError.connectionClosed(reason)
         let failed = pending.values.sorted { $0.sequence < $1.sequence }
         pending = [:]
-        permissions = [:]
+        abandoned = []
+        agentRequests = [:]
         for entry in failed {
+            entry.cancellationTimer?.cancel()
             complete(entry, with: .failure(error))
         }
         eventSink.yield(.closed(reason))

@@ -13,6 +13,10 @@ public struct ACPSupport: Sendable, Equatable {
     /// Ask the agent to report command output and exits in a tool call's `_meta`. Claude's agent
     /// then says when a command left in the background exits, which is the only way to know.
     public var rendersTerminalOutput: Bool
+    /// The agent's adapter shows its subagents as sessions of their own, the way the protocol
+    /// describes, once the client says it can take them. Off unless the adapter is known to: one
+    /// that is told so may stop reporting subagents the way the chat shows them without it.
+    public var exposesSubagents: Bool
 
     public enum Launch: Sendable, Equatable {
         /// The agent's own CLI speaks ACP when started with these arguments.
@@ -28,12 +32,14 @@ public struct ACPSupport: Sendable, Equatable {
         launch: Launch,
         sharesConversationIDs: Bool,
         environment: [String: String] = [:],
-        rendersTerminalOutput: Bool = false
+        rendersTerminalOutput: Bool = false,
+        exposesSubagents: Bool = false
     ) {
         self.registryID = registryID
         self.launch = launch
         self.sharesConversationIDs = sharesConversationIDs
         self.environment = environment
         self.rendersTerminalOutput = rendersTerminalOutput
+        self.exposesSubagents = exposesSubagents
     }
 }

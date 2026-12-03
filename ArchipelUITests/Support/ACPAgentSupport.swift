@@ -6,8 +6,24 @@ import XCTest
 struct ChatAgentMessage: Decodable, Equatable {
     var method: String
     var sessionId: String?
-    /// What the user typed, for `session/prompt`; the option chosen, for `permission-answer`.
+    /// What the user typed, for `session/prompt`; the option chosen, for `permission-answer`; the
+    /// arguments, for `login`; the whole answer as JSON, for `elicitation-answer`.
     var text: String?
+    /// The MCP servers `session/new` and `session/load` carried, as `name:type` (`stdio` when the
+    /// server has no type). Their commands, arguments and secrets are not logged.
+    var servers: [String]?
+    /// The directory `session/new`, `session/load` and `session/list` named.
+    var cwd: String?
+}
+
+/// What the stand-in agent is told when it is installed, for tests about an agent the user has
+/// not signed in to. Written as a file the script reads at start.
+struct ChatAgentStubOptions: Encodable {
+    /// The agent starts signed out: it lists a terminal sign-in method and refuses sessions and
+    /// prompts until that sign-in has run.
+    var signedOut = false
+    /// The sign-in command exits with status 1 and leaves the agent signed out.
+    var loginFails = false
 }
 
 /// Where the stand-in `opencode` writes down what happened, and the trigger a test pulls.
@@ -16,6 +32,7 @@ struct ChatAgentStub {
     let launches: URL
     fileprivate let log: URL
     fileprivate let finishTrigger: URL
+    fileprivate let state: URL
 
     /// Everything the agent received, oldest first. A line still being written is skipped and
     /// shows up on the next read.
@@ -52,6 +69,21 @@ struct ChatAgentStub {
         try AgentLaunch.all(in: launches).filter { $0.arguments == ["acp"] }
     }
 
+    /// The launches that ran the sign-in: the chat's command with `--login` added.
+    func loginLaunches() throws -> [AgentLaunch] {
+        try AgentLaunch.all(in: launches).filter { $0.arguments.contains("--login") }
+    }
+
+    /// Whether the agent is signed out right now.
+    var isSignedOut: Bool {
+        FileManager.default.fileExists(atPath: state.appending(path: "signed-out").path)
+    }
+
+    /// Whether the agent still keeps the conversation, which `session/delete` ends.
+    func hasConversation(_ id: String) -> Bool {
+        FileManager.default.fileExists(atPath: state.appending(path: "\(id).jsonl").path)
+    }
+
     /// Lets a turn started with a prompt containing "slow" finish normally.
     func finishSlowTurn() throws {
         try Data().write(to: finishTrigger)
@@ -59,6 +91,32 @@ struct ChatAgentStub {
 }
 
 extension Sandbox {
+    /// Where the stand-in agent keeps its conversations.
+    fileprivate var stateDirectory: URL { root.appending(path: "opencode-acp-state", directoryHint: .isDirectory) }
+
+    /// Puts a conversation the stand-in agent already has, so a test about the history needs no
+    /// turns to make one. Each prompt is answered the way the stub answers a plain one, and the
+    /// file's modification time is what `session/list` reports as its `updatedAt`.
+    func seedChatConversation(id: String, cwd: String, prompts: [String], updatedAt: Date = Date()) throws {
+        let state = stateDirectory
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        var lines: [String] = []
+        for prompt in prompts {
+            for (role, text) in [("user", prompt), ("agent", "Echo: \(prompt)")] {
+                let line = try JSONSerialization.data(withJSONObject: ["role": role, "text": text], options: [.sortedKeys])
+                lines.append(String(decoding: line, as: UTF8.self))
+            }
+        }
+        let history = state.appending(path: "\(id).jsonl")
+        try (lines.joined(separator: "\n") + "\n").write(to: history, atomically: true, encoding: .utf8)
+        try cwd.write(to: state.appending(path: "\(id).cwd"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: updatedAt], ofItemAtPath: history.path)
+    }
+
+    func seedChatConversation(id: String, cwd: URL, prompts: [String], updatedAt: Date = Date()) throws {
+        try seedChatConversation(id: id, cwd: cwd.path, prompts: prompts, updatedAt: updatedAt)
+    }
+
     /// An `opencode` that serves the Agent Client Protocol when the app runs it as `opencode acp`
     /// for a chat, and otherwise stands in for the terminal CLI like the recording stub. OpenCode
     /// needs no registry download: the app runs whatever `opencode` the PATH finds with `acp`.
@@ -91,16 +149,37 @@ extension Sandbox {
     /// A prompt without a marker in a session whose first prompt had one (an answer, a repair
     /// request) is answered by the same role as a follow-up.
     ///
+    /// More keywords, for what the chat shows besides the reply. They add to the echo turn and
+    /// combine:
+    /// - "elicit": a form with one single-choice field (one, two, three) is asked first, and the
+    ///   reply says what was chosen. The answer is logged as `elicitation-answer`.
+    /// - "notice": a warning notice before the reply.
+    /// - "compact": a compaction that runs and completes with a summary, before the reply.
+    /// - "suggest": two text prompt suggestions ("Explain that again", "Show me an example") once
+    ///   the turn's response is out, withdrawn when the next prompt arrives.
+    /// - "limit": the turn ends with stop reason `max_tokens`.
+    ///
+    /// The agent also offers what newer agents do. `initialize` advertises listing, closing and
+    /// deleting conversations, HTTP MCP servers and `logout`. `session/new` logs the MCP servers
+    /// it was given and the directory, `session/list` lists the conversations that were started in
+    /// the requested directory by their first prompt, newest first, `session/delete` removes one.
+    /// The agent always offers a terminal sign-in method, "Stub Account", that runs
+    /// `opencode acp --login`. Signed out (see `ChatAgentStubOptions`, or after `logout`) it
+    /// refuses `session/new`, `session/load` and `session/prompt` with -32000 until that has run
+    /// and exited with 0.
+    ///
     /// Conversations are kept on disk in the sandbox, so `session/load` replays them after a
     /// relaunch, a restart or a switch to the terminal and back. Session ids count up from
     /// `ses_stub1`. Written in Perl with core modules only, because a shell script cannot read
     /// JSON-RPC sensibly.
-    func installChatAgentStub() throws -> ChatAgentStub {
+    func installChatAgentStub(options: ChatAgentStubOptions = ChatAgentStubOptions()) throws -> ChatAgentStub {
         let stub = ChatAgentStub(
             launches: root.appending(path: "opencode-launches.txt"),
             log: root.appending(path: "opencode-acp-log.txt"),
-            finishTrigger: root.appending(path: "opencode-finish-slow")
+            finishTrigger: root.appending(path: "opencode-finish-slow"),
+            state: stateDirectory
         )
+        try JSONEncoder().encode(options).write(to: root.appending(path: "opencode-stub-options.json"))
         let script = #"""
             #!/usr/bin/perl
             use strict;
@@ -119,6 +198,10 @@ extension Sandbox {
             my $log = "$root/opencode-acp-log.txt";
             my $state = "$root/opencode-acp-state";
             my $finishSlow = "$root/opencode-finish-slow";
+            my $optionsFile = "$root/opencode-stub-options.json";
+            # A file and not a variable: every chat is a process of its own, and a sign-in that ran in
+            # one must hold for the next.
+            my $signedOutMarker = "$state/signed-out";
 
             # The same record as the recording stub's, in one write so two launches never interleave.
             {
@@ -144,6 +227,30 @@ extension Sandbox {
             my $nextRequestID = 0;
             my $nextMessageID = 0;
 
+            # What the test installed the agent with.
+            my $options = {};
+            if (defined(my $text = read_file($optionsFile))) {
+                my $decoded = eval { $json->decode($text) };
+                $options = $decoded if ref $decoded eq 'HASH';
+            }
+            # Once only: signing in removes the marker, and a later process must not put it back.
+            if ($options->{signedOut} && !(-e "$state/options-applied")) {
+                write_file($signedOutMarker, '');
+                write_file("$state/options-applied", '');
+            }
+
+            # The sign-in the app runs in a terminal: the chat's command with `--login` added.
+            if (grep { $_ eq '--login' } @ARGV) {
+                log_event(method => 'login', text => join(' ', @ARGV));
+                if ($options->{loginFails}) {
+                    print "Sign-in failed.\n";
+                    exit 1;
+                }
+                unlink($signedOutMarker);
+                print "Signed in to Stub Account.\n";
+                exit 0;
+            }
+
             # Files the tests read
 
             sub append_line {
@@ -159,6 +266,30 @@ extension Sandbox {
             }
 
             sub history_file { "$state/$_[0].jsonl" }
+
+            sub cwd_file { "$state/$_[0].cwd" }
+
+            sub write_file {
+                my ($path, $text) = @_;
+                open(my $handle, '>', $path) or die "cannot write $path: $!";
+                print $handle $text;
+                close($handle);
+            }
+
+            sub read_file {
+                my ($path) = @_;
+                open(my $handle, '<', $path) or return undef;
+                my $text = do { local $/; <$handle> };
+                close($handle);
+                return $text;
+            }
+
+            sub signed_out { -e $signedOutMarker }
+
+            sub iso_time {
+                my @t = gmtime($_[0]);
+                return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0]);
+            }
 
             sub remember {
                 my ($sessionID, $role, $text) = @_;
@@ -225,6 +356,10 @@ extension Sandbox {
                             my $params = $message->{params} // {};
                             my %entry = (method => $message->{method});
                             $entry{sessionId} = $params->{sessionId} if defined $params->{sessionId};
+                            $entry{cwd} = $params->{cwd} if defined $params->{cwd} && !ref $params->{cwd};
+                            if (ref $params->{mcpServers} eq 'ARRAY') {
+                                $entry{servers} = [map { ($_->{name} // '') . ':' . ($_->{type} // 'stdio') } grep { ref $_ eq 'HASH' } @{ $params->{mcpServers} }];
+                            }
                             $entry{text} = prompt_text($params) if $message->{method} eq 'session/prompt';
                             log_event(%entry);
                         }
@@ -269,16 +404,33 @@ extension Sandbox {
                         agentCapabilities => {
                             loadSession => JSON::PP::true,
                             promptCapabilities => { embeddedContext => JSON::PP::true, image => JSON::PP::false },
+                            sessionCapabilities => { list => {}, close => {}, delete => {} },
+                            mcpCapabilities => { http => JSON::PP::true, sse => JSON::PP::false },
+                            auth => { logout => {} },
                         },
-                        authMethods => [],
+                        # Listed whether signed in or not, as real agents do: the app needs it for a
+                        # chat that is signed out later, long after this answer.
+                        authMethods => [{
+                            id => 'stub-login', name => 'Stub Account', description => 'Sign in with the stand-in account.',
+                            type => 'terminal', args => ['--login'],
+                        }],
                         agentInfo => { name => 'OpenCode', version => '0.0.0-stub' },
                     });
                 } elsif ($method eq 'session/new') {
+                    if (signed_out()) {
+                        respond_error($id, -32000, 'Authentication required');
+                        return;
+                    }
                     my $sessionID = new_session_id();
                     # Exists from here on, as a real session does, so loading it later finds it.
                     append_line(history_file($sessionID), '');
+                    write_file(cwd_file($sessionID), $params->{cwd} // $cwd);
                     respond($id, { sessionId => $sessionID, configOptions => config_options() });
                 } elsif ($method eq 'session/load') {
+                    if (signed_out()) {
+                        respond_error($id, -32000, 'Authentication required');
+                        return;
+                    }
                     my $sessionID = $params->{sessionId} // '';
                     unless (-e history_file($sessionID)) {
                         respond_error($id, -32002, "Session not found: $sessionID");
@@ -294,11 +446,54 @@ extension Sandbox {
                     $mode = $params->{value} if ($params->{configId} // '') eq 'mode';
                     respond($id, { configOptions => config_options() });
                 } elsif ($method eq 'session/prompt') {
+                    if (signed_out()) {
+                        respond_error($id, -32000, 'Authentication required');
+                        return;
+                    }
                     run_turn($id, $params);
+                } elsif ($method eq 'session/list') {
+                    respond($id, { sessions => list_sessions($params->{cwd}) });
+                } elsif ($method eq 'session/delete') {
+                    my $sessionID = $params->{sessionId} // '';
+                    unless (-e history_file($sessionID)) {
+                        respond_error($id, -32002, "Session not found: $sessionID");
+                        return;
+                    }
+                    unlink(history_file($sessionID), cwd_file($sessionID));
+                    respond($id, {});
+                } elsif ($method eq 'session/close') {
+                    # Only the process lets go of the session; what it said stays loadable.
+                    respond($id, {});
+                } elsif ($method eq 'logout') {
+                    write_file($signedOutMarker, '');
+                    respond($id, {});
                 } elsif (defined $id) {
                     respond_error($id, -32601, "Method not found: $method");
                 }
                 # Any other notification, session/cancel outside a turn included, needs no answer.
+            }
+
+            # Every conversation that has a first prompt, newest first. A conversation without one
+            # is only an open session, which agents do not list.
+            sub list_sessions {
+                my ($wanted) = @_;
+                opendir(my $directory, $state) or return [];
+                my @names = readdir($directory);
+                closedir($directory);
+                my @found;
+                for my $name (@names) {
+                    next unless $name =~ /\A(.+)\.jsonl\z/;
+                    my $sessionID = $1;
+                    my $title = first_prompt($sessionID);
+                    $title =~ s/\s+/ /g;
+                    next unless $title =~ /\S/;
+                    my $folder = read_file(cwd_file($sessionID)) // '';
+                    $folder =~ s/\s+\z//;
+                    next if defined $wanted && $folder ne $wanted;
+                    push @found, { sessionId => $sessionID, cwd => $folder, title => $title, modified => (stat(history_file($sessionID)))[9] };
+                }
+                @found = sort { $b->{modified} <=> $a->{modified} || $b->{sessionId} cmp $a->{sessionId} } @found;
+                return [map { +{ sessionId => $_->{sessionId}, cwd => $_->{cwd}, title => $_->{title}, updatedAt => iso_time($_->{modified}) } } @found];
             }
 
             # Orchestrator roles
@@ -454,12 +649,19 @@ extension Sandbox {
             }
 
             # The prompts and what each one does are listed on `installChatAgentStub()`.
+            # Sessions with prompt suggestions out.
+            my %suggested;
+
             sub run_turn {
                 my ($id, $params) = @_;
                 my $sessionID = $params->{sessionId};
                 my $text = prompt_text($params);
                 my $messageID = 'msg_turn' . ++$nextMessageID;
                 remember($sessionID, 'user', $text);
+                # Taking a prompt makes the suggestions out of date, and the agent has to say so.
+                if (delete $suggested{$sessionID}) {
+                    update($sessionID, { sessionUpdate => 'prompt_suggestions_update', suggestions => [] });
+                }
                 return if role_turn($id, $sessionID, $messageID, $text);
 
                 if ($text =~ /crash/) {
@@ -481,8 +683,82 @@ extension Sandbox {
                 } elsif ($text =~ /slow/) {
                     slow_turn($id, $sessionID, $messageID);
                 } else {
-                    finish_turn($id, $sessionID, $messageID, 'end_turn', 'Echo: ', $text);
+                    keyword_turn($id, $sessionID, $messageID, $text);
                 }
+            }
+
+            # The echo turn, with what the prompt's keywords add to it.
+            sub keyword_turn {
+                my ($id, $sessionID, $messageID, $text) = @_;
+                my %asks = map { $_ => ($text =~ /\Q$_\E/ ? 1 : 0) } qw(elicit notice compact suggest limit);
+                if ($asks{notice}) {
+                    update($sessionID, {
+                        sessionUpdate => 'notice', severity => 'warning', title => 'Heads up',
+                        description => 'The stand-in agent has something to tell you.',
+                    });
+                }
+                if ($asks{compact}) {
+                    my $compaction = 'cmp' . $nextMessageID;
+                    update($sessionID, { sessionUpdate => 'compaction_update', compactionId => $compaction, status => 'in_progress' });
+                    update($sessionID, {
+                        sessionUpdate => 'compaction_update', compactionId => $compaction, status => 'completed',
+                        summary => [{ type => 'text', text => 'Kept the plan and the open questions.' }],
+                    });
+                }
+                my @chunks = ('Echo: ', $text);
+                push @chunks, "\nYou chose: " . elicit_choice($sessionID) . '.' if $asks{elicit};
+                message_chunk($sessionID, 'agent_message_chunk', $messageID, $_) for @chunks;
+                remember($sessionID, 'agent', join('', @chunks));
+                respond($id, { stopReason => $asks{limit} ? 'max_tokens' : 'end_turn' });
+                if ($asks{suggest}) {
+                    # After the response, which is when Claude's adapter has its prediction.
+                    update($sessionID, {
+                        sessionUpdate => 'prompt_suggestions_update',
+                        suggestions => [map { +{ prompt => [{ type => 'text', text => $_ }] } } ('Explain that again', 'Show me an example')],
+                    });
+                    $suggested{$sessionID} = 1;
+                }
+            }
+
+            # Asks which of three options the user wants and returns the one chosen, or what the user
+            # did instead. The whole answer is logged.
+            sub elicit_choice {
+                my ($sessionID) = @_;
+                my $requestID = $nextRequestID++;
+                send_message({
+                    jsonrpc => '2.0', id => $requestID, method => 'elicitation/create',
+                    params => {
+                        sessionId => $sessionID, mode => 'form', message => 'Which one do you want?',
+                        requestedSchema => {
+                            type => 'object',
+                            properties => {
+                                choice => {
+                                    type => 'string', title => 'Choice',
+                                    oneOf => [
+                                        { const => 'one', title => 'Option one' },
+                                        { const => 'two', title => 'Option two' },
+                                        { const => 'three', title => 'Option three' },
+                                    ],
+                                },
+                            },
+                            required => ['choice'],
+                        },
+                    },
+                });
+                my $answer;
+                while (1) {
+                    my $message = next_message();
+                    if (!defined $message->{method} && defined $message->{id} && $message->{id} eq $requestID) {
+                        $answer = $message->{result};
+                        last;
+                    }
+                    # After session/cancel the client still answers the request, as cancelled.
+                    handle($message) unless ($message->{method} // '') eq 'session/cancel';
+                }
+                log_event(method => 'elicitation-answer', sessionId => $sessionID, text => defined $answer ? $json->encode($answer) : 'error');
+                return 'nothing' unless ref $answer eq 'HASH';
+                return $answer->{content}{choice} // 'nothing' if ($answer->{action} // '') eq 'accept';
+                return 'nothing';
             }
 
             # Streams the reply in the chunks given, then ends the turn with `$stopReason`.
@@ -583,6 +859,14 @@ extension Sandbox {
 }
 
 extension ArchipelUITestCase {
+    /// The preference Settings > Agents stores for "New sessions open in: Chat", as a launch
+    /// argument. The app keeps the preferences as JSON data, and the argument domain reads `<hex>`
+    /// as data.
+    func preferringChat(for agentID: String) throws -> [String] {
+        let preferences = try JSONSerialization.data(withJSONObject: [agentID: ["interface": SessionInterface.acp.rawValue]])
+        return ["-settings.agentPreferences", "<\(preferences.map { String(format: "%02x", $0) }.joined())>"]
+    }
+
     /// Waits until the chat agent has been started `count` times and returns the newest launch.
     /// Terminal launches of the same stub do not count. Fails when it was started more often.
     @discardableResult

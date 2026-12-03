@@ -10,6 +10,8 @@ struct PermissionCard: View {
     let agentName: String
     /// How many requests are waiting, this one included.
     let queued: Int
+    /// The subagent that asks, when it is not the chat's own agent.
+    var subagentTitle: String?
     let respond: @MainActor (PermissionChoice) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -59,6 +61,10 @@ struct PermissionCard: View {
                         .foregroundStyle(.secondary)
                         .help("\(queued - 1) more waiting")
                 }
+            }
+            if let subagentTitle {
+                SubagentAttribution(title: subagentTitle)
+                    .chatDetailIndent()
             }
             Group {
                 if let command = call.command {
@@ -145,6 +151,28 @@ struct PermissionCard: View {
     }
 }
 
+/// Under a card's headline when a subagent asks rather than the chat's own agent: which one,
+/// since the agent's name in the headline speaks for all of them.
+struct SubagentAttribution: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.triangle.branch")
+                .accessibilityHidden(true)
+            Text(verbatim: title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .zoomedFont(.callout)
+        .foregroundStyle(.tertiary)
+        .help(title)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("From subagent \(title)")
+        .accessibilityIdentifier("chat.subagent.attribution")
+    }
+}
+
 /// The answers, built from the options' kinds and names. The agent's own wording when there is
 /// room for it, in one row or two; in a narrow pane short titles, with the wordy options in a
 /// menu. Never a title cut off in the middle.
@@ -221,3 +249,27 @@ private struct PermissionButtons: View {
             .accessibilityIdentifier(choice.accessibilityIdentifier)
     }
 }
+
+#if DEBUG
+@MainActor
+private func attributedPermissionPreview() -> some View {
+    var request = ChatPreviewSamples.editPermissionRequest
+    request.subagentID = "preview-child"
+    return VStack(spacing: 16) {
+        PermissionCard(request: request, agentName: "Claude Code", queued: 1, subagentTitle: "Investigate the flaky login test", respond: { _ in })
+        PermissionCard(request: request, agentName: "Claude Code", queued: 2, respond: { _ in })
+    }
+    .padding(24)
+    .frame(width: 600)
+    .background(Color(nsColor: .textBackgroundColor))
+}
+
+#Preview("Permission, From a Subagent") {
+    attributedPermissionPreview()
+}
+
+#Preview("Permission, From a Subagent, Dark") {
+    attributedPermissionPreview()
+        .preferredColorScheme(.dark)
+}
+#endif

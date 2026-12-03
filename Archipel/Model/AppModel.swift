@@ -52,8 +52,14 @@ final class AppModel {
     /// Sessions shown as a chat, from the moment their launch starts. A chat that failed or ended
     /// stays here, since its view is where the user reads why and tries again. See AppModel+Chat.
     var chats: [Session.ID: ChatSession] = [:]
-    /// Chats replaced by a restart or a switch, until their agent has stopped. See AppModel+Chat.
+    /// Chats replaced by a restart or a switch, or of a closed tab, until their agent has stopped.
+    /// See AppModel+Chat.
     @ObservationIgnored var stoppingChats: [Session.ID: Task<Void, Never>] = [:]
+    /// The agents' earlier conversations, per agent and worktree. See AppModel+History.
+    @ObservationIgnored let chatHistories = ChatHistories()
+    /// A chat's terminal sign-in, shown in the chat's place until it ends. See AppModel+SignIn.
+    var signIns: [Session.ID: SignInRun] = [:]
+    @ObservationIgnored var signInWatches: [Session.ID: Task<Void, Never>] = [:]
     var launchFailures: [Session.ID: String] = [:]
     /// Counts the launches asked for per session. A launch waits for the login PATH, and a restart
     /// or Run in that time asks for another one with a different command; only the latest may start.
@@ -101,6 +107,10 @@ final class AppModel {
     let orchestrator = OrchestratorStore()
     /// The models each agent offers, for the pickers that choose one outside a session.
     let modelCatalogs: AgentModelCatalogStore
+    /// The MCP servers defined in Settings.
+    let mcpServers: MCPServerStore
+    /// What each agent's chats reported they can do.
+    let chatFacts: AgentChatFacts
     /// A run the user asked to close while it was still at work.
     var runAwaitingStopDecision: RunStopRequest?
     /// Set while a tab is being dragged, in any pane.
@@ -223,7 +233,8 @@ final class AppModel {
     @ObservationIgnored var gitRefresh = GitRefreshState()
     @ObservationIgnored var gitWatch = GitWatchState()
     private let store: WorkspaceStore
-    private let terminalApp: TerminalApp?
+    /// Internal for the sign-in terminals of AppModel+SignIn, which are not sessions of their own.
+    let terminalApp: TerminalApp?
     /// False when Ghostty failed to start; chats still work then, terminals do not.
     var hasTerminalEngine: Bool { terminalApp != nil }
     /// Where chats get their agents from; nil in previews, which must never download or start one.
@@ -301,6 +312,8 @@ final class AppModel {
         let support = Self.supportDirectory
         settings = AppSettings()
         modelCatalogs = AgentModelCatalogStore(defaults: .standard)
+        chatFacts = AgentChatFacts(defaults: .standard)
+        mcpServers = MCPServerStore(defaults: .standard, secrets: SecretStoreFactory.live(supportDirectory: support))
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
         // comments file must never be a reason to quarantine the workspace.
@@ -441,6 +454,8 @@ final class AppModel {
         defaults.removePersistentDomain(forName: "ArchipelPreview")
         settings = AppSettings(defaults: defaults)
         modelCatalogs = AgentModelCatalogStore(defaults: nil, catalogs: AgentModelCatalog.previews)
+        chatFacts = AgentChatFacts(defaults: nil)
+        mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
         stableHookURL = nil
         opencodePluginDirectory = nil
         claudeUserHooks = ClaudeUserHooksController(
@@ -774,10 +789,14 @@ final class AppModel {
         let current = Set(visibleSessionIDs)
         // Before the new terminal mounts and looks whether it may take the keyboard.
         if !current.subtracting(previous).isEmpty { endTextFieldEditing() }
-        for id in previous.subtracting(current) { terminals[id]?.setOccluded(true) }
+        for id in previous.subtracting(current) {
+            terminals[id]?.setOccluded(true)
+            signIns[id]?.terminal.setOccluded(true)
+        }
         for id in current {
             ensureRunning(id)
             terminals[id]?.setOccluded(false)
+            signIns[id]?.terminal.setOccluded(false)
         }
         openVisibleWebPages()
         // Only what came on screen. A session that merely stayed visible while the selection moved
@@ -1951,13 +1970,14 @@ final class AppModel {
         forgetRuntimeAgent(id)
         eventTasks.removeValue(forKey: id)?.cancel()
         terminals.removeValue(forKey: id)?.close()
-        if let chat = chats.removeValue(forKey: id) {
+        // Its chat is going away either way, and a restarted chat asks for a sign-in afresh.
+        endSignIn(of: id)
+        let closedChat = chats.removeValue(forKey: id)
+        if let closedChat {
             if restarting {
-                stopReplacedChat(chat, of: id)
+                stopReplacedChat(closedChat, of: id)
             } else {
-                // The agent gets a few seconds to exit on its own, which is not worth holding up a
-                // close for. Released without this, its process would outlive the tab.
-                Task { await chat.shutDown() }
+                stopClosedChat(closedChat, of: id)
             }
         }
         terminalStartTimes[id] = nil
@@ -1970,7 +1990,8 @@ final class AppModel {
         if launchedModels[id] != nil { launchedModels[id] = nil }
         if !restarting {
             launchGenerations[id] = nil
-            stoppingChats[id] = nil
+            // A closed chat's own stop stays: undoing the close has to wait for it.
+            if closedChat == nil { stoppingChats[id] = nil }
             scriptSessions[id] = nil
             pendingReviews[id] = nil
             forgetContext(of: id)

@@ -8,18 +8,25 @@ enum ChatRow: Identifiable, Equatable, Sendable {
     /// `endsTurn` marks the reply the turn closed with, which is the one worth a Copy button.
     case agent(ChatMessage, isStreaming: Bool, endsTurn: Bool)
     case thought(ChatMessage, isStreaming: Bool)
-    /// `steps` holds what the subagents among `calls` did, by the call that started each.
-    case tools(id: String, calls: [ToolCall], steps: [String: [ToolCall]] = [:])
+    /// `steps` holds what the subagents among `calls` did, by the call that started each, and
+    /// `subagents` how each of them stands.
+    case tools(id: String, calls: [ToolCall], steps: [String: [ToolCall]] = [:], subagents: SubagentLookup = SubagentLookup())
     /// The line that stands for a finished stretch of tool calls and thoughts. While the fold
     /// is open its steps follow as rows of their own.
     case fold(ActivityFold)
+    case turnStop(ChatTurnStop)
+    case compaction(ChatCompaction)
+    case question(ChatQuestionRecord)
 
     /// Stable while the row grows: a tool group is named after its first call.
     var id: String {
         switch self {
         case let .user(message), let .agent(message, _, _), let .thought(message, _): message.id
-        case let .tools(id, _, _): id
+        case let .tools(id, _, _, _): id
         case let .fold(fold): fold.id
+        case let .turnStop(stop): stop.id
+        case let .compaction(compaction): compaction.id
+        case let .question(question): question.id
         }
     }
 
@@ -30,6 +37,26 @@ enum ChatRow: Identifiable, Equatable, Sendable {
     /// `openFolds` names the folds the reader opened, whose steps are rows again.
     static func rows(for items: [ChatItem], isTurnRunning: Bool, openFolds: Set<String> = []) -> [ChatRow] {
         let (items, steps) = mainItems(of: items)
+        var lookup = SubagentLookup()
+        for case let .toolCall(call) in items where call.startsSubagent {
+            lookup.statuses[call.toolCallId] = SubagentStatus(call: call)
+        }
+        return rows(main: items, steps: steps, subagents: lookup, isTurnRunning: isTurnRunning, openFolds: openFolds)
+    }
+
+    /// The rows of the whole transcript, subagents the protocol exposes included: each shows
+    /// under the call that links to it, or a stand-in call where it was announced. `awaiting`
+    /// names the subagents with a request open.
+    static func rows(for transcript: ChatTranscript, isTurnRunning: Bool, openFolds: Set<String> = [], awaiting: Set<String> = []) -> [ChatRow] {
+        let (items, steps) = transcript.presentation()
+        let stepCalls = steps.mapValues { $0.compactMap(\.toolCallValue) }
+        let lookup = transcript.subagentLookup(for: items, steps: stepCalls, awaiting: awaiting)
+        return rows(main: items, steps: stepCalls, subagents: lookup, isTurnRunning: isTurnRunning, openFolds: openFolds)
+    }
+
+    private static func rows(
+        main items: [ChatItem], steps: [String: [ToolCall]], subagents: SubagentLookup, isTurnRunning: Bool, openFolds: Set<String>
+    ) -> [ChatRow] {
         var rows: [ChatRow] = []
         rows.reserveCapacity(items.count)
         // The activity a running turn ends on is still being added to, and is shown in full:
@@ -51,13 +78,16 @@ enum ChatRow: Identifiable, Equatable, Sendable {
                 var groupID = item.id
                 var calls: [ToolCall] = []
                 var groupSteps: [String: [ToolCall]] = [:]
-                if !lastGroupIsClosed, case let .tools(id, earlier, earlierSteps) = rows.last {
-                    (groupID, calls, groupSteps) = (id, earlier, earlierSteps)
+                var groupSubagents = SubagentLookup()
+                if !lastGroupIsClosed, case let .tools(id, earlier, earlierSteps, earlierSubagents) = rows.last {
+                    (groupID, calls, groupSteps, groupSubagents) = (id, earlier, earlierSteps, earlierSubagents)
                     rows.removeLast()
                 }
                 if let own = steps[call.toolCallId] { groupSteps[call.toolCallId] = own }
-                rows.append(.tools(id: groupID, calls: calls + [call], steps: groupSteps))
-            case .userMessage, .agentMessage:
+                if let status = subagents.statuses[call.toolCallId] { groupSubagents.statuses[call.toolCallId] = status }
+                for (id, reference) in subagents.references(of: call) { groupSubagents.references[id] = reference }
+                rows.append(.tools(id: groupID, calls: calls + [call], steps: groupSteps, subagents: groupSubagents))
+            case .userMessage, .agentMessage, .turnStop, .compaction, .question:
                 break
             }
             lastGroupIsClosed = false
@@ -78,11 +108,51 @@ enum ChatRow: Identifiable, Equatable, Sendable {
             }
         }
 
-        for (index, item) in items.enumerated() {
+        /// Subagents started side by side, from `start` on: their indices, which may skip
+        /// replies with nothing in them. Empty unless there are enough to fold.
+        func subagentRun(from start: Int) -> [Int] {
+            var run: [Int] = []
+            var index = start
+            while index < items.count {
+                let item = items[index]
+                if let call = item.toolCallValue, subagents.statuses[call.toolCallId] != nil {
+                    run.append(index)
+                } else if case .agentMessage = item, !item.isSpoken {
+                    // Not on the page, so not between them either.
+                } else {
+                    break
+                }
+                index += 1
+            }
+            return run.count >= SubagentGroup.minimumCount ? run : []
+        }
+
+        var index = 0
+        while index < items.count {
+            let item = items[index]
+            defer { index += 1 }
             let isLast = index == items.count - 1
-            if index < liveStart, ActivityFold.canHold(item) {
+            // A subagent stays on the page like an edit does, whatever its call looks like.
+            let isSubagent = item.toolCallValue.map { subagents.statuses[$0.toolCallId] != nil } ?? false
+            if index < liveStart, !isSubagent, ActivityFold.canHold(item) {
                 stretch.append(item)
                 continue
+            }
+            if isSubagent {
+                let run = subagentRun(from: index)
+                if !run.isEmpty {
+                    flushStretch()
+                    let members = run.map { items[$0] }
+                    let phases = members.compactMap { $0.toolCallValue.flatMap { subagents.statuses[$0.toolCallId]?.phase } }
+                    let fold = ActivityFold(subagents: members, phases: phases, openedByReader: openFolds.contains(ActivityFold.id(firstItemID: item.id)))
+                    rows.append(.fold(fold))
+                    if fold.isOpen {
+                        members.forEach(appendActivity)
+                        lastGroupIsClosed = true
+                    }
+                    index = run[run.count - 1]
+                    continue
+                }
             }
             switch item {
             case let .userMessage(message):
@@ -92,11 +162,22 @@ enum ChatRow: Identifiable, Equatable, Sendable {
                 // An empty message is not on the page, so it does not end a stretch either.
                 guard item.isSpoken else { continue }
                 flushStretch()
-                let nextIsPrompt = if !isLast, case .userMessage = items[index + 1] { true } else { false }
-                rows.append(.agent(message, isStreaming: isLast && isTurnRunning, endsTurn: nextIsPrompt || (isLast && !isTurnRunning)))
+                // The line a stopped turn ends on goes under its reply, which still ends the turn.
+                let next = items[(index + 1)...].first { if case .turnStop = $0 { false } else { true } }
+                let nextIsPrompt = if case .userMessage = next { true } else { false }
+                rows.append(.agent(message, isStreaming: isLast && isTurnRunning, endsTurn: nextIsPrompt || (next == nil && !isTurnRunning)))
             case .agentThought, .toolCall:
                 flushStretch()
                 appendActivity(item)
+            case let .turnStop(stop):
+                flushStretch()
+                rows.append(.turnStop(stop))
+            case let .compaction(compaction):
+                flushStretch()
+                rows.append(.compaction(compaction))
+            case let .question(question):
+                flushStretch()
+                rows.append(.question(question))
             }
         }
         flushStretch()
@@ -107,33 +188,22 @@ enum ChatRow: Identifiable, Equatable, Sendable {
     /// each of them instead of in the conversation: a subagent in the background goes on for
     /// minutes while the main agent talks, and its steps would land between unrelated replies.
     static func mainItems(of items: [ChatItem]) -> (items: [ChatItem], steps: [String: [ToolCall]]) {
-        // Nearly every transcript has none, and is handed back as it came.
-        guard items.contains(where: { $0.subagentParent != nil }) else { return (items, [:]) }
-        let known = Set(items.compactMap { item in
-            if case let .toolCall(call) = item { call.toolCallId } else { nil }
-        })
-        var main: [ChatItem] = []
-        var steps: [String: [ToolCall]] = [:]
-        for item in items {
-            // A step whose subagent was never announced has nowhere else to go.
-            if case let .toolCall(call) = item, let parent = call.parentToolCallId, known.contains(parent) {
-                steps[parent, default: []].append(call)
-            } else {
-                main.append(item)
-            }
-        }
-        return (main, steps)
+        let (main, steps) = ChatTranscript.withoutMetaSteps(items)
+        return (main, steps.mapValues { $0.compactMap(\.toolCallValue) })
     }
 
     private enum Family {
-        case user, agent, activity
+        /// `note` is the line a stopped turn ends on, `divider` a compaction's line across the column.
+        case user, agent, activity, note, divider
     }
 
     private var family: Family {
         switch self {
         case .user: .user
         case .agent: .agent
-        case .thought, .tools, .fold: .activity
+        case .thought, .tools, .fold, .question: .activity
+        case .turnStop: .note
+        case .compaction: .divider
         }
     }
 
@@ -148,6 +218,12 @@ enum ChatRow: Identifiable, Equatable, Sendable {
             return 28
         case (.user, _): return 20
         case (.activity, .activity): return 0
+        // Straight under the reply's Copy line, so the note reads as the turn's last word.
+        case (.agent, .note): return 0
+        case (.activity, .note): return 6
+        // A compaction can land between two tool calls. The line has room of its own inside its
+        // row; a little more on each side keeps it from reading as an underline.
+        case (.divider, .activity), (.activity, .divider): return 8
         default: return 14
         }
     }
@@ -161,7 +237,7 @@ enum ChatRow: Identifiable, Equatable, Sendable {
         case nil: 0
         case .user: 20
         case .agent: ChatMetrics.replyFooterHeight - ChatMetrics.activityRowHeight
-        case .activity: 6
+        case .activity, .note, .divider: 6
         }
     }
 
@@ -172,11 +248,17 @@ enum ChatRow: Identifiable, Equatable, Sendable {
         switch self {
         case let .user(message), let .agent(message, _, _), let .thought(message, _):
             message.id == itemID
-        case let .tools(_, calls, _):
+        case let .tools(_, calls, _, _):
             calls.contains { ChatItem.toolCall($0).id == itemID }
         case .fold:
             // Its steps are drawn by the rows after it, or not at all while it is closed.
             false
+        case let .turnStop(stop):
+            stop.id == itemID
+        case let .compaction(compaction):
+            compaction.id == itemID
+        case let .question(question):
+            question.id == itemID
         }
     }
 
@@ -186,12 +268,16 @@ enum ChatRow: Identifiable, Equatable, Sendable {
         switch self {
         case let .user(message), let .agent(message, _, _), let .thought(message, _):
             return message.id == match.itemID ? match.position : nil
-        case let .tools(_, calls, _):
+        case let .tools(_, calls, _, _):
             // The calls of a group are taken as equally tall, which is right until one is opened
             // and close enough after.
             guard let index = calls.firstIndex(where: { ChatItem.toolCall($0).id == match.itemID }) else { return nil }
             return (Double(index) + match.position) / Double(calls.count)
-        case .fold:
+        case let .compaction(compaction):
+            return compaction.id == match.itemID ? match.position : nil
+        case let .question(question):
+            return question.id == match.itemID ? match.position : nil
+        case .fold, .turnStop:
             return nil
         }
     }
@@ -275,16 +361,12 @@ enum ScrollFollowing {
 }
 
 private extension ChatItem {
-    var subagentParent: String? {
-        if case let .toolCall(call) = self { call.parentToolCallId } else { nil }
-    }
-
     /// A prompt or a reply with something in it: what ends a stretch of activity.
     var isSpoken: Bool {
         switch self {
         case .userMessage: true
         case let .agentMessage(message): !message.text.isEmpty || !message.attachments.isEmpty
-        case .agentThought, .toolCall: false
+        case .agentThought, .toolCall, .turnStop, .compaction, .question: false
         }
     }
 }

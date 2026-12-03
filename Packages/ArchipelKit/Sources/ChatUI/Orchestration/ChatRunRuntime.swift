@@ -60,6 +60,11 @@ public final class ChatRunRuntime: RunRuntime {
             throw StartError(message: "\(request.agent.rawValue) has no chat to run this in, or is not installed.")
         }
         let id = request.sessionID
+        // A run goes on with nobody watching, and a question nobody answers would hold it for
+        // good. Not advertised, the agent never asks: it falls back as it does for any client
+        // without them. Suggestions are for someone typing, which nobody is, and a run reads
+        // its result from the turn, so subagents stay inside the agent as they are without them.
+        chat.withheldFeatures = [.elicitationForm, .elicitationURL, .promptSuggestions, .subagents]
         chat.onEvent = { [weak self, weak chat] event in
             guard let self, let chat, self.chats[id] === chat else { return }
             self.receive(event, from: chat, in: id)
@@ -142,7 +147,8 @@ public final class ChatRunRuntime: RunRuntime {
         userTurns.remove(session)
         releaseIdleWaiters(of: session)
         reportedAsks[session] = nil
-        await chat.shutDown()
+        // The run is done with this conversation for good, so the agent may free it.
+        await chat.shutDown(closingSession: true)
     }
 
     public func respond(to askID: String, in session: UUID, optionID: String) async {
@@ -203,8 +209,23 @@ public final class ChatRunRuntime: RunRuntime {
             finishTurn(TurnResult(outcome: outcome), in: id)
         case .titleChanged, .usageChanged:
             break
+        case .agentNotice:
+            // The chat shows it to whoever looks. A turn's result is the agent's reply, and a
+            // passing remark must not change it.
+            break
         }
         syncPermissions(of: chat, in: id)
+        dismissQuestions(of: chat)
+    }
+
+    /// A question that arrives anyway, from an agent that asks without being told it may, is
+    /// put away at once so the turn goes on.
+    private func dismissQuestions(of chat: ChatSession) {
+        let open = chat.elicitations
+        guard !open.isEmpty else { return }
+        Task {
+            for elicitation in open { await chat.dismiss(elicitation) }
+        }
     }
 
     private func finishTurn(_ result: TurnResult, in id: UUID) {

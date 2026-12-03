@@ -64,11 +64,24 @@ extension ChatSession {
         var bubble: [ContentBlock] = text.isEmpty ? [] : [.text(text)]
         bubble += files.map { Self.linkBlock(for: $0) }
         let acceptsImages = promptCapabilities.image
+        let embedsText = promptCapabilities.embeddedContext
         return submit(showing: bubble) {
             await Task.detached(priority: .userInitiated) {
-                Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages)
+                Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText)
             }.value
         }
+    }
+
+    /// The prompt `continueTurn()` sends. Agents take it as it is meant without being told more.
+    static let continuePrompt = "Continue"
+
+    /// Asks the agent to go on after a turn that stopped at its output or step limit. The prompt
+    /// shows as the user's own, since that is what it is. Returns false when the last turn did
+    /// not stop at a limit or the chat cannot take a prompt now.
+    @discardableResult
+    public func continueTurn() -> Bool {
+        guard canAcceptPrompt, transcript.lastStopReason == .maxTokens || transcript.lastStopReason == .maxTurnRequests else { return false }
+        return submit([.text(Self.continuePrompt)], showsBubble: true)
     }
 
     /// Sends `text` as a prompt on the app's behalf, such as review comments or a reply from a
@@ -99,6 +112,7 @@ extension ChatSession {
     private func submit(showing bubble: [ContentBlock]?, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
         guard let client, let sessionID = agentSessionID, canAcceptPrompt else { return false }
         if let bubble { transcript.appendUserPrompt(bubble) }
+        transcript.dropPromptSuggestions()
         turnError = nil
         notice = nil
         isTurnRunning = true
@@ -142,15 +156,27 @@ extension ChatSession {
     /// refuses a prompt with any other, so an SVG or HEIC goes as a link instead.
     private nonisolated static let inlineImageTypes: Set<UTType> = [.png, .jpeg, .gif, .webP]
 
-    /// Reads image files, so call it off the main actor. A file that cannot be read goes as a link.
-    nonisolated static func promptBlocks(text: String, attachments: [URL], acceptsImages: Bool) -> [ContentBlock] {
+    /// A text file over this size goes as a link even to an agent that takes file contents: the
+    /// agent can read a large file itself, and in part, where inline it all goes to the model.
+    nonisolated static let maximumEmbeddedFileBytes = 128 << 10
+
+    /// All the text one prompt carries inline, so a dozen mid-sized files cannot add up to a
+    /// prompt that crowds out the conversation. Files past it go as links.
+    nonisolated static let maximumEmbeddedPromptBytes = 512 << 10
+
+    /// Reads image and text files, so call it off the main actor. A file that cannot be read goes
+    /// as a link. `embedsText` is whether the agent takes file contents in a prompt.
+    nonisolated static func promptBlocks(text: String, attachments: [URL], acceptsImages: Bool, embedsText: Bool = false) -> [ContentBlock] {
         var blocks: [ContentBlock] = []
         if !text.isEmpty { blocks.append(.text(text)) }
-        blocks += attachments.map { block(for: $0, acceptsImages: acceptsImages) }
+        var embeddedBytes = 0
+        for url in attachments {
+            blocks.append(block(for: url, acceptsImages: acceptsImages, embedsText: embedsText, embeddedBytes: &embeddedBytes))
+        }
         return blocks
     }
 
-    private nonisolated static func block(for url: URL, acceptsImages: Bool) -> ContentBlock {
+    private nonisolated static func block(for url: URL, acceptsImages: Bool, embedsText: Bool, embeddedBytes: inout Int) -> ContentBlock {
         let type = UTType(filenameExtension: url.pathExtension)
         if acceptsImages, let type, inlineImageTypes.contains(type), let mimeType = type.preferredMIMEType,
            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= maximumInlineImageBytes,
@@ -158,7 +184,24 @@ extension ChatSession {
         {
             return .image(data: data.base64EncodedString(), mimeType: mimeType, uri: url.absoluteString)
         }
+        if embedsText, let text = embeddableText(of: url, type: type, limit: min(maximumEmbeddedFileBytes, maximumEmbeddedPromptBytes - embeddedBytes)) {
+            embeddedBytes += text.utf8.count
+            return .resource(EmbeddedResource(uri: url.absoluteString, mimeType: type?.preferredMIMEType, contents: .text(text)))
+        }
         return linkBlock(for: url)
+    }
+
+    /// The file's text, when it is text and at most `limit` bytes. A type the system does not know
+    /// counts as text when the bytes are UTF-8: plenty of plain text files have no extension, or
+    /// one only their project knows.
+    private nonisolated static func embeddableText(of url: URL, type: UTType?, limit: Int) -> String? {
+        guard limit > 0, type.map({ $0.isDynamic || $0.conforms(to: .text) }) ?? true,
+              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size <= limit,
+              // The file can have grown since its size was read.
+              let data = try? Data(contentsOf: url), data.count <= limit
+        else { return nil }
+        return String(bytes: data, encoding: .utf8)
     }
 
     nonisolated static func linkBlock(for url: URL) -> ContentBlock {
@@ -178,8 +221,11 @@ extension ChatSession {
 
     // MARK: Stopping a turn
 
-    /// Asks the agent to stop the running turn. Open permission requests are answered as
-    /// cancelled. The turn goes on showing updates until the agent confirms it ended.
+    /// Asks the agent to stop the running turn. Open permission requests and the session's
+    /// questions are answered as cancelled. The turn goes on showing updates until the agent confirms it ended.
+    ///
+    /// A subagent's requests stay: the protocol leaves them to the user until that subagent
+    /// reports it was cancelled too, and one that keeps running keeps them.
     ///
     /// An agent that is still at it `Timing.cancelGrace` later sets `isCancelIgnored`, and calling
     /// this again then stops the agent and ends the chat: it can no longer be trusted to be in
@@ -191,7 +237,9 @@ extension ChatSession {
             return
         }
         isCancelling = true
-        permissionRequests.removeAll()
+        permissionRequests.removeAll { $0.subagentID == nil }
+        // `client.cancel` answers them; only the ones tied to the chat's own requests stay.
+        dropElicitations(where: { $0.sessionId != nil && $0.subagentID == nil }, transcript: &transcript)
         let turn = turnCount
         let grace = configuration.timing.cancelGrace
         cancelGraceTask = Task { [weak self] in
@@ -216,6 +264,7 @@ extension ChatSession {
         transcript.endTurn(.cancelled)
         transcript.endBackgroundWork()
         endTurnState()
+        dropAllRequests(transcript: &transcript)
         phase = .ended(ChatEnding(exitCode: nil, isClean: true, message: "\(agentName) was stopped."))
         emit(.agent(.processExited(code: Self.exitCode(reportedFor: .closedByClient))))
         connection?.terminateNow()
@@ -235,15 +284,11 @@ extension ChatSession {
         case .rejectOnce, .rejectAlways:
             // Agents need not report a refused call (Codex never does), and the status line
             // would name it as running for the rest of the turn. One that does report it wins.
-            transcript.markToolCallCancelled(id: request.toolCall.toolCallId)
+            transcript.markToolCallCancelled(id: request.toolCall.toolCallId, in: request.subagentID)
         default:
             break
         }
-        if let next = permissionRequests.first {
-            emit(Self.attentionEvent(for: next))
-        } else {
-            emit(.agent(.activity))
-        }
+        announceNextRequest()
         await client?.respond(toPermission: request.id, with: .selected(optionId: optionId))
     }
 
@@ -256,8 +301,8 @@ extension ChatSession {
         return Self.control(for: option).resolvedModelName
     }
 
-    /// The agent's settings for the composer, mode first, then model, then the rest in the
-    /// agent's order. Built from config options; an agent that sends none but has legacy modes
+    /// The agent's settings for the composer, mode first, then model, then what tunes the model
+    /// (its settings, speed and thinking), then the rest, each in the agent's order. Built from config options; an agent that sends none but has legacy modes
     /// gets one "Mode" control with `ChatControl.modeFallbackID`.
     public var controls: [ChatControl] {
         let options = transcript.configOptions
@@ -273,7 +318,7 @@ extension ChatSession {
             switch category {
             case .mode: 0
             case .model: 1
-            case .modelConfig, .thoughtLevel: 2
+            case .modelConfig, .speed, .thoughtLevel: 2
             default: 3
             }
         }
@@ -357,6 +402,10 @@ extension ChatSession {
 
     public func dismissNotice() {
         notice = nil
+    }
+
+    public func dismissAgentNotice(_ id: ChatAgentNotice.ID) {
+        agentNotices.removeAll { $0.id == id }
     }
 
     /// Asks the chat view to put the cursor in the composer.

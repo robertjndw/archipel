@@ -3,6 +3,32 @@ import EditorUI
 import SwiftUI
 import UISupport
 
+/// What the slot above the composer asks: the oldest open request, or for a moment after the
+/// agent finished with a page the user opened, that question once more, as done.
+@MainActor
+private struct DockAsk {
+    var permission: ChatPermissionRequest?
+    var question: ChatElicitation?
+    var isDone = false
+
+    init(session: ChatSession) {
+        switch session.pendingRequest {
+        case let .permission(request)?:
+            permission = request
+        case let .elicitation(elicitation)?:
+            question = elicitation
+        case nil:
+            if let finished = session.viewState.questions.finished {
+                question = finished
+                isDone = true
+            }
+        }
+    }
+
+    /// Changes when another request takes the slot, which is what animates.
+    var id: JSONRPCID? { permission?.id ?? question?.id }
+}
+
 /// One chat session: its transcript, whatever state it is in, and the composer.
 public struct ChatView: View {
     private let session: ChatSession
@@ -45,6 +71,7 @@ public struct ChatView: View {
             .environment(\.chatAgentName, session.agentName)
             .environment(\.chatPresentation, presentation)
             .environment(\.chatDiffCache, session.diffCache)
+            .environment(\.chatImageCache, session.imageCache)
             .environment(\.markdownPathLinker, session.pathLinker)
             // Links in replies go where the app sends links, not straight to the browser.
             .environment(\.openURL, OpenURLAction { url in
@@ -60,6 +87,9 @@ public struct ChatView: View {
         switch session.phase {
         case let .starting(step):
             ChatStartingView(step: step, cancel: { session.cancelStart() })
+                // The agent can ask while it signs in or opens the session, and the start waits
+                // for the answer. No composer yet, so the card takes the keys itself.
+                .overlay(alignment: .bottom) { startingQuestion }
                 .transition(.opacity)
         case let .failed(failure):
             ChatFailureView(failure: failure, session: session, actions: actions)
@@ -95,6 +125,11 @@ public struct ChatView: View {
                     .chatColumn(maxWidth: isEmpty ? ChatMetrics.welcomeComposerWidth : ChatMetrics.columnWidth)
                     .padding(.bottom, 12)
             }
+            if isEmpty, let history = actions.history, history.model.isSupported, session.offersHistory {
+                RecentConversations(history: history, current: session.agentSessionID, showAll: { session.showHistory() })
+                    .chatColumn(maxWidth: ChatMetrics.welcomeComposerWidth)
+                    .transition(.opacity)
+            }
             if isEmpty {
                 // A little more room below than above: the optical middle is above the real one.
                 Spacer(minLength: 0)
@@ -113,41 +148,87 @@ public struct ChatView: View {
         }
     }
 
-    /// The composer and what is docked on top of it: a passing notice, then the permission
-    /// request or, when nothing is being asked, the plan. One thing at a time above the composer
-    /// keeps the bottom of the pane calm.
+    /// The composer and what is docked on top of it: a passing notice, then the agent's oldest
+    /// open request, a permission or a question, or, when nothing is being asked, the plan. One
+    /// thing at a time above the composer keeps the bottom of the pane calm.
     private var dock: some View {
-        let request = session.permissionRequests.first
-        let choices = request.map { PermissionChoices(options: $0.options) }
+        let ask = DockAsk(session: session)
+        let permission = ask.permission
+        let choices = permission.map { PermissionChoices(options: $0.options) }
+        let question = ask.question.map { QuestionController(session: session, elicitation: $0, actions: actions) }
+
+        let (notice, waitingNotices) = DockNotice.current(chatNotice: session.notice, agentNotices: session.agentNotices)
 
         return VStack(spacing: 8) {
-            if let notice = session.notice {
-                NoticeCapsule(message: notice) { session.dismissNotice() }
-                    .transition(.opacity)
+            if let notice {
+                NoticeCapsule(notice: notice, waiting: waitingNotices) { dismiss(notice) }
+                    // A view per notice, so each gets its own countdown, and the next one rises
+                    // into the place of the last instead of only changing its words.
+                    .id(notice.id)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 8)))
             }
-            if let request {
+            if let permission {
                 PermissionCard(
-                    request: request, agentName: session.agentName, queued: session.permissionRequests.count,
-                    respond: { choice in respond(to: request, with: choice) }
+                    request: permission, agentName: session.agentName, queued: session.pendingRequestCount,
+                    subagentTitle: session.transcript.attributionTitle(ofSubagent: permission.subagentID),
+                    respond: { choice in respond(to: permission, with: choice) }
                 )
                 // A new card for each request, so the next one in the queue does not inherit the
                 // collapsed preview of the one before.
-                .id(request.id)
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 12)))
-            } else if !session.transcript.plan.isEmpty {
-                PlanView(entries: session.transcript.plan)
+                .id(permission.id)
+                .transition(askTransition)
+            } else if let question {
+                QuestionCard(
+                    controller: question, agentName: session.agentName, queued: max(session.pendingRequestCount, 1), isDone: ask.isDone,
+                    subagentTitle: session.transcript.attributionTitle(ofSubagent: question.elicitation.subagentID)
+                )
+                    .id(question.elicitation.id)
+                    .transition(askTransition)
+            } else if !session.transcript.plans.isEmpty {
+                PlanView(plans: session.transcript.plans, activeID: session.transcript.activePlanID)
                     .transition(.opacity)
             }
             ChatComposer(
                 session: session,
                 actions: actions,
-                allowPermission: answer(request, with: choices?.primary),
-                rejectPermission: answer(request, with: choices?.reject)
+                allowPermission: answer(permission, with: choices?.primary),
+                rejectPermission: answer(permission, with: choices?.reject),
+                question: ask.isDone ? nil : question
             )
         }
-        .animation(reduceMotion ? nil : Motion.selection, value: request?.id)
-        .animation(reduceMotion ? nil : Motion.hover, value: session.notice)
-        .animation(reduceMotion ? nil : Motion.disclosure, value: session.transcript.plan.isEmpty)
+        .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
+        .animation(reduceMotion ? nil : Motion.selection, value: notice?.id)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: session.transcript.plans.isEmpty)
+        .onChange(of: session.elicitations.map(\.id)) { _, ids in session.viewState.questions.keep(only: Set(ids)) }
+    }
+
+    private var askTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 12))
+    }
+
+    @ViewBuilder private var startingQuestion: some View {
+        let ask = DockAsk(session: session)
+        Group {
+            if let elicitation = ask.question {
+                QuestionCard(
+                    controller: QuestionController(session: session, elicitation: elicitation, actions: actions),
+                    agentName: session.agentName, queued: max(session.pendingRequestCount, 1), isDone: ask.isDone, takesKeys: !ask.isDone,
+                    subagentTitle: session.transcript.attributionTitle(ofSubagent: elicitation.subagentID)
+                )
+                .id(elicitation.id)
+                .transition(askTransition)
+                .chatColumn(maxWidth: ChatMetrics.welcomeComposerWidth)
+                .padding(.bottom, 12)
+            }
+        }
+        .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
+    }
+
+    private func dismiss(_ notice: DockNotice) {
+        switch notice.source {
+        case .chat: session.dismissNotice()
+        case let .agent(id): session.dismissAgentNotice(id)
+        }
     }
 
     private func answer(_ request: ChatPermissionRequest?, with choice: PermissionChoice?) -> (@MainActor () -> Void)? {

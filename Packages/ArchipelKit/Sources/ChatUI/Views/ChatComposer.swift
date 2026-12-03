@@ -12,6 +12,8 @@ struct ChatComposer: View {
     let allowPermission: (@MainActor () -> Void)?
     /// Answers the permission card with its reject button, when a card with one is showing.
     let rejectPermission: (@MainActor () -> Void)?
+    /// The question showing above the composer, which the keys answer while the draft is empty.
+    var question: QuestionController?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage private var recentModels: String
@@ -34,17 +36,22 @@ struct ChatComposer: View {
     @State private var fileIndexChanges = 0
     @State private var editor = ComposerEditor()
     @State private var recall = PromptRecall(history: [])
+    @State private var suggestionCycle = SuggestionCycle()
     @State private var isAttaching = false
+    /// Where the draft ends in the text view, for text drawn after it.
+    @State private var endOfText: CGRect?
     @Environment(\.chatPresentation) private var presentation
 
     init(
         session: ChatSession, actions: ChatViewActions,
-        allowPermission: (@MainActor () -> Void)?, rejectPermission: (@MainActor () -> Void)?
+        allowPermission: (@MainActor () -> Void)?, rejectPermission: (@MainActor () -> Void)?,
+        question: QuestionController? = nil
     ) {
         self.session = session
         self.actions = actions
         self.allowPermission = allowPermission
         self.rejectPermission = rejectPermission
+        self.question = question
         _recentModels = AppStorage(wrappedValue: "", RecentModels.key(agentName: session.agentName))
         // Same key the model list stars under, so a narrow pane's shortlist shows the stars.
         _favoriteModels = AppStorage(wrappedValue: "", FavoriteModels.key(agentName: session.agentName))
@@ -55,6 +62,8 @@ struct ChatComposer: View {
     /// for a mention to follow.
     private var completion: Completion? {
         guard dismissedCompletionDraft != session.draft else { return nil }
+        // The history panel opens in the list's place and has the keyboard meanwhile.
+        guard !session.isShowingHistory else { return nil }
         if let query = SlashCommands.query(in: session.draft) {
             let commands = SlashCommands.matches(session.transcript.availableCommands, query: query)
             return commands.isEmpty ? nil : .commands(commands)
@@ -128,11 +137,15 @@ struct ChatComposer: View {
                 )
                 // The mode's tip opens over the text, so like the composer's own two it waits
                 // for an empty draft.
-                .environment(\.composerHasRoomForTips, session.draft.isEmpty && session.permissionRequests.isEmpty)
+                .environment(\.composerHasRoomForTips, session.draft.isEmpty && !session.isAwaitingUser && suggestion == nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                let backgroundWork = session.transcript.backgroundWork
+                let backgroundWork = BackgroundWorkEntry.entries(in: session.transcript, awaiting: session.subagentsAwaitingUser)
                 if !backgroundWork.isEmpty {
-                    BackgroundWorkButton(work: backgroundWork, steps: ChatRow.mainItems(of: session.transcript.items).steps)
+                    BackgroundWorkButton(
+                        work: backgroundWork,
+                        reveal: { session.viewState.reveal(itemID: $0) },
+                        cancel: { id in Task { await session.cancelSubagent(id) } }
+                    )
                         .transition(.opacity)
                 }
                 if let usage = session.transcript.usage, usage.size > 0 {
@@ -161,6 +174,7 @@ struct ChatComposer: View {
             }
         }
         .animation(reduceMotion ? nil : Motion.hover, value: completion == nil)
+        .conversationHistoryPanel(session: session, actions: actions)
         .animation(reduceMotion ? nil : Motion.disclosure, value: session.attachments)
         .animation(reduceMotion ? nil : Motion.disclosure, value: session.queuedPrompts)
         .onChange(of: session.draft) {
@@ -203,24 +217,42 @@ struct ChatComposer: View {
             ),
             height: $textHeight,
             focusRequests: session.composerFocusRequests,
-            accessibilityLabel: placeholder,
+            accessibilityLabel: SuggestionCycle.accessibilityLabel(placeholder: placeholder, suggestion: suggestion),
             editor: editor,
             onSelectionChange: { selection = $0 },
             onCommand: handle,
             onFiles: { session.addAttachments($0) },
+            onEndOfTextChange: { endOfText = $0 },
             zoom: zoom
         )
         .frame(height: textHeight)
         .overlay(alignment: .topLeading) {
-            if session.draft.isEmpty {
+            if session.draft.isEmpty, suggestion == nil {
                 Text(verbatim: placeholder)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+            } else if let commandHint, let endOfText {
+                ComposerGhostText(text: commandHint, caret: endOfText)
             }
         }
+        .promptSuggestionGhost(suggestion)
+        // Read out once, since the hint is drawn outside the text VoiceOver reads.
+        .onChange(of: commandHint) { _, hint in
+            if let hint { ChatAnnouncement.post(hint) }
+        }
         .padding(.trailing, 6)
+    }
+
+    /// What the slash command just chosen takes as its argument, while the draft is only that
+    /// command.
+    private var commandHint: String? {
+        SlashCommands.inputHint(for: session.draft, in: session.transcript.availableCommands)
+    }
+
+    private var suggestion: ChatPromptSuggestion? {
+        SuggestionVisibility.shown(in: session, presentation: presentation, hasCommandHint: commandHint != nil)
     }
 
     /// While a turn runs the placeholder says that Return queues the message.
@@ -240,7 +272,7 @@ struct ChatComposer: View {
     private func handle(_ command: ComposerCommand, hasMarkedText: Bool) -> ComposerAction {
         let completion = completion
         recall.history = PromptRecall.history(of: session.transcript.items)
-        let context = ComposerKeyContext(
+        var context = ComposerKeyContext(
             hasMarkedText: hasMarkedText,
             isCompletionVisible: completion != nil,
             isFindVisible: session.viewState.find.isPresented,
@@ -249,12 +281,22 @@ struct ChatComposer: View {
             isDraftEmpty: session.draft.isEmpty && session.attachments.isEmpty,
             canAllowPermission: allowPermission != nil,
             canRejectPermission: rejectPermission != nil,
+            isQuestionOpen: question != nil,
+            isHistoryVisible: session.isShowingHistory,
             hasQueuedPrompts: !session.queuedPrompts.isEmpty,
             canRecallOlder: session.attachments.isEmpty && recall.canRecallOlder(draft: session.draft),
             canRecallNewer: recall.canRecallNewer(draft: session.draft),
-            canCycleMode: modeControl?.nextChoice != nil
+            canCycleMode: modeControl?.nextChoice != nil,
+            isSuggestionShowing: suggestion != nil,
+            canCycleSuggestion: suggestionCycle.canCycle(draft: session.draft, suggestions: session.promptSuggestions)
         )
-        let action = ComposerKeys.action(for: command, in: context)
+        var action = ComposerKeys.action(for: command, in: context)
+        if case let .answerQuestion(key) = action, question?.handle(key) != true {
+            // A key the question has no use for, such as Left on a card of one question: it does
+            // what it would do with no card open.
+            context.isQuestionOpen = false
+            action = ComposerKeys.action(for: command, in: context)
+        }
         switch action {
         case .send: send()
         case .cancelTurn: stop()
@@ -274,6 +316,10 @@ struct ChatComposer: View {
             dismissedCompletionDraft = session.draft
         case .dismissFind:
             session.dismissFind()
+        case .dismissHistory:
+            session.dismissHistory()
+        case .declineQuestion:
+            question?.escape()
         case .editQueuedPrompt:
             session.editLastQueuedPrompt()
             dismissedCompletionDraft = session.draft
@@ -298,7 +344,12 @@ struct ChatComposer: View {
                     if pendingMode == next.value { pendingMode = nil }
                 }
             }
-        case .insertNewline, .swallow, .passThrough:
+        case .acceptSuggestion:
+            if let text = suggestionCycle.fill(editor, draft: session.draft, suggestions: session.promptSuggestions) {
+                // Like a recalled prompt: a "/command" put in this way must not open the list.
+                dismissedCompletionDraft = text
+            }
+        case .insertNewline, .swallow, .passThrough, .answerQuestion:
             break
         }
         return action

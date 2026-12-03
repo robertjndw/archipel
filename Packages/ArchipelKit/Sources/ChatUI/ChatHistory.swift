@@ -1,0 +1,415 @@
+import ACPKit
+import Foundation
+import Observation
+
+/// An agent's earlier conversations in one worktree, as the chat views show them: the recent ones
+/// under the welcome and all of them in the history panel.
+///
+/// The app owns it and fills it, from a chat's connection or a `ChatAgentService`, and shares one
+/// between the chat tabs of the same agent and worktree. The views only read it and ask through
+/// `ChatViewActions.History`. Whether a conversation is the one a tab shows depends on the tab, so
+/// `entries(current:)` takes that from the view.
+///
+/// Deleting is undoable for `undoWindow`: the row goes at once, and the agent is only asked once
+/// the window has passed or `commitPendingDeletion()` is called, which the panel does as it
+/// closes.
+@MainActor @Observable
+public final class ChatHistory {
+    /// One conversation as the agent listed it.
+    public struct Record: Identifiable, Equatable, Sendable {
+        public var id: String
+        /// Nil when the agent gave none, or only white space.
+        public var title: String?
+        public var updatedAt: Date?
+
+        public init(id: String, title: String?, updatedAt: Date?) {
+            self.id = id
+            self.title = title
+            self.updatedAt = updatedAt
+        }
+    }
+
+    /// A conversation as one tab shows it.
+    public struct Entry: Identifiable, Equatable, Sendable {
+        public var id: String
+        /// The agent's title, or `ChatHistory.untitled`.
+        public var title: String
+        public var hasTitle: Bool
+        public var updatedAt: Date?
+        /// The conversation of the tab that shows the list.
+        public var isCurrent: Bool
+        /// Open in another tab of the app.
+        public var isOpenElsewhere: Bool
+
+        /// A conversation open in any tab is never offered for deletion: the agent would lose it
+        /// under a chat that still works on it.
+        public var isOpen: Bool { isCurrent || isOpenElsewhere }
+
+        public init(id: String, title: String, hasTitle: Bool = true, updatedAt: Date?, isCurrent: Bool = false, isOpenElsewhere: Bool = false) {
+            self.id = id
+            self.title = title
+            self.hasTitle = hasTitle
+            self.updatedAt = updatedAt
+            self.isCurrent = isCurrent
+            self.isOpenElsewhere = isOpenElsewhere
+        }
+    }
+
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case loading
+        /// The text is for the user.
+        case failed(String)
+    }
+
+    /// What asked for the list, which decides where it may come from.
+    public enum Trigger: Equatable, Sendable {
+        /// The welcome of a ready chat appeared. Only a connection that is open already is asked,
+        /// since a welcome is no reason to start an agent.
+        case welcome
+        /// The user opened the panel.
+        case panel
+        /// The user asked again after a failure. Ignores the cache.
+        case retry
+    }
+
+    /// Why a load did not bring a list, sorted by what the views do about it.
+    public enum LoadFailure: Equatable, Sendable {
+        /// The agent does not list conversations: the feature goes away.
+        case unsupported
+        /// Nobody waits for the answer any more.
+        case cancelled
+        /// There cannot be anything to list, such as for an agent whose chat adapter was never
+        /// installed.
+        case nothingToList
+        case message(String)
+    }
+
+    /// A deletion that can still be undone.
+    public struct PendingDeletion: Equatable, Sendable {
+        public var record: Record
+
+        public var title: String { record.title ?? ChatHistory.untitled }
+    }
+
+    public nonisolated static let untitled = "Untitled conversation"
+    /// How long a list is good for before opening the panel asks again.
+    public static let freshness: Duration = .seconds(60)
+    public static let defaultUndoWindow: Duration = .seconds(5)
+    /// While a search is typed, pages are fetched until the agent has no more or this many
+    /// conversations are loaded, whichever comes first.
+    public static let searchLoadLimit = 500
+
+    /// Newest first, conversations without a time last.
+    public private(set) var records: [Record] = []
+    public private(set) var phase: Phase = .idle
+    /// The agent has another page.
+    public private(set) var hasMore = false
+    /// Whether a list ever came back. Until then the views show the loading state, not "empty".
+    public private(set) var hasLoaded = false
+    /// Whether the agent lists conversations. The views hide every way in while this is false.
+    public var isSupported: Bool
+    public var canDelete: Bool
+    /// Ids of the conversations open in a tab of the app, the asking one included.
+    public var openConversations: Set<String> = []
+    public private(set) var pendingDeletion: PendingDeletion?
+    /// Why the last deletion failed, until the next one or until dismissed.
+    public private(set) var deletionError: String?
+    /// Deletions sent to the agent and not answered yet. Their rows stay away meanwhile.
+    public private(set) var deleting: Set<String> = []
+
+    /// Asks the agent to delete a conversation; returns what to tell the user when it could not.
+    /// Nil hook: the row is only taken away here.
+    @ObservationIgnored public var performDelete: (@MainActor (String) async -> String?)?
+
+    @ObservationIgnored private var loadedAt: ContinuousClock.Instant?
+    @ObservationIgnored private let undoWindow: Duration
+    @ObservationIgnored private let wait: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private var deletionTimer: Task<Void, Never>?
+    @ObservationIgnored private var deletionGeneration = 0
+
+    /// `wait` stands in for `Task.sleep` in tests, so the undo window can pass on command.
+    public init(
+        isSupported: Bool = true, canDelete: Bool = true,
+        undoWindow: Duration = ChatHistory.defaultUndoWindow,
+        wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.isSupported = isSupported
+        self.canDelete = canDelete
+        self.undoWindow = undoWindow
+        self.wait = wait
+    }
+
+    // MARK: Reading
+
+    /// The conversations to show to the tab whose own conversation is `current`, without the ones
+    /// being deleted.
+    public func entries(current: String?) -> [Entry] {
+        let hidden = deleting.union(pendingDeletion.map { [$0.record.id] } ?? [])
+        return Self.entries(from: records.filter { !hidden.contains($0.id) }, current: current, open: openConversations)
+    }
+
+    public static func entries(from records: [Record], current: String?, open: Set<String>) -> [Entry] {
+        records.map { record in
+            let isCurrent = record.id == current
+            return Entry(
+                id: record.id, title: record.title ?? untitled, hasTitle: record.title != nil, updatedAt: record.updatedAt,
+                isCurrent: isCurrent, isOpenElsewhere: !isCurrent && open.contains(record.id)
+            )
+        }
+    }
+
+    /// The entries whose title holds every word of `query`, ignoring case and accents, in their
+    /// order. Untitled ones only match when nothing is typed.
+    public static func filter(_ entries: [Entry], query: String) -> [Entry] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return entries }
+        return entries.filter { entry in
+            entry.hasTitle && words.allSatisfy { entry.title.localizedStandardContains($0) }
+        }
+    }
+
+    /// Whether a search for `query` should fetch another page: only the loaded pages are
+    /// searched, so a match further back would otherwise never show.
+    public func shouldLoadMore(forQuery query: String) -> Bool {
+        !query.trimmingCharacters(in: .whitespaces).isEmpty && hasMore && phase != .loading && records.count < Self.searchLoadLimit
+    }
+
+    // MARK: Turning the agent's list into records
+
+    /// The conversations of `directory`, newest first. The directory is also sent with the
+    /// request, but an agent may list everything anyway.
+    public static func records(from sessions: [SessionInfo], in directory: String) -> [Record] {
+        let directory = standardized(directory)
+        let records = sessions.lazy
+            .filter { standardized($0.cwd) == directory }
+            .map { session in
+                let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return Record(id: session.sessionId, title: title?.isEmpty == false ? title : nil, updatedAt: session.updatedDate)
+            }
+        return sorted(Array(records))
+    }
+
+    /// `page` added to `existing`: a conversation listed twice keeps its first place's record
+    /// replaced by the newer one, and the whole is sorted again.
+    public static func merging(_ page: [Record], into existing: [Record]) -> [Record] {
+        var byID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var order = existing.map(\.id)
+        for record in page {
+            if byID[record.id] == nil { order.append(record.id) }
+            byID[record.id] = record
+        }
+        return sorted(order.compactMap { byID[$0] })
+    }
+
+    /// Newest first; conversations without a time keep their order behind the dated ones.
+    static func sorted(_ records: [Record]) -> [Record] {
+        records.enumerated().sorted { lhs, rhs in
+            switch (lhs.element.updatedAt, rhs.element.updatedAt) {
+            case let (left?, right?) where left != right: left > right
+            case (nil, _?): false
+            case (_?, nil): true
+            default: lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
+    /// A folder the way agents are told about it: no trailing slash, which a stored folder URL
+    /// carries. Agents key their conversations by this string, so `session/new` and
+    /// `session/list` must spell it the same way. Nothing else is rewritten: resolving symlinks
+    /// here would turn `/private/tmp` into `/tmp` and no longer match what the agent sees.
+    public nonisolated static func agentFolder(_ path: String) -> String {
+        path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
+
+    /// Paths compared as directories: `/a/b/` and `/a/./b` are `/a/b`.
+    static func standardized(_ path: String) -> String {
+        let standardized = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL.path(percentEncoded: false)
+        return standardized.count > 1 && standardized.hasSuffix("/") ? String(standardized.dropLast()) : standardized
+    }
+
+    // MARK: Loading
+
+    /// Whether `trigger` should fetch now: a retry always does, otherwise only a list older than
+    /// `freshness`, one invalidated since, or none at all.
+    public func needsRefresh(for trigger: Trigger, at now: ContinuousClock.Instant) -> Bool {
+        if trigger == .retry { return true }
+        guard let loadedAt else { return true }
+        return loadedAt.duration(to: now) >= Self.freshness
+    }
+
+    /// The list no longer says what the agent holds: a conversation was started, renamed or
+    /// deleted. What is shown stays until the next fetch replaces it.
+    public func invalidate() {
+        loadedAt = nil
+    }
+
+    public func beginLoading() {
+        phase = .loading
+    }
+
+    /// A page arrived. `replacing` for a first page, which drops what an earlier list held.
+    public func receive(_ page: [Record], hasMore: Bool, replacing: Bool, at now: ContinuousClock.Instant) {
+        records = replacing ? Self.sorted(page) : Self.merging(page, into: records)
+        self.hasMore = hasMore
+        hasLoaded = true
+        phase = .idle
+        if replacing { loadedAt = now }
+    }
+
+    public func fail(_ failure: LoadFailure) {
+        switch failure {
+        case .unsupported:
+            isSupported = false
+            phase = .idle
+        case .cancelled:
+            phase = .idle
+        case .nothingToList:
+            receive([], hasMore: false, replacing: true, at: .now)
+        case let .message(text):
+            phase = .failed(text)
+        }
+    }
+
+    /// Why loading failed, sorted by what the views do about it. `agentName` is the agent's name
+    /// as the user knows it.
+    public nonisolated static func failure(for error: any Error, agentName: String) -> LoadFailure {
+        if error is CancellationError { return .cancelled }
+        if let error = error as? ChatSessionRequestError {
+            switch error {
+            case .unsupported: return .unsupported
+            case .timedOut: return .message("\(agentName) didn't respond.")
+            case .conversationIsOpen, .notATerminalMethod: return .message(error.localizedDescription)
+            }
+        }
+        if let error = error as? ChatAgentServiceError {
+            switch error {
+            case .unsupported: return .unsupported
+            case .cancelled: return .cancelled
+            case .notInstalled: return .nothingToList
+            case .signInRequired: return .message(signInMessage(agentName: agentName))
+            case let .couldNotStart(failure): return .message(failure.message)
+            case let .failed(message): return .message(message)
+            }
+        }
+        if let error = error as? ACPError {
+            if error.isAuthenticationRequired { return .message(signInMessage(agentName: agentName)) }
+            if error.isCancelled { return .cancelled }
+            if error.code == JSONRPCError.methodNotFound { return .unsupported }
+            if case .connectionClosed = error { return .message("\(agentName) quit unexpectedly.") }
+        }
+        return .message(ChatSession.readableMessage(error))
+    }
+
+    private nonisolated static func signInMessage(agentName: String) -> String {
+        "Sign in to \(agentName) to see earlier conversations."
+    }
+
+    // MARK: Deleting
+
+    /// Takes the conversation off the list and starts the undo window. A deletion still pending
+    /// is sent first: only the latest can be undone. Does nothing for a conversation open in a
+    /// tab, or when the agent cannot delete.
+    public func delete(_ id: String) {
+        guard canDelete, !openConversations.contains(id), !deleting.contains(id),
+              pendingDeletion?.record.id != id, let record = records.first(where: { $0.id == id })
+        else { return }
+        commitPendingDeletion()
+        deletionError = nil
+        pendingDeletion = PendingDeletion(record: record)
+        deletionGeneration += 1
+        let generation = deletionGeneration
+        let wait = wait
+        let window = undoWindow
+        deletionTimer = Task { [weak self] in
+            do {
+                try await wait(window)
+            } catch {
+                return
+            }
+            guard let self, self.deletionGeneration == generation else { return }
+            self.commitPendingDeletion()
+        }
+    }
+
+    /// Puts the pending deletion's conversation back. False when there was none.
+    @discardableResult
+    public func undoDelete() -> Bool {
+        guard pendingDeletion != nil else { return false }
+        deletionTimer?.cancel()
+        deletionTimer = nil
+        deletionGeneration += 1
+        pendingDeletion = nil
+        return true
+    }
+
+    /// Sends the pending deletion now, rather than when the undo window ends. The returned task
+    /// ends once the agent answered.
+    @discardableResult
+    public func commitPendingDeletion() -> Task<Void, Never>? {
+        guard let pending = pendingDeletion else { return nil }
+        deletionTimer?.cancel()
+        deletionTimer = nil
+        deletionGeneration += 1
+        pendingDeletion = nil
+        let id = pending.record.id
+        deleting.insert(id)
+        let perform = performDelete
+        return Task { [weak self] in
+            let problem = await perform?(id)
+            guard let self else { return }
+            self.deleting.remove(id)
+            if let problem {
+                // The row comes back where it was, since the records never lost it.
+                self.deletionError = problem
+            } else {
+                self.records.removeAll { $0.id == id }
+                self.invalidate()
+            }
+        }
+    }
+
+    public func dismissDeletionError() {
+        deletionError = nil
+    }
+}
+
+extension ChatHistory {
+    /// The rule for opening a conversation in a tab's place rather than beside it: nothing would
+    /// be lost. No message went out (an unconfirmed conversation id says the agent holds nothing
+    /// for it yet), no turn runs, nothing waits in the queue, and the composer is empty, since
+    /// the chat that loads the conversation starts with a new composer.
+    public struct BlankCheck: Equatable, Sendable {
+        public var hasUserMessage: Bool
+        public var isConversationConfirmed: Bool
+        public var isTurnRunning: Bool
+        public var hasQueuedPrompts: Bool
+        public var hasDraft: Bool
+
+        public init(hasUserMessage: Bool, isConversationConfirmed: Bool, isTurnRunning: Bool, hasQueuedPrompts: Bool, hasDraft: Bool) {
+            self.hasUserMessage = hasUserMessage
+            self.isConversationConfirmed = isConversationConfirmed
+            self.isTurnRunning = isTurnRunning
+            self.hasQueuedPrompts = hasQueuedPrompts
+            self.hasDraft = hasDraft
+        }
+
+        public var isBlank: Bool {
+            !hasUserMessage && !isConversationConfirmed && !isTurnRunning && !hasQueuedPrompts && !hasDraft
+        }
+    }
+}
+
+extension ChatSession {
+    /// Whether a conversation from the history can take this chat's place without anything being
+    /// lost; see `ChatHistory.BlankCheck`.
+    public var isBlankForHistory: Bool {
+        ChatHistory.BlankCheck(
+            hasUserMessage: transcript.items.contains { if case .userMessage = $0 { true } else { false } },
+            isConversationConfirmed: isAgentSessionIDConfirmed,
+            isTurnRunning: isTurnRunning,
+            hasQueuedPrompts: !queuedPrompts.isEmpty,
+            hasDraft: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        ).isBlank
+    }
+}

@@ -245,6 +245,14 @@ struct PaletteCommand: Identifiable {
                 isAvailable: session?.agentSessionID != nil
             ) { actions.restartFocusedSession(fresh: true) },
             PaletteCommand(
+                id: "conversation-history",
+                title: "Conversation History…",
+                symbol: "clock.arrow.circlepath",
+                shortcutHint: "⌘Y",
+                isAvailable: model.focusedSessionID.map(model.canShowHistory(for:)) ?? false,
+                refocusesTab: false
+            ) { if let id = model.focusedSessionID { model.showHistory(for: id) } },
+            PaletteCommand(
                 id: "switch-interface",
                 title: "Switch to \(switchTarget.title)",
                 symbol: switchTarget.symbolName,

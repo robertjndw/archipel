@@ -55,6 +55,35 @@ final class SettingsTests: ArchipelUITestCase {
         return bounce
     }
 
+    func testSigningOutMakesAChatAskToSignInAgain() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let stub = try sandbox.installChatAgentStub()
+        let chat = Session(title: "OpenCode", agent: .opencode, interface: .acp)
+        try launch(with: repository.workspace(sessions: [chat]), defaultAgent: "opencode")
+        // A chat that has started once is what tells Settings the agent can sign out.
+        try waitForChatLaunch(1, of: stub)
+        assertExists(chatComposer, "The chat should offer its composer once OpenCode is up.")
+
+        app.typeKey(",", modifierFlags: .command)
+        assertExists(settingsWindow, "⌘, should open Settings.")
+        settingsWindow.toolbars.buttons["Agents"].click()
+        waitUntil("Settings shows Agents") { self.settingsWindow.title == "Agents" }
+        selectAgent("opencode", named: "OpenCode", in: settingsWindow)
+        let signOut = settingsControl("settings.agents.opencode.signOut", in: settingsWindow)
+        assertExists(signOut, "An agent that offers to sign out should have an Account row.")
+        signOut.click()
+        let confirm = settingsWindow.buttons["Sign Out"]
+        assertExists(confirm, "Signing out should ask first.")
+        confirm.click()
+        waitUntilChatAgentReceived("logout", from: stub)
+        waitUntil("the agent is signed out") { stub.isSignedOut }
+
+        app.typeKey("w", modifierFlags: .command)
+        assertGone(settingsWindow, "⌘W should close Settings.")
+        // The open chat used the account too, so it does not wait for a prompt to be refused.
+        assertExists(chatSignIn, "A signed-out agent's chat should ask to sign in again.")
+    }
+
     func testADisabledAgentLeavesTheNewSessionMenuAndStaysOut() throws {
         try launch()
         let newCodexSession = menuItem("File", "New Codex Session")

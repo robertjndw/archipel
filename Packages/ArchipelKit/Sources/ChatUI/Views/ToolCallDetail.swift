@@ -6,6 +6,8 @@ import UISupport
 /// What a tool call row shows when opened: the files it touched, its output and its diffs.
 struct ToolCallDetail: View {
     let call: ToolCall
+    /// The subagents the call's content refers to, by session id.
+    var references: [String: SubagentReference] = [:]
     let openFile: (URL, Int?) -> Void
 
     @Environment(\.chatWorkingDirectory) private var workingDirectory
@@ -21,6 +23,14 @@ struct ToolCallDetail: View {
             ForEach(Array(call.textContent.enumerated()), id: \.offset) { _, text in
                 OutputBlock(text: text)
             }
+            let images = call.images
+            if !images.isEmpty {
+                FlowLayout(spacing: 8) {
+                    ForEach(Array(images.enumerated()), id: \.offset) { _, image in
+                        ToolImageThumbnailView(image: image)
+                    }
+                }
+            }
             if let output = call.terminalOutput, !output.isEmpty {
                 OutputBlock(text: output)
             }
@@ -33,8 +43,47 @@ struct ToolCallDetail: View {
                 InlineDiffView(oldText: diff.oldText, newText: diff.newText)
                     .equatable()
             }
+            let sessions = call.sessionReferences
+            if !sessions.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(sessions, id: \.self) { id in
+                        sessionLine(id)
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A session the call names, such as a subagent it waits for: the subagent's own line when
+    /// the chat knows it, otherwise only which session it is.
+    @ViewBuilder private func sessionLine(_ id: String) -> some View {
+        if let reference = references[id] {
+            HStack(spacing: ChatMetrics.symbolSpacing) {
+                SubagentLine(
+                    title: reference.title,
+                    note: SubagentStatus.note(phase: reference.status.phase, steps: reference.steps, workingDirectory: workingDirectory),
+                    phase: reference.status.phase
+                )
+                SubagentGlyph(phase: reference.status.phase)
+            }
+            .zoomedFont(.callout)
+            .foregroundStyle(.secondary)
+            .zoomedFrame(height: ChatMetrics.activityRowHeight)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(reference.title), \(SubagentStatus.spokenState(of: reference.status.phase))")
+            .accessibilityIdentifier("chat.subagent")
+        } else {
+            Label {
+                Text(verbatim: "Session: \(id)")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } icon: {
+                Image(systemName: "arrow.triangle.branch")
+            }
+            .zoomedFont(.callout)
+            .foregroundStyle(.tertiary)
+        }
     }
 
     private var locations: some View {
@@ -63,6 +112,68 @@ struct ToolCallDetail: View {
         }
         .zoomedFont(.callout)
     }
+}
+
+/// An image a tool call returned, at a size that leaves the transcript readable. A click opens
+/// it whole in the app the system picks.
+struct ToolImageThumbnailView: View {
+    let image: ToolCallImage
+
+    /// The longest side, before zoom. Small images keep their own size.
+    nonisolated static let maximumSide: CGFloat = 240
+
+    @Environment(\.chatImageCache) private var cache
+    @Environment(\.contentZoom) private var zoom
+    @Environment(\.displayScale) private var displayScale
+
+    private var name: String {
+        image.uri.flatMap(URL.init(string:))?.lastPathComponent.nilIfEmpty ?? "Image"
+    }
+
+    var body: some View {
+        switch (cache ?? .fallback).entry(for: image).state {
+        case .loading:
+            // Decoding takes a moment at most; a placeholder that size would only flash.
+            EmptyView()
+        case let .ready(thumbnail):
+            let size = Self.displaySize(for: thumbnail.pixelSize, zoom: zoom)
+            Button {
+                ToolImageCache.open(image)
+            } label: {
+                Image(decorative: thumbnail.image, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: size.width, height: size.height)
+                    .clipShape(.rect(cornerRadius: ChatMetrics.blockRadius, style: .continuous))
+                    // A white screenshot on the white page needs an edge to be seen as one.
+                    .overlay {
+                        RoundedRectangle(cornerRadius: ChatMetrics.blockRadius, style: .continuous)
+                            .strokeBorder(.quaternary, lineWidth: 1 / max(displayScale, 1))
+                    }
+                    .contentShape(.rect(cornerRadius: ChatMetrics.blockRadius))
+            }
+            .buttonStyle(.plain)
+            .help("Open \(name)")
+            .accessibilityLabel(name)
+            .accessibilityHint("Opens the image")
+            .accessibilityIdentifier("chat.toolCall.image")
+        case .failed:
+            Label("Image can't be shown", systemImage: "photo")
+                .zoomedFont(.callout)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    /// The thumbnail fits a square of `maximumSide` points, never larger than the image itself.
+    nonisolated static func displaySize(for pixels: CGSize, zoom: CGFloat) -> CGSize {
+        guard pixels.width > 0, pixels.height > 0 else { return .zero }
+        let scale = min(1, maximumSide / max(pixels.width, pixels.height)) * zoom
+        return CGSize(width: (pixels.width * scale).rounded(), height: (pixels.height * scale).rounded())
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// Monospaced text that scrolls both ways inside a capped height: command output, search hits.

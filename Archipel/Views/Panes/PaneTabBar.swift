@@ -337,6 +337,13 @@ struct PaneTabBar: View {
                     model.restartSession(id, fresh: true)
                 }
             }
+            if session.effectiveInterface == .acp, model.chats[id] != nil {
+                Button("Conversation History…", systemImage: "clock.arrow.circlepath") {
+                    model.select(tab: tab.id)
+                    model.showHistory(for: id)
+                }
+                .disabled(!model.canShowHistory(for: id))
+            }
             if model.canSwitchInterface(id) {
                 let target = session.effectiveInterface.other
                 // The words of the Tab menu and the command palette. "Open in" is for what leaves

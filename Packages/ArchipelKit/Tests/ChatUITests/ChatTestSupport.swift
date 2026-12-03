@@ -26,6 +26,11 @@ final class ScriptedAgent: Sendable {
         var authenticate: Reply = .result([:])
         var setMode: Reply = .result([:])
         var setConfigOption: Reply = .result(["configOptions": []])
+        /// One reply per `session/list`, in order; the last one repeats.
+        var list: [Reply] = [.result(["sessions": []])]
+        var delete: Reply = .result([:])
+        var close: Reply = .result([:])
+        var logout: Reply = .result([:])
     }
 
     let transport: InMemoryTransport
@@ -35,6 +40,7 @@ final class ScriptedAgent: Sendable {
         var script: Script
         var received: [JSONRPCMessage] = []
         var newSessionCount = 0
+        var listCount = 0
     }
 
     init(_ transport: InMemoryTransport, script: Script) {
@@ -58,15 +64,28 @@ final class ScriptedAgent: Sendable {
         loadSession: Bool = false,
         resume: Bool = false,
         image: Bool = false,
+        embeddedContext: Bool = false,
+        mcpHTTP: Bool = false,
+        mcpSSE: Bool = false,
         protocolVersion: Int = 1,
-        authMethods: [JSONValue] = []
+        authMethods: [JSONValue] = [],
+        list: Bool = false,
+        delete: Bool = false,
+        close: Bool = false,
+        logout: Bool = false
     ) -> JSONValue {
-        [
+        var sessionCapabilities: [String: JSONValue] = [:]
+        for (name, offered) in [("resume", resume), ("list", list), ("delete", delete), ("close", close)] where offered {
+            sessionCapabilities[name] = [:]
+        }
+        return [
             "protocolVersion": .number(Double(protocolVersion)),
             "agentCapabilities": [
                 "loadSession": .bool(loadSession),
-                "promptCapabilities": ["image": .bool(image)],
-                "sessionCapabilities": resume ? ["resume": [:]] : [:],
+                "promptCapabilities": ["image": .bool(image), "embeddedContext": .bool(embeddedContext)],
+                "mcpCapabilities": ["http": .bool(mcpHTTP), "sse": .bool(mcpSSE)],
+                "sessionCapabilities": .object(sessionCapabilities),
+                "auth": logout ? ["logout": [:]] : [:],
             ],
             "agentInfo": ["name": "fake-agent", "title": "Fake Agent", "version": "1.0.0"],
             "authMethods": .array(authMethods),
@@ -99,6 +118,17 @@ final class ScriptedAgent: Sendable {
         case ACPMethod.sessionResume: reply(id, script.resume)
         case ACPMethod.sessionSetMode: reply(id, script.setMode)
         case ACPMethod.sessionSetConfigOption: reply(id, script.setConfigOption)
+        case ACPMethod.sessionList:
+            let index = state.withLock { state in
+                defer { state.listCount += 1 }
+                return state.listCount
+            }
+            if let last = script.list.last {
+                reply(id, index < script.list.count ? script.list[index] : last)
+            }
+        case ACPMethod.sessionDelete: reply(id, script.delete)
+        case ACPMethod.sessionClose: reply(id, script.close)
+        case ACPMethod.logout: reply(id, script.logout)
         default:
             // Prompts stay open: the test finishes them.
             break
@@ -183,6 +213,37 @@ final class ScriptedAgent: Sendable {
         ))
     }
 
+    /// Sends `elicitation/create` with `params` given as JSON, written out as is so the order of
+    /// a form's fields survives.
+    func requestElicitation(id: JSONRPCID, params: String) throws {
+        let compact = params.replacingOccurrences(of: "\n", with: "")
+        let idJSON = switch id {
+        case let .int(value): String(value)
+        case let .string(value): "\"\(value)\""
+        }
+        try transport.sendRaw(Data(#"{"jsonrpc":"2.0","id":\#(idJSON),"method":"elicitation/create","params":\#(compact)}"#.utf8 + [0x0A]))
+    }
+
+    /// A form question for `sessionId` whose `properties` and `required` are JSON.
+    func requestForm(id: JSONRPCID, sessionId: String = "s-new", message: String = "Which one?", properties: String, required: String = "[]", toolCallId: String? = nil) throws {
+        let tool = toolCallId.map { #","toolCallId":"\#($0)""# } ?? ""
+        try requestElicitation(id: id, params: #"{"sessionId":"\#(sessionId)"\#(tool),"mode":"form","message":"\#(message)","requestedSchema":{"type":"object","properties":\#(properties),"required":\#(required)}}"#)
+    }
+
+    /// A URL question for `sessionId`.
+    func requestURL(id: JSONRPCID, sessionId: String = "s-new", elicitationId: String, url: String, message: String = "Sign in") throws {
+        try requestElicitation(id: id, params: #"{"sessionId":"\#(sessionId)","mode":"url","elicitationId":"\#(elicitationId)","url":"\#(url)","message":"\#(message)"}"#)
+    }
+
+    func completeElicitation(_ elicitationId: String) throws {
+        try send(.notification(method: ACPMethod.elicitationComplete, params: ["elicitationId": .string(elicitationId)]))
+    }
+
+    /// The answer the client sent to the agent's request `id`, once there is one.
+    func response(to id: JSONRPCID) -> Result<JSONValue, JSONRPCError>? {
+        responses.first { $0.id == id }?.result
+    }
+
     func withdraw(_ id: JSONRPCID) throws {
         try send(.notification(method: "$/cancel_request", params: ["requestId": try JSONValue(encoding: id)]))
     }
@@ -251,6 +312,8 @@ final class ChatHarness {
         stderr: String = "",
         timing: ChatSession.Timing = ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5)),
         exits: Bool = true,
+        features: ClientFeatures = [],
+        mcpServers: @escaping @Sendable () async -> [MCPServer] = { [] },
         resolveLaunch: (@Sendable (@escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> ChatLaunch)? = nil
     ) {
         let launched = Locked<[ScriptedAgent]>([])
@@ -260,7 +323,7 @@ final class ChatHarness {
         self.launched = launched
         self.template = template
         self.stderr = stderrText
-        let configuration = ChatSession.Configuration(
+        var configuration = ChatSession.Configuration(
             agentName: "Fake Agent",
             workingDirectory: "/repo",
             existingAgentSessionID: existingSessionID,
@@ -282,6 +345,8 @@ final class ChatHarness {
             },
             timing: timing
         )
+        configuration.features = features
+        configuration.mcpServers = mcpServers
         session = ChatSession(configuration: configuration)
         session.onEvent = { [weak self] event in self?.events.append(event) }
     }
@@ -292,6 +357,9 @@ final class ChatHarness {
     }
 
     var launchCount: Int { launched.withLock { $0.count } }
+
+    /// The agent of the latest launch, nil before the first; for waiting on one to start.
+    var latestAgent: ScriptedAgent? { launched.withLock { $0.last } }
 
     /// Changes the script future launches get.
     func editTemplate(_ body: (inout ScriptedAgent.Script) -> Void) {
@@ -341,6 +409,9 @@ extension ChatTranscript {
             case let .agentMessage(message): "agent: \(message.text)"
             case let .agentThought(message): "thought: \(message.text)"
             case let .toolCall(call): "tool \(call.toolCallId) \(call.kind.rawValue) \(call.status.rawValue): \(call.title)"
+            case let .turnStop(stop): "stopped: \(stop.reason.rawString)"
+            case let .compaction(compaction): "compaction \(compaction.compactionId) \(compaction.status.rawString): \(compaction.summary.text)"
+            case let .question(question): "question \(question.outcome): \(question.message)"
             }
         }
     }

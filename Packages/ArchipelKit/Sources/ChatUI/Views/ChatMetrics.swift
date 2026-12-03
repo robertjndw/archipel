@@ -54,6 +54,8 @@ extension EnvironmentValues {
     /// The chat's diffs; nil outside a chat, where `DiffCache.fallback` stands in. Optional so the
     /// default is not a new cache on every read.
     @Entry var chatDiffCache: DiffCache?
+    /// The chat's tool call images; nil outside a chat, where `ToolImageCache.fallback` stands in.
+    @Entry var chatImageCache: ToolImageCache?
 }
 
 extension View {

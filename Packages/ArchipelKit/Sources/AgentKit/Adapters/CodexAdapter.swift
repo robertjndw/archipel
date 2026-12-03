@@ -19,7 +19,9 @@ public struct CodexAdapter: AgentAdapter {
     public var fallbackHookSources: Set<String> { [Self.notifySource] }
 
     public var acp: ACPSupport? {
-        ACPSupport(registryID: "codex-acp", launch: .registry(cliExecutableVariable: nil), sharesConversationIDs: true)
+        // codex-acp 2.11 announces each subagent thread with `subagent_update`, sends its items and
+        // approvals under the subagent's session, and links the calls that wait on it.
+        ACPSupport(registryID: "codex-acp", launch: .registry(cliExecutableVariable: nil), sharesConversationIDs: true, exposesSubagents: true)
     }
 
     public var capabilities: AgentCapabilities {

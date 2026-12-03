@@ -94,6 +94,10 @@ extension ToolCall {
         if let path = locations.first?.path, !path.isEmpty {
             return "\(kind.fallbackTitle) \((path as NSString).lastPathComponent)"
         }
+        // The tool's own name says more than its kind, above all for the many filed as "other".
+        if firstLine.isEmpty, let toolName = toolName?.trimmingCharacters(in: .whitespaces), !toolName.isEmpty {
+            return toolName
+        }
         return firstLine.isEmpty || kind != .other ? kind.fallbackTitle : firstLine
     }
 
@@ -137,10 +141,22 @@ extension ToolCall {
         }
     }
 
+    /// The image blocks of the content, in order.
+    var images: [ToolCallImage] {
+        content.compactMap { item in
+            if case let .content(.image(data, mimeType, uri)) = item, !data.isEmpty {
+                ToolCallImage(data: data, mimeType: mimeType, uri: uri)
+            } else {
+                nil
+            }
+        }
+    }
+
     /// Whether expanding the row would show anything.
     var hasDetails: Bool {
-        !locations.isEmpty || !textContent.isEmpty || !diffs.isEmpty
+        !locations.isEmpty || !textContent.isEmpty || !diffs.isEmpty || !images.isEmpty
             || !(terminalOutput ?? "").isEmpty || (terminalExitCode ?? 0) != 0 || commandDiffersFromTitle
+            || !sessionReferences.isEmpty
     }
 
     /// The places an opened row lists: each once, and only the first few, since a search can

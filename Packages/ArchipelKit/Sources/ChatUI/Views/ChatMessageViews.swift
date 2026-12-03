@@ -279,6 +279,58 @@ struct TurnErrorView: View {
     }
 }
 
+/// Why a turn ended before its work was done, in a quiet line under its last reply. A turn cut
+/// off at a limit can be picked up again from here.
+///
+/// The row keeps its one line whether the link is offered or not, so nothing in the transcript
+/// moves when a new turn takes the link away.
+struct TurnEndNote: View {
+    let reason: StopReason
+    /// Set while this is the last turn's line and nothing runs, for a turn that hit a limit.
+    let continueTurn: (@MainActor () -> Void)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatAgentName) private var agentName
+
+    /// Only a limit leaves work that asking again can finish. A refusal would only be refused again.
+    private var isContinuable: Bool {
+        reason == .maxTokens || reason == .maxTurnRequests
+    }
+
+    private var message: String {
+        switch reason {
+        case .maxTokens: "Stopped at the output limit."
+        case .maxTurnRequests: "Stopped at the step limit."
+        case .refusal: "\(agentName ?? "The agent") declined to continue."
+        case .endTurn, .cancelled, .unknown: "The response ended early."
+        }
+    }
+
+    var body: some View {
+        let offersContinue = isContinuable && continueTurn != nil
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(verbatim: message)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if isContinuable {
+                Button("Continue") { continueTurn?() }
+                    .buttonStyle(.link)
+                    .opacity(offersContinue ? 1 : 0)
+                    .allowsHitTesting(offersContinue)
+                    .accessibilityHidden(!offersContinue)
+                    .accessibilityHint("Asks the agent to go on where it stopped")
+                    .accessibilityIdentifier("chat.turnEnd.continue")
+            }
+            Spacer(minLength: 0)
+        }
+        .zoomedFont(.callout)
+        .zoomedFrame(height: ChatMetrics.activityRowHeight)
+        .animation(reduceMotion ? nil : Motion.hover, value: offersContinue)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.turnEnd")
+    }
+}
+
 // MARK: Attachments
 
 /// A file that went along with a message.

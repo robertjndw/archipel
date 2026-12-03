@@ -8,6 +8,9 @@ public enum ACPMethod {
     public static let sessionLoad = "session/load"
     public static let sessionResume = "session/resume"
     public static let sessionClose = "session/close"
+    public static let sessionList = "session/list"
+    public static let sessionDelete = "session/delete"
+    public static let logout = "logout"
     public static let sessionPrompt = "session/prompt"
     public static let sessionCancel = "session/cancel"
     public static let sessionSetMode = "session/set_mode"
@@ -60,22 +63,147 @@ public struct ClientCapabilities: Sendable, Hashable, Codable {
         }
     }
 
+    /// Session updates the client can show. Each is sent as `{}` when on and left out when off.
+    public struct Session: Sendable, Hashable, Codable {
+        /// `compaction_update` and `compaction_summary_chunk`.
+        public var compaction: Bool
+        /// `notice` updates.
+        public var notices: Bool
+        /// Boolean config options, sent as `configOptions.boolean`.
+        public var booleanConfigOptions: Bool
+        /// `prompt_suggestions_update`. Still a draft in the protocol.
+        public var promptSuggestions: Bool
+
+        public init(compaction: Bool = false, notices: Bool = false, booleanConfigOptions: Bool = false, promptSuggestions: Bool = false) {
+            self.compaction = compaction
+            self.notices = notices
+            self.booleanConfigOptions = booleanConfigOptions
+            self.promptSuggestions = promptSuggestions
+        }
+
+        var isEmpty: Bool { self == Session() }
+
+        private enum CodingKeys: String, CodingKey { case compaction, notices, configOptions, promptSuggestions }
+        private enum ConfigOptionKeys: String, CodingKey { case boolean }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            compaction = container.capability(.compaction)
+            notices = container.capability(.notices)
+            promptSuggestions = container.capability(.promptSuggestions)
+            let configOptions = try? container.nestedContainer(keyedBy: ConfigOptionKeys.self, forKey: .configOptions)
+            booleanConfigOptions = configOptions?.capability(.boolean) ?? false
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeMarker(compaction, forKey: .compaction)
+            try container.encodeMarker(notices, forKey: .notices)
+            if booleanConfigOptions {
+                var configOptions = container.nestedContainer(keyedBy: ConfigOptionKeys.self, forKey: .configOptions)
+                try configOptions.encodeMarker(true, forKey: .boolean)
+            }
+            try container.encodeMarker(promptSuggestions, forKey: .promptSuggestions)
+        }
+    }
+
+    /// Which `elicitation/create` modes the client can present.
+    public struct Elicitation: Sendable, Hashable, Codable {
+        public var form: Bool
+        public var url: Bool
+
+        public init(form: Bool = false, url: Bool = false) {
+            self.form = form
+            self.url = url
+        }
+
+        var isEmpty: Bool { !form && !url }
+
+        private enum CodingKeys: String, CodingKey { case form, url }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            form = container.capability(.form)
+            url = container.capability(.url)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeMarker(form, forKey: .form)
+            try container.encodeMarker(url, forKey: .url)
+        }
+    }
+
     public var fs: FileSystem
     public var terminal: Bool
     public var auth: Auth
+    public var session: Session
+    /// `subagent_update` and the child sessions it announces.
+    public var subagents: Bool
+    /// `plan_update` and `plan_removed`, which replace the whole-list `plan` update.
+    public var plan: Bool
+    public var elicitation: Elicitation
     /// Extensions outside the protocol, which an agent that knows them acts on.
     public var meta: JSONValue?
 
-    public init(fs: FileSystem = FileSystem(), terminal: Bool = false, auth: Auth = Auth(), meta: JSONValue? = nil) {
+    public init(
+        fs: FileSystem = FileSystem(),
+        terminal: Bool = false,
+        auth: Auth = Auth(),
+        session: Session = Session(),
+        subagents: Bool = false,
+        plan: Bool = false,
+        elicitation: Elicitation = Elicitation(),
+        meta: JSONValue? = nil
+    ) {
         self.fs = fs
         self.terminal = terminal
         self.auth = auth
+        self.session = session
+        self.subagents = subagents
+        self.plan = plan
+        self.elicitation = elicitation
         self.meta = meta
     }
 
     private enum CodingKeys: String, CodingKey {
-        case fs, terminal, auth
+        case fs, terminal, auth, session, subagents, plan, elicitation
         case meta = "_meta"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        fs = container.lenient(FileSystem.self, forKey: .fs) ?? FileSystem()
+        terminal = container.capability(.terminal)
+        auth = container.lenient(Auth.self, forKey: .auth) ?? Auth()
+        session = container.lenient(Session.self, forKey: .session) ?? Session()
+        subagents = container.capability(.subagents)
+        plan = container.capability(.plan)
+        elicitation = container.lenient(Elicitation.self, forKey: .elicitation) ?? Elicitation()
+        meta = container.lenient(JSONValue.self, forKey: .meta)
+    }
+
+    // `fs`, `terminal` and `auth` always go out, as they did before the newer markers existed.
+    // The newer ones are left out when off: agents test some of them for presence alone (Claude's
+    // adapter checks `plan != null`), so sending `false` would switch a feature on.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(fs, forKey: .fs)
+        try container.encode(terminal, forKey: .terminal)
+        try container.encode(auth, forKey: .auth)
+        if !session.isEmpty { try container.encode(session, forKey: .session) }
+        try container.encodeMarker(subagents, forKey: .subagents)
+        try container.encodeMarker(plan, forKey: .plan)
+        if !elicitation.isEmpty { try container.encode(elicitation, forKey: .elicitation) }
+        try container.encodeIfPresent(meta, forKey: .meta)
+    }
+}
+
+private extension KeyedEncodingContainer {
+    /// A capability marker the client sends: `{}` when on, nothing when off.
+    mutating func encodeMarker(_ isOn: Bool, forKey key: Key) throws {
+        guard isOn else { return }
+        try encode(JSONValue.object([:]), forKey: key)
     }
 }
 
@@ -344,9 +472,6 @@ public struct AuthenticateRequest: Sendable, Hashable, Codable {
 
 // MARK: - Sessions
 
-/// MCP servers the agent should connect to. This client never passes any, but the field is required.
-public typealias MCPServer = JSONValue
-
 public struct NewSessionRequest: Sendable, Hashable, Codable {
     public var cwd: String
     public var mcpServers: [MCPServer]
@@ -545,6 +670,8 @@ public enum ConfigOptionCategory: OpenStringEnum {
     case mode
     case model
     case modelConfig
+    /// How fast the agent answers, such as a fast mode toggle.
+    case speed
     case thoughtLevel
     case custom
     case unknown(String)
@@ -554,6 +681,7 @@ public enum ConfigOptionCategory: OpenStringEnum {
         case "mode": self = .mode
         case "model": self = .model
         case "model_config": self = .modelConfig
+        case "speed": self = .speed
         case "thought_level": self = .thoughtLevel
         case "custom": self = .custom
         default: self = .unknown(rawString)
@@ -565,6 +693,7 @@ public enum ConfigOptionCategory: OpenStringEnum {
         case .mode: "mode"
         case .model: "model"
         case .modelConfig: "model_config"
+        case .speed: "speed"
         case .thoughtLevel: "thought_level"
         case .custom: "custom"
         case let .unknown(value): value

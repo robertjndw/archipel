@@ -13,6 +13,23 @@ final class ChatViewState {
     /// Times the running turn for the status line.
     private(set) var turnClock = TurnClock()
     let find = ChatFindModel()
+    /// The conversation history panel over the composer.
+    let history = ChatHistoryPresentation()
+    /// What the user has answered so far in the agent's open questions.
+    let questions = QuestionDrafts()
+    /// The last request to scroll the transcript to an item. Each request is new, so asking for
+    /// the same item twice scrolls twice.
+    private(set) var itemReveal: ItemReveal?
+
+    struct ItemReveal: Equatable {
+        var itemID: String
+        var number: Int
+    }
+
+    /// Scrolls the transcript to the row of the item `itemID`, opening what hides it.
+    func reveal(itemID: String) {
+        itemReveal = ItemReveal(itemID: itemID, number: (itemReveal?.number ?? 0) + 1)
+    }
 
     @ObservationIgnored private var isFollowing = false
 
@@ -30,7 +47,7 @@ final class ChatViewState {
 
     private func track(_ session: ChatSession) {
         let (turn, isWaiting) = withObservationTracking {
-            (session.isTurnRunning ? session.turnCount : nil, !session.permissionRequests.isEmpty)
+            (session.isTurnRunning ? session.turnCount : nil, session.isAwaitingUser)
         } onChange: { [weak self, weak session] in
             // Observation reports a change before it is made. Reading it comes a step later.
             Task { @MainActor in

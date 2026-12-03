@@ -457,31 +457,93 @@ private struct ControlChoices: View {
     }
 }
 
-/// How full the agent's context window is.
+/// How full the agent's context window is. When the agent reports what the conversation has
+/// cost, the ring also opens onto both figures; nothing about the cost is shown otherwise.
 struct ContextUsageRing: View {
     let usage: UsageUpdate
+
+    @State private var showsDetails = false
 
     private var fraction: Double {
         usage.size > 0 ? min(Double(usage.used) / Double(usage.size), 1) : 0
     }
 
     var body: some View {
+        if let cost = usage.cost.map(Self.formatted) {
+            Button {
+                showsDetails.toggle()
+            } label: {
+                ring
+            }
+            .buttonStyle(.plain)
+            .barItem(isActive: showsDetails)
+            .help("\(summary)\n\(cost) spent")
+            .accessibilityLabel("Context")
+            .accessibilityValue("\(summary), \(cost) spent")
+            .accessibilityHint("Shows the context and the cost")
+            .accessibilityIdentifier("chat.usage")
+            .popover(isPresented: $showsDetails, arrowEdge: .top) {
+                UsageDetails(context: figures, cost: cost)
+            }
+        } else {
+            ring
+                .help(summary)
+                .accessibilityElement()
+                .accessibilityLabel("Context")
+                .accessibilityValue(summary)
+                .accessibilityIdentifier("chat.usage")
+        }
+    }
+
+    private var ring: some View {
         ProgressRing(fraction: fraction)
             .zoomedFrame(width: 14, height: 14)
             .zoomedFrame(width: 20, height: 20)
             .contentShape(.rect)
-            .help(summary)
-            .accessibilityElement()
-            .accessibilityLabel("Context")
-            .accessibilityValue(summary)
-            .accessibilityIdentifier("chat.usage")
     }
 
+    private var percent: String { fraction.formatted(.percent.precision(.fractionLength(0))) }
+    private var used: String { usage.used.formatted(.number.notation(.compactName)) }
+    private var size: String { usage.size.formatted(.number.notation(.compactName)) }
+
     private var summary: String {
-        let percent = fraction.formatted(.percent.precision(.fractionLength(0)))
-        let used = usage.used.formatted(.number.notation(.compactName))
-        let size = usage.size.formatted(.number.notation(.compactName))
-        return "\(percent) of context used (\(used) of \(size) tokens)"
+        "\(percent) of context used (\(used) of \(size) tokens)"
+    }
+
+    /// The popover's row already says it is the context.
+    private var figures: String {
+        "\(percent), \(used) of \(size) tokens"
+    }
+
+    static func formatted(_ cost: UsageUpdate.Cost) -> String {
+        cost.amount.formatted(.currency(code: cost.currency))
+    }
+}
+
+/// The two figures behind the ring, one to a row.
+private struct UsageDetails: View {
+    let context: String
+    let cost: String
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+            GridRow {
+                Text("Context")
+                    .foregroundStyle(.secondary)
+                Text(verbatim: context)
+                    .monospacedDigit()
+            }
+            GridRow {
+                Text("Cost")
+                    .foregroundStyle(.secondary)
+                Text(verbatim: cost)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("chat.usage.cost")
+            }
+        }
+        .zoomedFont(.callout)
+        .fixedSize()
+        .padding(16)
     }
 }
 
@@ -542,6 +604,23 @@ private let previewControls: [ChatControl] = {
     }
     .padding(20)
     .frame(width: 520, alignment: .leading)
+}
+
+#Preview("Context Usage") {
+    HStack(spacing: 16) {
+        ContextUsageRing(usage: UsageUpdate(used: 38_400, size: 200_000))
+        ContextUsageRing(usage: UsageUpdate(used: 152_000, size: 200_000, cost: .init(amount: 1.84, currency: "USD")))
+    }
+    .padding(20)
+}
+
+#Preview("Context Usage Details") {
+    UsageDetails(context: "76%, 152K of 200K tokens", cost: ContextUsageRing.formatted(.init(amount: 1.84, currency: "USD")))
+}
+
+#Preview("Context Usage Details, Dark") {
+    UsageDetails(context: "76%, 152K of 200K tokens", cost: ContextUsageRing.formatted(.init(amount: 1.84, currency: "USD")))
+        .preferredColorScheme(.dark)
 }
 
 #Preview("Controls Popover") {

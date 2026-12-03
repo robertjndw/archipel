@@ -1,0 +1,239 @@
+import ArchipelCore
+import SwiftUI
+
+/// Adds an MCP server or edits one. Secret values live only here and in the store's Keychain
+/// write, never in the `MCPServerConfig`.
+struct MCPServerSheet: View {
+    let store: MCPServerStore
+    let isNew: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draft: MCPServerConfig
+    // One list per kind, so switching the type never turns environment variables into headers.
+    @State private var environment: [MCPServerConfig.Variable]
+    @State private var headers: [MCPServerConfig.Variable]
+    @State private var values: [MCPServerConfig.Variable.ID: String]
+    @State private var edited: [MCPServerConfig.Problem.Field] = []
+    @State private var hasTriedToSave = false
+    @State private var saveError: String?
+
+    init(store: MCPServerStore, server: MCPServerConfig? = nil) {
+        self.store = store
+        isNew = server == nil
+        let initial = server ?? MCPServerConfig()
+        _draft = State(initialValue: initial)
+        _environment = State(initialValue: initial.transport == .stdio ? initial.variables : [])
+        _headers = State(initialValue: initial.transport == .stdio ? [] : initial.variables)
+        var loaded: [MCPServerConfig.Variable.ID: String] = [:]
+        for variable in initial.variables where server != nil {
+            loaded[variable.id] = store.value(for: variable, of: initial)
+        }
+        _values = State(initialValue: loaded)
+    }
+
+    private var isCommand: Bool { draft.transport == .stdio }
+
+    /// What would be saved: only the variables of the active type.
+    private var config: MCPServerConfig {
+        var config = draft
+        config.variables = isCommand ? environment : headers
+        return config
+    }
+
+    private var problems: [MCPServerConfig.Problem] {
+        config.problems(among: store.servers)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Name", text: $draft.name)
+                    .accessibilityIdentifier("settings.mcp.sheet.name")
+                    .onChange(of: draft.name) { markEdited(.name) }
+                note(for: .name)
+
+                Picker("Type", selection: $draft.transport) {
+                    Text("Command").tag(MCPServerConfig.Transport.stdio)
+                    Text("HTTP").tag(MCPServerConfig.Transport.http)
+                    Text("SSE").tag(MCPServerConfig.Transport.sse)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings.mcp.sheet.type")
+
+                if isCommand {
+                    TextField("Command", text: $draft.command, prompt: Text("npx"))
+                        .font(.body.monospaced())
+                        .accessibilityIdentifier("settings.mcp.sheet.command")
+                        .onChange(of: draft.command) { markEdited(.command) }
+                    note(for: .command)
+                    TextField("Arguments", text: $draft.arguments)
+                        .font(.body.monospaced())
+                        .accessibilityIdentifier("settings.mcp.sheet.arguments")
+                        .onChange(of: draft.arguments) { markEdited(.arguments) }
+                    note(for: .arguments)
+                } else {
+                    TextField("Address", text: $draft.url, prompt: Text("https://"))
+                        .accessibilityIdentifier("settings.mcp.sheet.url")
+                        .onChange(of: draft.url) { markEdited(.url) }
+                    note(for: .url)
+                }
+            }
+
+            Section {
+                let list = isCommand ? $environment : $headers
+                ForEach(Array(list.wrappedValue.enumerated()), id: \.element.id) { index, variable in
+                    variableRow(list: list, index: index, variable: variable)
+                }
+                Button(isCommand ? "Add Variable" : "Add Header", systemImage: "plus") {
+                    list.wrappedValue.append(MCPServerConfig.Variable())
+                }
+                .accessibilityIdentifier("settings.mcp.sheet.addVariable")
+            } header: {
+                Text(isCommand ? "Environment" : "Headers")
+            } footer: {
+                Text("Values are kept in your Keychain.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let saveError {
+                Section {
+                    Text(saveError).foregroundStyle(.red)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
+        .navigationTitle(isNew ? "Add Server" : "Edit Server")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+                    .untinted()
+                    .accessibilityIdentifier("settings.mcp.sheet.cancel")
+            }
+            if !isNew {
+                ToolbarItem(placement: .destructiveAction) {
+                    Button("Remove Server") {
+                        store.remove(draft.id)
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("settings.mcp.sheet.remove")
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(isNew ? "Add" : "Save", action: save)
+                    .disabled(problems.contains { $0.severity == .error })
+                    .accessibilityIdentifier("settings.mcp.sheet.save")
+            }
+        }
+    }
+
+    private func variableRow(
+        list: Binding<[MCPServerConfig.Variable]>,
+        index: Int,
+        variable: MCPServerConfig.Variable
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                TextField("Name", text: list[index].name, prompt: Text(isCommand ? "Name" : "Header"))
+                    .labelsHidden()
+                    .font(.body.monospaced())
+                    .accessibilityIdentifier("settings.mcp.sheet.variable.\(index).name")
+                    .onChange(of: variable.name) { markEdited(.variable(variable.id)) }
+                SecureField("Value", text: valueBinding(variable.id), prompt: Text("Value"))
+                    .labelsHidden()
+                    .accessibilityIdentifier("settings.mcp.sheet.variable.\(index).value")
+                Button("Remove", systemImage: "minus.circle") {
+                    values[variable.id] = nil
+                    list.wrappedValue.removeAll { $0.id == variable.id }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("settings.mcp.sheet.variable.\(index).remove")
+            }
+            note(for: .variable(variable.id))
+        }
+    }
+
+    private func valueBinding(_ id: MCPServerConfig.Variable.ID) -> Binding<String> {
+        Binding(get: { values[id] ?? "" }, set: { values[id] = $0 })
+    }
+
+    /// Not shown until its field was edited or a save was tried, so an empty new form isn't
+    /// covered in errors.
+    @ViewBuilder
+    private func note(for field: MCPServerConfig.Problem.Field) -> some View {
+        if hasTriedToSave || edited.contains(field),
+           let problem = problems.first(where: { $0.field == field }) {
+            Text(Self.text(for: problem.kind))
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+    }
+
+    static func text(for kind: MCPServerConfig.Problem.Kind) -> String {
+        switch kind {
+        case .emptyName: "Enter a name."
+        case .duplicateName: "Another server already has this name."
+        case .emptyCommand: "Enter a command."
+        case .malformedArguments: "This has an unclosed quote or a trailing backslash."
+        case .invalidURL: "Enter an address that starts with http:// or https://."
+        case .credentialsInURL, .secretInQuery: "This address seems to contain a token. Put it in a header instead."
+        case .emptyVariableName: "Enter a name."
+        case .duplicateVariableName: "Another entry has this name."
+        case .invalidHeaderName: "A header name can't contain spaces or colons."
+        case .invalidEnvironmentName: "A variable name can't contain spaces or =."
+        }
+    }
+
+    // `Field` is not Hashable, so this is a list and not a set.
+    private func markEdited(_ field: MCPServerConfig.Problem.Field) {
+        if !edited.contains(field) { edited.append(field) }
+    }
+
+    private func save() {
+        hasTriedToSave = true
+        guard !problems.contains(where: { $0.severity == .error }) else { return }
+        do {
+            try store.save(config, values: values)
+            dismiss()
+        } catch {
+            saveError = error.localizedDescription
+        }
+    }
+}
+
+#if DEBUG
+@MainActor
+private func previewStore() -> MCPServerStore {
+    let defaults = UserDefaults(suiteName: "ArchipelPreviewMCPSheet")!
+    defaults.removePersistentDomain(forName: "ArchipelPreviewMCPSheet")
+    return MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
+}
+
+#Preview("Add") {
+    MCPServerSheet(store: previewStore())
+}
+
+#Preview("Command, dark") {
+    MCPServerSheet(store: previewStore(), server: MCPServerConfig(
+        name: "Filesystem", transport: .stdio, command: "npx", arguments: "-y @acme/mcp \"my folder",
+        variables: [.init(name: "API_KEY")]
+    ))
+    .preferredColorScheme(.dark)
+}
+
+#Preview("HTTP") {
+    MCPServerSheet(store: previewStore(), server: MCPServerConfig(
+        name: "Linear", transport: .http, url: "https://mcp.linear.app/mcp?token=abc",
+        variables: [.init(name: "Authorization")]
+    ))
+}
+
+#Preview("SSE, dark") {
+    MCPServerSheet(store: previewStore(), server: MCPServerConfig(
+        name: "Events", transport: .sse, url: "ftp://example.com"
+    ))
+    .preferredColorScheme(.dark)
+}
+#endif

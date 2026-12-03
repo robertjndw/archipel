@@ -25,6 +25,8 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
     case npmTimedOut(minutes: Int)
     /// The registry points a download at a file on this Mac, which only a local test registry may.
     case localArchiveRejected
+    /// Asked for an existing install only, and there is none to return.
+    case notInstalled
 
     public var errorDescription: String? {
         switch self {
@@ -66,6 +68,8 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
             "npm didn't finish within \(minutes) minutes, so it was stopped. Check your internet connection and try again."
         case .localArchiveRejected:
             "The registry lists a download on this Mac instead of on the web, so it was rejected."
+        case .notInstalled:
+            "This agent's chat adapter is not installed."
         }
     }
 }
@@ -200,13 +204,15 @@ public actor ACPInstaller {
     /// `allowsFileArchives` lets the archive be a `file://` URL. Only for an index that was itself
     /// read from a file, as test registries are; a real registry pointing at a file on this Mac is
     /// refused. `forLaunch` keeps this version through `removeOtherVersions` for the rest of the
-    /// run, because a chat is about to start it.
+    /// run, because a chat is about to start it. `existingOnly` throws `.notInstalled` instead of
+    /// downloading anything.
     public func install(
         agentID: String,
         version: String,
         distribution: ACPDistribution,
         allowsFileArchives: Bool = false,
         forLaunch: Bool = false,
+        existingOnly: Bool = false,
         progress: ProgressHandler? = nil
     ) async throws -> ACPInstalledAgent {
         guard case .binary(let archive, let cmd, let args, let env, let sha256) = distribution else {
@@ -221,6 +227,7 @@ public actor ACPInstaller {
             if forLaunch { noteLaunch(of: agentID, version: version) }
             return existing
         }
+        guard !existingOnly else { throw ACPInstallError.notInstalled }
 
         // The program is run as the user, so it must not come over a connection anyone on the
         // network could rewrite. A checksum does not cover this: the registry may not offer one.
@@ -369,6 +376,7 @@ public actor ACPInstaller {
         distribution: ACPDistribution,
         tools: ACPNodeTools,
         forLaunch: Bool = false,
+        existingOnly: Bool = false,
         progress: ProgressHandler? = nil
     ) async throws -> ACPInstalledAgent {
         guard case .npx(let package, let args, let env) = distribution else {
@@ -386,6 +394,7 @@ public actor ACPInstaller {
             if forLaunch { noteLaunch(of: agentID, version: version) }
             return existing
         }
+        guard !existingOnly else { throw ACPInstallError.notInstalled }
         for tool in [tools.npm, tools.node] where !FileManager.default.isExecutableFile(atPath: tool.path) {
             throw ACPInstallError.toolMissing(tool.path)
         }

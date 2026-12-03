@@ -38,7 +38,7 @@ extension ChatSession {
     /// are facts to store.
     public enum Event: Sendable, Equatable {
         /// `.sessionStarted`, `.promptSubmitted`, `.activity` (throttled), `.attentionRequested`
-        /// with `.permission`, `.turnFinished` and `.processExited`. Never sent for history that is
+        /// with `.permission` or `.question`, `.turnFinished` and `.processExited`. Never sent for history that is
         /// being replayed.
         case agent(AgentEvent)
         /// The agent's own session id, sent once the first prompt got an update or a result: an
@@ -48,6 +48,8 @@ extension ChatSession {
         case titleChanged(String)
         /// Context window use, in tokens.
         case usageChanged(used: Int, size: Int)
+        /// The agent told the user something, now added to `agentNotices`. Never sent for history.
+        case agentNotice(ChatAgentNotice)
         /// The chat stopped and needs the user (sign-in) or a retry. Also sent when the failure
         /// happened before any process existed, so the owner can leave its "starting" state.
         case failed(ChatFailure)
@@ -89,8 +91,16 @@ extension ChatSession {
         /// the session walks the folder itself. An owner that knows git is missing should throw
         /// without running it, or every call opens the system's install dialog.
         public var listFiles: @Sendable (_ folder: URL) async throws -> [String] = WorktreeFileIndex.gitFiles
-        /// See `ACPClient.initialize(clientInfo:rendersTerminalOutput:)`.
+        /// See `ACPClient.initialize(clientInfo:rendersTerminalOutput:features:)`.
         public var rendersTerminalOutput = false
+        /// What the chat advertises to the agent; the app passes `.chat`. Empty by default, so
+        /// a session nobody looks at, such as one that only reads the model list, asks for
+        /// nothing it would not show.
+        public var features: ClientFeatures = []
+        /// The MCP servers to give the agent, asked once for each attempt to open a session so a
+        /// retry or restart sees edited settings, and so secret values are read as late as
+        /// possible. Servers the agent cannot reach are left out of what is sent.
+        public var mcpServers: @Sendable () async -> [MCPServer] = { [] }
 
         public init(
             agentName: String,
@@ -110,19 +120,23 @@ extension ChatSession {
             self.timing = timing
         }
 
-        /// Launches through `launcher`.
+        /// Launches through `launcher`. With `installsAdapter` false an adapter that is not
+        /// installed yet is not installed either, and starting fails with
+        /// `ChatLaunchError.adapterNotInstalled`: for `ChatAgentService` work the user did not
+        /// open a chat for.
         public init(
             launcher: ChatLauncher,
             workingDirectory: String,
             existingAgentSessionID: String? = nil,
-            clientInfo: Implementation
+            clientInfo: Implementation,
+            installsAdapter: Bool = true
         ) {
             self.init(
                 agentName: launcher.agentName,
                 workingDirectory: workingDirectory,
                 existingAgentSessionID: existingAgentSessionID,
                 clientInfo: clientInfo,
-                resolveLaunch: { progress in try await launcher.resolve(progress: progress) }
+                resolveLaunch: { progress in try await launcher.resolve(installing: installsAdapter, progress: progress) }
             )
             rendersTerminalOutput = launcher.support.rendersTerminalOutput
         }
@@ -133,7 +147,8 @@ extension ChatSession {
 public struct ChatFailure: Sendable, Equatable {
     public enum Reason: Sendable, Equatable {
         /// The agent wants a sign-in. Agent-type methods go through `authenticate(methodId:)`;
-        /// terminal-type ones are run by the app in a terminal, followed by `retry()`.
+        /// terminal-type ones are run by the app in a terminal, built by
+        /// `ChatSession.terminalSignInLaunch(for:)`, followed by `retry(afterSignIn: true)`.
         case signInRequired(agentMethods: [AuthMethod], terminalMethods: [AuthMethod])
         case nodeMissing
         case installFailed
@@ -155,6 +170,19 @@ public struct ChatFailure: Sendable, Equatable {
         self.title = title
         self.message = message
         self.details = details
+    }
+
+    /// The sign-in request for `methods` from the agent's `initialize`, split by who runs them.
+    /// Methods of a type this app does not know are left out.
+    public static func signInRequired(agentName: String, methods: [AuthMethod]) -> ChatFailure {
+        ChatFailure(
+            reason: .signInRequired(
+                agentMethods: methods.filter { $0.type == .agent },
+                terminalMethods: methods.filter { $0.type == .terminal }
+            ),
+            title: "Sign In to \(agentName)",
+            message: "\(agentName) needs you to sign in before it can answer."
+        )
     }
 }
 
@@ -188,12 +216,18 @@ public struct ChatPermissionRequest: Sendable, Equatable, Identifiable {
     public var toolCall: ToolCall
     /// The tool call exactly as the request sent it.
     public var requestedToolCall: ToolCallUpdate
+    /// The subagent that asks, by its session id; nil for the chat's own agent. Its call is in
+    /// that subagent's transcript.
+    public var subagentID: String?
+    /// When it came, counted with the chat's elicitations, so the two kinds queue as one.
+    var arrival = 0
 
-    public init(id: JSONRPCID, options: [PermissionOption], toolCall: ToolCall, requestedToolCall: ToolCallUpdate) {
+    public init(id: JSONRPCID, options: [PermissionOption], toolCall: ToolCall, requestedToolCall: ToolCallUpdate, subagentID: String? = nil) {
         self.id = id
         self.options = options
         self.toolCall = toolCall
         self.requestedToolCall = requestedToolCall
+        self.subagentID = subagentID
     }
 }
 
@@ -245,6 +279,21 @@ public struct ChatControl: Sendable, Equatable, Identifiable {
     public var currentChoiceName: String? {
         guard case let .select(current?, groups) = value else { return nil }
         return groups.lazy.flatMap(\.choices).first { $0.value == current }?.name
+    }
+}
+
+/// Something the agent told the user while the chat was open, such as a rate limit coming up.
+public struct ChatAgentNotice: Sendable, Equatable, Identifiable {
+    public let id: UUID
+    public var severity: NoticeSeverity
+    public var title: String
+    public var description: String?
+
+    public init(id: UUID = UUID(), severity: NoticeSeverity, title: String, description: String? = nil) {
+        self.id = id
+        self.severity = severity
+        self.title = title
+        self.description = description
     }
 }
 

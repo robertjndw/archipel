@@ -72,9 +72,9 @@ struct WorkingStatusTests {
     }
 
     @Test func theLineShowsForTheWholeTurnExceptWhileAskingThePermission() {
-        #expect(WorkingStatus.isShown(isTurnRunning: true, isAwaitingPermission: false))
-        #expect(!WorkingStatus.isShown(isTurnRunning: true, isAwaitingPermission: true))
-        #expect(!WorkingStatus.isShown(isTurnRunning: false, isAwaitingPermission: false))
+        #expect(WorkingStatus.isShown(isTurnRunning: true, isAwaitingUser: false))
+        #expect(!WorkingStatus.isShown(isTurnRunning: true, isAwaitingUser: true))
+        #expect(!WorkingStatus.isShown(isTurnRunning: false, isAwaitingUser: false))
     }
 
     @Test func theLineStandsApartFromStepsAndKeepsATurnsDistances() {

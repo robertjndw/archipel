@@ -18,12 +18,27 @@ struct ActivityFold: Equatable, Sendable {
     var summary: String
     var symbolName: String
     var isOpen: Bool
+    /// Subagents side by side rather than a finished stretch; see `SubagentGroup`.
+    var holdsSubagents = false
+    /// Something inside is still at work, which the line shows the way a running call does.
+    var isWorking = false
 
     init(items: [ChatItem], isOpen: Bool) {
         id = Self.id(firstItemID: items.first?.id ?? "")
         itemIDs = items.map(\.id)
         (summary, symbolName) = Self.describe(items)
         self.isOpen = isOpen
+    }
+
+    /// The line of subagents started side by side, each in `phases` in the same order.
+    init(subagents items: [ChatItem], phases: [SubagentPhase], openedByReader: Bool) {
+        id = Self.id(firstItemID: items.first?.id ?? "")
+        itemIDs = items.map(\.id)
+        summary = SubagentGroup.summary(of: phases)
+        symbolName = "arrow.triangle.branch"
+        isOpen = SubagentGroup.isOpen(phases, openedByReader: openedByReader)
+        holdsSubagents = true
+        isWorking = SubagentGroup.isWorking(phases)
     }
 
     static func id(firstItemID: String) -> String {
@@ -44,7 +59,7 @@ struct ActivityFold: Equatable, Sendable {
             case .read, .search, .execute, .think, .fetch, .other: return true
             case .edit, .delete, .move, .switchMode: return false
             }
-        case .userMessage, .agentMessage:
+        case .userMessage, .agentMessage, .turnStop, .compaction, .question:
             return false
         }
     }
@@ -100,7 +115,7 @@ struct ActivityFold: Equatable, Sendable {
             case let .toolCall(call):
                 step = Step(call.kind)
                 if call.status == .failed { failed += 1 }
-            case .userMessage, .agentMessage:
+            case .userMessage, .agentMessage, .turnStop, .compaction, .question:
                 continue
             }
             if counts[step] == nil { order.append(step) }
@@ -138,6 +153,11 @@ struct ActivityFoldRow: View {
                     .zoomedFrame(width: ChatMetrics.symbolColumn)
                 Text(fold.summary)
                     .lineLimit(1)
+                    // Counts change in place as subagents finish, without the line moving.
+                    .contentTransition(reduceMotion ? .identity : .interpolate)
+                    // Always applied, so the shimmer ending never rebuilds the text mid-change.
+                    .shimmer(isActive: fold.isWorking)
+                    .animation(reduceMotion ? nil : Motion.selection, value: fold.summary)
                 // Always there, unlike a tool call's: nothing else says this line holds more.
                 DisclosureChevron(isExpanded: fold.isOpen)
                 Spacer(minLength: 0)
@@ -156,7 +176,7 @@ struct ActivityFoldRow: View {
         .buttonStyle(.plain)
         .accessibilityLabel(fold.summary)
         .accessibilityValue(fold.isOpen ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("chat.activityFold")
+        .accessibilityIdentifier(fold.holdsSubagents ? "chat.subagents.fold" : "chat.activityFold")
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
     }

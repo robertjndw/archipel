@@ -29,6 +29,10 @@ struct AgentInterfaceSection: View {
             if case .registry = agent.acp?.launch {
                 ChatAdapterRow(agent: agent)
             }
+            // Known only once a chat of the agent has started and said so.
+            if model.chatFacts.facts[agent.id]?.canLogOut == true {
+                AgentAccountRow(agent: agent)
+            }
         } footer: {
             Text("Chat shows the conversation as messages instead of a terminal, and talks to the agent over the Agent Client Protocol. Presets always open in a terminal. A session can switch later from the Tab menu.")
         }
@@ -39,6 +43,77 @@ struct AgentInterfaceSection: View {
             get: { model.settings.interface(for: agent.id) },
             set: { model.settings.setInterface($0, for: agent.id) }
         )
+    }
+}
+
+/// Signs the agent out of its account, for whoever wants to switch accounts or leave the Mac
+/// signed out. Asks first: every chat of the agent will want a sign-in again.
+///
+/// The work is not cancelled when the pane goes away, unlike the adapter row's: a sign-out cut
+/// off halfway would leave the user unsure whether it happened.
+private struct AgentAccountRow: View {
+    enum Status: Equatable {
+        case idle
+        case signingOut
+        case signedOut
+        case failed(String)
+    }
+
+    @Environment(AppModel.self) private var model
+    let agent: any AgentAdapter
+
+    @State private var status: Status
+    @State private var isConfirming = false
+
+    /// Previews pass a `status` to show the row in it.
+    init(agent: any AgentAdapter, status: Status = .idle) {
+        self.agent = agent
+        _status = State(initialValue: status)
+    }
+
+    var body: some View {
+        LabeledContent {
+            Button("Sign Out…") { isConfirming = true }
+                .disabled(status == .signingOut)
+                .accessibilityIdentifier("settings.agents.\(agent.id).signOut")
+        } label: {
+            Text("Account")
+            if let line {
+                Text(line)
+            }
+        }
+        .confirmationDialog("Sign out of \(agent.displayName)?", isPresented: $isConfirming) {
+            Button("Sign Out", role: .destructive, action: signOut)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Chats of \(agent.displayName) will ask you to sign in again. Terminal sessions of \(agent.displayName) may be signed out too.")
+        }
+    }
+
+    private var line: String? {
+        switch status {
+        case .idle: nil
+        case .signingOut: "Signing out…"
+        case .signedOut: "Signed out."
+        case .failed(let message): message
+        }
+    }
+
+    private func signOut() {
+        guard status != .signingOut else { return }
+        status = .signingOut
+        let model = model
+        let agent = agent
+        Task {
+            do {
+                try await model.signOut(of: agent)
+                status = .signedOut
+            } catch is CancellationError {
+                status = .idle
+            } catch {
+                status = .failed(error.localizedDescription)
+            }
+        }
     }
 }
 
@@ -184,6 +259,45 @@ private struct ChatAdapterRow: View {
     .formStyle(.grouped)
     .environment(AppModel.preview())
     .frame(width: 500, height: 260)
+}
+
+#Preview("Claude Code, Can Sign Out") {
+    let model = AppModel.preview()
+    model.chatFacts.remember(AgentCapabilities(auth: .init(logout: true)), for: ClaudeAdapter().id)
+    return Form {
+        AgentInterfaceSection(agent: ClaudeAdapter())
+    }
+    .formStyle(.grouped)
+    .environment(model)
+    .frame(width: 500, height: 300)
+}
+
+#Preview("Account Row States") {
+    Form {
+        Section {
+            AgentAccountRow(agent: ClaudeAdapter())
+            AgentAccountRow(agent: ClaudeAdapter(), status: .signingOut)
+            AgentAccountRow(agent: ClaudeAdapter(), status: .signedOut)
+            AgentAccountRow(agent: ClaudeAdapter(), status: .failed("Couldn't sign out. Claude Code didn't respond."))
+        }
+    }
+    .formStyle(.grouped)
+    .environment(AppModel.preview())
+    .frame(width: 500, height: 300)
+}
+
+#Preview("Account Row States, Dark") {
+    Form {
+        Section {
+            AgentAccountRow(agent: ClaudeAdapter())
+            AgentAccountRow(agent: ClaudeAdapter(), status: .signingOut)
+            AgentAccountRow(agent: ClaudeAdapter(), status: .failed("Nothing to sign out of yet: Codex hasn't been used as a chat on this Mac."))
+        }
+    }
+    .formStyle(.grouped)
+    .environment(AppModel.preview())
+    .frame(width: 500, height: 260)
+    .preferredColorScheme(.dark)
 }
 
 #Preview("OpenCode, Chat by default") {

@@ -252,6 +252,169 @@ struct ChatTranscriptTests {
         #expect(ChatTranscript().lastAgentText == nil)
     }
 
+    // MARK: Turn stops
+
+    @Test func onlyATurnThatStoppedShortGetsAStopLine() {
+        for reason: StopReason in [.endTurn, .cancelled] {
+            var transcript = folded([agent("Done")])
+            transcript.endTurn(reason)
+            #expect(transcript.items.count == 1, "\(reason)")
+        }
+        var failed = folded([agent("Done")])
+        failed.endTurn(nil)
+        #expect(failed.items.count == 1)
+
+        for reason: StopReason in [.maxTokens, .maxTurnRequests, .refusal, .unknown("out_of_credits")] {
+            var transcript = folded([agent("Half an ans")])
+            transcript.endTurn(reason)
+            #expect(transcript.items.last == .turnStop(ChatTurnStop(id: "turn-stop-0", reason: reason)))
+            #expect(transcript.lastStopReason == reason)
+            #expect(transcript.lastAgentText == "Half an ans")
+        }
+    }
+
+    @Test func theNextTurnStartsAfterTheStopLine() {
+        var transcript = folded([agent("one")])
+        transcript.endTurn(.maxTokens)
+        transcript.apply(agent("two"))
+        transcript.endTurn(.maxTurnRequests)
+        #expect(transcript.items.map(\.id) == ["message-0", "turn-stop-0", "message-1", "turn-stop-1"])
+        #expect(transcript.lastAgentText == "two")
+    }
+
+    // MARK: Plans
+
+    private func entries(_ names: String...) -> [PlanEntry] {
+        names.map { PlanEntry(content: $0) }
+    }
+
+    @Test func plansAreKeptByIdInTheOrderTheyCame() {
+        var transcript = folded([
+            .planUpdate(.items(planId: "a", entries: entries("one"))),
+            .planUpdate(.markdown(planId: "b", content: "# B", path: "/repo/B.md")),
+            .planUpdate(.items(planId: "a", entries: entries("one", "two"))),
+        ])
+        #expect(transcript.plans == [
+            ChatPlan(id: "a", content: .entries(entries("one", "two"))),
+            ChatPlan(id: "b", content: .markdown("# B", path: "/repo/B.md")),
+        ])
+        #expect(transcript.plan == entries("one", "two"))
+
+        // A plan can change its type under the same id.
+        transcript.apply(.planUpdate(.markdown(planId: "a", content: "# A", path: nil)))
+        #expect(transcript.plans.map(\.id) == ["a", "b"])
+        #expect(transcript.plan.isEmpty)
+
+        transcript.apply(.planRemoved(planId: "a"))
+        transcript.apply(.planRemoved(planId: "never-seen"))
+        #expect(transcript.plans.map(\.id) == ["b"])
+    }
+
+    @Test func planIsTheMostRecentlyUpdatedStepPlan() {
+        var transcript = folded([
+            .planUpdate(.items(planId: "a", entries: entries("a1"))),
+            .planUpdate(.items(planId: "b", entries: entries("b1"))),
+            .planUpdate(.items(planId: "a", entries: entries("a2"))),
+        ])
+        #expect(transcript.plan == entries("a2"))
+        transcript.apply(.planRemoved(planId: "a"))
+        #expect(transcript.plan == entries("b1"))
+    }
+
+    @Test func theActivePlanIsTheOneAtWorkElseTheLatest() {
+        var transcript = ChatTranscript()
+        #expect(transcript.activePlanID == nil)
+        transcript.apply(.planUpdate(.items(planId: "a", entries: [PlanEntry(content: "a1", status: .inProgress)])))
+        transcript.apply(.planUpdate(.markdown(planId: "b", content: "# B", path: nil)))
+        // A plan with a step in progress wins over one updated since.
+        #expect(transcript.activePlanID == "a")
+        transcript.apply(.planUpdate(.items(planId: "a", entries: [PlanEntry(content: "a1", status: .completed)])))
+        #expect(transcript.activePlanID == "a")
+        transcript.apply(.planUpdate(.markdown(planId: "b", content: "# B2", path: nil)))
+        #expect(transcript.activePlanID == "b")
+        transcript.apply(.planRemoved(planId: "b"))
+        #expect(transcript.activePlanID == "a")
+        transcript.apply(.planRemoved(planId: "a"))
+        #expect(transcript.activePlanID == nil)
+    }
+
+    @Test func theLegacyPlanFillsPlanUnderItsOwnId() {
+        var transcript = folded([.plan(entries("one")), .plan(entries("one", "two"))])
+        #expect(transcript.plan == entries("one", "two"))
+        #expect(transcript.plans == [ChatPlan(id: ChatPlan.legacyID, content: .entries(entries("one", "two")))])
+        transcript.apply(.plan([]))
+        #expect(transcript.plan.isEmpty)
+    }
+
+    @Test func aPlanOfAnUnknownTypeTakesTheOldOneAway() {
+        let transcript = folded([
+            .planUpdate(.items(planId: "a", entries: entries("one"))),
+            .planUpdate(.unknown(["type": "diagram", "planId": "a"])),
+        ])
+        #expect(transcript.plans.isEmpty)
+    }
+
+    // MARK: Compaction
+
+    @Test func aCompactionKeepsItsPlaceAndIsPatched() {
+        var transcript = folded([
+            agent("before"),
+            .compaction(CompactionUpdate(compactionId: "c", status: .inProgress)),
+            agent("after"),
+        ])
+        transcript.apply(.compactionSummaryChunk(CompactionSummaryChunk(compactionId: "c", content: .text("Kept "))))
+        transcript.apply(.compactionSummaryChunk(CompactionSummaryChunk(compactionId: "c", content: .text("the plan"))))
+        transcript.apply(.compaction(CompactionUpdate(compactionId: "c", status: .completed)))
+        #expect(transcript.items.map(\.id) == ["message-0", "compaction:c", "message-1"])
+        guard case let .compaction(compaction) = transcript.items[1] else { Issue.record("not a compaction"); return }
+        #expect(compaction.status == .completed)
+        #expect(compaction.summary.text == "Kept the plan")
+        #expect(compaction.error == nil)
+
+        transcript.apply(.compaction(CompactionUpdate(compactionId: "c", status: .failed, summary: .set([.text("Short")]), error: .set("Too long"))))
+        guard case let .compaction(failed) = transcript.items[1] else { return }
+        #expect(failed.summary.text == "Short")
+        #expect(failed.error == "Too long")
+
+        transcript.apply(.compaction(CompactionUpdate(compactionId: "c", status: .failed, summary: .set([]), error: .clear)))
+        guard case let .compaction(cleared) = transcript.items[1] else { return }
+        #expect(cleared.summary.text.isEmpty)
+        #expect(cleared.error == nil)
+        #expect(transcript.items.count == 3)
+        #expect(transcript.lastAgentText == "after")
+    }
+
+    @Test func aSummaryChunkBeforeAnyUpdateStartsACompaction() {
+        let transcript = folded([
+            .compactionSummaryChunk(CompactionSummaryChunk(compactionId: "c", content: .text("Early"))),
+            .compaction(CompactionUpdate(compactionId: "c", status: .inProgress)),
+        ])
+        #expect(transcript.items == [.compaction(ChatCompaction(compactionId: "c", summary: ChatMessage(id: "compaction:c", text: "Early")))])
+    }
+
+    @Test func aCompactionStillRunningWhenTheReplayOrTheProcessEndsIsCancelled() {
+        var replay = ChatTranscript()
+        replay.beginReplay()
+        replay.apply(.compaction(CompactionUpdate(compactionId: "done", status: .completed)))
+        replay.apply(.compaction(CompactionUpdate(compactionId: "open", status: .inProgress)))
+        replay.endReplay()
+        #expect(replay.items == [
+            .compaction(ChatCompaction(compactionId: "done", status: .completed)),
+            .compaction(ChatCompaction(compactionId: "open", status: .cancelled)),
+        ])
+
+        var live = folded([.compaction(CompactionUpdate(compactionId: "c", status: .inProgress))])
+        live.endTurn(.endTurn)
+        #expect(live.items == [.compaction(ChatCompaction(compactionId: "c", status: .inProgress))])
+        live.endBackgroundWork()
+        #expect(live.items == [.compaction(ChatCompaction(compactionId: "c", status: .cancelled))])
+    }
+
+    @Test func noticesLeaveNoTrace() {
+        let transcript = folded([agent("hi"), .notice(Notice(severity: .info, title: "Heads up"))])
+        #expect(transcript == folded([agent("hi")]))
+    }
+
     @Test func longStreamStaysFast() {
         var transcript = ChatTranscript()
         let clock = ContinuousClock()

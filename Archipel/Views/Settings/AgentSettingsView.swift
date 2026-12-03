@@ -1,5 +1,6 @@
 import AgentKit
 import AppKit
+import ArchipelCore
 import SwiftUI
 
 /// The agents in a list on the left, grouped into on and off, and the selected one's settings on

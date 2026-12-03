@@ -20,7 +20,10 @@ public struct ClaudeAdapter: AgentAdapter {
             launch: .registry(cliExecutableVariable: "CLAUDE_CODE_EXECUTABLE"),
             sharesConversationIDs: true,
             environment: Self.launchedByArchipelEnvironment,
-            rendersTerminalOutput: true
+            rendersTerminalOutput: true,
+            // claude-agent-acp 0.113 announces each subagent with `subagent_update`, sends its
+            // calls and permission requests under the subagent's session, and lets it be cancelled.
+            exposesSubagents: true
         )
     }
 
