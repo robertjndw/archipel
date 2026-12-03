@@ -10,8 +10,11 @@ struct RemoveWorktreeSheet: View {
     @Environment(\.dismiss) private var dismiss
     let worktree: Worktree
 
-    @State private var deleteFolder = false
-    @State private var deleteBranch: Bool
+    /// Nil until the user ticks or unticks the box themselves. Up to then the sheet follows
+    /// `defaults`, which can still change while it is open: the pull request is looked up again
+    /// when it opens, and the answer may be that it was merged a moment ago.
+    @State private var folderChoice: Bool?
+    @State private var branchChoice: Bool?
     /// Stands in for the count the store has, in previews of folders that do not exist.
     @State private var previewChangeCount: Int?
     @State private var isWorking = false
@@ -20,9 +23,13 @@ struct RemoveWorktreeSheet: View {
 
     init(worktree: Worktree) {
         self.worktree = worktree
-        // Nobody picked a generated name, so the branch is rarely worth keeping without its worktree.
-        // It is still deleted with `-d`, which keeps a branch that has unmerged commits.
-        _deleteBranch = State(initialValue: worktree.isOnPlaceholderBranch)
+    }
+
+    private var defaults: WorktreeRemovalDefaults { model.removalDefaults(for: worktree) }
+    private var deleteFolder: Bool { folderChoice ?? defaults.deleteFolder }
+    private var deleteBranch: Bool { branchChoice ?? defaults.deleteBranch }
+    private var mergedPullRequest: PullRequestBadge? {
+        model.pullRequestBadge(for: worktree.id).flatMap { $0.state == .merged ? $0 : nil }
     }
 
     private var isMissing: Bool { model.missingWorktrees.contains(worktree.id) }
@@ -145,12 +152,12 @@ struct RemoveWorktreeSheet: View {
             }
         } else {
             Section {
-                Toggle(isOn: $deleteFolder) {
+                Toggle(isOn: Binding(get: { deleteFolder }, set: { folderChoice = $0 })) {
                     Text("Also delete the folder from disk")
                     Text(worktree.path.abbreviatedPath)
                 }
                 if let branch = worktree.branch {
-                    Toggle("Also delete the branch \(branch)", isOn: $deleteBranch)
+                    Toggle("Also delete the branch \(branch)", isOn: Binding(get: { deleteBranch }, set: { branchChoice = $0 }))
                         .padding(.leading, 20)
                         .disabled(!deleteFolder)
                 }
@@ -165,7 +172,11 @@ struct RemoveWorktreeSheet: View {
                 if !deleteFolder {
                     Text("The folder and branch stay on disk. You can add the worktree back from Add Worktree.")
                 } else if worktree.branch != nil {
-                    Text("The branch is kept unless git finds it fully merged, which includes being pushed to its upstream.")
+                    if let mergedPullRequest {
+                        Text("Pull request \(mergedPullRequest.title) is merged. The branch is still kept if it has commits from after the merge.")
+                    } else {
+                        Text("The branch is kept unless git finds it fully merged, which includes being pushed to its upstream.")
+                    }
                 }
             }
         }
@@ -200,10 +211,17 @@ struct RemoveWorktreeSheet: View {
         isUnavailable = isMissing && !AppModel.isDeletedWorktree(worktree.path)
         // Without git there is nothing to count, and asking would bring up the system's offer to install it.
         guard !isMissing, model.isGitAvailable else { return }
-        await model.gitState(for: worktree.id)?.refresh()
+        // The sidebar's answer can be minutes old, and a pull request merged since then changes
+        // the defaults.
+        await model.gitState(for: worktree.id)?.refresh(GitRefreshRequest(pullRequestAge: Self.pullRequestAge))
     }
 
+    static let pullRequestAge = Duration.seconds(10)
+
     private func remove() async {
+        // Pinned: the defaults are read from state that the removal itself takes away.
+        folderChoice = deleteFolder
+        branchChoice = deleteBranch
         isWorking = true
         failure = nil
         defer { isWorking = false }
@@ -235,8 +253,8 @@ extension RemoveWorktreeSheet {
         outcome: AppModel.BranchRemoval? = nil
     ) {
         self.worktree = worktree
-        _deleteFolder = State(initialValue: deleteFolder)
-        _deleteBranch = State(initialValue: deleteBranch)
+        _folderChoice = State(initialValue: deleteFolder)
+        _branchChoice = State(initialValue: deleteBranch)
         _previewChangeCount = State(initialValue: changeCount)
         _outcome = State(initialValue: outcome)
     }

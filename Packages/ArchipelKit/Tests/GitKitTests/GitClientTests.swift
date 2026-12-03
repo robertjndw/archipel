@@ -743,6 +743,27 @@ final class GitClientTests {
         #expect(try await git.localBranches(in: repo) == ["ahead", "main"])
     }
 
+    @Test func deleteBranchTakesTheHeadOfAMergedPullRequestForMerged() async throws {
+        try write("a.txt", "a\n")
+        try await commitAll()
+        // What a squash merge leaves behind: commits on the branch that `main` never gets.
+        for name in ["squashed", "moved-on"] {
+            let wt = base.appending(path: "wt-\(name)")
+            try await git.addWorktree(repository: repo, path: wt, branch: name, createBranch: true)
+            try "extra\n".write(to: wt.appending(path: "extra.txt"), atomically: true, encoding: .utf8)
+            try await shIn(wt, "add", "-A")
+            try await shIn(wt, "commit", "-q", "-m", "extra")
+            try await git.removeWorktree(repository: repo, path: wt)
+        }
+        let squashedHead = try await git.run(["rev-parse", "squashed"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let mainHead = try await git.run(["rev-parse", "main"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // A commit made after the merge is not in the pull request, so the branch stays.
+        #expect(try await git.deleteBranch("moved-on", in: repo, mergedHead: mainHead) == .keptUnmerged)
+        #expect(try await git.deleteBranch("squashed", in: repo, mergedHead: squashedHead) == .deleted)
+        #expect(try await git.localBranches(in: repo) == ["main", "moved-on"])
+    }
+
     @Test func renameBranchChangesWhatTheLinkedWorktreeReports() async throws {
         try write("a.txt", "a\n")
         try await commitAll()

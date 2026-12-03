@@ -241,14 +241,24 @@ public struct GitClient: Sendable {
     }
 
     /// Safe delete with `-d`: a branch not merged into HEAD (or its upstream) is kept, not thrown away.
-    public func deleteBranch(_ branch: String, in repository: URL) async throws -> GitBranchDeletion {
+    /// `mergedHead` is the head commit of the branch's merged pull request, if it has one. After a
+    /// squash or rebase merge git cannot see that the branch went in, and once the remote branch is
+    /// deleted there is no upstream to compare with either, so `-d` alone would keep it. A branch
+    /// still at that commit has nothing the pull request did not.
+    public func deleteBranch(_ branch: String, in repository: URL, mergedHead: String? = nil) async throws -> GitBranchDeletion {
         // C locale so the message below is not translated.
         let result = try await GitProcess.run(["branch", "-d", "--", branch], in: repository, readOnly: false, environment: ["LC_ALL": "C"])
         if result.status == 0 { return .deleted }
         // git has no dedicated exit code for this, so the message is the only way to tell it apart
         // from a missing branch or one checked out elsewhere.
-        if result.stderr.contains("not fully merged") { return .keptUnmerged }
-        throw GitError(command: "git branch", output: result)
+        guard result.stderr.contains("not fully merged") else { throw GitError(command: "git branch", output: result) }
+        guard let mergedHead, !mergedHead.isEmpty,
+              let tip = try? await run(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"], in: repository),
+              tip.trimmingCharacters(in: .whitespacesAndNewlines) == mergedHead
+        else { return .keptUnmerged }
+        let forced = try await GitProcess.run(["branch", "-D", "--", branch], in: repository, readOnly: false, environment: ["LC_ALL": "C"])
+        guard forced.status == 0 else { throw GitError(command: "git branch", output: forced) }
+        return .deleted
     }
 
     /// Plain `-m`, never `-M`: git refusing a name that is already taken is what callers rely on.
