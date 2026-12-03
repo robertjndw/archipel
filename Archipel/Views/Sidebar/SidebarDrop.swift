@@ -5,8 +5,8 @@ extension View {
     /// Folders dragged from Finder become projects of the selected island, and project headers
     /// dragged along the list change the island's order. Anything else is refused, so the drop
     /// never highlights for files or for the app's own tab drags (which travel as plain strings).
-    func sidebarDrops(to model: AppModel) -> some View {
-        modifier(SidebarDropModifier(model: model))
+    func sidebarDrops(to model: AppModel, reorder: ProjectReorderState) -> some View {
+        modifier(SidebarDropModifier(model: model, reorder: reorder))
     }
 
     /// The same drop for a part of the sidebar that has to take its drags itself. The island
@@ -29,22 +29,30 @@ private enum SidebarDropItem: Transferable {
     }
 }
 
-/// What the sidebar's drop targets share: the model, where the sections are, and what each
-/// target is showing. Each target keeps its own entry, so one target's drag leaving does not
-/// clear what the next one just started showing.
+/// What the sidebar's drop targets share: the model, where the sections are, and the header drag
+/// over them. That drag belongs to the target it was last over, so the target it just left does
+/// not undo what the next one started showing.
 @MainActor @Observable
 final class SidebarDropController {
     @ObservationIgnored let model: AppModel
     @ObservationIgnored let layout = ProjectDropLayout()
+    @ObservationIgnored let reorder: ProjectReorderState
+    @ObservationIgnored private let autoscroller = DragAutoscroller()
+    @ObservationIgnored private let shifter = ProjectRowShifter()
+    @ObservationIgnored private let selectionGuard = ListSelectionGuard()
+    @ObservationIgnored private var drag: (target: UUID, y: CGFloat)?
+    /// Counts the drags, to tell the one a late clean-up was meant for from the next.
+    @ObservationIgnored private var lifts = 0
+    /// True once the drag was let go over something that took it, until the drop arrives.
+    @ObservationIgnored private var awaitsDrop = false
     private(set) var folderTargets: Set<UUID> = []
-    private(set) var slots: [UUID: ProjectDropSlot] = [:]
 
-    init(model: AppModel) {
+    init(model: AppModel, reorder: ProjectReorderState) {
         self.model = model
+        self.reorder = reorder
     }
 
     var showsFolderTarget: Bool { !folderTargets.isEmpty }
-    var slot: ProjectDropSlot? { slots.values.first }
 
     /// The island whose projects a header drag can reorder. None while the list spans all of them.
     private var island: Island? {
@@ -55,51 +63,175 @@ final class SidebarDropController {
         island.flatMap { layout.draggedProject(in: session, among: $0.projects) }
     }
 
-    /// The dragged project and where letting go would put it, nil when that changes nothing.
-    /// `origin` is the target's top-left in window coordinates, which the session's location is
-    /// relative to.
-    private func projectDrop(in session: DropSession, origin: CGPoint) -> (id: Project.ID, slot: ProjectDropSlot)? {
-        guard let island, let id = draggedProject(in: session),
-              let slot = layout.slot(at: session.location.y + origin.y, moving: id, in: island)
-        else { return nil }
-        return (id, slot)
+    // MARK: The drag itself
+
+    /// A header drag began: its project leaves its place and folds to its header (see the
+    /// sidebar's expansion binding), so one header's height is the room the others make for it.
+    func lift(_ id: Project.ID) {
+        guard reorder.lifted == nil, let island, let index = island.projects.firstIndex(where: { $0.id == id }),
+              let gap = layout.headerHeight(of: id, in: island.id), let table = layout.table(of: island.id)
+        else { return }
+        lifts += 1
+        awaitsDrop = false
+        let lifted = ProjectReorder(project: id, origin: index, gap: gap)
+        withAnimation(foldAnimation) { reorder.lift(lifted, order: island.projects.map(\.id)) }
+        shifter.begin(in: table) { [weak self] in
+            guard let self, let island = self.island, self.reorder.current != nil else { return nil }
+            // The list gives a section's last row the room below the section, and the header only
+            // becomes that row once its project has folded, so the height is taken again.
+            if let gap = self.layout.headerHeight(of: id, in: island.id) { self.reorder.resize(to: gap) }
+            return self.reorder.current.map { ($0, self.layout.headerRows(of: island)) }
+        }
+        // Once the project has folded and the rows are where they stay for the rest of the drag:
+        // the list picks its row at the mouse-up, before anything here hears the drag is over.
+        let lift = lifts
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.lifts == lift, self.reorder.lifted != nil else { return }
+            self.selectionGuard.arm(table)
+        }
     }
 
+    /// The drag is over. Called off, its project comes back in a moment. Dropped, the project stays
+    /// lifted: the drop's items are loaded first, and the drop on the sidebar that puts the
+    /// project in its place only comes after that. Should that drop never come, the project
+    /// comes back after a moment, unless another drag has begun by then.
+    func dragEnded(dropped: Bool) {
+        autoscroller.stop()
+        // A drag too short for the guard to have been put up yet.
+        if !selectionGuard.isArmed, let island, let table = layout.table(of: island.id) { selectionGuard.arm(table) }
+        awaitsDrop = dropped
+        let lift = lifts
+        // Called off, the project comes back as soon as the list has had the mouse-up that the
+        // drag source posts for it, which takes a turn or two.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (dropped ? 1.5 : 0.05)) { [weak self] in
+            if self?.lifts == lift { self?.endDrag() }
+        }
+    }
+
+    private func endDrag() {
+        drag = nil
+        autoscroller.stop()
+        selectionGuard.disarm()
+        shifter.end(settling: false)
+        withAnimation(foldAnimation) { reorder.release() }
+    }
+
+    /// What it takes to see the project into the place it is shown to land in.
+    private func arrival(of landing: ProjectReorder, in island: Island) -> ProjectLanding? {
+        guard let table = layout.table(of: island.id), island.projects.indices.contains(landing.origin) else { return nil }
+        let rows = island.projects.map { $0.id == landing.project ? 1 : rowCount(of: $0) }
+        return ProjectLanding(
+            table: table, rows: rows, reorder: landing, unfoldedRows: rowCount(of: island.projects[landing.origin])
+        )
+    }
+
+    /// The rows the list has for a project's section, header included.
+    private func rowCount(of project: Project) -> Int {
+        guard project.isExpanded else { return 1 }
+        return 1 + project.worktrees.count + (model.suggestedWorktrees(for: project).isEmpty ? 0 : 1)
+    }
+
+    /// For the dragged project folding to its header and opening up again.
+    private var foldAnimation: Animation? {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : Motion.disclosure
+    }
+
+    // MARK: Over a drop target
+
+    /// `origin` is the target's top-left in window coordinates, which the session's location is
+    /// relative to.
     fileprivate func update(_ session: DropSession, target: UUID, origin: CGPoint) {
         switch session.phase {
         case .entering, .active:
-            if draggedProject(in: session) != nil {
+            if let project = draggedProject(in: session) {
                 folderTargets.remove(target)
-                let next = projectDrop(in: session, origin: origin)?.slot
-                // One tick per slot the line moves to, as in the tab row.
-                if let next, next.target != slots[target]?.target { Haptics.alignment() }
-                slots[target] = next
+                lift(project)
+                drag = (target, session.location.y + origin.y)
+                refreshPosition()
+                autoscroll()
             } else {
                 folderTargets.insert(target)
             }
-        default:
+        case .exiting, .ended(.cancel), .ended(.forbidden):
             clear(target)
+        default:
+            // Let go over the target, which is reported in several steps before the drop itself
+            // arrives with the loaded items. The project stays where it is shown until then;
+            // going back first would show as a wobble, or drop it where it came from.
+            folderTargets.remove(target)
+            autoscroller.stop()
+        }
+    }
+
+    /// Where the project would land now. Away from the list it would land where it came from.
+    private func refreshPosition() {
+        guard let current = reorder.current else { return }
+        // Counted in the order the drag began with. Should that have changed under it, by a sync
+        // or an undo, the drag has nothing to go by any more.
+        guard let island, island.projects.map(\.id) == reorder.order else { return endDrag() }
+        let position = drag.flatMap { drag in
+            layout.geometry(of: island.id)?.position(at: drag.y, of: current, among: island.projects)
+        } ?? current.origin
+        guard position != current.position else { return }
+        // One tick per place the gap moves to, as in the tab row.
+        Haptics.alignment()
+        reorder.move(to: position)
+        shifter.refresh()
+    }
+
+    /// Near the list's top or bottom the list scrolls, and the gap follows what comes into view
+    /// under a pointer that may not move at all.
+    private func autoscroll() {
+        guard let drag, let island, let geometry = layout.geometry(of: island.id) else { return autoscroller.stop() }
+        let speed = geometry.autoscrollSpeed(at: drag.y)
+        autoscroller.scroll(layout.scrollView(of: island.id), speed: speed) { [weak self] in
+            self?.refreshPosition()
         }
     }
 
     fileprivate func drop(_ items: [SidebarDropItem], session: DropSession, target: UUID, origin: CGPoint) {
-        let moving = projectDrop(in: session, origin: origin)
-        clear(target)
+        folderTargets.remove(target)
+        // The project lands where it was last shown to land, not where the session says the
+        // pointer is by the time the items have loaded.
+        let landing = reorder.current
+        drag = nil
+        autoscroller.stop()
         var folders: [URL] = []
         for item in items {
             switch item {
             case .project(let id):
-                if let moving, moving.id == id { model.moveProject(id, before: moving.slot.target) }
+                guard let landing, landing.project == id, landing.changesOrder, let island else { continue }
+                // In one turn with the move, so the rows are back in their places as the list
+                // puts them where they were just shown. The project is still folded then, as it
+                // was shown, and opens up a turn later, where that can be animated by itself.
+                let arrival = self.arrival(of: landing, in: island)
+                selectionGuard.disarm()
+                shifter.end(settling: true)
+                model.moveProject(id, before: landing.target(among: island.projects))
+                arrival?.settle(isLate: false)
+                let lift = lifts
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.lifts == lift else { return }
+                    arrival?.settle(isLate: true)
+                    self.endDrag()
+                    // The project opens up in the turn after that one.
+                    DispatchQueue.main.async { arrival?.reveal() }
+                }
             case .url(let url):
                 if url.isExistingFolder { folders.append(url) }
             }
         }
+        if let landing, !landing.changesOrder { endDrag() }
         if !folders.isEmpty { model.addProjects(folders: folders) }
     }
 
     fileprivate func clear(_ target: UUID) {
         folderTargets.remove(target)
-        slots[target] = nil
+        // Whatever a target reports after the drag was let go, the place it had then stands.
+        guard drag?.target == target, !awaitsDrop else { return }
+        drag = nil
+        autoscroller.stop()
+        refreshPosition()
     }
 }
 
@@ -135,11 +267,10 @@ private struct SidebarDropTarget: ViewModifier {
 
 private struct SidebarDropModifier: ViewModifier {
     @State private var controller: SidebarDropController
-    @State private var origin: CGPoint = .zero
     @Environment(\.windowCornerRadius) private var windowRadius
 
-    init(model: AppModel) {
-        _controller = State(initialValue: SidebarDropController(model: model))
+    init(model: AppModel, reorder: ProjectReorderState) {
+        _controller = State(initialValue: SidebarDropController(model: model, reorder: reorder))
     }
 
     private static let inset: CGFloat = 4
@@ -163,7 +294,7 @@ private struct SidebarDropModifier: ViewModifier {
             .sidebarDropTarget()
             .environment(\.sidebarDropController, controller)
             .environment(\.projectDropLayout, controller.layout)
-            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
+            .environment(\.projectReorder, controller.reorder)
             .overlay {
                 if controller.showsFolderTarget {
                     outline
@@ -175,16 +306,6 @@ private struct SidebarDropModifier: ViewModifier {
                 }
             }
             .animation(Motion.hover, value: controller.showsFolderTarget)
-            .overlay(alignment: .topLeading) {
-                if let slot = controller.slot {
-                    Capsule()
-                        .fill(.tint)
-                        .frame(width: slot.line.width, height: slot.line.height)
-                        .offset(x: slot.line.minX - origin.x, y: slot.line.minY - origin.y)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
     }
 }
 

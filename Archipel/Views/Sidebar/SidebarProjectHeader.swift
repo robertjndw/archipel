@@ -9,6 +9,7 @@ struct SidebarProjectHeader: View {
     @Binding var renaming: RenameTarget?
     @Environment(\.sidebarDensity) private var density
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.projectReorder) private var reorder
     @State private var isHovered = false
     @State private var isConfirmingRemoval = false
 
@@ -23,10 +24,12 @@ struct SidebarProjectHeader: View {
                 .statusSpot(model.projectPulses[project.id], diameter: density.projectIconSize + 12)
                 .frame(width: SidebarWorktreeRow.iconColumnWidth)
             // Primary, unlike a plain section title: the project is an item with an icon of its
-            // own, the way a project or an account heads its group in Xcode and Mail.
+            // own, the way a project or an account heads its group in Xcode and Mail. As the
+            // label color and not the primary style, which comes out empty in the image a header
+            // drag carries: that would be a bare icon following the pointer.
             Text(project.name)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color(nsColor: .labelColor))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .accessibilityIdentifier("sidebar.project")
@@ -37,7 +40,10 @@ struct SidebarProjectHeader: View {
         // Section headers sit a few points further left than rows; this lines the columns up.
         .padding(.leading, SidebarWorktreeRow.headerAlignmentInset)
         .contentShape(.rect)
-        .onHover { isHovered = $0 }
+        // A drag passing over reports that it came but never that it left, which would leave
+        // the hover controls of every header on its way showing.
+        .onHover { isHovered = $0 && reorder?.lifted == nil }
+        .onChange(of: reorder?.lifted) { isHovered = false }
         .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
         .animation(reduceMotion ? nil : .smooth, value: summary)
         .contextMenu { menu }

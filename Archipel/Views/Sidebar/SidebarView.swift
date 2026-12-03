@@ -13,6 +13,7 @@ struct SidebarView: View {
     @State private var islandEditor: IslandEditor.Mode?
     @State private var swipe = IslandSwipeState()
     @State private var peek = SidebarPeekModel()
+    @State private var reorder = ProjectReorderState()
 
     var body: some View {
         Group {
@@ -53,7 +54,7 @@ struct SidebarView: View {
             }
         }
         .islandSwipe(swipe, isEnabled: !model.showsOnlyNeedsMe)
-        .sidebarDrops(to: model)
+        .sidebarDrops(to: model, reorder: reorder)
         .renameAlert($renaming)
         .sheet(item: $islandEditor) { mode in
             IslandEditor(mode: mode)
@@ -171,11 +172,15 @@ struct SidebarView: View {
     private func selection(showing selected: Worktree.ID?) -> Binding<Set<Worktree.ID>> {
         Binding(
             get: {
+                // Read so that the list is told again what is selected after a project drag, during
+                // which it may have picked a row by itself (see ProjectReorderState).
+                _ = reorder.selectionEpoch
                 // Only what still has a row: removed or filtered-out picks must not keep a batch alive.
                 let batch = model.multiSelectedWorktrees
                 return batch.isEmpty ? Set([selected].compactMap(\.self)) : Set(batch.map(\.id))
             },
             set: { ids in
+                guard !reorder.holdsSelection else { return }
                 if ids.count > 1 {
                     model.sidebarSelection = ids
                 } else {
@@ -211,8 +216,10 @@ struct SidebarView: View {
 
     private func expansion(of project: Project) -> Binding<Bool> {
         Binding(
-            get: { project.isExpanded },
-            set: { model.setProject(project.id, expanded: $0) }
+            // A project folds to its header for as long as it is dragged, so that what moves and
+            // the room the others make for it stay small. Only shown that way, never saved.
+            get: { project.isExpanded && reorder.lifted != project.id },
+            set: { if reorder.lifted != project.id { model.setProject(project.id, expanded: $0) } }
         )
     }
 }
