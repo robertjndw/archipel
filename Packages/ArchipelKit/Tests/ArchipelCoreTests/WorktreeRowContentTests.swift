@@ -144,6 +144,28 @@ struct WorktreeRowContentTests {
         #expect(rows.map(\.isFocused) == [false, true])
     }
 
+    @Test func sessionRowsFollowTheTabBars() throws {
+        let a = makeSession("a"), b = makeSession("b"), c = makeSession("c")
+        var worktree = makeWorktree("w", sessions: [a, b, c])
+        func order() -> [String] {
+            SessionRowContent.rows(for: worktree, activities: [:], focusedSessionID: nil).map(\.title)
+        }
+        #expect(order() == ["a", "b", "c"])
+
+        let pane = try #require(worktree.panes.first)
+        let tabC = try #require(worktree.tabShowing(c.id))
+        worktree.moveTab(id: tabC.id, toPane: pane.id, at: 0)
+        #expect(order() == ["c", "a", "b"])
+
+        // A split opens the new pane to the right, so its session moves down.
+        let tabC2 = try #require(worktree.tabShowing(c.id))
+        #expect(worktree.splitTab(id: tabC2.id) != nil)
+        #expect(order() == ["a", "b", "c"])
+        let tabA = try #require(worktree.tabShowing(a.id))
+        #expect(worktree.splitTab(id: tabA.id) != nil)
+        #expect(order() == ["b", "a", "c"])
+    }
+
     @Test func overridesShowTheAgentRunningInAShell() {
         let shell = Session(title: "zsh", agent: .shell, createdAt: Date(timeIntervalSince1970: 1_700_000_000))
         let one = makeWorktree("w", branch: "b", sessions: [shell])

@@ -250,7 +250,7 @@ public struct SessionRowContent: Equatable, Sendable, Identifiable {
     public var isFocused: Bool
 
     /// Only worktrees with several sessions get session rows: with one, the worktree row already is the
-    /// session, and an extra row would just repeat it.
+    /// session, and an extra row would just repeat it. Rows use tab bar order.
     public static func rows(
         for worktree: Worktree,
         activities: [Session.ID: SessionActivity],
@@ -258,7 +258,7 @@ public struct SessionRowContent: Equatable, Sendable, Identifiable {
         agentOverrides: [Session.ID: AgentKind] = [:]
     ) -> [SessionRowContent] {
         guard worktree.sessions.count > 1 else { return [] }
-        return worktree.sessions.map { session in
+        return worktree.sessionsInTabOrder.map { session in
             SessionRowContent(
                 id: session.id,
                 title: session.displayTitle,
