@@ -163,9 +163,10 @@ extension Sandbox {
     /// deleting conversations, HTTP MCP servers and `logout`. `session/new` logs the MCP servers
     /// it was given and the directory, `session/list` lists the conversations that were started in
     /// the requested directory by their first prompt, newest first, `session/delete` removes one.
-    /// Signed out (see `ChatAgentStubOptions`, or after `logout`) the agent offers a terminal
-    /// method, "Stub Account", that runs `opencode acp --login`, and refuses `session/new`,
-    /// `session/load` and `session/prompt` with -32000 until that has run and exited with 0.
+    /// The agent always offers a terminal sign-in method, "Stub Account", that runs
+    /// `opencode acp --login`. Signed out (see `ChatAgentStubOptions`, or after `logout`) it
+    /// refuses `session/new`, `session/load` and `session/prompt` with -32000 until that has run
+    /// and exited with 0.
     ///
     /// Conversations are kept on disk in the sandbox, so `session/load` replays them after a
     /// relaunch, a restart or a switch to the terminal and back. Session ids count up from
@@ -407,10 +408,12 @@ extension Sandbox {
                             mcpCapabilities => { http => JSON::PP::true, sse => JSON::PP::false },
                             auth => { logout => {} },
                         },
-                        authMethods => signed_out() ? [{
+                        # Listed whether signed in or not, as real agents do: the app needs it for a
+                        # chat that is signed out later, long after this answer.
+                        authMethods => [{
                             id => 'stub-login', name => 'Stub Account', description => 'Sign in with the stand-in account.',
                             type => 'terminal', args => ['--login'],
-                        }] : [],
+                        }],
                         agentInfo => { name => 'OpenCode', version => '0.0.0-stub' },
                     });
                 } elsif ($method eq 'session/new') {

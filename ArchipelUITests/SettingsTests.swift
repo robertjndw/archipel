@@ -80,10 +80,7 @@ final class SettingsTests: ArchipelUITestCase {
 
         app.typeKey("w", modifierFlags: .command)
         assertGone(settingsWindow, "⌘W should close Settings.")
-        // The chat is left alone until it is used: the agent refuses the next prompt.
-        chatComposer.click()
-        app.typeText("anybody there")
-        app.typeKey(.return, modifierFlags: [])
+        // The open chat used the account too, so it does not wait for a prompt to be refused.
         assertExists(chatSignIn, "A signed-out agent's chat should ask to sign in again.")
     }
 
