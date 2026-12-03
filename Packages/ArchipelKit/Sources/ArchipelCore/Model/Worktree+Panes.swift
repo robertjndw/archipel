@@ -99,6 +99,19 @@ extension Worktree {
         panes.lazy.flatMap(\.tabs).first { $0.content == .orchestrator(runID: runID) }
     }
 
+    /// Sessions in tab bar order, left pane first. `sessions` itself is creation order.
+    public var sessionsInTabOrder: [Session] {
+        let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let ordered = panes.flatMap(\.tabs).compactMap { tab -> Session? in
+            guard case .session(let id) = tab.content else { return nil }
+            return byID[id]
+        }
+        // Only a worktree that was never normalized has sessions without a tab. Keep them at the end.
+        guard ordered.count < sessions.count else { return ordered }
+        let shown = Set(ordered.map(\.id))
+        return ordered + sessions.filter { !shown.contains($0.id) }
+    }
+
     /// The runs shown in this worktree, in pane and tab order.
     public var orchestratorRunIDs: [UUID] {
         panes.flatMap(\.tabs).compactMap { tab in
