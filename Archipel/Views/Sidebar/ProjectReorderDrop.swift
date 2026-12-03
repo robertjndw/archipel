@@ -6,79 +6,25 @@ import SwiftUI
 // where it would land.
 //
 // Not `reorderable()`: a List cannot reorder its sections. Put on the section ForEach it hides
-// every row and never reports a move (macOS 27.2). So the headers are dragged as plain items, the
-// sidebar's drop (see SidebarDrop) works out the place from where headers and rows were laid out,
-// and the list's row views are moved out of the way behind the list's back (see ProjectRowShifter).
-// Letting go puts the projects in the order the rows already showed and takes the rows back to
-// their places in the same turn, so nothing jumps.
+// every row and never reports a move (macOS 27.2). So the headers are dragged as plain items, and
+// the rest goes by the table the list is built on: the model says how many rows each project has,
+// and the table where those rows are, in view or not (see ProjectListRows). The sidebar's drop
+// (see SidebarDrop) works out the place from that, and the list's row views are moved out of the
+// way behind the list's back (see ProjectRowShifter). Letting go puts the projects in the order
+// the rows already showed and takes the rows back to their places in the same turn, so nothing
+// jumps.
 
 extension View {
-    /// The list side of a project drag: it turns header drags into project drags and reports
-    /// where the list is.
-    func projectDragSource(island: Island.ID?, projects: [Project]) -> some View {
-        modifier(ProjectDragSource(island: island, projects: projects))
+    /// The list side of a project drag: it turns header drags into project drags and tells the
+    /// sidebar's drop which table the list is.
+    func projectDragSource(island: Island.ID?) -> some View {
+        modifier(ProjectDragSource(island: island))
     }
 
-    /// Makes a project header draggable and reports where it is. Outside an island list, as in
-    /// the "Needs Me" list, nothing picks the drag up: there is no drag source around it.
+    /// Makes a project header draggable. Outside an island list, as in the "Needs Me" list,
+    /// nothing picks the drag up: there is no drag source around it.
     func projectDragHandle(_ project: Project.ID) -> some View {
         draggable(containerItemID: project)
-            .modifier(ProjectFrameReporter(project: project, part: .header))
-    }
-
-    /// Reports the frame of one of a project's rows (a worktree, or `key` for any other row), so
-    /// that it is known where the project's section ends.
-    func projectDropFrame(row key: UUID, in project: Project.ID) -> some View {
-        modifier(ProjectFrameReporter(project: project, part: .row(key)))
-    }
-}
-
-/// Where the lists and their sections were last laid out, in window coordinates. Not observed:
-/// the frames change with every scroll and are only read while a drag is over the sidebar. The
-/// list's rows live in hosting views of their own, which is why they report here instead of
-/// through preferences.
-@MainActor
-final class ProjectDropLayout {
-    fileprivate var lists: [Island.ID: CGRect] = [:]
-    fileprivate var anchors: [Island.ID: ProjectListAnchor] = [:]
-    fileprivate var headers: [Project.ID: CGRect] = [:]
-    fileprivate var rows: [Project.ID: [UUID: CGRect]] = [:]
-
-    /// The project a drag over the sidebar carries, if it is one of `projects`. Worktree IDs are
-    /// UUIDs too, so the membership check matters.
-    func draggedProject(in session: DropSession, among projects: [Project]) -> Project.ID? {
-        guard let id = session.localSession?.draggedItemIDs(for: Project.ID.self).first else { return nil }
-        return projects.contains { $0.id == id } ? id : nil
-    }
-
-    /// What the island's list looks like right now, nil before it was laid out.
-    func geometry(of island: Island.ID) -> ProjectDropGeometry? {
-        lists[island].map { ProjectDropGeometry(list: $0, headers: headers, rows: rows) }
-    }
-
-    /// The scroll view behind the island's list.
-    func scrollView(of island: Island.ID) -> NSScrollView? {
-        anchors[island]?.scrollView
-    }
-
-    /// The height of a project's header as the list has it, which is the row's and so includes
-    /// the room the list leaves around the header. Nil while the header is out of view.
-    func headerHeight(of project: Project.ID, in island: Island.ID) -> CGFloat? {
-        guard let header = headers[project], let list = lists[island], header.maxY > list.minY, header.minY < list.maxY
-        else { return nil }
-        return anchors[island]?.rowHeight(at: header) ?? header.height
-    }
-
-    func table(of island: Island.ID) -> NSTableView? {
-        anchors[island]?.table
-    }
-
-    /// The list's row of each of the island's headers in view, top to bottom.
-    func headerRows(of island: Island) -> [(row: Int, project: Int)] {
-        guard let geometry = geometry(of: island.id), let anchor = anchors[island.id] else { return [] }
-        return geometry.headersInView(among: island.projects).compactMap { header in
-            anchor.row(at: header.frame).map { ($0, header.index) }
-        }
     }
 }
 
@@ -128,20 +74,78 @@ final class ProjectReorderState {
     }
 }
 
+/// An island's list as the rows of the table it is built on, grouped by project. The table knows
+/// where every row is, scrolled into view or not, so a section is always somewhere, however tall
+/// it is and however far off it has scrolled.
+@MainActor
+struct ProjectListRows {
+    let table: NSTableView
+    /// Each project's first row, and after them the number of rows.
+    private let starts: [Int]
+    /// Each project's section as it was laid out when these rows were taken, from the top of its
+    /// header to where the next one starts. The list gives a section's last row the room below the
+    /// section, so that room counts to the section. Kept rather than asked for, so that rows taken
+    /// earlier still say something sensible once the table has changed.
+    let sections: [Range<CGFloat>]
+
+    /// `counts` is how many rows each of the island's projects has, in their order. Nil when that
+    /// does not add up to the table's rows: then the table is not built the way this takes it to
+    /// be, or not yet, as while a section folds.
+    init?(table: NSTableView, counts: [Int]) {
+        let starts = counts.reduce(into: [0]) { $0.append($0.last! + $1) }
+        guard !counts.isEmpty, counts.allSatisfy({ $0 > 0 }), starts.last == table.numberOfRows else { return nil }
+        self.table = table
+        self.starts = starts
+        sections = zip(starts, starts.dropFirst()).map { Self.top(ofRow: $0, in: table)..<Self.top(ofRow: $1, in: table) }
+    }
+
+    var projectCount: Int { sections.count }
+
+    func rows(ofProjectAt index: Int) -> Range<Int> {
+        starts[index]..<starts[index + 1]
+    }
+
+    /// The index of the project whose section `row` is in. Nil for a row the table has gained
+    /// since these rows were taken, which belongs to no section they know.
+    func project(atRow row: Int) -> Int? {
+        guard row >= 0, row < starts[starts.count - 1] else { return nil }
+        return starts.lastIndex { $0 <= row }
+    }
+
+    /// Where `row` starts, and for the row after the last, where the content ends.
+    private static func top(ofRow row: Int, in table: NSTableView) -> CGFloat {
+        row < table.numberOfRows ? table.rect(ofRow: row).minY : table.rect(ofRow: row - 1).maxY
+    }
+
+    /// From the top of the project's header to where the row after it starts.
+    func headerHeight(ofProjectAt index: Int) -> CGFloat {
+        Self.top(ofRow: starts[index] + 1, in: table) - sections[index].lowerBound
+    }
+
+    /// The sections and what the list shows of them, in the table's coordinates. Nil once the
+    /// table has left its scroll view.
+    var geometry: ProjectDropGeometry? {
+        guard let clip = table.enclosingScrollView?.contentView else { return nil }
+        let shown = table.convert(clip.bounds, from: clip)
+        return ProjectDropGeometry(sections: sections, visible: shown.minY...shown.maxY)
+    }
+
+    /// `y` down from the top of the window, as SwiftUI's global coordinates have it, in the
+    /// table's coordinates.
+    func y(fromTopOfWindow y: CGFloat) -> CGFloat? {
+        guard let content = table.window?.contentView else { return nil }
+        return table.convert(NSPoint(x: 0, y: content.frame.height - y), from: nil).y
+    }
+}
+
 /// Moves the list's row views out of a dragged project's way and hides the rows of the project
 /// itself. On the row views and not in SwiftUI: an offset on a row's content is clipped by its
 /// cell, and the selection highlight, which the list draws, would stay behind.
 ///
-/// The rows move by their layers' transforms, which the list's own geometry and the frames
-/// SwiftUI reports know nothing about, so everything else keeps working in the places the rows
-/// were laid out in. AppKit may put a transform back when it lays a row out, and scrolling brings
-/// in rows that have not been moved yet, which is why this keeps looking after the rows for as
-/// long as the drag lasts.
+/// The rows move by their layers' transforms, which the table's own geometry knows nothing about,
+/// so everything else keeps working in the places the rows were laid out in.
 @MainActor
 final class ProjectRowShifter {
-    /// What the rows should show: the drag, and the row each header in view is at, in order.
-    typealias Source = () -> (reorder: ProjectReorder, headers: [(row: Int, project: Int)])?
-
     private final class Applied {
         var row: Int
         var shift: CGFloat = 0
@@ -150,47 +154,29 @@ final class ProjectRowShifter {
     }
 
     private weak var table: NSTableView?
-    private var source: Source?
     private var applied = NSMapTable<NSTableRowView, Applied>.weakToStrongObjects()
-    private var timer: Timer?
-    private var scrollObserver: (any NSObjectProtocol)?
 
-    private static let makeRoom: (duration: TimeInterval, bounce: CGFloat) = (0.32, 0.12)
-    private static let fade: TimeInterval = 0.16
     private static let animationKey = "projectReorder.shift"
 
     private var animates: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    func begin(in table: NSTableView, source: @escaping Source) {
+    func begin(in table: NSTableView) {
         end(settling: false)
         self.table = table
-        self.source = source
         // What is there now is in its place and moves from it; what comes later takes the place
         // it should have at once.
         table.enumerateAvailableRowViews { view, row in applied.setObject(Applied(row: row), forKey: view) }
-        if let clip = table.enclosingScrollView?.contentView {
-            scrollObserver = NotificationCenter.default.addObserver(
-                forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
-            }
-        }
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-        refresh()
     }
 
-    func refresh() {
-        guard let table, let state = source?() else { return }
+    /// Shows `reorder` on the rows there are. Meant to be called on every frame of the drag:
+    /// AppKit may put a transform back when it lays a row out, and scrolling brings in rows that
+    /// have not been moved yet, neither of which anything reports.
+    func show(_ reorder: ProjectReorder, on rows: ProjectListRows) {
+        guard let table, table === rows.table else { return }
         table.enumerateAvailableRowViews { view, row in
-            // A row belongs to the last header at or above it. Above the first header in view it
-            // belongs to the project before that one, whose header has scrolled out.
-            let project = state.headers.last { $0.row <= row }?.project ?? state.headers.first.map { $0.project - 1 }
-            let shift = project.map(state.reorder.shift(ofProjectAt:)) ?? 0
-            let isHidden = project == state.reorder.origin
+            let project = rows.project(atRow: row)
+            let shift = project.map(reorder.shift(ofProjectAt:)) ?? 0
+            let isHidden = project == reorder.origin
             let known = applied.object(forKey: view)
             let entry = known?.row == row ? known! : Applied(row: row)
             // Only a row that was already showing slides or fades. One that scrolled into view,
@@ -205,11 +191,6 @@ final class ProjectRowShifter {
     /// animation: the list is about to put the rows where they were just shown, and hands the
     /// views out anew while doing so, so none of them may be left half faded either.
     func end(settling: Bool) {
-        timer?.invalidate()
-        timer = nil
-        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
-        scrollObserver = nil
-        source = nil
         for view in applied.keyEnumerator().allObjects.compactMap({ $0 as? NSTableRowView }) {
             guard let entry = applied.object(forKey: view) else { continue }
             set(shift: 0, isHidden: false, on: view, entry: entry, animated: animates && !settling)
@@ -225,7 +206,7 @@ final class ProjectRowShifter {
                 // From where the row is shown right now, which may be in the middle of its last move.
                 let from = layer.presentation()?.transform ?? layer.transform
                 layer.setAffineTransform(CGAffineTransform(translationX: 0, y: shift))
-                let slide = CASpringAnimation(perceptualDuration: Self.makeRoom.duration, bounce: Self.makeRoom.bounce)
+                let slide = CASpringAnimation(perceptualDuration: Motion.makeRoom.duration, bounce: Motion.makeRoom.bounce)
                 slide.keyPath = "transform"
                 slide.fromValue = from
                 slide.toValue = layer.transform
@@ -240,7 +221,7 @@ final class ProjectRowShifter {
         let alpha: CGFloat = isHidden ? 0 : 1
         if entry.isHidden != isHidden, animated {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = Self.fade
+                context.duration = Motion.hoverDuration
                 view.animator().alphaValue = alpha
             }
         } else if entry.isHidden != isHidden || (!animated && view.alphaValue != alpha) {
@@ -266,30 +247,27 @@ final class ProjectLanding {
     private let sectionRows: Int
     private var isSettled = false
 
-    /// `rows` is how many rows the list has for each of the island's projects right now, in
-    /// their order, the dragged one folded. Nil when that does not add up to the list's rows:
-    /// then the list is not built the way this takes it to be, and it is left alone.
-    init?(table: NSTableView, rows: [Int], reorder: ProjectReorder, unfoldedRows: Int) {
-        guard let clip = table.enclosingScrollView?.contentView, rows.indices.contains(reorder.origin),
-              rows.reduce(0, +) == table.numberOfRows, table.numberOfRows > 0
+    /// `rows` is the list as it is right now, the dragged project folded.
+    init?(rows: ProjectListRows, reorder: ProjectReorder, unfoldedRows: Int) {
+        let table = rows.table
+        let others = (0..<rows.projectCount).filter { $0 != reorder.origin }
+        guard let clip = table.enclosingScrollView?.contentView, reorder.origin < rows.projectCount,
+              reorder.position <= others.count
         else { return nil }
-        let starts = rows.indices.map { rows[..<$0].reduce(0, +) }
-        let others = rows.indices.filter { $0 != reorder.origin }
-        guard reorder.position <= others.count else { return nil }
         let gapTopInList: CGFloat
         if reorder.position < others.count {
             // Moving down, the project it lands before has not moved and the gap is above it.
             // Moving up, that project has moved down by the gap, which is where it was.
-            let top = table.rect(ofRow: starts[others[reorder.position]]).minY
+            let top = rows.sections[others[reorder.position]].lowerBound
             gapTopInList = reorder.position > reorder.origin ? top - reorder.gap : top
         } else {
-            gapTopInList = table.rect(ofRow: table.numberOfRows - 1).maxY - reorder.gap
+            gapTopInList = (rows.sections.last?.upperBound ?? 0) - reorder.gap
         }
         self.table = table
         self.clip = clip
         gapTop = gapTopInList - clip.bounds.minY
         rowHeights = Self.rowHeights(of: table)
-        headerRow = others[..<reorder.position].reduce(0) { $0 + rows[$1] }
+        headerRow = others[..<reorder.position].reduce(0) { $0 + rows.rows(ofProjectAt: $1).count }
         sectionRows = unfoldedRows
     }
 
@@ -316,7 +294,7 @@ final class ProjectLanding {
         else { return }
         header.alphaValue = 0
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.2
+            context.duration = Motion.disclosureDuration
             header.animator().alphaValue = 1
         }
     }
@@ -343,7 +321,7 @@ final class ProjectLanding {
             return
         }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.25
+            context.duration = Motion.revealScrollDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             clip.animator().setBoundsOrigin(origin)
         } completionHandler: {
@@ -381,7 +359,7 @@ final class ListSelectionGuard {
     }
 }
 
-/// A view behind an island's list, there to reach the window the list is in and the scroll view
+/// A view behind an island's list, there to reach the window the list is in and the table
 /// SwiftUI made for it.
 @MainActor
 final class ProjectListAnchor {
@@ -393,7 +371,7 @@ final class ProjectListAnchor {
     /// The list is not below the anchor but next to it, somewhere under one of the views around
     /// both. The closest one that holds a list is the one that holds this list: every page of the
     /// pager is a hosting view of its own.
-    var scrollView: NSScrollView? {
+    private var scrollView: NSScrollView? {
         if let found, found.window != nil { return found }
         var ancestor = view?.superview
         while let current = ancestor {
@@ -415,23 +393,6 @@ final class ProjectListAnchor {
     }
 
     var table: NSTableView? { scrollView?.documentView as? NSTableView }
-
-    /// The list's row at `frame`, which is in the window's coordinates as SwiftUI has them, from
-    /// the top left.
-    func row(at frame: CGRect) -> Int? {
-        guard let table, let content = table.window?.contentView else { return nil }
-        let inWindow = NSPoint(x: frame.midX, y: content.frame.height - frame.midY)
-        let row = table.row(at: table.convert(inWindow, from: nil))
-        return row >= 0 ? row : nil
-    }
-
-    /// How tall the list's row at `frame` is, up to where the next row starts.
-    func rowHeight(at frame: CGRect) -> CGFloat? {
-        guard let table, let row = row(at: frame) else { return nil }
-        let top = table.rect(ofRow: row).minY
-        let next = row + 1
-        return (next < table.numberOfRows ? table.rect(ofRow: next).minY : table.rect(ofRow: row).maxY) - top
-    }
 }
 
 private struct ProjectListAnchorView: NSViewRepresentable {
@@ -454,52 +415,30 @@ private struct ProjectListAnchorView: NSViewRepresentable {
 /// Scrolls a list while a drag is held near its top or bottom, the way a table does for drags it
 /// takes itself. SwiftUI's drop destinations do not.
 @MainActor
-final class DragAutoscroller {
-    private var timer: Timer?
-    private weak var scrollView: NSScrollView?
-    private var speed: CGFloat = 0
-    private var enteredZone: TimeInterval = 0
-    private var lastTick: TimeInterval = 0
-    private var onTick: () -> Void = {}
+struct DragAutoscroller {
+    private var enteredZone: TimeInterval?
+    private var lastStep: TimeInterval = 0
 
     /// A drag picked up next to an edge, or passing one on its way out, should not send the list
     /// off before the pointer has stayed there.
     private static let delay: TimeInterval = 0.25
 
-    /// `speed` is in points per second, negative towards the top; zero stops. `onTick` runs on
-    /// every step while the drag stays near the edge, also when the list has reached its end:
-    /// the frames of what scrolled into view arrive a layout pass after the scroll.
-    func scroll(_ scrollView: NSScrollView?, speed: CGFloat, onTick: @escaping () -> Void) {
-        guard let scrollView, speed != 0 else { return stop() }
-        self.scrollView = scrollView
-        self.speed = speed
-        self.onTick = onTick
-        guard timer == nil else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        enteredZone = now
-        lastTick = now
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+    /// Scrolls by one frame's worth at `speed`, in points per second, negative towards the top.
+    /// Zero means the pointer is away from the edges.
+    mutating func step(_ scrollView: NSScrollView?, speed: CGFloat, at now: TimeInterval) {
+        defer { lastStep = now }
+        guard let scrollView, speed != 0 else {
+            enteredZone = nil
+            return
         }
-        // A drag may keep the run loop in its event tracking mode.
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-    }
-
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-        onTick = {}
-    }
-
-    private func tick() {
-        guard let scrollView else { return stop() }
-        let now = ProcessInfo.processInfo.systemUptime
-        defer { lastTick = now }
+        guard let enteredZone else {
+            enteredZone = now
+            return
+        }
         guard now - enteredZone >= Self.delay else { return }
         let clip = scrollView.contentView
         // A hitch must not turn into a jump.
-        let distance = speed * min(now - lastTick, 0.05)
+        let distance = speed * min(now - lastStep, 0.05)
         var bounds = clip.bounds
         bounds.origin.y += clip.isFlipped ? distance : -distance
         // Keeps the list inside its content, insets included.
@@ -508,60 +447,68 @@ final class DragAutoscroller {
             clip.scroll(to: target)
             scrollView.reflectScrolledClipView(clip)
         }
-        onTick()
+    }
+}
+
+/// Calls back once per frame of the display a view is on, with the frame's time. A display link
+/// rather than a timer, so that a drag keeps pace with displays faster than 60 Hz.
+@MainActor
+final class DragFrameClock {
+    private var link: CADisplayLink?
+    private var onFrame: (TimeInterval) -> Void = { _ in }
+
+    func start(on view: NSView, onFrame: @escaping (TimeInterval) -> Void) {
+        stop()
+        self.onFrame = onFrame
+        let link = view.displayLink(target: Target(clock: self), selector: #selector(Target.frame(_:)))
+        // A drag may keep the run loop in its event tracking mode.
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        onFrame = { _ in }
+    }
+
+    /// The link holds its target strongly, and the target holds the clock weakly: a clock that is
+    /// let go of stops its link instead of being kept alive by it.
+    private final class Target: NSObject {
+        weak var clock: DragFrameClock?
+
+        init(clock: DragFrameClock) {
+            self.clock = clock
+        }
+
+        @objc func frame(_ link: CADisplayLink) {
+            guard let clock else { return link.invalidate() }
+            clock.onFrame(link.timestamp)
+        }
     }
 }
 
 extension EnvironmentValues {
-    @Entry var projectDropLayout: ProjectDropLayout?
     @Entry var projectReorder: ProjectReorderState?
-}
-
-private struct ProjectFrameReporter: ViewModifier {
-    enum Part { case header, row(UUID) }
-
-    let project: Project.ID
-    let part: Part
-    @Environment(\.projectDropLayout) private var layout
-
-    func body(content: Content) -> some View {
-        if let layout {
-            content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { store($0, in: layout) }
-                .onDisappear { store(nil, in: layout) }
-        } else {
-            content
-        }
-    }
-
-    private func store(_ frame: CGRect?, in layout: ProjectDropLayout) {
-        switch part {
-        case .header: layout.headers[project] = frame
-        case .row(let key): layout.rows[project, default: [:]][key] = frame
-        }
-    }
 }
 
 private struct ProjectDragSource: ViewModifier {
     let island: Island.ID?
-    let projects: [Project]
-    @Environment(\.projectDropLayout) private var layout
     @Environment(\.sidebarDropController) private var controller
     @State private var anchor = ProjectListAnchor()
 
     func body(content: Content) -> some View {
         content
             .background { ProjectListAnchorView(anchor: anchor) }
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                guard let island, let layout else { return }
-                layout.lists[island] = frame
-                layout.anchors[island] = anchor
+            .onAppear { if let island { controller?.addList(anchor, of: island) } }
+            .onChange(of: island) { old, new in
+                if let old { controller?.removeList(anchor, of: old) }
+                if let new { controller?.addList(anchor, of: new) }
             }
-            // Only this island's headers, and only while there is an order to change. The list's
-            // selection would otherwise let a worktree row be dragged too.
+            .onDisappear { if let island { controller?.removeList(anchor, of: island) } }
             .dragContainer(for: ProjectDragItem.self) { ids -> [ProjectDragItem] in
-                guard projects.count > 1 else { return [] }
-                return ids.filter { id in projects.contains { $0.id == id } }.map(ProjectDragItem.init)
+                guard let controller, let island else { return [] }
+                return controller.draggableProjects(ids, in: island).map(ProjectDragItem.init)
             }
             .onDragSessionUpdated { session in
                 switch session.phase {

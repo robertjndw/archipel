@@ -29,22 +29,27 @@ private enum SidebarDropItem: Transferable {
     }
 }
 
-/// What the sidebar's drop targets share: the model, where the sections are, and the header drag
-/// over them. That drag belongs to the target it was last over, so the target it just left does
-/// not undo what the next one started showing.
+/// What the sidebar's drop targets share: the model, the island lists, and the header drag over
+/// them. That drag belongs to the target it was last over, so the target it just left does not
+/// undo what the next one started showing.
 @MainActor @Observable
 final class SidebarDropController {
     @ObservationIgnored let model: AppModel
-    @ObservationIgnored let layout = ProjectDropLayout()
     @ObservationIgnored let reorder: ProjectReorderState
-    @ObservationIgnored private let autoscroller = DragAutoscroller()
+    @ObservationIgnored private var lists: [Island.ID: ProjectListAnchor] = [:]
+    @ObservationIgnored private var autoscroller = DragAutoscroller()
+    @ObservationIgnored private let clock = DragFrameClock()
     @ObservationIgnored private let shifter = ProjectRowShifter()
     @ObservationIgnored private let selectionGuard = ListSelectionGuard()
-    @ObservationIgnored private var drag: (target: UUID, y: CGFloat)?
+    /// The target the drag is over, and the pointer's height in the window, from its top.
+    @ObservationIgnored private var pointer: (target: UUID, y: CGFloat)?
+    /// The list's rows as they last added up to the island's projects.
+    @ObservationIgnored private var rows: ProjectListRows?
     /// Counts the drags, to tell the one a late clean-up was meant for from the next.
     @ObservationIgnored private var lifts = 0
-    /// True once the drag was let go over something that took it, until the drop arrives.
-    @ObservationIgnored private var awaitsDrop = false
+    /// True once the drag was let go: the list stops scrolling, and the place the project was shown
+    /// to land then stands until the drop arrives or the drag is over.
+    @ObservationIgnored private var isLetGo = false
     private(set) var folderTargets: Set<UUID> = []
 
     init(model: AppModel, reorder: ProjectReorderState) {
@@ -59,8 +64,43 @@ final class SidebarDropController {
         model.showsOnlyNeedsMe ? nil : model.selectedIsland
     }
 
+    /// The project a drag over the sidebar carries, if it is one of the island's. Worktree IDs are
+    /// UUIDs too, so the membership check matters.
     fileprivate func draggedProject(in session: DropSession) -> Project.ID? {
-        island.flatMap { layout.draggedProject(in: session, among: $0.projects) }
+        guard let island, let id = session.localSession?.draggedItemIDs(for: Project.ID.self).first else { return nil }
+        return island.projects.contains { $0.id == id } ? id : nil
+    }
+
+    // MARK: The lists
+
+    func addList(_ anchor: ProjectListAnchor, of island: Island.ID) {
+        lists[island] = anchor
+    }
+
+    /// A page of the pager may show up for an island before the one it replaces goes away.
+    func removeList(_ anchor: ProjectListAnchor, of island: Island.ID) {
+        if lists[island] === anchor { lists[island] = nil }
+    }
+
+    /// The island's list by its rows, the lifted project folded. Nil while that does not add up.
+    private func rows(of island: Island) -> ProjectListRows? {
+        guard let table = lists[island.id]?.table else { return nil }
+        return ProjectListRows(table: table, counts: island.projects.map { $0.id == reorder.lifted ? 1 : rowCount(of: $0) })
+    }
+
+    /// The rows the list has for a project's section, header included.
+    private func rowCount(of project: Project) -> Int {
+        guard project.isExpanded else { return 1 }
+        return 1 + project.worktrees.count + (model.suggestedWorktrees(for: project).isEmpty ? 0 : 1)
+    }
+
+    /// Which of `ids` can be dragged to put the island in order: only the island's headers, and
+    /// only while there is an order to change. The list's selection would otherwise let a worktree
+    /// row be dragged too. None while the list is not the table this takes it to be, since such a
+    /// drag could neither show where it lands nor put the project there.
+    func draggableProjects(_ ids: [Project.ID], in islandID: Island.ID) -> [Project.ID] {
+        guard let island, island.id == islandID, island.projects.count > 1, rows(of: island) != nil else { return [] }
+        return ids.filter { id in island.projects.contains { $0.id == id } }
     }
 
     // MARK: The drag itself
@@ -69,26 +109,62 @@ final class SidebarDropController {
     /// sidebar's expansion binding), so one header's height is the room the others make for it.
     func lift(_ id: Project.ID) {
         guard reorder.lifted == nil, let island, let index = island.projects.firstIndex(where: { $0.id == id }),
-              let gap = layout.headerHeight(of: id, in: island.id), let table = layout.table(of: island.id)
+              let rows = rows(of: island)
         else { return }
         lifts += 1
-        awaitsDrop = false
-        let lifted = ProjectReorder(project: id, origin: index, gap: gap)
+        isLetGo = false
+        self.rows = rows
+        let lifted = ProjectReorder(project: id, origin: index, gap: rows.headerHeight(ofProjectAt: index))
         withAnimation(foldAnimation) { reorder.lift(lifted, order: island.projects.map(\.id)) }
-        shifter.begin(in: table) { [weak self] in
-            guard let self, let island = self.island, self.reorder.current != nil else { return nil }
-            // The list gives a section's last row the room below the section, and the header only
-            // becomes that row once its project has folded, so the height is taken again.
-            if let gap = self.layout.headerHeight(of: id, in: island.id) { self.reorder.resize(to: gap) }
-            return self.reorder.current.map { ($0, self.layout.headerRows(of: island)) }
-        }
+        shifter.begin(in: rows.table)
+        clock.start(on: rows.table) { [weak self] now in self?.follow(frame: now) }
         // Once the project has folded and the rows are where they stay for the rest of the drag:
         // the list picks its row at the mouse-up, before anything here hears the drag is over.
-        let lift = lifts
+        let lift = lifts, table = rows.table
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self, self.lifts == lift, self.reorder.lifted != nil else { return }
             self.selectionGuard.arm(table)
         }
+    }
+
+    /// Brings the drag up to date: whenever the pointer moves, and on every frame while the drag
+    /// lasts, since the list scrolls under a pointer that may not move and the rows need looking
+    /// after (see ProjectRowShifter). `now` is the frame's time.
+    private func follow(frame now: TimeInterval? = nil) {
+        guard let current = reorder.current else { return }
+        // Counted in the order the drag began with. Should that have changed under it, by a sync
+        // or an undo, the drag has nothing to go by any more.
+        guard let island, island.projects.map(\.id) == reorder.order else { return endDrag() }
+        // While the project folds the rows may not add up. Until they do, the place and the rows
+        // stay as they were last shown: rows taken before can no longer tell which row is whose.
+        let fresh = rows(of: island).flatMap { $0.table === rows?.table ? $0 : nil }
+        if let fresh {
+            rows = fresh
+            // The list gives a section's last row the room below the section, and the header only
+            // becomes that row once its project has folded, so the height is taken again.
+            let section = fresh.sections[current.origin]
+            reorder.resize(to: section.upperBound - section.lowerBound)
+        }
+        guard let rows else { return }
+        if let now, !isLetGo {
+            let speed = pointerY(in: rows).flatMap { y in rows.geometry?.autoscrollSpeed(at: y) } ?? 0
+            autoscroller.step(rows.table.enclosingScrollView, speed: speed, at: now)
+        }
+        guard let fresh else { return }
+        if !isLetGo {
+            // Away from the list the project would land where it came from.
+            let position = pointerY(in: fresh).flatMap { y in fresh.geometry?.position(at: y, of: current) } ?? current.origin
+            if position != current.position {
+                // One tick per place the gap moves to, as in the tab row.
+                Haptics.alignment()
+                reorder.move(to: position)
+            }
+        }
+        if let current = reorder.current { shifter.show(current, on: fresh) }
+    }
+
+    private func pointerY(in rows: ProjectListRows) -> CGFloat? {
+        pointer.flatMap { rows.y(fromTopOfWindow: $0.y) }
     }
 
     /// The drag is over. Called off, its project comes back in a moment. Dropped, the project stays
@@ -96,10 +172,9 @@ final class SidebarDropController {
     /// project in its place only comes after that. Should that drop never come, the project
     /// comes back after a moment, unless another drag has begun by then.
     func dragEnded(dropped: Bool) {
-        autoscroller.stop()
         // A drag too short for the guard to have been put up yet.
-        if !selectionGuard.isArmed, let island, let table = layout.table(of: island.id) { selectionGuard.arm(table) }
-        awaitsDrop = dropped
+        if !selectionGuard.isArmed, let table = rows?.table { selectionGuard.arm(table) }
+        isLetGo = true
         let lift = lifts
         // Called off, the project comes back as soon as the list has had the mouse-up that the
         // drag source posts for it, which takes a turn or two.
@@ -109,26 +184,12 @@ final class SidebarDropController {
     }
 
     private func endDrag() {
-        drag = nil
-        autoscroller.stop()
+        pointer = nil
+        rows = nil
+        clock.stop()
         selectionGuard.disarm()
         shifter.end(settling: false)
         withAnimation(foldAnimation) { reorder.release() }
-    }
-
-    /// What it takes to see the project into the place it is shown to land in.
-    private func arrival(of landing: ProjectReorder, in island: Island) -> ProjectLanding? {
-        guard let table = layout.table(of: island.id), island.projects.indices.contains(landing.origin) else { return nil }
-        let rows = island.projects.map { $0.id == landing.project ? 1 : rowCount(of: $0) }
-        return ProjectLanding(
-            table: table, rows: rows, reorder: landing, unfoldedRows: rowCount(of: island.projects[landing.origin])
-        )
-    }
-
-    /// The rows the list has for a project's section, header included.
-    private func rowCount(of project: Project) -> Int {
-        guard project.isExpanded else { return 1 }
-        return 1 + project.worktrees.count + (model.suggestedWorktrees(for: project).isEmpty ? 0 : 1)
     }
 
     /// For the dragged project folding to its header and opening up again.
@@ -146,9 +207,8 @@ final class SidebarDropController {
             if let project = draggedProject(in: session) {
                 folderTargets.remove(target)
                 lift(project)
-                drag = (target, session.location.y + origin.y)
-                refreshPosition()
-                autoscroll()
+                pointer = (target, session.location.y + origin.y)
+                follow()
             } else {
                 folderTargets.insert(target)
             }
@@ -159,33 +219,7 @@ final class SidebarDropController {
             // arrives with the loaded items. The project stays where it is shown until then;
             // going back first would show as a wobble, or drop it where it came from.
             folderTargets.remove(target)
-            autoscroller.stop()
-        }
-    }
-
-    /// Where the project would land now. Away from the list it would land where it came from.
-    private func refreshPosition() {
-        guard let current = reorder.current else { return }
-        // Counted in the order the drag began with. Should that have changed under it, by a sync
-        // or an undo, the drag has nothing to go by any more.
-        guard let island, island.projects.map(\.id) == reorder.order else { return endDrag() }
-        let position = drag.flatMap { drag in
-            layout.geometry(of: island.id)?.position(at: drag.y, of: current, among: island.projects)
-        } ?? current.origin
-        guard position != current.position else { return }
-        // One tick per place the gap moves to, as in the tab row.
-        Haptics.alignment()
-        reorder.move(to: position)
-        shifter.refresh()
-    }
-
-    /// Near the list's top or bottom the list scrolls, and the gap follows what comes into view
-    /// under a pointer that may not move at all.
-    private func autoscroll() {
-        guard let drag, let island, let geometry = layout.geometry(of: island.id) else { return autoscroller.stop() }
-        let speed = geometry.autoscrollSpeed(at: drag.y)
-        autoscroller.scroll(layout.scrollView(of: island.id), speed: speed) { [weak self] in
-            self?.refreshPosition()
+            if pointer?.target == target { isLetGo = true }
         }
     }
 
@@ -194,17 +228,22 @@ final class SidebarDropController {
         // The project lands where it was last shown to land, not where the session says the
         // pointer is by the time the items have loaded.
         let landing = reorder.current
-        drag = nil
-        autoscroller.stop()
+        isLetGo = true
+        var landed = false
         var folders: [URL] = []
         for item in items {
             switch item {
             case .project(let id):
                 guard let landing, landing.project == id, landing.changesOrder, let island else { continue }
+                landed = true
                 // In one turn with the move, so the rows are back in their places as the list
                 // puts them where they were just shown. The project is still folded then, as it
                 // was shown, and opens up a turn later, where that can be animated by itself.
-                let arrival = self.arrival(of: landing, in: island)
+                let arrival = rows(of: island).flatMap {
+                    ProjectLanding(rows: $0, reorder: landing, unfoldedRows: rowCount(of: island.projects[landing.origin]))
+                }
+                // The order is about to change, which a frame in between would take for a sync.
+                clock.stop()
                 selectionGuard.disarm()
                 shifter.end(settling: true)
                 model.moveProject(id, before: landing.target(among: island.projects))
@@ -221,17 +260,18 @@ final class SidebarDropController {
                 if url.isExistingFolder { folders.append(url) }
             }
         }
-        if let landing, !landing.changesOrder { endDrag() }
+        // Back where it came from, or a drop that brought no project to put anywhere: nothing
+        // is left to wait for.
+        if landing != nil, !landed { endDrag() }
         if !folders.isEmpty { model.addProjects(folders: folders) }
     }
 
     fileprivate func clear(_ target: UUID) {
         folderTargets.remove(target)
         // Whatever a target reports after the drag was let go, the place it had then stands.
-        guard drag?.target == target, !awaitsDrop else { return }
-        drag = nil
-        autoscroller.stop()
-        refreshPosition()
+        guard pointer?.target == target, !isLetGo else { return }
+        pointer = nil
+        follow()
     }
 }
 
@@ -293,7 +333,6 @@ private struct SidebarDropModifier: ViewModifier {
         content
             .sidebarDropTarget()
             .environment(\.sidebarDropController, controller)
-            .environment(\.projectDropLayout, controller.layout)
             .environment(\.projectReorder, controller.reorder)
             .overlay {
                 if controller.showsFolderTarget {

@@ -39,69 +39,33 @@ public struct ProjectReorder: Equatable, Sendable {
     }
 }
 
-/// Where one island's list and its sections were last laid out, all in one coordinate space with
-/// y growing downwards, and what a project dragged over them would do.
-public struct ProjectDropGeometry: Sendable {
-    public var list: CGRect
-    public var headers: [Project.ID: CGRect]
-    /// The rows of each project's section, by worktree ID, or by the project's ID for a row that
-    /// belongs to no worktree.
-    public var rows: [Project.ID: [UUID: CGRect]]
+/// One island's list as a project drag sees it, in the list's own coordinates with y growing
+/// downwards: where each project's section is laid out, scrolled into view or not, and which part
+/// of the list is in view.
+public struct ProjectDropGeometry: Equatable, Sendable {
+    /// The island's projects' sections in their order, each from the top of its header to where
+    /// the next one starts.
+    public var sections: [Range<CGFloat>]
+    /// The part of the list that shows, between the bars above and below it.
+    public var visible: ClosedRange<CGFloat>
 
-    public init(list: CGRect, headers: [Project.ID: CGRect], rows: [Project.ID: [UUID: CGRect]] = [:]) {
-        self.list = list
-        self.headers = headers
-        self.rows = rows
+    public init(sections: [Range<CGFloat>], visible: ClosedRange<CGFloat>) {
+        self.sections = sections
+        self.visible = visible
     }
 
     /// The place among the others a project dragged to `y` would take: after every section whose
     /// middle, where it is shown right now, is above `y`. Going by what is shown is what keeps it
     /// steady: a section that made room has moved past the pointer by the dragged one's height, so
-    /// the pointer has to come all the way back over its middle to undo that. Nil outside the list,
-    /// or with none of the island's headers in view.
-    public func position(at y: CGFloat, of reorder: ProjectReorder, among projects: [Project]) -> Int? {
-        guard projects.indices.contains(reorder.origin), (list.minY...list.maxY).contains(y) else { return nil }
-        // Only the sections in view have frames to go by, one unbroken run of them; those before
-        // it are further up and those after it further down than any of them.
-        let inView = projects.indices.filter { header(of: projects[$0]) != nil }
-        guard let first = inView.first else { return nil }
-        let others = projects.indices.filter { $0 != reorder.origin }
+    /// the pointer has to come all the way back over its middle to undo that. Nil outside the list.
+    public func position(at y: CGFloat, of reorder: ProjectReorder) -> Int? {
+        guard sections.indices.contains(reorder.origin), visible.contains(y) else { return nil }
+        let others = sections.indices.filter { $0 != reorder.origin }
         let place = others.firstIndex { index in
-            guard let middle = middle(ofSectionAt: index, among: projects) else { return index > first }
-            return middle + reorder.shift(ofProjectAt: index) >= y
+            let section = sections[index]
+            return (section.lowerBound + section.upperBound) / 2 + reorder.shift(ofProjectAt: index) >= y
         }
         return place ?? others.count
-    }
-
-    /// The headers in view, by their project's index among `projects`.
-    public func headersInView(among projects: [Project]) -> [(index: Int, frame: CGRect)] {
-        projects.indices.compactMap { index in header(of: projects[index]).map { (index, $0) } }
-    }
-
-    private func middle(ofSectionAt index: Int, among projects: [Project]) -> CGFloat? {
-        guard let top = header(of: projects[index]), var bottom = bottom(of: projects[index]) else { return nil }
-        if projects.indices.contains(index + 1) {
-            // Up to the next header where there is one. Without it in view the section runs on
-            // past the list's end, however few of its rows have frames.
-            bottom = header(of: projects[index + 1])?.minY ?? max(bottom, list.maxY)
-        }
-        return (top.minY + bottom) / 2
-    }
-
-    /// A header's frame while any of it is in view. A header that scrolled out may have left its
-    /// last frame behind, and that frame says nothing about where the header is now.
-    private func header(of project: Project) -> CGRect? {
-        guard let frame = headers[project.id], frame.maxY > list.minY, frame.minY < list.maxY else { return nil }
-        return frame
-    }
-
-    /// The bottom of a project's section. Rows of a collapsed section, or of worktrees that are
-    /// gone, may have left frames behind, so only the current ones count.
-    private func bottom(of project: Project) -> CGFloat? {
-        guard let header = headers[project.id] else { return nil }
-        guard project.isExpanded, let rows = rows[project.id] else { return header.maxY }
-        let current = rows.filter { key, _ in key == project.id || project.worktrees.contains { $0.id == key } }
-        return current.values.map(\.maxY).reduce(header.maxY, max)
     }
 
     // MARK: Scrolling while dragging
@@ -115,14 +79,14 @@ public struct ProjectDropGeometry: Sendable {
     /// so a drag held over the bar above or below the list keeps scrolling.
     public func autoscrollSpeed(at y: CGFloat) -> CGFloat {
         // A list shorter than two zones has its zones meet in the middle.
-        let zone = min(Self.autoscrollZone, list.height / 2)
+        let zone = min(Self.autoscrollZone, (visible.upperBound - visible.lowerBound) / 2)
         guard zone > 0 else { return 0 }
         let speeds = Self.autoscrollSpeeds
         func speed(depth: CGFloat) -> CGFloat {
             speeds.lowerBound + (speeds.upperBound - speeds.lowerBound) * min(depth / zone, 1)
         }
-        if y < list.minY + zone { return -speed(depth: list.minY + zone - y) }
-        if y > list.maxY - zone { return speed(depth: y - (list.maxY - zone)) }
+        if y < visible.lowerBound + zone { return -speed(depth: visible.lowerBound + zone - y) }
+        if y > visible.upperBound - zone { return speed(depth: y - (visible.upperBound - zone)) }
         return 0
     }
 }
