@@ -233,6 +233,12 @@ final class AppSettings {
         didSet { defaults.set(orchestratorCheckpointMode.rawValue, forKey: Key.orchestratorCheckpointMode) }
     }
 
+    /// Whether the agents of a run get the servers from MCP Servers settings. Off by default: a run
+    /// works unattended, so reaching external systems has to be a choice.
+    var orchestratorUsesMCPServers: Bool {
+        didSet { defaults.set(orchestratorUsesMCPServers, forKey: Key.orchestratorUsesMCPServers) }
+    }
+
     /// The agent of each role, by role name. A role without an entry, or whose agent is no longer
     /// available, gets the default agent.
     var orchestratorRoleAgents: [String: String] {
@@ -377,6 +383,7 @@ final class AppSettings {
         orchestratorAutonomy = defaults.string(forKey: Key.orchestratorAutonomy).flatMap(RunAutonomy.init(rawValue:)) ?? .handsOff
         orchestratorRequiresPlanApproval = defaults.object(forKey: Key.orchestratorRequiresPlanApproval) as? Bool ?? true
         orchestratorCheckpointMode = defaults.string(forKey: Key.orchestratorCheckpointMode).flatMap(CheckpointMode.init(rawValue:)) ?? .snapshots
+        orchestratorUsesMCPServers = bool(Key.orchestratorUsesMCPServers, false)
         orchestratorRoleAgents = defaults.dictionary(forKey: Key.orchestratorRoleAgents) as? [String: String] ?? [:]
         orchestratorEffortProfile = defaults.data(forKey: Key.orchestratorEffortProfile)
             .flatMap { try? JSONDecoder().decode(RunEffortProfile.self, from: $0) } ?? .builtIn
@@ -440,6 +447,7 @@ final class AppSettings {
         static let orchestratorAutonomy = "settings.orchestrator.autonomy"
         static let orchestratorRequiresPlanApproval = "settings.orchestrator.requiresPlanApproval"
         static let orchestratorCheckpointMode = "settings.orchestrator.checkpointMode"
+        static let orchestratorUsesMCPServers = "settings.orchestrator.usesMCPServers"
         static let orchestratorRoleAgents = "settings.orchestrator.roleAgents"
         static let orchestratorEffortProfile = "settings.orchestrator.effortProfile"
     }

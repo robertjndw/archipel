@@ -136,6 +136,18 @@ struct AppActions {
         if let id = model.focusedSessionID { model.restartSession(id, fresh: fresh) }
     }
 
+    /// Whether Conversation History… can open in the focused tab: a ready chat whose agent lists
+    /// its conversations.
+    var canShowFocusedHistory: Bool {
+        guard AppModel.isMainWindow(NSApp.keyWindow), let id = model.focusedSessionID else { return false }
+        return model.canShowHistory(for: id)
+    }
+
+    func showFocusedHistory() {
+        guard canShowFocusedHistory, let id = model.focusedSessionID else { return }
+        model.showHistory(for: id)
+    }
+
     /// What Switch to Chat or Switch to Terminal would move the focused session to. Nil when there
     /// is no session or it cannot switch, which the menu and the palette show differently.
     var focusedSessionSwitchTarget: SessionInterface? {
@@ -728,6 +740,9 @@ private struct TabMenuItems: View {
             // Without a conversation there is nothing a plain restart would resume.
             Button("Restart with a New Conversation", systemImage: "plus.bubble") { actions.restartFocusedSession(fresh: true) }
                 .disabled(session?.agentSessionID == nil)
+            Button("Conversation History…", systemImage: "clock.arrow.circlepath") { actions.showFocusedHistory() }
+                .keyboardShortcut("y", modifiers: .command)
+                .disabled(!actions.canShowFocusedHistory)
             // Named after where it goes even when disabled, so the item does not read as missing.
             let target = actions.focusedSessionSwitchTarget ?? session?.effectiveInterface.other ?? .acp
             Button("Switch to \(target.title)", systemImage: target.symbolName) { actions.switchFocusedSessionInterface() }

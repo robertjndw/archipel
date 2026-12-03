@@ -276,6 +276,8 @@ private struct PaneView: View {
 
     private var shownInterface: SessionInterface? {
         guard case .session(let id) = pane.selectedTab?.content else { return nil }
+        // A chat's sign-in shows a terminal in its place.
+        if model.signIns[id] != nil { return .terminal }
         // A session that cannot be found is drawn as what sessions are by default, a terminal.
         return worktree.sessions.first { $0.id == id }?.effectiveInterface ?? .terminal
     }
@@ -458,8 +460,14 @@ private struct SessionContent: View {
         let activity = model.activity(for: sessionID)
         // A chat shows its own end, with its own way to restart.
         let exitCode: Int32? = if case .exited(let code) = activity.status, model.terminals[sessionID] != nil { code } else { nil }
+        let signIn = model.signIns[sessionID]
         Group {
-            if let terminal = model.terminals[sessionID] {
+            if let signIn {
+                // In the chat's place, which stays as it was underneath and comes back when the
+                // sign-in ends.
+                TerminalView(session: signIn.terminal, focusOnMount: isFocused)
+                    .id(signIn.terminal.id)
+            } else if let terminal = model.terminals[sessionID] {
                 // Every pane's terminal mounts when a worktree comes on screen. Only the focused
                 // pane's may take the keyboard, or the last one to mount would end up with it
                 // while the tab commands act on the other.
@@ -479,8 +487,9 @@ private struct SessionContent: View {
             } else if let chat = model.chats[sessionID] {
                 ChatSessionContent(
                     chat: chat, sessionID: sessionID, tabID: tabID,
-                    canSwitchToTerminal: model.canSwitchInterface(sessionID),
-                    agentSymbolName: model.workspace.session(id: sessionID)?.agent.adapter.symbolName ?? "sparkles"
+                    hasTerminalEngine: model.hasTerminalEngine,
+                    agentSymbolName: model.workspace.session(id: sessionID)?.agent.adapter.symbolName ?? "sparkles",
+                    history: model.chatHistory(forSession: sessionID)
                 )
                 .equatable()
             } else if let failure = model.launchFailures[sessionID] {
@@ -510,7 +519,18 @@ private struct SessionContent: View {
             // The animation stays in here, so the bar fades in while the terminal above it takes
             // its new height at once instead of reflowing its lines on every frame.
             ZStack {
-                if let exitCode {
+                if let signIn {
+                    SignInTerminalBar(
+                        agentName: model.chats[sessionID]?.agentName ?? "the agent",
+                        exitCode: signIn.exitCode,
+                        command: signIn.summary.caption
+                    ) {
+                        model.cancelSignIn(sessionID)
+                    } retry: {
+                        model.retrySignIn(sessionID)
+                    }
+                    .transition(.opacity)
+                } else if let exitCode {
                     ExitedBar(code: exitCode) {
                         model.restartSession(sessionID)
                     } close: {
@@ -520,6 +540,8 @@ private struct SessionContent: View {
                 }
             }
             .animation(reduceMotion ? nil : Motion.hover, value: exitCode)
+            .animation(reduceMotion ? nil : Motion.hover, value: signIn?.terminal.id)
+            .animation(reduceMotion ? nil : Motion.hover, value: signIn?.exitCode)
         }
     }
 }

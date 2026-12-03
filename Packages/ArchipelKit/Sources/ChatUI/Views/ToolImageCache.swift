@@ -1,0 +1,139 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import ImageIO
+import Observation
+import UniformTypeIdentifiers
+
+/// An image a tool call returned, as the agent sent it.
+struct ToolCallImage: Hashable, Sendable {
+    /// Base64, as on the wire.
+    var data: String
+    var mimeType: String
+    var uri: String?
+}
+
+/// A decoded image, small enough to draw as a thumbnail.
+struct ToolImageThumbnail: @unchecked Sendable {
+    /// Immutable once made; CoreGraphics images are safe to hand between threads.
+    let image: CGImage
+    /// The size of the full image, in pixels. The thumbnail is drawn no larger than this.
+    let pixelSize: CGSize
+}
+
+/// Tool call images decoded once per distinct image, off the main actor.
+///
+/// An image arrives as base64 text, often a whole screenshot, and decoding it in a view's body
+/// would stall the transcript on every redraw. Shaped like `DiffCache`: the first request starts
+/// the work in the background, and every later one for the same image shares its result.
+@MainActor
+final class ToolImageCache {
+    typealias Key = ToolCallImage
+
+    @MainActor @Observable
+    final class Entry {
+        enum State {
+            case loading
+            case ready(ToolImageThumbnail)
+            /// The data was not an image this Mac can read.
+            case failed
+        }
+
+        fileprivate(set) var state = State.loading
+        @ObservationIgnored fileprivate var lastUse = 0
+    }
+
+    /// The longest side of a thumbnail in pixels: the largest a thumbnail is drawn at the
+    /// largest zoom on a Retina display.
+    nonisolated static let maximumPixelSize = 1_000
+
+    let capacity: Int
+    private let decode: @Sendable (Key) -> ToolImageThumbnail?
+    private var entries: [Key: Entry] = [:]
+    private var uses = 0
+    /// How many decodes were started, for tests.
+    private(set) var decodesStarted = 0
+
+    init(capacity: Int = 32, decode: @escaping @Sendable (Key) -> ToolImageThumbnail? = { ToolImageCache.thumbnail(of: $0) }) {
+        self.capacity = capacity
+        self.decode = decode
+    }
+
+    /// The entry for `key`, starting its decode when it is new. Safe to call from a body: what it
+    /// changes is not observed.
+    func entry(for key: Key) -> Entry {
+        uses += 1
+        if let entry = entries[key] {
+            entry.lastUse = uses
+            return entry
+        }
+        let entry = Entry()
+        entry.lastUse = uses
+        entries[key] = entry
+        decodesStarted += 1
+        let decode = decode
+        Task { [weak entry] in
+            let thumbnail = await Task.detached(priority: .userInitiated) { decode(key) }.value
+            entry?.state = thumbnail.map(Entry.State.ready) ?? .failed
+        }
+        if entries.count > capacity, let oldest = entries.min(by: { $0.value.lastUse < $1.value.lastUse })?.key {
+            entries[oldest] = nil
+        }
+        return entry
+    }
+
+    var count: Int { entries.count }
+
+    /// For views that are shown without a chat, such as a lone tool call in a preview.
+    static let fallback = ToolImageCache()
+
+    nonisolated static func thumbnail(of image: ToolCallImage) -> ToolImageThumbnail? {
+        guard let data = Data(base64Encoded: image.data, options: .ignoreUnknownCharacters),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        // An image the transform turned on its side has its sides swapped.
+        let isTurned = (properties[kCGImagePropertyOrientation] as? Int).map { (5...8).contains($0) } ?? false
+        let size = isTurned ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        return ToolImageThumbnail(image: thumbnail, pixelSize: size)
+    }
+
+    /// Opens the image in the app the system picks for it. A file the agent named is opened as it
+    /// is; anything else is written out first, since an app opens files and not data.
+    nonisolated static func open(_ image: ToolCallImage) {
+        Task.detached(priority: .userInitiated) {
+            guard let url = fileURL(for: image) else { return }
+            await MainActor.run { _ = NSWorkspace.shared.open(url) }
+        }
+    }
+
+    private nonisolated static func fileURL(for image: ToolCallImage) -> URL? {
+        if let uri = image.uri, let url = URL(string: uri), url.isFileURL, FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        guard let data = Data(base64Encoded: image.data, options: .ignoreUnknownCharacters) else { return nil }
+        let ext = UTType(mimeType: image.mimeType)?.preferredFilenameExtension ?? "png"
+        let named = image.uri.flatMap(URL.init(string:))?.deletingPathExtension().lastPathComponent
+        let name = named.flatMap { $0.isEmpty ? nil : $0 } ?? "Image"
+        // Named after the content, so opening the same image twice reuses its file.
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "ChatImages", directoryHint: .isDirectory)
+            .appending(path: String(UInt(bitPattern: data.hashValue), radix: 36), directoryHint: .isDirectory)
+        let url = folder.appending(path: "\(name).\(ext)")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: url.path) { try data.write(to: url, options: .atomic) }
+            return url
+        } catch {
+            return nil
+        }
+    }
+}

@@ -29,14 +29,6 @@ final class ChatTests: ArchipelUITestCase {
         }
     }
 
-    /// The preference Settings > Agents stores for "New sessions open in: Chat", as a launch
-    /// argument. The app keeps the preferences as JSON data, and the argument domain reads `<hex>`
-    /// as data.
-    private func preferringChat(for agentID: String) throws -> [String] {
-        let preferences = try JSONSerialization.data(withJSONObject: [agentID: ["interface": SessionInterface.acp.rawValue]])
-        return ["-settings.agentPreferences", "<\(preferences.map { String(format: "%02x", $0) }.joined())>"]
-    }
-
     // MARK: Conversation
 
     func testAChatAnswersAPromptAndTheTurnFinishes() throws {
@@ -275,6 +267,68 @@ final class ChatTests: ArchipelUITestCase {
         sendChatPrompt("hello again")
         assertExists(chatAgentMessage(containing: "Echo: hello again"), "The restarted chat should answer.")
         waitUntilTheTurnHasEnded()
+    }
+
+    // MARK: Signing in
+
+    /// Starts the app with a chat of an agent that is signed out and waits for its sign-in request.
+    private func launchSignedOut(_ stub: ChatAgentStub, in repository: FixtureRepository) throws {
+        try launch(with: repository.workspace(sessions: [openCodeChat()]), defaultAgent: "opencode")
+        try waitForChatLaunch(1, of: stub)
+        assertExists(chatSignIn, "A chat the agent refuses should offer the agent's sign-in.")
+        assertGone(chatComposer, "Nothing can be sent before the sign-in.")
+    }
+
+    func testSigningInInATerminalStartsTheChat() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let stub = try sandbox.installChatAgentStub(options: ChatAgentStubOptions(signedOut: true))
+        try launchSignedOut(stub, in: repository)
+
+        chatSignIn.click()
+        // The sign-in exits with 0, which closes its terminal and starts the chat again.
+        assertExists(chatComposer, "A sign-in that succeeded should bring the chat back.")
+        let login = try XCTUnwrap(try stub.loginLaunches().first, "The sign-in should have run the agent.")
+        XCTAssertEqual(login.arguments, ["acp", "--login"], "The method's arguments go after the ones the chat runs with.")
+        XCTAssertFalse(stub.isSignedOut, "The sign-in should have signed the agent in.")
+        assertGone(signInTerminalBar, "A sign-in that succeeded should leave no terminal behind.")
+        sendChatPrompt("hello after signing in")
+        assertExists(chatAgentMessage(containing: "Echo: hello after signing in"), "The signed-in chat should answer.")
+        waitUntilTheTurnHasEnded()
+    }
+
+    func testAFailedTerminalSignInStaysOnScreenAndCanBeClosed() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let stub = try sandbox.installChatAgentStub(options: ChatAgentStubOptions(signedOut: true, loginFails: true))
+        try launchSignedOut(stub, in: repository)
+
+        chatSignIn.click()
+        assertExists(signInTerminalBar, "The sign-in's terminal should show under the chat's tab.")
+        // Once it exited with 1 the bar offers what to do next; before that it only offers Cancel.
+        let close = signInTerminalButton("close")
+        assertExists(close, "A sign-in that failed should offer to close its terminal.")
+        assertExists(signInTerminalButton("retry"), "A sign-in that failed should offer to run again.")
+        waitUntil("the sign-in ran") { try stub.loginLaunches().count == 1 }
+
+        close.click()
+        assertGone(signInTerminalBar, "Close should take the terminal away.")
+        assertExists(chatSignIn, "Closing the failed sign-in should return to the chat's sign-in request.")
+        XCTAssertTrue(stub.isSignedOut, "A failed sign-in must leave the agent signed out.")
+    }
+
+    // MARK: Closing
+
+    func testClosingAChatTabClosesTheAgentsSession() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let stub = try sandbox.installChatAgentStub()
+        try launchWithChat(stub, in: repository)
+
+        sendChatPrompt("say something")
+        assertExists(chatAgentMessage(containing: "Echo: say something"), "The agent's reply should show.")
+        waitUntilTheTurnHasEnded()
+
+        chooseMenu("File", "Close Tab")
+        assertGone(tab("OpenCode"), "Close Tab should close the chat's tab.")
+        waitUntilChatAgentReceived("session/close", for: "ses_stub1", from: stub)
     }
 
     // MARK: Settings

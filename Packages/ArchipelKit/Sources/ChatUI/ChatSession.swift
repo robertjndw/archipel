@@ -24,6 +24,11 @@ public final class ChatSession {
     public internal(set) var isCancelIgnored = false
     /// Open permission requests, oldest first. The first one is the one to show.
     public internal(set) var permissionRequests: [ChatPermissionRequest] = []
+    /// Open questions from the agent, oldest first. `pendingRequest` says which of these and the
+    /// permission requests to show.
+    public internal(set) var elicitations: [ChatElicitation] = [] {
+        didSet { elicitationsChanged() }
+    }
     /// What the user is typing. `send()` takes it and clears it.
     public var draft = ""
     /// Prompts sent while a turn was running, oldest first. Each goes out when the turn before
@@ -46,6 +51,12 @@ public final class ChatSession {
     /// A passing problem, such as a setting the agent refused to change. Dismiss with
     /// `dismissNotice()`; the next action clears it too.
     public internal(set) var notice: String?
+    /// What the agent itself told the user, oldest first and at most `maximumAgentNotices`.
+    /// Each stays until `dismissAgentNotice(_:)`. Never filled from replayed history.
+    public internal(set) var agentNotices: [ChatAgentNotice] = []
+    /// Names of the configured MCP servers the agent could not be given because it lacks their
+    /// transport, from the latest attempt to open a session.
+    public internal(set) var skippedMCPServers: [String] = []
     /// The agent's id for this conversation, once a session is open.
     public internal(set) var agentSessionID: String?
     /// Whether `agentSessionID` names a conversation worth resuming: restored, or used by a prompt.
@@ -63,6 +74,8 @@ public final class ChatSession {
     let configuration: Configuration?
     /// The diffs of this chat's edits, worked out once each, off the main actor.
     @ObservationIgnored let diffCache = DiffCache()
+    /// The images in this chat's tool calls, decoded once each, off the main actor.
+    @ObservationIgnored let imageCache = ToolImageCache()
     /// What the views keep with the session so that it outlives them: the turn's clock and Find.
     @ObservationIgnored let viewState = ChatViewState()
     /// Links the file paths in replies. One per session, so its lookups are shared by every reply
@@ -80,7 +93,16 @@ public final class ChatSession {
     @ObservationIgnored var inbox: EventInbox?
     @ObservationIgnored var closeReason: ACPCloseReason?
     @ObservationIgnored var authMethods: [AuthMethod] = []
-    @ObservationIgnored var agentCapabilities = AgentCapabilities()
+    @ObservationIgnored public internal(set) var agentCapabilities = AgentCapabilities()
+    /// What the connected agent offers, from its `initialize`; nil while no initialized agent is
+    /// connected. Observed, unlike `agentCapabilities`, so `canListSessions` and the like update
+    /// the views that read them.
+    var connectedCapabilities: AgentCapabilities?
+    /// What the latest launch started, for building a terminal sign-in from it.
+    @ObservationIgnored var resolvedLaunch: ChatLaunch?
+    /// Set by `retry(afterSignIn: true)` until it is known whether the agent took the sign-in, so
+    /// one that did not can say so instead of silently asking again.
+    @ObservationIgnored var isCheckingSignIn = false
     @ObservationIgnored var pendingRetry: PendingRetry?
     /// The prompt of the running turn, kept so a sign-in can resend it.
     @ObservationIgnored var runningPrompt: [ContentBlock]?
@@ -104,12 +126,25 @@ public final class ChatSession {
     @ObservationIgnored var lastActivityReport: ContinuousClock.Instant?
     @ObservationIgnored var reportedTitle: String?
     @ObservationIgnored var reportedUsage: UsageUpdate?
+    /// Counts the agent's requests of every kind, to queue them in the order they came.
+    @ObservationIgnored var requestArrivals = 0
+    @ObservationIgnored var elicitationWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored var nextElicitationWaiter = 0
+    /// How often a start's deadline came while a question was open and waited for it instead.
+    @ObservationIgnored var startDeadlineHolds = 0
+    /// Features left out of what `configuration.features` advertises, for an owner that cannot
+    /// show them, such as an orchestrator run that nobody watches.
+    @ObservationIgnored var withheldFeatures: ClientFeatures = []
 
     /// What to do once a sign-in succeeds.
     enum PendingRetry {
         case openSession(restoring: String?)
         case prompt([ContentBlock])
     }
+
+    /// The newest notices are the ones that matter; an agent that keeps sending them must not
+    /// bury the chat.
+    static let maximumAgentNotices = 5
 
     /// At most one `.activity` per this interval; the owner only needs to know the agent is busy.
     static let activityInterval: Duration = .milliseconds(250)
@@ -135,6 +170,7 @@ public final class ChatSession {
         phase: Phase,
         transcript: ChatTranscript = ChatTranscript(),
         permissionRequests: [ChatPermissionRequest] = [],
+        elicitations: [ChatElicitation] = [],
         isTurnRunning: Bool = false,
         draft: String = "",
         agentInfo: Implementation? = nil
@@ -144,6 +180,7 @@ public final class ChatSession {
         self.phase = phase
         self.transcript = transcript
         self.permissionRequests = permissionRequests
+        self.elicitations = elicitations
         self.isTurnRunning = isTurnRunning
         self.draft = draft
         self.agentInfo = agentInfo

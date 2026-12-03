@@ -1,3 +1,4 @@
+import ArchipelCore
 import Foundation
 
 /// A named set of arguments to start a session with, like a Terminal profile.

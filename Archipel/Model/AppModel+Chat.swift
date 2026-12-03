@@ -69,10 +69,12 @@ extension AppModel {
             guard let launcher = chatLauncher(for: adapter, inPATH: path, exported: exported) else { return }
             var configuration = ChatSession.Configuration(
                 launcher: launcher,
-                workingDirectory: worktree.path.path(percentEncoded: false),
+                workingDirectory: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)),
                 existingAgentSessionID: session.agentSessionID,
                 clientInfo: Self.chatClientInfo
             )
+            configuration.features = .chat(for: support)
+            configuration.mcpServers = { [weak self] in await self?.mcpServers.wireServers() ?? [] }
             // Files for @ mentions. Checked at each listing and not here, since git can be
             // installed while the chat is open. Throwing makes the chat walk the folder itself.
             configuration.listFiles = { [weak self, git] folder in
@@ -129,7 +131,10 @@ extension AppModel {
         guard let session = workspace.session(id: id) else { return }
         switch event {
         case .agent(let event):
-            if event == .sessionStarted, let chat = chats[id] { modelCatalogs.remember(chat.controls, for: session.agent.rawValue) }
+            if event == .sessionStarted, let chat = chats[id] {
+                modelCatalogs.remember(chat.controls, for: session.agent.rawValue)
+                chatFacts.remember(chat.agentCapabilities, for: session.agent.rawValue)
+            }
             if event == .sessionStarted, activities[id]?.needsUser == true {
                 // Starting after a sign-in is what answers it, and `apply` would leave a request
                 // in place when the session starts.
@@ -143,12 +148,14 @@ extension AppModel {
         case .agentSessionIDConfirmed(let agentSessionID):
             guard session.agentSessionID != agentSessionID else { return }
             mutate { $0.updateSession(id: id) { $0.agentSessionID = agentSessionID } }
+            invalidateHistory(ofSession: id)
 
         case .titleChanged(let title):
             // Kept apart from the user's own title, which `displayTitle` puts first.
             let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty, session.agentTitle != title else { return }
             mutate { $0.updateSession(id: id) { $0.agentTitle = title } }
+            invalidateHistory(ofSession: id)
 
         case .usageChanged(let used, let size):
             guard size > 0 else { return }
@@ -159,6 +166,10 @@ extension AppModel {
                 SessionContext(usedTokens: max(used, 0), windowSize: size, usedPercent: min(max(percent, 0), 100), transcriptPath: nil, model: nil),
                 for: id
             )
+
+        case .agentNotice:
+            // The chat shows it; the sidebar and notifications are for the agent needing the user.
+            break
 
         case .failed(let failure):
             if case .signInRequired = failure.reason {
@@ -173,7 +184,8 @@ extension AppModel {
 
     // MARK: Stopping
 
-    /// How long a restart or a switch waits for the old chat's agent to exit before it stops it.
+    /// How long a restart, a switch or a closed tab gives the old chat's agent to exit before it
+    /// is stopped.
     static let chatStopLimit: Duration = .seconds(2)
 
     /// Shuts a chat down that is being replaced. A restart or a switch opens the same conversation
@@ -185,7 +197,22 @@ extension AppModel {
         stoppingChats[id] = Task { await chat.shutDown(exitWithin: Self.chatStopLimit) }
     }
 
-    /// Returns once the chat a restart or a switch replaced has stopped. Callers check again that
+    /// Shuts down the chat of a tab that was closed, which also asks the agent to close the
+    /// conversation (`session/close`) so it frees what it holds for it. Closing deletes nothing,
+    /// so undoing the close loads the conversation again; that reopening waits for this like a
+    /// restart does, rather than load the conversation while the old agent still closes it.
+    /// Released without this, the agent's process would outlive the tab.
+    func stopClosedChat(_ chat: ChatSession, of id: Session.ID) {
+        let stopping = Task { await chat.shutDown(exitWithin: Self.chatStopLimit, closingSession: true) }
+        stoppingChats[id] = stopping
+        // Nothing may come to wait for it, when the close is never undone.
+        Task { [weak self] in
+            await stopping.value
+            if self?.stoppingChats[id] == stopping { self?.stoppingChats[id] = nil }
+        }
+    }
+
+    /// Returns once the chat a restart, a switch or a close replaced has stopped. Callers check again that
     /// their launch is still wanted afterwards: the session may have been closed or switched again.
     func waitForStoppingChat(of id: Session.ID) async {
         guard let stopping = stoppingChats[id] else { return }

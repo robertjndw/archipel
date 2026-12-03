@@ -11,6 +11,13 @@ enum ComposerCommand: Equatable, Sendable {
     case escape
     case up
     case down
+    case left
+    case right
+    /// A digit from 1 to 9 typed into an empty draft. Only reaches the keys then, and only
+    /// typed, not pasted or composed by an input method.
+    case digit(Int)
+    /// A space typed into an empty draft, on the same terms as `digit`.
+    case space
 }
 
 /// What the composer does with a key command.
@@ -20,6 +27,13 @@ enum ComposerAction: Equatable, Sendable {
     case cancelTurn
     case allowPermission
     case rejectPermission
+    /// A key for the open question's card. The composer hands it on, and when the question has
+    /// no use for it, does with the key what it would do without a question.
+    case answerQuestion(QuestionKey)
+    /// Skip the open question, or for a page to open, cancel it.
+    case declineQuestion
+    /// Close the conversation history panel.
+    case dismissHistory
     case moveCompletion(Int)
     case acceptCompletion
     case dismissCompletion
@@ -31,6 +45,8 @@ enum ComposerAction: Equatable, Sendable {
     case recallPrompt(older: Bool)
     /// Move on to the agent's next mode.
     case cycleMode
+    /// Put the agent's suggestion into the draft, or the next one in place of it.
+    case acceptSuggestion
     /// Take the key and do nothing: a Return that cannot send yet must not put a line break into
     /// the prompt, and an Esc with nothing to cancel must not reach the text view.
     case swallow
@@ -51,6 +67,10 @@ struct ComposerKeyContext: Equatable, Sendable {
     var canAllowPermission = false
     /// A permission card is showing a reject button.
     var canRejectPermission = false
+    /// The card above the composer is a question from the agent.
+    var isQuestionOpen = false
+    /// The conversation history panel is open over the composer.
+    var isHistoryVisible = false
     var hasQueuedPrompts = false
     /// Up would bring back an earlier prompt: the draft is empty, or still the recalled prompt
     /// with an earlier one left. Never while the user's own text is in the composer, where the
@@ -59,6 +79,10 @@ struct ComposerKeyContext: Equatable, Sendable {
     /// The draft is a recalled prompt, so Down moves back toward the present.
     var canRecallNewer = false
     var canCycleMode = false
+    /// The agent's suggestion shows in the empty composer.
+    var isSuggestionShowing = false
+    /// The draft is still the suggestion Tab put there, and there is another one to go on to.
+    var canCycleSuggestion = false
 }
 
 enum ComposerKeys {
@@ -72,8 +96,14 @@ enum ComposerKeys {
             case .down: return .moveCompletion(1)
             case .newline, .tab: return .acceptCompletion
             case .escape: return .dismissCompletion
-            case .backtab: break
+            case .backtab, .left, .right, .digit, .space: break
             }
+        }
+
+        // With nothing typed, the keys answer the question; with a draft they keep their usual
+        // meaning, so a message can still be written while the card is open.
+        if context.isQuestionOpen, context.isDraftEmpty, let key = Self.questionKey(for: command) {
+            return .answerQuestion(key)
         }
 
         switch command {
@@ -86,7 +116,9 @@ enum ComposerKeys {
             // Esc closes the cheapest thing first: the completion list, then Find, and only then
             // answers a card or stops the agent. Closing Find must not stop a turn.
             if context.isFindVisible { return .dismissFind }
+            if context.isHistoryVisible { return .dismissHistory }
             if context.canRejectPermission { return .rejectPermission }
+            if context.isQuestionOpen, context.isDraftEmpty { return .declineQuestion }
             // Never left to the text view, where Esc opens the word completion list.
             return context.isTurnRunning ? .cancelTurn : .swallow
         case .up:
@@ -98,7 +130,24 @@ enum ComposerKeys {
         case .backtab:
             return context.canCycleMode ? .cycleMode : .passThrough
         case .tab:
+            return context.isSuggestionShowing || context.canCycleSuggestion ? .acceptSuggestion : .passThrough
+        case .right:
+            return context.isSuggestionShowing ? .acceptSuggestion : .passThrough
+        case .left, .digit, .space:
             return .passThrough
+        }
+    }
+
+    private static func questionKey(for command: ComposerCommand) -> QuestionKey? {
+        switch command {
+        case .up: .up
+        case .down: .down
+        case .left: .left
+        case .right: .right
+        case let .digit(number): (1...9).contains(number) ? .digit(number) : nil
+        case .space: .space
+        case .newline(modified: false): .confirm
+        case .newline(modified: true), .tab, .backtab, .escape: nil
         }
     }
 }
@@ -155,6 +204,16 @@ enum SlashCommands {
     /// The draft after choosing a command: ready for its arguments.
     static func insertion(for command: AvailableCommand) -> String {
         "/\(displayName(command)) "
+    }
+
+    /// What the command just put in the draft takes as its argument, while the draft is still
+    /// exactly that command. The first keystroke after it is the argument, or something else.
+    static func inputHint(for draft: String, in commands: [AvailableCommand]) -> String? {
+        guard draft.hasPrefix("/"), draft.hasSuffix(" ") else { return nil }
+        guard let command = commands.first(where: { insertion(for: $0) == draft }),
+              let hint = command.inputHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty
+        else { return nil }
+        return hint
     }
 }
 

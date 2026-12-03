@@ -183,6 +183,59 @@ extension ArchipelUITestCase {
         mainWindow.descendants(matching: .any).matching(identifier: "chat.control.\(id)").element(boundBy: 0)
     }
 
+    // MARK: Chat sign-in
+
+    /// The first sign-in button of a chat that asks for one, which is the agent's first method.
+    var chatSignIn: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.signIn").element(boundBy: 0)
+    }
+
+    /// The bar under the terminal a sign-in runs in.
+    var signInTerminalBar: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.signInTerminal.bar").element(boundBy: 0)
+    }
+
+    /// A button of that bar: `cancel` while the command runs, `close` and `retry` after it failed.
+    func signInTerminalButton(_ name: String) -> XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.signInTerminal.\(name)").element(boundBy: 0)
+    }
+
+    // MARK: Chat history
+
+    /// A row of the Recent list under an empty chat's composer, by the agent's id of the conversation.
+    func chatRecentRow(_ conversationID: String) -> XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.recents.row.\(conversationID)").element(boundBy: 0)
+    }
+
+    /// The history panel over the composer.
+    var chatHistoryPanel: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.history").element(boundBy: 0)
+    }
+
+    /// The panel's search field, which also takes the keyboard commands: Up and Down, Return,
+    /// Command-Delete and Escape.
+    var chatHistorySearch: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.history.search").element(boundBy: 0)
+    }
+
+    func chatHistoryRow(_ conversationID: String) -> XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.history.row.\(conversationID)").element(boundBy: 0)
+    }
+
+    /// The Undo of the line that shows for five seconds after a deletion.
+    var chatHistoryUndo: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.history.undo").element(boundBy: 0)
+    }
+
+    // MARK: Settings
+
+    /// A control of a Settings window by its identifier, as the MCP Servers pane and its sheet
+    /// (`settings.mcp.add`, `settings.mcp.server.<name>`, `settings.mcp.sheet.name`, ...) and the
+    /// agent's account row (`settings.agents.<id>.signOut`) have them.
+    func settingsControl(_ identifier: String, in settingsWindow: XCUIElement) -> XCUIElement {
+        settingsWindow.descendants(matching: .any).matching(identifier: identifier).element(boundBy: 0)
+    }
+
     /// Types a prompt into the composer and sends it with Return, then waits for its bubble.
     /// Only letters and spaces: those sit on the same keys in every keyboard layout.
     func sendChatPrompt(_ text: String, file: StaticString = #filePath, line: UInt = #line) {

@@ -167,7 +167,7 @@ struct ChatSessionTests {
 
         // What the subagent did is with its call, not in the conversation.
         let rows = ChatRow.rows(for: harness.session.transcript.items, isTurnRunning: false)
-        guard case let .tools(_, calls, steps) = rows[1] else {
+        guard case let .tools(_, calls, steps, _) = rows[1] else {
             Issue.record("expected a tool group")
             return
         }
@@ -352,6 +352,75 @@ struct ChatSessionTests {
         }
     }
 
+    @Test func smallTextFilesGoInlineWhenTheAgentTakesThem() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("chatui-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("main.swift")
+        let bare = directory.appendingPathComponent("NOTES")
+        let large = directory.appendingPathComponent("large.txt")
+        let binary = directory.appendingPathComponent("blob.qqq")
+        let image = directory.appendingPathComponent("shot.png")
+        try Data("print(1)".utf8).write(to: source)
+        try Data("plain notes".utf8).write(to: bare)
+        try Data(repeating: UInt8(ascii: "a"), count: ChatSession.maximumEmbeddedFileBytes + 1).write(to: large)
+        try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: binary)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: image)
+        let files = [source, bare, large, binary, image, directory]
+
+        for embeddedContext in [false, true] {
+            var script = ScriptedAgent.Script()
+            script.initialize = .result(ScriptedAgent.initializeResult(embeddedContext: embeddedContext))
+            let harness = ChatHarness(script: script)
+            try await harness.start()
+            let agent = try harness.agent()
+            harness.session.draft = "Look"
+            harness.session.addAttachments(files)
+            #expect(harness.session.send())
+            try await waitUntil("the prompt arrives") { !agent.requests(ACPMethod.sessionPrompt).isEmpty }
+            let prompt = try #require(agent.requests(ACPMethod.sessionPrompt).first?.params["prompt"]?.arrayValue)
+            #expect(prompt.count == 7)
+            if embeddedContext {
+                #expect(prompt[1] == ["type": "resource", "resource": ["uri": .string(source.absoluteString), "text": "print(1)"]])
+                #expect(prompt[2] == ["type": "resource", "resource": ["uri": .string(bare.absoluteString), "text": "plain notes"]])
+            } else {
+                #expect(prompt[1]["type"] == "resource_link")
+                #expect(prompt[2]["type"] == "resource_link")
+            }
+            // Too large, not UTF-8, an image the agent does not take, a folder.
+            for index in 3...6 {
+                #expect(prompt[index]["type"] == "resource_link", "\(index)")
+            }
+            // The bubble names the files either way.
+            let bubble = try #require(harness.session.transcript.items.first?.message)
+            #expect(bubble.attachments.allSatisfy { if case .resourceLink = $0 { true } else { false } })
+            #expect(bubble.attachments.count == 6)
+            await harness.session.shutDown()
+        }
+    }
+
+    @Test func inlineTextStopsAtThePromptTotal() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("chatui-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Four of these fill all but 32 KB of the total, so the fifth no longer fits.
+        let size = (ChatSession.maximumEmbeddedPromptBytes - (32 << 10)) / 4
+        let large = (0..<5).map { directory.appendingPathComponent("part\($0).txt") }
+        for file in large { try Data(repeating: UInt8(ascii: "a"), count: size).write(to: file) }
+        let small = directory.appendingPathComponent("small.txt")
+        try Data("fits".utf8).write(to: small)
+
+        let blocks = ChatSession.promptBlocks(text: "", attachments: large + [small], acceptsImages: false, embedsText: true)
+        let kinds = blocks.map { block -> String in
+            switch block {
+            case .resource: "inline"
+            case .resourceLink: "link"
+            default: "other"
+            }
+        }
+        #expect(kinds == ["inline", "inline", "inline", "inline", "link", "inline"])
+    }
+
     @Test func onlyImagesEveryModelTakesGoInline() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("chatui-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -392,6 +461,88 @@ struct ChatSessionTests {
         #expect(harness.agentEvents.last == .turnFinished(message: expected, backgroundTasks: nil))
         // Throttled, so far fewer than one per chunk.
         #expect(harness.events.filter { $0 == .agent(.activity) }.count < 100)
+        await harness.session.shutDown()
+    }
+
+    // MARK: Agent notices
+
+    private static let notice = #"{"sessionUpdate":"notice","severity":"warning","title":"Rate limit soon","description":"80% used"}"#
+
+    @Test func aNoticeIsShownOnceAndNeverFromHistory() async throws {
+        var script = ScriptedAgent.Script()
+        script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true))
+        script.replay = [Self.notice, #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Earlier"}}"#]
+        let harness = ChatHarness(script: script, existingSessionID: "s-old")
+        try await harness.start()
+        #expect(harness.session.transcript.readableItems == ["agent: Earlier"])
+        #expect(harness.session.agentNotices.isEmpty)
+        #expect(!harness.events.contains { if case .agentNotice = $0 { true } else { false } })
+
+        try harness.agent().update("s-old", Self.notice)
+        try await waitUntil("the notice shows") { !harness.session.agentNotices.isEmpty }
+        let shown = try #require(harness.session.agentNotices.first)
+        #expect(harness.session.agentNotices.count == 1)
+        #expect(shown.severity == .warning)
+        #expect(shown.title == "Rate limit soon")
+        #expect(shown.description == "80% used")
+        #expect(harness.events.filter { $0 == .agentNotice(shown) }.count == 1)
+        // The chat's own passing problem is a different thing.
+        #expect(harness.session.notice == nil)
+
+        harness.session.dismissAgentNotice(shown.id)
+        #expect(harness.session.agentNotices.isEmpty)
+        await harness.session.shutDown()
+    }
+
+    @Test func onlyTheNewestNoticesAreKept() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        let agent = try harness.agent()
+        for number in 1...7 {
+            try agent.update("s-new", #"{"sessionUpdate":"notice","severity":"info","title":"Notice \#(number)"}"#)
+        }
+        try await waitUntil("the last notice shows") { harness.session.agentNotices.last?.title == "Notice 7" }
+        #expect(harness.session.agentNotices.map(\.title) == (3...7).map { "Notice \($0)" })
+        await harness.session.shutDown()
+    }
+
+    // MARK: Continuing a stopped turn
+
+    @Test func aTurnStoppedAtALimitCanBeContinued() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        let agent = try harness.agent()
+        #expect(!harness.session.continueTurn())
+
+        let first = try await harness.send("Write it all")
+        try agent.agentText("s-new", "Half of i")
+        try agent.finishPrompt(first, stopReason: "max_tokens")
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(harness.session.transcript.readableItems == ["user: Write it all", "agent: Half of i", "stopped: max_tokens"])
+        #expect(harness.session.lastAgentText == "Half of i")
+
+        #expect(harness.session.continueTurn())
+        try await waitUntil("the follow-up arrives") { agent.requests(ACPMethod.sessionPrompt).count == 2 }
+        let second = try #require(agent.requests(ACPMethod.sessionPrompt).last)
+        #expect(second.params["prompt"] == [["type": "text", "text": "Continue"]])
+        #expect(!harness.session.continueTurn())
+        try agent.agentText("s-new", "t all.")
+        try agent.finishPrompt(second.id)
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(!harness.session.continueTurn())
+        #expect(harness.session.transcript.readableItems.suffix(2) == ["user: Continue", "agent: t all."])
+        await harness.session.shutDown()
+    }
+
+    @Test func aRefusalGetsAStopLineButNoContinue() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        let agent = try harness.agent()
+        let prompt = try await harness.send("Do the thing")
+        try agent.finishPrompt(prompt, stopReason: "refusal")
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(harness.session.transcript.readableItems.last == "stopped: refusal")
+        #expect(!harness.session.continueTurn())
         await harness.session.shutDown()
     }
 
@@ -494,6 +645,36 @@ struct ChatSessionTests {
         try agent.withdraw(.int(3))
         try await waitUntil("the request is gone") { harness.session.permissionRequests.isEmpty }
         await harness.session.shutDown()
+    }
+
+    @Test func aPermissionRequestForAnotherSessionIsAnsweredCancelled() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        let agent = try harness.agent()
+        try await harness.send("Edit")
+        try agent.requestPermission(id: .int(7), sessionId: "s-other", toolCall: ["toolCallId": "edit-1", "title": "Edit"])
+        try await waitUntil("the agent hears back") { agent.responses.count == 1 }
+        #expect(agent.responses.first?.id == .int(7))
+        #expect(agent.responses.first?.result == .success(["outcome": ["outcome": "cancelled"]]))
+        #expect(harness.session.permissionRequests.isEmpty)
+        #expect(!harness.agentEvents.contains { if case .attentionRequested = $0 { true } else { false } })
+        await harness.session.shutDown()
+    }
+
+    @Test func initializeAdvertisesTheConfiguredFeatures() async throws {
+        let plain = ChatHarness()
+        try await plain.start()
+        let plainCapabilities = try #require(plain.agent().requests(ACPMethod.initialize).first?.params["clientCapabilities"])
+        #expect(plainCapabilities["session"] == nil)
+        await plain.session.shutDown()
+
+        let chat = ChatHarness(features: .chat)
+        try await chat.start()
+        let capabilities = try #require(chat.agent().requests(ACPMethod.initialize).first?.params["clientCapabilities"])
+        #expect(capabilities["session"] == ["compaction": [:], "notices": [:], "configOptions": ["boolean": [:]], "promptSuggestions": [:]])
+        #expect(capabilities["plan"] == [:])
+        #expect(capabilities["elicitation"] == ["form": [:], "url": [:]])
+        await chat.session.shutDown()
     }
 
     @Test func cancelDuringAPermissionRequest() async throws {
@@ -835,6 +1016,23 @@ struct ChatSessionTests {
         #expect(try harness.agent().requests(ACPMethod.sessionSetMode).first?.params == ["sessionId": "s-new", "modeId": "plan"])
         #expect(harness.session.transcript.currentModeId == "plan")
         #expect(harness.session.controls.first?.currentChoiceName == "Plan")
+        await harness.session.shutDown()
+    }
+
+    @Test func speedIsRankedWithTheModelSettings() async throws {
+        func option(_ id: String, _ category: String?) -> JSONValue {
+            var fields: [String: JSONValue] = ["id": .string(id), "name": .string(id), "type": "boolean", "currentValue": false]
+            if let category { fields["category"] = .string(category) }
+            return .object(fields)
+        }
+        var script = ScriptedAgent.Script()
+        script.newSession = [.result(["sessionId": "s-new", "configOptions": [
+            option("other", nil), option("fast", "speed"), option("effort", "thought_level"),
+            option("model", "model"), option("ultra", "model_config"), option("mode", "mode"),
+        ]])]
+        let harness = ChatHarness(script: script)
+        try await harness.start()
+        #expect(harness.session.controls.map(\.id) == ["mode", "model", "fast", "effort", "ultra", "other"])
         await harness.session.shutDown()
     }
 

@@ -167,16 +167,17 @@ private struct ComposerTips: ViewModifier {
     /// once something is typed. With an empty composer there is nothing for a popover to cover,
     /// and it is also the moment the hint is of use.
     ///
-    /// Never while the agent asks for permission: the card is docked right where the popover
-    /// would open, and answering it comes before anything a tip has to say.
+    /// Never while the agent asks for permission or asks a question: the card is docked right
+    /// where the popover would open, and answering it comes before anything a tip has to say.
     private var canQueue: Bool {
-        hasWaited && !hasYieldedThisTurn && session.isTurnRunning && session.draft.isEmpty && session.permissionRequests.isEmpty
+        hasWaited && !hasYieldedThisTurn && session.isTurnRunning && session.draft.isEmpty && !session.isAwaitingUser
     }
 
-    /// Up brings a prompt back only into an empty composer, and only once one was sent.
+    /// Up brings a prompt back only into an empty composer, and only once one was sent. Not
+    /// over the agent's suggestion, which is what the empty composer offers then.
     private var canRecall: Bool {
         !session.isTurnRunning && session.draft.isEmpty && session.attachments.isEmpty
-            && !PromptRecall.history(of: session.transcript.items).isEmpty
+            && !PromptRecall.history(of: session.transcript.items).isEmpty && session.promptSuggestions.isEmpty
     }
 
     private var tip: (any Tip)? {

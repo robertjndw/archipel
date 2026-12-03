@@ -20,6 +20,38 @@ extension ChatSession {
         case nodeMissing
         /// The agent crashed after a finished turn.
         case ended
+        /// Mid-turn, the agent compacting the conversation, with an earlier compaction done.
+        case compacting
+        /// A turn that stopped at the output limit, which can be continued.
+        case stoppedAtLimit
+        /// A finished turn with a notice from the agent of each severity, the error on top.
+        case agentNotices
+        /// A finished turn with a notice from the agent that is only information.
+        case infoNotice
+        /// A finished turn with a warning from the agent.
+        case warningNotice
+        /// Mid-turn, with a checklist plan, a Markdown plan and a plan not started yet.
+        case severalPlans
+        /// Claude asking one thing with a few answers to choose from.
+        case askingQuestion
+        /// Claude asking three things at once, one page each.
+        case askingSeveralQuestions
+        /// A form with one field of each kind.
+        case askingForm
+        /// A page to open in the browser.
+        case askingURL
+        /// A page the user opened, which the agent has not said is done.
+        case awaitingURL
+        /// A finished turn, with the agent's guess at the next prompt in the empty composer.
+        case suggested
+        /// Mid-turn, one subagent at work on its eighth step.
+        case subagentRunning
+        /// Mid-turn, a subagent asking to run a command, its card saying which one asks.
+        case subagentAsking
+        /// Mid-turn, five subagents at once: three at work, one asking, one done.
+        case parallelSubagents
+        /// A finished turn built on a subagent's answer.
+        case subagentFinished
     }
 
     /// A session showing `state`, with sample content and no process.
@@ -95,6 +127,64 @@ extension ChatSession {
                 details: "Error: ENOENT: no such file or directory, open '/Users/me/.claude/settings.json'\n    at Object.openSync (node:fs:573:18)"
             )
             return ChatSession(previewAgentName: agentName, phase: .ended(ending), transcript: ChatPreviewSamples.finishedConversation, agentInfo: info)
+        case .compacting:
+            return ChatSession(
+                previewAgentName: agentName, phase: .ready, transcript: ChatPreviewSamples.compactingConversation,
+                isTurnRunning: true, agentInfo: info
+            )
+        case .stoppedAtLimit:
+            return ChatSession(previewAgentName: agentName, phase: .ready, transcript: ChatPreviewSamples.stoppedConversation, agentInfo: info)
+        case .agentNotices, .infoNotice, .warningNotice:
+            let session = ChatSession(previewAgentName: agentName, phase: .ready, transcript: ChatPreviewSamples.finishedConversation, agentInfo: info)
+            let notices = ChatPreviewSamples.agentNotices
+            session.agentNotices = switch state {
+            case .infoNotice: [notices[0]]
+            case .warningNotice: [notices[1]]
+            default: notices
+            }
+            return session
+        case .severalPlans:
+            return ChatSession(
+                previewAgentName: agentName, phase: .ready, transcript: ChatPreviewSamples.severalPlansConversation,
+                isTurnRunning: true, agentInfo: info
+            )
+        case .askingQuestion, .askingSeveralQuestions, .askingForm, .askingURL, .awaitingURL:
+            var question = switch state {
+            case .askingSeveralQuestions: ChatPreviewSamples.severalQuestions
+            case .askingForm: ChatPreviewSamples.formQuestion
+            case .askingURL, .awaitingURL: ChatPreviewSamples.linkQuestion
+            default: ChatPreviewSamples.choiceQuestion
+            }
+            question.isAwaitingCompletion = state == .awaitingURL
+            return ChatSession(
+                previewAgentName: agentName, phase: .ready, transcript: ChatPreviewSamples.askingConversation(question),
+                elicitations: [question], isTurnRunning: true, agentInfo: info
+            )
+        case .suggested:
+            var transcript = ChatPreviewSamples.finishedConversation
+            transcript.apply(.unknown(kind: "prompt_suggestions_update", raw: [
+                "sessionUpdate": "prompt_suggestions_update",
+                "suggestions": [
+                    ["prompt": [["type": "text", "text": "Add a test for an empty password, then run the whole login suite"]]],
+                    ["prompt": [["type": "text", "text": "Commit the fix"]]],
+                ],
+            ]))
+            return ChatSession(previewAgentName: agentName, phase: .ready, transcript: transcript, agentInfo: info)
+        case .subagentRunning:
+            return ChatSession(
+                previewAgentName: agentName, phase: .ready, transcript: ChatPreviewSamples.runningSubagentConversation,
+                isTurnRunning: true, agentInfo: info
+            )
+        case .subagentAsking, .parallelSubagents:
+            let asking = state == .subagentAsking
+            return ChatSession(
+                previewAgentName: agentName, phase: .ready,
+                transcript: asking ? ChatPreviewSamples.askingSubagentConversation : ChatPreviewSamples.parallelSubagentsConversation,
+                permissionRequests: [ChatPreviewSamples.subagentPermissionRequest(from: asking ? "child-1" : "child-4")],
+                isTurnRunning: true, agentInfo: info
+            )
+        case .subagentFinished:
+            return ChatSession(previewAgentName: agentName, phase: .ready, transcript: ChatPreviewSamples.finishedSubagentConversation, agentInfo: info)
         }
     }
 }

@@ -4,7 +4,7 @@ import SwiftUI
 /// The app-wide Settings window. Per-project options live in the project's own settings sheet.
 struct SettingsView: View {
     enum Pane: String {
-        case general, appearance, notifications, agents, orchestrator, worktrees, about
+        case general, appearance, notifications, agents, mcp, orchestrator, worktrees, about
     }
 
     // HIG: reopen on the pane that was used last.
@@ -21,6 +21,9 @@ struct SettingsView: View {
                 // form scrolls inside it.
                 AgentSettingsView().frame(height: min(560, Self.maxPaneHeight))
             }
+            Tab("MCP Servers", systemImage: "server.rack", value: .mcp) {
+                MCPSettingsView().frame(maxHeight: min(620, Self.maxPaneHeight))
+            }
             Tab("Orchestrator", systemImage: OrchestratorTab.symbolName, value: .orchestrator) {
                 // One section per agent that can chat, so the pane scrolls when there are several.
                 OrchestratorSettingsView().frame(maxHeight: min(620, Self.maxPaneHeight))
@@ -34,7 +37,7 @@ struct SettingsView: View {
         .frame(maxHeight: Self.maxPaneHeight)
         .fixedSize(horizontal: false, vertical: true)
         // Agents is a list beside a form and needs the room. The other panes are single forms.
-        .frame(width: pane == .agents ? 720 : 540)
+        .frame(width: pane == .agents ? 720 : 640)
         // Here and not on the main window, which may be closed while Settings is open.
         .onChange(of: model.settings.appearance) { model.applyAppearance() }
         .onChange(of: model.settings.appIcon) { AppIconChanger.apply(model.settings.appIcon) }

@@ -55,9 +55,9 @@ final class FakeAgent: Sendable {
 }
 
 /// A client wired to a fake agent.
-func makeClient() -> (ACPClient, FakeAgent) {
+func makeClient(cancellationGrace: Duration = .seconds(2)) -> (ACPClient, FakeAgent) {
     let (client, agent) = InMemoryTransport.pair()
-    return (ACPClient(transport: client), FakeAgent(agent))
+    return (ACPClient(transport: client, cancellationGrace: cancellationGrace), FakeAgent(agent))
 }
 
 struct UnexpectedMessage: Error, CustomStringConvertible {
@@ -175,5 +175,27 @@ enum UpdateSamples {
     """#
     static let sessionInfo = #"{"sessionUpdate":"session_info_update","title":"Fix login bug","updatedAt":"2026-11-24T10:00:00Z"}"#
     static let usage = #"{"sessionUpdate":"usage_update","used":53000,"size":200000,"cost":{"amount":0.42,"currency":"USD"}}"#
-    static let unknown = #"{"sessionUpdate":"compaction_update","phase":"started","detail":{"tokens":120000}}"#
+    static let notice = #"{"sessionUpdate":"notice","severity":"warning","title":"Rate limit soon","description":"80% of the hourly limit used","_meta":{"x":1}}"#
+    static let compaction = #"""
+    {"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed",
+     "summary":[{"type":"text","text":"Kept the plan"}],"error":null}
+    """#
+    static let compactionChunk = #"{"sessionUpdate":"compaction_summary_chunk","compactionId":"c1","content":{"type":"text","text":"Kept "}}"#
+    static let planItems = #"""
+    {"sessionUpdate":"plan_update","plan":{"type":"items","planId":"p1",
+     "entries":[{"content":"Read the code","priority":"high","status":"completed"}]}}
+    """#
+    static let planMarkdown = ##"{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p2","content":"# Plan\n- one","path":"/repo/PLAN.md"}}"##
+    static let planRemoved = #"{"sessionUpdate":"plan_removed","planId":"p1"}"#
+    static let subagent = #"""
+    {"sessionUpdate":"subagent_update","sessionId":"child-1","title":"Test investigator","description":"Looks into failures",
+     "cwd":"/repo/.worktrees/t","additionalDirectories":[],"capabilities":{"cancel":{}},"state":{"state":"running"}}
+    """#
+    static let sessionMessage = #"""
+    {"sessionUpdate":"session_message","messageId":"m1","senderSessionId":"parent","recipientSessionId":"child-1",
+     "senderMessageId":"m0","content":[{"type":"text","text":"Find out why"}]}
+    """#
+    static let sessionMessageChunk = #"{"sessionUpdate":"session_message_chunk","messageId":"m1","content":{"type":"text","text":" the tests fail"}}"#
+    /// A kind no revision of the protocol has, so it stays unknown.
+    static let unknown = #"{"sessionUpdate":"weather_report","phase":"started","detail":{"tokens":120000}}"#
 }

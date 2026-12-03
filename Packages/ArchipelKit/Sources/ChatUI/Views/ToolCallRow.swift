@@ -8,11 +8,14 @@ struct ToolCallGroup: View {
     let calls: [ToolCall]
     /// What the subagents among the calls did, by call.
     var steps: [String: [ToolCall]] = [:]
+    /// How the subagents among the calls stand, and the ones they refer to.
+    var subagents = SubagentLookup()
     let expanded: Set<String>
     /// What Find marks in this run while a search is on.
     var mark: RowFindMark?
     let toggle: (String) -> Void
     let openFile: (URL, Int?) -> Void
+    var cancelSubagent: (String) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -20,8 +23,12 @@ struct ToolCallGroup: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(calls) { call in
                 let id = ChatItem.toolCall(call).id
-                ToolCallRow(call: call, steps: steps[call.toolCallId] ?? [], isExpanded: expanded.contains(id), toggle: { toggle(id) }, openFile: openFile)
-                    .equatable()
+                ToolCallRow(
+                    call: call, steps: steps[call.toolCallId] ?? [],
+                    subagent: subagents.statuses[call.toolCallId], references: subagents.references(of: call),
+                    isExpanded: expanded.contains(id), toggle: { toggle(id) }, openFile: openFile, cancelSubagent: cancelSubagent
+                )
+                .equatable()
                     .environment(\.textHighlight, mark?.highlight(forCall: id))
                     .background(alignment: .top) {
                         if id == mark?.currentCall {
@@ -48,7 +55,8 @@ private struct FindCallMark: View {
     }
 }
 
-/// One tool call: what it is, what it is about and how it went. Opens to show the details.
+/// One tool call: what it is, what it is about and how it went. Opens to show the details. A
+/// call that starts a subagent is a `SubagentRow` instead.
 ///
 /// Equatable on what it shows, so a sibling that streams an update leaves it alone. Hovering is
 /// the header's own state, so it never re-evaluates the details below.
@@ -56,40 +64,57 @@ struct ToolCallRow: View, Equatable {
     let call: ToolCall
     /// What the subagent this call started has done so far. Empty for any other call.
     var steps: [ToolCall] = []
+    /// How the subagent this call started stands. Nil for any other call.
+    var subagent: SubagentStatus?
+    /// The subagents the call's content refers to, by session id.
+    var references: [String: SubagentReference] = [:]
     let isExpanded: Bool
     let toggle: () -> Void
     let openFile: (URL, Int?) -> Void
+    var cancelSubagent: (String) -> Void = { _ in }
 
     @Environment(\.chatWorkingDirectory) private var workingDirectory
 
     nonisolated static func == (lhs: ToolCallRow, rhs: ToolCallRow) -> Bool {
         lhs.call == rhs.call && lhs.steps == rhs.steps && lhs.isExpanded == rhs.isExpanded
+            && lhs.subagent == rhs.subagent && lhs.references == rhs.references
     }
 
-    private var hasDetails: Bool { call.hasDetails || !steps.isEmpty }
+    /// A call with steps under it started a subagent, whatever it is called.
+    private var subagentStatus: SubagentStatus? {
+        subagent ?? (call.startsSubagent || !steps.isEmpty ? SubagentStatus(call: call) : nil)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        if let status = subagentStatus {
+            SubagentRow(call: call, status: status, steps: steps, isExpanded: isExpanded, toggle: toggle, cancel: cancelSubagent)
+        } else {
+            plainRow
+        }
+    }
+
+    private var plainRow: some View {
+        let hasDetails = call.hasDetails
+        return VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                ToolCallHeader(call: call, steps: steps, hasDetails: hasDetails, isExpanded: isExpanded)
+                ToolCallHeader(call: call, hasDetails: hasDetails, isExpanded: isExpanded)
             }
             .buttonStyle(.plain)
             // Not `disabled`, which would dim the row: a call with nothing to show is as much a
             // part of the record as one with output.
             .allowsHitTesting(hasDetails)
+            // The tool's name as the agent knows it, for anyone who wants to know which one ran.
+            .help(call.toolName ?? "")
             .accessibilityLabel(call.accessibilityLabel(relativeTo: workingDirectory))
             .accessibilityValue(hasDetails ? (isExpanded ? "Expanded" : "Collapsed") : "")
             .accessibilityIdentifier("chat.toolCall")
 
             if isExpanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !steps.isEmpty { SubagentSteps(steps: steps) }
-                    if call.hasDetails { ToolCallDetail(call: call, openFile: openFile) }
-                }
-                .chatDetailIndent()
-                .padding(.top, 4)
-                .padding(.bottom, 10)
-                .transition(.disclosure)
+                ToolCallDetail(call: call, references: references, openFile: openFile)
+                    .chatDetailIndent()
+                    .padding(.top, 4)
+                    .padding(.bottom, 10)
+                    .transition(.disclosure)
             }
         }
     }
@@ -97,20 +122,12 @@ struct ToolCallRow: View, Equatable {
 
 private struct ToolCallHeader: View {
     let call: ToolCall
-    let steps: [ToolCall]
     let hasDetails: Bool
     let isExpanded: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatWorkingDirectory) private var workingDirectory
     @State private var isHovered = false
-
-    /// Next to a subagent's title: what it is doing while it runs, how much it did after.
-    private var stepsNote: String? {
-        guard let last = steps.last else { return nil }
-        if call.isStillWorking { return last.displayTitle(relativeTo: workingDirectory) }
-        return steps.count == 1 ? "1 step" : "\(steps.count) steps"
-    }
 
     var body: some View {
         HStack(spacing: ChatMetrics.symbolSpacing) {
@@ -123,12 +140,6 @@ private struct ToolCallHeader: View {
                 .shimmer(isActive: call.isStillWorking)
             if let name = call.diffFileNameMissingFromTitle {
                 SearchableText(text: name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(.tertiary)
-            }
-            if let stepsNote {
-                Text(stepsNote)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(.tertiary)
@@ -222,35 +233,5 @@ struct ToolCallStatusGlyph: View {
         case .failed: "Failed"
         case .cancelled: "Canceled"
         }
-    }
-}
-
-/// What a subagent did, one line a step, under the call that started it.
-private struct SubagentSteps: View {
-    let steps: [ToolCall]
-
-    @Environment(\.chatWorkingDirectory) private var workingDirectory
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(steps) { step in
-                HStack(spacing: ChatMetrics.symbolSpacing) {
-                    Image(systemName: step.symbolName)
-                        .zoomedFont(size: 12)
-                        .zoomedFrame(width: ChatMetrics.symbolColumn)
-                    Text(step.displayTitle(relativeTo: workingDirectory))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .shimmer(isActive: !step.status.isFinished)
-                    Spacer(minLength: 8)
-                    ToolCallStatusGlyph(status: step.status)
-                }
-                .zoomedFrame(height: ChatMetrics.activityRowHeight)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(step.accessibilityLabel(relativeTo: workingDirectory))
-            }
-        }
-        .zoomedFont(.callout)
-        .foregroundStyle(.secondary)
     }
 }

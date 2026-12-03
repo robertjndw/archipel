@@ -158,6 +158,13 @@ struct ChatFailureView: View {
                     }
                 }
                 .controlSize(.large)
+                // The composer, where notices usually show, is not on screen here, and a sign-in
+                // terminal that failed to open has to say so somewhere.
+                if case .signInRequired = failure.reason, let notice = session.notice {
+                    Text(verbatim: notice)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("chat.failureNotice")
+                }
                 if let details = failure.details, !details.isEmpty {
                     FailureDetails(details: details, isShown: $showsDetails)
                 }
@@ -177,20 +184,17 @@ struct ChatFailureView: View {
     @ViewBuilder private var buttons: some View {
         switch failure.reason {
         case let .signInRequired(agentMethods, terminalMethods):
-            ForEach(Array(agentMethods.enumerated()), id: \.element.id) { index, method in
-                Button(method.name) {
-                    Task { await session.authenticate(methodId: method.id) }
-                }
-                .prominence(index == 0)
-                .help(method.description ?? "")
-                .accessibilityIdentifier("chat.signIn")
+            let shownTerminalMethods = actions.signInInTerminal == nil ? [] : terminalMethods
+            let methods = agentMethods + shownTerminalMethods
+            // One button per method, each named as the agent names it: Claude, for one, offers a
+            // subscription login and a console login, both run in a terminal.
+            ForEach(Array(methods.enumerated()), id: \.element.id) { index, method in
+                Button(method.name) { signIn(with: method) }
+                    .prominence(index == 0)
+                    .help(method.description ?? "")
+                    .accessibilityIdentifier(index == 0 ? "chat.signIn" : "chat.signIn.\(method.id)")
             }
-            if !terminalMethods.isEmpty, let signInInTerminal = actions.signInInTerminal {
-                Button("Sign In in Terminal", action: signInInTerminal)
-                    .prominence(agentMethods.isEmpty)
-                    .accessibilityIdentifier(agentMethods.isEmpty ? "chat.signIn" : "chat.signInInTerminal")
-            }
-            if agentMethods.isEmpty, terminalMethods.isEmpty || actions.signInInTerminal == nil {
+            if methods.isEmpty {
                 // Nothing here can sign in, so at least let the user try again once they have
                 // signed in some other way.
                 tryAgain.prominence(true)
@@ -205,6 +209,13 @@ struct ChatFailureView: View {
             tryAgain.prominence(true)
             Button("Agent Settings…", action: actions.openAgentSettings)
                 .prominence(false)
+        }
+    }
+
+    private func signIn(with method: AuthMethod) {
+        switch method.type {
+        case .terminal: actions.signInInTerminal?(method)
+        default: Task { await session.authenticate(methodId: method.id) }
         }
     }
 
@@ -355,20 +366,97 @@ struct ChatWelcome: View {
 
 // MARK: Notice
 
-/// A passing problem, said once near the composer. Goes away by itself or on a click.
+/// What the one notice slot above the composer shows: the chat's own passing problem, or what the
+/// agent told the user.
+///
+/// The chat's own notice goes first. It answers something the user just did, such as a setting
+/// the agent refused, and is short-lived; the agent's notices wait behind it. Among those the
+/// newest is shown, and the older ones follow as each is dismissed or runs out.
+struct DockNotice: Equatable, Identifiable {
+    enum Source: Equatable {
+        case chat
+        case agent(ChatAgentNotice.ID)
+    }
+
+    /// Changes with every notice shown, which restarts its countdown.
+    var id: String
+    var source: Source
+    var severity: NoticeSeverity
+    var title: String
+    var description: String?
+
+    /// The notice to show and how many more wait behind it.
+    static func current(chatNotice: String?, agentNotices: [ChatAgentNotice]) -> (shown: DockNotice?, waiting: Int) {
+        if let chatNotice {
+            // Shown in the quiet style it always had, whatever the agent's notices say.
+            let shown = DockNotice(id: "chat:\(chatNotice)", source: .chat, severity: .info, title: chatNotice)
+            return (shown, agentNotices.count)
+        }
+        guard let newest = agentNotices.last else { return (nil, 0) }
+        let shown = DockNotice(
+            id: "agent:\(newest.id)", source: .agent(newest.id), severity: newest.severity,
+            title: newest.title, description: newest.description.flatMap { $0.isEmpty ? nil : $0 }
+        )
+        return (shown, agentNotices.count - 1)
+    }
+
+    /// How long the notice stays when left alone; nil until it is dismissed. An error is
+    /// something to act on, and must not be gone before it was read.
+    var lifetime: Duration? {
+        switch severity {
+        case .error: nil
+        case .warning: .seconds(10)
+        case .info, .unknown: .seconds(6)
+        }
+    }
+}
+
+/// A passing message near the composer, from the chat or from the agent. Goes away by itself
+/// unless it is an error, or on a click. The countdown holds while the pointer is over it, so a
+/// notice being read is not taken away mid-sentence.
+///
+/// Give each notice a view of its own (`.id(notice.id)`): the countdown is this view's state.
 struct NoticeCapsule: View {
-    let message: String
+    let notice: DockNotice
+    /// Notices waiting behind this one.
+    var waiting = 0
     let dismiss: @MainActor () -> Void
+
+    @State private var isHovered = false
+    /// What is left of the notice's lifetime. Only shrinks while the pointer is elsewhere.
+    @State private var remaining: Duration?
+
+    init(notice: DockNotice, waiting: Int = 0, dismiss: @escaping @MainActor () -> Void) {
+        self.notice = notice
+        self.waiting = waiting
+        self.dismiss = dismiss
+        _remaining = State(initialValue: notice.lifetime)
+    }
 
     var body: some View {
         Button(action: dismiss) {
-            Label {
-                Text(verbatim: message)
-                    .lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: notice.title)
+                            .fontWeight(notice.source == .chat ? .regular : .medium)
+                            .lineLimit(2)
+                        if let description = notice.description {
+                            Text(verbatim: description)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
                     .multilineTextAlignment(.leading)
-            } icon: {
-                Image(systemName: "exclamationmark.circle")
-                    .foregroundStyle(.secondary)
+                } icon: {
+                    symbol
+                }
+                if waiting > 0 {
+                    Text(verbatim: "+\(waiting)")
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .accessibilityLabel(waiting == 1 ? "1 more notice" : "\(waiting) more notices")
+                }
             }
             .zoomedFont(.callout)
             .padding(.horizontal, 12)
@@ -377,13 +465,88 @@ struct NoticeCapsule: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular, in: .capsule)
-        .help("Dismiss")
+        .help(help)
+        .onHover { isHovered = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(waiting > 0 ? "\(waiting) more waiting" : "")
         .accessibilityHint("Dismisses the message")
         .accessibilityIdentifier("chat.notice")
-        .task(id: message) {
-            try? await Task.sleep(for: .seconds(6))
-            guard !Task.isCancelled else { return }
+        // Restarts whenever the pointer comes or goes. Leaving the task by cancellation is what
+        // books the time that passed, so no timer outlives the view or the hover.
+        .task(id: isHovered) {
+            guard !isHovered, let left = remaining else { return }
+            let clock = ContinuousClock()
+            let start = clock.now
+            do {
+                try await Task.sleep(for: left)
+            } catch {
+                remaining = max(.zero, left - start.duration(to: clock.now))
+                return
+            }
             dismiss()
         }
     }
+
+    @ViewBuilder private var symbol: some View {
+        switch (notice.source, notice.severity) {
+        case (.chat, _):
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.secondary)
+        case (_, .warning):
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+        case (_, .error):
+            Image(systemName: "exclamationmark.octagon").foregroundStyle(.red)
+        case (_, .info), (_, .unknown):
+            Image(systemName: "info.circle").foregroundStyle(.secondary)
+        }
+    }
+
+    /// The whole text, which two lines may have cut short.
+    private var help: String {
+        guard let description = notice.description else { return "Dismiss" }
+        return "\(notice.title)\n\(description)"
+    }
+
+    private var accessibilityLabel: String {
+        let kind = switch notice.severity {
+        case .warning: "Warning: "
+        case .error: "Error: "
+        case .info, .unknown: ""
+        }
+        return kind + [notice.title, notice.description].compactMap(\.self).joined(separator: ". ")
+    }
 }
+
+#if DEBUG
+@MainActor
+private func noticePreviews() -> some View {
+    func agent(_ severity: NoticeSeverity, _ title: String, _ description: String? = nil) -> DockNotice {
+        DockNotice.current(chatNotice: nil, agentNotices: [ChatAgentNotice(severity: severity, title: title, description: description)]).shown!
+    }
+    return VStack(spacing: 12) {
+        NoticeCapsule(notice: DockNotice.current(chatNotice: "Claude Code can't change effort from here.", agentNotices: []).shown!, dismiss: {})
+        NoticeCapsule(notice: agent(.info, "Switched to Sonnet", "Opus is busy right now. Sonnet answers until it is back."), dismiss: {})
+        NoticeCapsule(notice: agent(.warning, "Approaching your usage limit", "You have used 90% of this week's limit. It resets on Monday at 9:00."), waiting: 2, dismiss: {})
+        NoticeCapsule(notice: agent(.error, "Couldn't reach the model provider"), dismiss: {})
+        NoticeCapsule(
+            notice: agent(
+                .warning, "Approaching your usage limit",
+                "You have used 90% of this week's limit, and long runs with many subagents may stop before they finish. It resets on Monday at 9:00, or you can switch to a smaller model."
+            ),
+            dismiss: {}
+        )
+    }
+    .padding(24)
+    .frame(width: 560)
+    .background(Color(nsColor: .textBackgroundColor))
+}
+
+#Preview("Notices") {
+    noticePreviews()
+}
+
+#Preview("Notices, Dark") {
+    noticePreviews()
+        .preferredColorScheme(.dark)
+}
+#endif

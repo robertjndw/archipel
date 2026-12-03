@@ -57,17 +57,14 @@ extension ChatSession {
         // and appending to a long message never copies the transcript.
         var working = transcript
         transcript = ChatTranscript()
+        // Which updates are the chat's own, and which its subagents', depends on it.
+        if working.sessionID != agentSessionID { working.sessionID = agentSessionID }
         var effects: [Event] = []
         var reportedActivity = false
         let workBefore = BackgroundWork(working)
         var activeSubagents: Set<String> = []
         for event in events {
-            fold(event, into: &working, effects: &effects, reportedActivity: &reportedActivity)
-            if case let .sessionUpdate(notification) = event, let id = notification.update.toolCallID,
-               let parent = working.toolCall(id: id)?.parentToolCallId
-            {
-                activeSubagents.insert(parent)
-            }
+            fold(event, into: &working, effects: &effects, reportedActivity: &reportedActivity, activeSubagents: &activeSubagents)
         }
         BackgroundWork(working).report(since: workBefore, active: activeSubagents, into: &effects)
         transcript = working
@@ -76,11 +73,35 @@ extension ChatSession {
         emit(effects)
     }
 
-    private func fold(_ event: ACPEvent, into transcript: inout ChatTranscript, effects: inout [Event], reportedActivity: inout Bool) {
+    private func fold(
+        _ event: ACPEvent,
+        into transcript: inout ChatTranscript,
+        effects: inout [Event],
+        reportedActivity: inout Bool,
+        activeSubagents: inout Set<String>
+    ) {
         switch event {
         case let .sessionUpdate(notification):
-            guard isOwnSession(notification.sessionId) else { return }
-            transcript.apply(notification.update)
+            let target = transcript.apply(notification.update, from: notification.sessionId)
+            switch target {
+            case .dropped:
+                return
+            case let .subagent(id):
+                if let subagent = transcript.subagent(id: id) { activeSubagents.insert(subagent.workID) }
+            case .main:
+                if let id = notification.update.toolCallID, let parent = transcript.toolCall(id: id)?.parentToolCallId {
+                    activeSubagents.insert(transcript.subagent(forToolCall: parent)?.workID ?? parent)
+                }
+            }
+            if case let .subagent(update) = notification.update, !transcript.isReplaying {
+                subagentChanged(update, transcript: &transcript)
+            }
+            if target == .main, case let .notice(notice) = notification.update, !transcript.isReplaying {
+                let shown = ChatAgentNotice(severity: notice.severity, title: notice.title, description: notice.description)
+                agentNotices.append(shown)
+                agentNotices.removeFirst(max(0, agentNotices.count - Self.maximumAgentNotices))
+                effects.append(.agentNotice(shown))
+            }
             guard isTurnRunning, !transcript.isReplaying else { return }
             confirmSessionID(into: &effects)
             if !reportedActivity, activityReportIsDue() {
@@ -89,23 +110,42 @@ extension ChatSession {
             }
 
         case let .permissionRequest(id, request):
-            guard isOwnSession(request.sessionId) else { return }
-            if transcript.toolCall(id: request.toolCall.toolCallId) == nil {
-                // The row the card belongs to has to exist; Codex asks before announcing the call.
-                transcript.apply(.toolCallUpdate(request.toolCall))
+            let subagentID: String?
+            switch transcript.target(of: request.sessionId) {
+            case .main:
+                subagentID = nil
+            case let .subagent(child):
+                subagentID = child
+            case .dropped:
+                // Nobody here can answer it, and an agent waits for an answer for good.
+                if let client { Task { await client.answerAsCancelled(id) } }
+                return
             }
-            let permission = ChatPermissionRequest(
+            // The row the card belongs to has to exist; Codex asks before announcing the call.
+            transcript.ensureToolCall(request.toolCall, in: subagentID)
+            var permission = ChatPermissionRequest(
                 id: id,
                 options: request.options,
-                toolCall: Self.displayToolCall(request.toolCall, known: transcript.toolCall(id: request.toolCall.toolCallId)),
-                requestedToolCall: request.toolCall
+                toolCall: Self.displayToolCall(request.toolCall, known: transcript.toolCall(id: request.toolCall.toolCallId, in: subagentID)),
+                requestedToolCall: request.toolCall,
+                subagentID: subagentID
             )
+            permission.arrival = nextArrival()
             permissionRequests.append(permission)
             guard !transcript.isReplaying else { return }
             effects.append(Self.attentionEvent(for: permission))
 
         case let .permissionRequestWithdrawn(id):
             permissionRequests.removeAll { $0.id == id }
+
+        case let .elicitationRequest(id, request):
+            receiveElicitation(id: id, request, transcript: &transcript, effects: &effects)
+
+        case let .elicitationWithdrawn(id):
+            elicitationWithdrawn(id, transcript: &transcript)
+
+        case let .elicitationCompleted(elicitationId):
+            elicitationCompleted(elicitationId, transcript: &transcript)
 
         case let .promptFinished(sessionId, result):
             guard isOwnSession(sessionId), isTurnRunning else { return }
@@ -135,9 +175,11 @@ extension ChatSession {
         return .agent(.attentionRequested(.permission, message: title.isEmpty ? nil : title))
     }
 
-    /// Updates for another session than ours could only come from a confused agent. Before a
-    /// session id is known, everything is ours: `session/new` may stream updates before it answers.
-    private func isOwnSession(_ sessionId: String) -> Bool {
+    /// A prompt result or a replay for another session than ours could only come from a confused
+    /// agent; updates and requests go by `ChatTranscript.target(of:)`, which knows the subagents.
+    /// Before a session id is known, everything is ours: `session/new` may stream updates before
+    /// it answers.
+    func isOwnSession(_ sessionId: String) -> Bool {
         agentSessionID == nil || agentSessionID == sessionId
     }
 
@@ -157,13 +199,14 @@ extension ChatSession {
     private func finishTurn(_ result: Result<PromptResponse, ACPError>, transcript: inout ChatTranscript, effects: inout [Event]) {
         switch result {
         case let .success(response):
+            isCheckingSignIn = false
             confirmSessionID(into: &effects)
             transcript.endTurn(response.stopReason)
             // Only a turn that ran to its end is followed by what was typed ahead. The owner then
             // hears nothing yet: to whoever waits for a notification, the agent is done when the
             // last queued prompt is.
             let continues = response.stopReason == .endTurn && !queuedPrompts.isEmpty
-            endTurnState(continuesWithQueue: continues)
+            endTurnState(continuesWithQueue: continues, transcript: &transcript)
             if !continues { effects.append(.agent(.turnFinished(message: transcript.lastAgentText))) }
 
         case let .failure(error) where error.isAuthenticationRequired:
@@ -171,10 +214,11 @@ extension ChatSession {
             // The bubble stays; after sign-in the same prompt goes out again without a second one.
             transcript.endTurn(nil)
             let prompt = runningPrompt
-            endTurnState()
+            endTurnState(transcript: &transcript)
             if let prompt { pendingRetry = .prompt(prompt) }
             let failure = signInFailure()
             phase = .failed(failure)
+            reportUnfinishedSignIn()
             effects.append(.failed(failure))
 
         case .failure(.connectionClosed):
@@ -182,14 +226,21 @@ extension ChatSession {
             break
 
         case let .failure(error):
+            isCheckingSignIn = false
             transcript.endTurn(nil)
-            endTurnState()
+            endTurnState(transcript: &transcript)
             turnError = Self.readableTurnError(error)
             effects.append(.agent(.turnFinished(message: nil)))
         }
     }
 
     func endTurnState(continuesWithQueue: Bool = false) {
+        endTurnState(continuesWithQueue: continuesWithQueue, transcript: &transcript)
+    }
+
+    /// Takes `transcript` because a drain folds into a copy, and this has to record the
+    /// questions it ends in that copy.
+    func endTurnState(continuesWithQueue: Bool = false, transcript: inout ChatTranscript) {
         if continuesWithQueue, !queuedPrompts.isEmpty {
             // After the events at hand: they are still being applied to the transcript the next
             // prompt's bubble goes into.
@@ -207,18 +258,37 @@ extension ChatSession {
         cancelGraceTask?.cancel()
         cancelGraceTask = nil
         runningPrompt = nil
-        // A request still open after its turn can never be answered usefully.
+        // A request still open after its turn can never be answered usefully, and the agent may
+        // still be waiting on it: it is told, as for a cancel. Questions tied to one of the chat's
+        // own requests end with that request instead. A subagent can work on after the turn, so
+        // its requests stay for it.
+        let unanswered = permissionRequests.filter { $0.subagentID == nil }.map(\.id)
+            + dropElicitations(where: { $0.sessionId != nil && $0.subagentID == nil }, transcript: &transcript)
+        permissionRequests.removeAll { $0.subagentID == nil }
+        if let client, !unanswered.isEmpty {
+            Task {
+                for id in unanswered { await client.answerAsCancelled(id) }
+            }
+        }
+    }
+
+    /// Ends every request and question, subagents' too, for when the agent is gone or let go:
+    /// nothing can answer them now.
+    func dropAllRequests(transcript: inout ChatTranscript) {
         permissionRequests.removeAll()
+        dropElicitations(where: { _ in true }, transcript: &transcript)
     }
 
     private func connectionClosed(_ reason: ACPCloseReason, transcript: inout ChatTranscript, effects: inout [Event]) {
         closeReason = reason
+        connectedCapabilities = nil
         // Shells and subagents go with the process.
         transcript.endBackgroundWork()
         if transcript.isReplaying { transcript.endReplay() }
         replayEnded()
         if isTurnRunning { transcript.endTurn(nil) }
-        endTurnState()
+        endTurnState(transcript: &transcript)
+        dropAllRequests(transcript: &transcript)
         // While starting, the step that was waiting on the agent fails and reports it, and a
         // failure already on screen says more than "it quit".
         switch phase {
@@ -264,11 +334,8 @@ extension ChatSession {
     }
 
     /// The last lines of the agent's stderr, or nil when it printed nothing.
-    func stderrTail(maxLines: Int = 12, maxCharacters: Int = 2000) -> String? {
-        guard let text = connection?.stderrText() else { return nil }
-        let lines = text.split(whereSeparator: \.isNewline).suffix(maxLines)
-        let tail = String(lines.joined(separator: "\n").suffix(maxCharacters)).trimmingCharacters(in: .whitespacesAndNewlines)
-        return tail.isEmpty ? nil : tail
+    func stderrTail() -> String? {
+        connection?.stderrTail()
     }
 
     // MARK: Permission display
@@ -285,7 +352,10 @@ extension ChatSession {
         guard !permissionRequests.isEmpty else { return }
         for index in permissionRequests.indices {
             let request = permissionRequests[index]
-            let refreshed = Self.displayToolCall(request.requestedToolCall, known: transcript.toolCall(id: request.requestedToolCall.toolCallId))
+            let refreshed = Self.displayToolCall(
+                request.requestedToolCall,
+                known: transcript.toolCall(id: request.requestedToolCall.toolCallId, in: request.subagentID)
+            )
             if refreshed != request.toolCall { permissionRequests[index].toolCall = refreshed }
         }
     }
@@ -346,7 +416,11 @@ private struct BackgroundWork {
         // Replayed history says what was started once, not what is running.
         guard !transcript.isReplaying else { return }
         for call in transcript.backgroundWork {
-            if call.startsSubagent || call.startedBackgroundSubagent {
+            if let subagent = transcript.subagent(forToolCall: call.toolCallId) {
+                // The id it was first heard of under, so a call that links to it late does not
+                // start it a second time.
+                subagents.insert(subagent.workID)
+            } else if call.startsSubagent || call.startedBackgroundSubagent {
                 subagents.insert(call.toolCallId)
             } else {
                 shells.insert(call.toolCallId)

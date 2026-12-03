@@ -10,7 +10,7 @@ private let previewSize = CGSize(width: 900, height: 700)
 @MainActor
 private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.width, terminal: Bool = true) -> some View {
     var actions = ChatViewActions(restart: {}, close: {})
-    if terminal { actions.signInInTerminal = {} }
+    if terminal { actions.signInInTerminal = { _ in } }
     return ChatView(session: session, actions: actions)
         .frame(width: width, height: previewSize.height)
 }
@@ -122,12 +122,148 @@ private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.wi
 
 #Preview("Plan") {
     VStack(alignment: .leading, spacing: 12) {
-        PlanView(entries: ChatPreviewSamples.plan, isExpanded: true)
-        PlanView(entries: ChatPreviewSamples.plan)
+        PlanView(plans: [ChatPlan(id: "plan", content: .entries(ChatPreviewSamples.plan))], activeID: "plan", isExpanded: true)
+        PlanView(plans: [ChatPlan(id: "plan", content: .entries(ChatPreviewSamples.plan))], activeID: "plan")
     }
     .padding(20)
     .frame(width: 520, alignment: .leading)
     .background(Color(nsColor: .textBackgroundColor))
+}
+
+#Preview("Compacting") {
+    chatPreview(.preview(.compacting))
+}
+
+#Preview("Compacting, Dark") {
+    chatPreview(.preview(.compacting))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Compaction Summary Open") {
+    ChatTranscriptView(session: .preview(.compacting), actions: ChatViewActions(), expanded: ["compaction:sample-compaction-1"])
+        .background(Color(nsColor: .textBackgroundColor))
+        .frame(width: previewSize.width, height: previewSize.height)
+}
+
+#Preview("Stopped at the Limit") {
+    chatPreview(.preview(.stoppedAtLimit))
+}
+
+#Preview("Stopped at the Limit, Dark") {
+    chatPreview(.preview(.stoppedAtLimit))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Turn End Notes") {
+    VStack(alignment: .leading, spacing: 0) {
+        TurnEndNote(reason: .maxTokens, continueTurn: {})
+        TurnEndNote(reason: .maxTurnRequests, continueTurn: {})
+        TurnEndNote(reason: .maxTokens, continueTurn: nil)
+        TurnEndNote(reason: .refusal, continueTurn: nil)
+        TurnEndNote(reason: .unknown("context_exhausted"), continueTurn: nil)
+    }
+    .environment(\.chatAgentName, "Claude Code")
+    .padding(20)
+    .frame(width: 420, alignment: .leading)
+    .background(Color(nsColor: .textBackgroundColor))
+}
+
+#Preview("Agent Notices") {
+    chatPreview(.preview(.agentNotices))
+}
+
+#Preview("Agent Notices, Dark") {
+    chatPreview(.preview(.agentNotices))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Info Notice") {
+    chatPreview(.preview(.infoNotice))
+}
+
+#Preview("Warning Notice, Dark") {
+    chatPreview(.preview(.warningNotice))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Several Plans") {
+    chatPreview(.preview(.severalPlans))
+}
+
+#Preview("Several Plans, Dark") {
+    chatPreview(.preview(.severalPlans))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Asking a Question") {
+    chatPreview(.preview(.askingQuestion))
+}
+
+#Preview("Asking a Question, Dark") {
+    chatPreview(.preview(.askingQuestion))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Asking Several Questions") {
+    chatPreview(.preview(.askingSeveralQuestions))
+}
+
+#Preview("Asking Several Questions, Dark") {
+    chatPreview(.preview(.askingSeveralQuestions))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Asking a Form") {
+    chatPreview(.preview(.askingForm))
+}
+
+#Preview("Asking a Form, Dark") {
+    chatPreview(.preview(.askingForm))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Asking to Open a Page") {
+    chatPreview(.preview(.askingURL))
+}
+
+#Preview("Waiting on a Page, Dark") {
+    chatPreview(.preview(.awaitingURL))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Question and Permission Queued") {
+    chatPreview(ChatPreviewScenes.questionAfterPermission)
+}
+
+#Preview("Question While Signing In") {
+    chatPreview(ChatPreviewScenes.questionWhileStarting)
+}
+
+#Preview("Question While Signing In, Dark") {
+    chatPreview(ChatPreviewScenes.questionWhileStarting)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Command Hint") {
+    chatPreview(ChatPreviewScenes.commandHint)
+}
+
+#Preview("Command Hint, Dark") {
+    chatPreview(ChatPreviewScenes.commandHint)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Tool Call Image") {
+    ChatTranscriptView(session: ChatPreviewScenes.toolImage, actions: ChatViewActions(), expanded: ["tool:sample-screenshot"])
+        .background(Color(nsColor: .textBackgroundColor))
+        .frame(width: previewSize.width, height: 500)
+}
+
+#Preview("Tool Call Image, Dark") {
+    ChatTranscriptView(session: ChatPreviewScenes.toolImage, actions: ChatViewActions(), expanded: ["tool:sample-screenshot"])
+        .background(Color(nsColor: .textBackgroundColor))
+        .frame(width: previewSize.width, height: 500)
+        .preferredColorScheme(.dark)
 }
 
 #Preview("Queued") {
@@ -137,6 +273,19 @@ private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.wi
         QueuedPrompt(text: "Also update the changelog, and mention that the old flag keeps working for one more release"),
     ]
     return chatPreview(session, width: 560)
+}
+
+#Preview("Suggested") {
+    chatPreview(.preview(.suggested))
+}
+
+#Preview("Suggested, Dark") {
+    chatPreview(.preview(.suggested))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Suggested, Narrow") {
+    chatPreview(.preview(.suggested), width: 420)
 }
 
 #Preview("Installing") {
@@ -161,6 +310,54 @@ private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.wi
 
 #Preview("Ended, Dark") {
     chatPreview(.preview(.ended))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Subagent Running") {
+    chatPreview(.preview(.subagentRunning))
+}
+
+#Preview("Subagent Running, Expanded") {
+    ChatTranscriptView(session: .preview(.subagentRunning), actions: ChatViewActions(), expanded: ["tool:subagent:child-1"])
+        .background(Color(nsColor: .textBackgroundColor))
+        .frame(width: previewSize.width, height: previewSize.height)
+}
+
+#Preview("Subagent Running, Expanded, Dark") {
+    ChatTranscriptView(session: .preview(.subagentRunning), actions: ChatViewActions(), expanded: ["tool:subagent:child-1"])
+        .background(Color(nsColor: .textBackgroundColor))
+        .frame(width: previewSize.width, height: previewSize.height)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Subagent Asking") {
+    chatPreview(.preview(.subagentAsking))
+}
+
+#Preview("Subagent Asking, Dark") {
+    chatPreview(.preview(.subagentAsking))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Parallel Subagents") {
+    chatPreview(.preview(.parallelSubagents))
+}
+
+#Preview("Parallel Subagents, Dark") {
+    chatPreview(.preview(.parallelSubagents))
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Subagent Finished, Expanded") {
+    ChatTranscriptView(session: .preview(.subagentFinished), actions: ChatViewActions(), expanded: ["tool:subagent:child-1"])
+        .background(Color(nsColor: .textBackgroundColor))
+        .frame(width: previewSize.width, height: previewSize.height)
+}
+
+#Preview("Subagent Finished, Expanded, Dark") {
+    ChatTranscriptView(session: .preview(.subagentFinished), actions: ChatViewActions(), expanded: ["tool:subagent:child-1"])
+        .background(Color(nsColor: .textBackgroundColor))
+        .frame(width: previewSize.width, height: previewSize.height)
         .preferredColorScheme(.dark)
 }
 
@@ -278,6 +475,59 @@ private enum ChatPreviewScenes {
             previewAgentName: "Codex", phase: .ready, transcript: ChatPreviewSamples.pendingEditConversation,
             permissionRequests: [request], isTurnRunning: true
         )
+    }
+
+    /// A permission request first, then a question behind it: one card, counted "1 of 2".
+    static var questionAfterPermission: ChatSession {
+        var question = ChatPreviewSamples.choiceQuestion
+        question.arrival = 2
+        var permission = ChatPreviewSamples.editPermissionRequest
+        permission.arrival = 1
+        return ChatSession(
+            previewAgentName: "Claude Code", phase: .ready, transcript: ChatPreviewSamples.pendingEditConversation,
+            permissionRequests: [permission], elicitations: [question], isTurnRunning: true
+        )
+    }
+
+    /// The agent asking for a sign-in page while the chat is still starting.
+    static var questionWhileStarting: ChatSession {
+        ChatSession(previewAgentName: "Claude Code", phase: .starting(.signingIn), elicitations: [ChatPreviewSamples.linkQuestion])
+    }
+
+    /// A slash command just chosen from the list, waiting for its argument.
+    static var commandHint: ChatSession {
+        ChatSession(previewAgentName: "Claude Code", phase: .ready, transcript: ChatPreviewSamples.finishedConversation, draft: "/review ")
+    }
+
+    /// A screenshot the agent took, with a call named only by its tool.
+    static var toolImage: ChatSession {
+        var transcript = ChatTranscript()
+        transcript.appendUserPrompt([.text("Take a screenshot of the login screen in the simulator.")])
+        var screenshot = ToolCall(
+            toolCallId: "sample-screenshot", title: "", kind: .other, status: .completed,
+            content: [.content(.image(data: sampleImage, mimeType: "image/png", uri: "file:///tmp/login-screen.png"))]
+        )
+        screenshot.toolName = "mcp__simulator__screenshot"
+        transcript.apply(.toolCall(screenshot))
+        transcript.apply(.agentMessageChunk(ContentChunk(content: .text("Here is the login screen as it looks now."), messageId: "sample-image-reply")))
+        transcript.endTurn(.endTurn)
+        return ChatSession(previewAgentName: "Claude Code", phase: .ready, transcript: transcript)
+    }
+
+    /// A drawn stand-in for a screenshot, as base64 PNG.
+    private static var sampleImage: String {
+        let size = NSSize(width: 640, height: 400)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.systemBlue.withAlphaComponent(0.25).setFill()
+            rect.fill()
+            NSColor.white.setFill()
+            rect.insetBy(dx: 160, dy: 90).fill()
+            NSColor.systemBlue.setFill()
+            NSRect(x: 220, y: 120, width: 200, height: 36).fill()
+            return true
+        }
+        guard let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "" }
+        return png.base64EncodedString()
     }
 
     static var couldNotStart: ChatSession {

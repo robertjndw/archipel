@@ -58,6 +58,12 @@ struct OrchestratorSettingsView: View {
                             : "Your branch stays untouched. You review and commit when the run is done.")
                     }
                     .accessibilityIdentifier("settings.orchestrator.checkpoints")
+
+                    Toggle(isOn: $settings.orchestratorUsesMCPServers) {
+                        Text("Use MCP servers")
+                        Text("Agents in a run get the servers from MCP Servers settings.")
+                    }
+                    .accessibilityIdentifier("settings.orchestrator.mcpServers")
                 } footer: {
                     Text("A run never pushes, merges or opens a pull request.")
                         .frame(maxWidth: .infinity, alignment: .leading)

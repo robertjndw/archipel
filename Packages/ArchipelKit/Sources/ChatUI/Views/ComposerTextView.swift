@@ -26,6 +26,10 @@ struct ComposerTextView: NSViewRepresentable {
     let onCommand: @MainActor (ComposerCommand, _ hasMarkedText: Bool) -> ComposerAction
     /// Files that were pasted or dropped.
     let onFiles: @MainActor ([URL]) -> Void
+    /// Where the text ends, as a caret-sized rect in this view's own coordinates, after every
+    /// change of the text or its layout. Ghost text that continues the draft is placed by it,
+    /// so it lands where the text view put the last glyph rather than where SwiftUI would guess.
+    var onEndOfTextChange: (@MainActor (CGRect) -> Void)?
 
     /// The zoom of the chat, which the draft is typed at.
     var zoom: CGFloat = ContentZoom.actualSize
@@ -44,6 +48,9 @@ struct ComposerTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let textView = ComposerNSTextView(usingTextLayoutManager: false)
         textView.delegate = context.coordinator
+        textView.onTypedCommand = { [coordinator = context.coordinator] command in
+            coordinator.parent.onCommand(command, false) != .passThrough
+        }
         textView.onFiles = { [coordinator = context.coordinator] urls in coordinator.parent.onFiles(urls) }
         textView.font = Self.font(zoom: zoom)
         context.coordinator.zoom = zoom
@@ -88,6 +95,7 @@ struct ComposerTextView: NSViewRepresentable {
         editor.textView = textView
         // A draft that was there before the view puts the cursor at its end.
         context.coordinator.reportSelection(deferred: true)
+        context.coordinator.reportEndOfText()
         return scrollView
     }
 
@@ -160,6 +168,43 @@ struct ComposerTextView: NSViewRepresentable {
             updateHeight()
         }
 
+        /// What `onEndOfTextChange` was told last.
+        private var reportedEndOfText: CGRect?
+
+        /// Measures where the text ends and reports it when it moved. Runs after layout, and on
+        /// the next turn of the run loop, since it can be reached from inside a SwiftUI update.
+        func reportEndOfText() {
+            guard parent.onEndOfTextChange != nil else { return }
+            Task { @MainActor [weak self] in
+                guard let self, let rect = self.endOfTextRect(), rect != self.reportedEndOfText else { return }
+                self.reportedEndOfText = rect
+                self.parent.onEndOfTextChange?(rect)
+            }
+        }
+
+        private func endOfTextRect() -> CGRect? {
+            guard let textView, let container = textView.textContainer, let layoutManager = textView.layoutManager,
+                  let scrollView = textView.enclosingScrollView
+            else { return nil }
+            layoutManager.ensureLayout(for: container)
+            let line = ComposerTextView.lineHeight(zoom: parent.zoom)
+            let end = NSRange(location: layoutManager.numberOfGlyphs, length: 0)
+            // The rect the insertion point would be drawn in at the end, which counts a trailing
+            // space and puts text ending in a line break on the empty line after it.
+            var rect = CGRect(x: 0, y: 0, width: 1, height: line)
+            layoutManager.enumerateEnclosingRects(forGlyphRange: end, withinSelectedGlyphRange: end, in: container) { found, stop in
+                rect = found
+                stop.pointee = true
+            }
+            if rect.height < 1 { rect.size.height = line }
+            let origin = textView.textContainerOrigin
+            rect = rect.offsetBy(dx: origin.x, dy: origin.y)
+            // In the clip view, which is flipped like SwiftUI and sits where the scroll view is: a
+            // draft scrolled down has its end higher up than in the document.
+            let clip = scrollView.contentView
+            return textView.convert(rect, to: clip).offsetBy(dx: clip.frame.minX, dy: clip.frame.minY)
+        }
+
         @objc func frameChanged(_ notification: Notification) {
             updateHeight()
         }
@@ -179,6 +224,7 @@ struct ComposerTextView: NSViewRepresentable {
             if let scrollView = textView.enclosingScrollView, scrollView.hasVerticalScroller != overflows {
                 scrollView.hasVerticalScroller = overflows
             }
+            reportEndOfText()
             guard abs(parent.height - height) > 0.5 else { return }
             // This can run inside a SwiftUI update (`updateNSView`), where changing state is not
             // allowed; the next turn of the run loop is early enough for a height.
@@ -203,6 +249,8 @@ struct ComposerTextView: NSViewRepresentable {
             case #selector(NSResponder.cancelOperation(_:)): command = .escape
             case #selector(NSResponder.moveUp(_:)): command = .up
             case #selector(NSResponder.moveDown(_:)): command = .down
+            case #selector(NSResponder.moveLeft(_:)): command = .left
+            case #selector(NSResponder.moveRight(_:)): command = .right
             default: return false
             }
             switch parent.onCommand(command, textView.hasMarkedText()) {
@@ -234,6 +282,9 @@ final class ComposerEditor {
 
 final class ComposerNSTextView: NSTextView {
     var onFiles: (([URL]) -> Void)?
+    /// Offered a digit or space typed into the empty draft, as a key command. True when it was
+    /// taken, and the character is not inserted.
+    var onTypedCommand: (@MainActor (ComposerCommand) -> Bool)?
     private var wantsFocus = false
     /// The key press being handled, for the delegate to read the modifiers from. More exact than
     /// the application's current event, which is whatever was dequeued last.
@@ -243,6 +294,30 @@ final class ComposerNSTextView: NSTextView {
         keyEvent = event
         defer { keyEvent = nil }
         super.keyDown(with: event)
+    }
+
+    /// Characters arrive here once the input method is done with them. Only a keystroke is
+    /// offered as a command, never pasted text or an input method's commit, which come here too
+    /// but outside `keyDown`.
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        if keyEvent != nil, !hasMarkedText(), self.string.isEmpty,
+           let text = (string as? String) ?? (string as? NSAttributedString)?.string,
+           let command = Self.typedCommand(for: text), onTypedCommand?(command) == true
+        {
+            return
+        }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    /// The command a typed character stands for in an empty draft: a digit from 1 to 9, or a
+    /// space. Only plain ASCII, so a full-width digit typed for a Japanese message stays text.
+    static func typedCommand(for text: String) -> ComposerCommand? {
+        guard text.count == 1, let scalar = text.unicodeScalars.first, text.unicodeScalars.count == 1 else { return nil }
+        switch scalar {
+        case " ": return .space
+        case "1"..."9": return .digit(Int(scalar.value) - 48)
+        default: return nil
+        }
     }
 
     /// Takes the cursor now, or as soon as the view is in a window: the first request usually

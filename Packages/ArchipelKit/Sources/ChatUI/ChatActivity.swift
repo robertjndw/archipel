@@ -35,10 +35,10 @@ enum WorkingStatus {
         return working
     }
 
-    /// Whether the line shows at all. A permission card asks the user, and until it is answered
-    /// nobody is working.
-    static func isShown(isTurnRunning: Bool, isAwaitingPermission: Bool) -> Bool {
-        isTurnRunning && !isAwaitingPermission
+    /// Whether the line shows at all. A permission card or a question asks the user, and until
+    /// it is answered nobody is working.
+    static func isShown(isTurnRunning: Bool, isAwaitingUser: Bool) -> Bool {
+        isTurnRunning && !isAwaitingUser
     }
 }
 

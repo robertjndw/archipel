@@ -97,10 +97,10 @@ struct SessionUpdateDecodingTests {
 
     @Test func unknownVariantIsKeptRaw() throws {
         let decoded = try update(UpdateSamples.unknown)
-        #expect(decoded == .unknown(kind: "compaction_update", raw: [
-            "sessionUpdate": "compaction_update", "phase": "started", "detail": ["tokens": 120_000],
+        #expect(decoded == .unknown(kind: "weather_report", raw: [
+            "sessionUpdate": "weather_report", "phase": "started", "detail": ["tokens": 120_000],
         ]))
-        #expect(decoded.kind == "compaction_update")
+        #expect(decoded.kind == "weather_report")
         #expect(try self.update(jsonString(decoded)) == decoded)
     }
 
@@ -109,6 +109,17 @@ struct SessionUpdateDecodingTests {
             UpdateSamples.userChunk, UpdateSamples.agentChunk, UpdateSamples.thoughtChunk, UpdateSamples.toolCall,
             UpdateSamples.toolCallUpdate, UpdateSamples.plan, UpdateSamples.commands, UpdateSamples.mode,
             UpdateSamples.configOptions, UpdateSamples.sessionInfo, UpdateSamples.usage, UpdateSamples.unknown,
+            UpdateSamples.notice, UpdateSamples.compaction, UpdateSamples.compactionChunk, UpdateSamples.planItems,
+            UpdateSamples.planMarkdown, UpdateSamples.planRemoved, UpdateSamples.subagent, UpdateSamples.sessionMessage,
+            UpdateSamples.sessionMessageChunk,
+            #"{"sessionUpdate":"subagent_update","sessionId":"c","title":null,"capabilities":null,"state":{"state":"idle","stopReason":"error","error":{"code":-32000,"message":"Auth"}}}"#,
+            #"{"sessionUpdate":"subagent_update","sessionId":"c","state":{"state":"_paused","since":3}}"#,
+            #"{"sessionUpdate":"session_message","messageId":"m","content":null,"recipientMessageId":null}"#,
+            #"{"sessionUpdate":"plan_update","plan":{"type":"diagram","planId":"p3","nodes":[]}}"#,
+            #"{"sessionUpdate":"compaction_update","compactionId":"c2","status":"in_progress"}"#,
+            #"{"sessionUpdate":"compaction_update","compactionId":"c2","status":"failed","summary":null,"error":"Too long"}"#,
+            #"{"sessionUpdate":"tool_call","toolCallId":"t","title":"Agent","name":"Agent","content":[{"type":"session","sessionId":"child-1"}]}"#,
+            #"{"sessionUpdate":"tool_call_update","toolCallId":"t","name":"Bash"}"#,
         ]
         for sample in samples {
             let decoded = try update(sample)
@@ -116,6 +127,77 @@ struct SessionUpdateDecodingTests {
             #expect(!encoded.contains("\n"))
             #expect(try update(encoded) == decoded, "\(sample)")
         }
+    }
+
+    @Test func notice() throws {
+        #expect(try update(UpdateSamples.notice) == .notice(Notice(
+            severity: .warning, title: "Rate limit soon", description: "80% of the hourly limit used", meta: ["x": 1]
+        )))
+        // The severity is open: a new one is kept, and a missing or mistyped one is only a hint lost.
+        #expect(try update(#"{"sessionUpdate":"notice","severity":"_vendor_alert","title":"Hi"}"#)
+            == .notice(Notice(severity: .unknown("_vendor_alert"), title: "Hi")))
+        #expect(try update(#"{"sessionUpdate":"notice","severity":7,"title":"Hi","description":false}"#)
+            == .notice(Notice(severity: .info, title: "Hi")))
+        #expect(throws: (any Error).self) { try self.update(#"{"sessionUpdate":"notice","severity":"info"}"#) }
+    }
+
+    @Test func compactionPatchesKeepAbsentApartFromNull() throws {
+        #expect(try update(UpdateSamples.compaction) == .compaction(CompactionUpdate(
+            compactionId: "c1", status: .completed, summary: .set([.text("Kept the plan")]), error: .clear
+        )))
+        #expect(try update(#"{"sessionUpdate":"compaction_update","compactionId":"c1","status":"in_progress"}"#)
+            == .compaction(CompactionUpdate(compactionId: "c1", status: .inProgress)))
+        // A bad block is dropped and the rest kept; a summary or error of the wrong shape leaves
+        // the stored one alone.
+        #expect(try update(#"{"sessionUpdate":"compaction_update","compactionId":"c1","status":"paused","summary":[{"type":"text"},{"type":"text","text":"ok"}],"error":5}"#)
+            == .compaction(CompactionUpdate(compactionId: "c1", status: .unknown("paused"), summary: .set([.text("ok")]))))
+        #expect(try update(#"{"sessionUpdate":"compaction_update","compactionId":"c1","status":"failed","summary":"nope"}"#)
+            == .compaction(CompactionUpdate(compactionId: "c1", status: .failed)))
+        #expect(try update(UpdateSamples.compactionChunk) == .compactionSummaryChunk(CompactionSummaryChunk(compactionId: "c1", content: .text("Kept "))))
+    }
+
+    @Test func plansById() throws {
+        #expect(try update(UpdateSamples.planItems) == .planUpdate(.items(
+            planId: "p1", entries: [PlanEntry(content: "Read the code", priority: .high, status: .completed)]
+        )))
+        #expect(try update(UpdateSamples.planMarkdown) == .planUpdate(.markdown(planId: "p2", content: "# Plan\n- one", path: "/repo/PLAN.md")))
+        #expect(try update(#"{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p2","content":"x","path":7}}"#)
+            == .planUpdate(.markdown(planId: "p2", content: "x", path: nil)))
+        #expect(try update(UpdateSamples.planRemoved) == .planRemoved(planId: "p1"))
+
+        let unknown = try update(#"{"sessionUpdate":"plan_update","plan":{"type":"diagram","planId":"p3","nodes":[]}}"#)
+        #expect(unknown == .planUpdate(.unknown(["type": "diagram", "planId": "p3", "nodes": []])))
+        guard case let .planUpdate(content) = unknown else { return }
+        #expect(content.planId == "p3")
+    }
+
+    @Test func toolNameAndSessionContent() throws {
+        let call = try update(#"{"sessionUpdate":"tool_call","toolCallId":"t","title":"Agent","name":"Task","content":[{"type":"session","sessionId":"child-1"},{"type":"session"}]}"#)
+        guard case let .toolCall(call) = call else { Issue.record("not a tool call"); return }
+        #expect(call.toolName == "Task")
+        #expect(call.startsSubagent)
+        #expect(call.content == [.session(sessionId: "child-1")])
+
+        // The protocol's name wins over Claude's own.
+        let both = try update(#"{"sessionUpdate":"tool_call","toolCallId":"t","title":"x","name":"Read","_meta":{"claudeCode":{"toolName":"Other"}}}"#)
+        guard case let .toolCall(both) = both else { return }
+        #expect(both.toolName == "Read")
+
+        // A null name changes nothing.
+        var merged = ToolCall(toolCallId: "t", title: "x")
+        merged.toolName = "Bash"
+        guard case let .toolCallUpdate(change) = try update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t","name":null}"#) else { return }
+        merged.merge(change)
+        #expect(merged.toolName == "Bash")
+        guard case let .toolCallUpdate(rename) = try update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t","name":"Agent"}"#) else { return }
+        #expect(rename == ToolCallUpdate(toolCallId: "t", toolName: "Agent"))
+        merged.merge(rename)
+        #expect(merged.toolName == "Agent")
+    }
+
+    @Test func speedCategory() throws {
+        #expect(try decode(ConfigOptionCategory.self, #""speed""#) == .speed)
+        #expect(try jsonString(ConfigOptionCategory.speed) == #""speed""#)
     }
 
     @Test func notificationEnvelope() throws {
@@ -198,6 +280,61 @@ struct MessageDecodingTests {
         ])
     }
 
+    @Test func capabilityMarkersAreSentOnlyWhenOn() throws {
+        let base: JSONValue = ["fs": ["readTextFile": false, "writeTextFile": false], "terminal": false, "auth": ["terminal": true]]
+        func encoded(_ capabilities: ClientCapabilities) throws -> JSONValue {
+            try decode(JSONValue.self, jsonString(capabilities))
+        }
+        // All off: no new key at all, not even an empty `session` or `elicitation`.
+        #expect(try encoded(ClientCapabilities(auth: .init(terminal: true))) == base)
+
+        let some = ClientCapabilities(
+            auth: .init(terminal: true),
+            session: .init(booleanConfigOptions: true),
+            plan: true,
+            elicitation: .init(url: true),
+            meta: ["terminal_output": true]
+        )
+        #expect(try encoded(some) == [
+            "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false, "auth": ["terminal": true],
+            "session": ["configOptions": ["boolean": [:]]],
+            "plan": [:],
+            "elicitation": ["url": [:]],
+            "_meta": ["terminal_output": true],
+        ])
+
+        let all = ClientCapabilities(
+            auth: .init(terminal: true),
+            session: .init(compaction: true, notices: true, booleanConfigOptions: true, promptSuggestions: true),
+            subagents: true, plan: true,
+            elicitation: .init(form: true, url: true)
+        )
+        #expect(try encoded(all) == [
+            "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false, "auth": ["terminal": true],
+            "session": ["compaction": [:], "notices": [:], "configOptions": ["boolean": [:]], "promptSuggestions": [:]],
+            "subagents": [:], "plan": [:],
+            "elicitation": ["form": [:], "url": [:]],
+        ])
+        #expect(try decode(ClientCapabilities.self, jsonString(all)) == all)
+        #expect(try decode(ClientCapabilities.self, jsonString(some)) == some)
+    }
+
+    @Test func clientCapabilitiesDecodeMarkersAsBoolsOrObjects() throws {
+        let json = #"""
+        {"fs":{"readTextFile":true,"writeTextFile":false},"terminal":true,"auth":{"terminal":true},
+        "session":{"compaction":true,"notices":false,"configOptions":{"boolean":{"_meta":{}}}},"subagents":{},"plan":null,
+        "elicitation":{"form":{},"url":false},"future":{"x":1}}
+        """#
+        let capabilities = try decode(ClientCapabilities.self, json)
+        #expect(capabilities == ClientCapabilities(
+            fs: .init(readTextFile: true), terminal: true, auth: .init(terminal: true),
+            session: .init(compaction: true, booleanConfigOptions: true),
+            subagents: true, plan: false,
+            elicitation: .init(form: true)
+        ))
+        #expect(try decode(ClientCapabilities.self, "{}") == ClientCapabilities())
+    }
+
     @Test func newSessionWithModesAndGroupedConfigOptions() throws {
         let json = #"""
         {"sessionId":"sess_1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan","description":"Read only"}]},
@@ -229,10 +366,88 @@ struct MessageDecodingTests {
         #expect(try decode(NewSessionResponse.self, jsonString(response)) == response)
     }
 
-    @Test func sessionRequestsCarryEmptyMCPServers() throws {
+    @Test func sessionRequestsWithoutServersCarryAnEmptyList() throws {
         #expect(try decode(JSONValue.self, jsonString(NewSessionRequest(cwd: "/repo"))) == ["cwd": "/repo", "mcpServers": []])
         #expect(try decode(JSONValue.self, jsonString(ExistingSessionRequest(sessionId: "s", cwd: "/repo")))
             == ["sessionId": "s", "cwd": "/repo", "mcpServers": []])
+    }
+
+    @Test func sessionRequestsCarryServers() throws {
+        let servers: [MCPServer] = [.http(name: "Docs", url: "https://x.test/mcp", headers: [])]
+        let expected: JSONValue = [["type": "http", "name": "Docs", "url": "https://x.test/mcp", "headers": []]]
+        #expect(try decode(JSONValue.self, jsonString(NewSessionRequest(cwd: "/r", mcpServers: servers))) == ["cwd": "/r", "mcpServers": expected])
+        #expect(try decode(JSONValue.self, jsonString(ExistingSessionRequest(sessionId: "s", cwd: "/r", mcpServers: servers)))
+            == ["sessionId": "s", "cwd": "/r", "mcpServers": expected])
+    }
+
+    @Test func stdioServerHasNoTypeAndKeepsEmptyLists() throws {
+        let server = MCPServer.stdio(name: "fs", command: "/usr/bin/fs", args: [], env: [])
+        let wire = try decode(JSONValue.self, jsonString(server))
+        #expect(wire == ["name": "fs", "command": "/usr/bin/fs", "args": [], "env": []])
+        #expect(try decode(MCPServer.self, jsonString(server)) == server)
+    }
+
+    @Test func stdioServerWithArgumentsAndEnvironment() throws {
+        let server = MCPServer.stdio(name: "fs", command: "npx", args: ["-y", "pkg"], env: [.init(name: "TOKEN", value: "abc")])
+        #expect(try decode(JSONValue.self, jsonString(server))
+            == ["name": "fs", "command": "npx", "args": ["-y", "pkg"], "env": [["name": "TOKEN", "value": "abc"]]])
+        #expect(try decode(MCPServer.self, jsonString(server)) == server)
+    }
+
+    @Test func remoteServersEncodeTheirTypeAndEmptyHeaders() throws {
+        let http = MCPServer.http(name: "A", url: "https://a.test", headers: [])
+        let sse = MCPServer.sse(name: "B", url: "https://b.test", headers: [.init(name: "Authorization", value: "Bearer x")])
+        #expect(try decode(JSONValue.self, jsonString(http)) == ["type": "http", "name": "A", "url": "https://a.test", "headers": []])
+        #expect(try decode(JSONValue.self, jsonString(sse))
+            == ["type": "sse", "name": "B", "url": "https://b.test", "headers": [["name": "Authorization", "value": "Bearer x"]]])
+        #expect(try decode(MCPServer.self, jsonString(http)) == http)
+        #expect(try decode(MCPServer.self, jsonString(sse)) == sse)
+    }
+
+    @Test func unrecognizedServersSurviveARoundTrip() throws {
+        for json in [
+            #"{"type":"websocket","name":"W","url":"wss://w.test","headers":[]}"#,
+            #"{"name":"broken","args":[],"env":[]}"#,
+            #"{"type":"http","name":"nourl","headers":[]}"#,
+        ] {
+            let server = try decode(MCPServer.self, json)
+            guard case let .unknown(value) = server else { Issue.record("expected unknown for \(json)"); continue }
+            #expect(value == (try decode(JSONValue.self, json)))
+            #expect(try decode(JSONValue.self, jsonString(server)) == value)
+            #expect(server.name == nil)
+        }
+    }
+
+    @Test func supportedServersFollowTheAgentsCapabilities() {
+        let stdio = MCPServer.stdio(name: "a", command: "c", args: [], env: [])
+        let http = MCPServer.http(name: "b", url: "https://b.test", headers: [])
+        let sse = MCPServer.sse(name: "c", url: "https://c.test", headers: [])
+        let unknown = MCPServer.unknown(["type": "other"])
+        let all = [stdio, http, sse, unknown]
+
+        let none = MCPServer.supported(all, by: .init())
+        #expect(none.sent == [stdio])
+        #expect(none.skipped == [http, sse, unknown])
+        let httpOnly = MCPServer.supported(all, by: .init(http: true))
+        #expect(httpOnly.sent == [stdio, http])
+        #expect(httpOnly.skipped == [sse, unknown])
+        let both = MCPServer.supported(all, by: .init(http: true, sse: true))
+        #expect(both.sent == [stdio, http, sse])
+        #expect(both.skipped == [unknown])
+    }
+
+    @Test func serverSecretsStayOutOfDescriptions() {
+        let secret = "s3cr3t-value"
+        let servers: [MCPServer] = [
+            .stdio(name: "a", command: "c", args: [], env: [.init(name: "K", value: secret)]),
+            .http(name: "b", url: "https://b.test", headers: [.init(name: "Authorization", value: secret)]),
+        ]
+        let request = NewSessionRequest(cwd: "/r", mcpServers: servers)
+        var dumped = ""
+        dump(request, to: &dumped)
+        for text in [String(describing: request), String(reflecting: request), dumped, "\(servers)", String(reflecting: servers)] {
+            #expect(!text.contains(secret))
+        }
     }
 
     @Test func stopReasons() throws {
@@ -269,5 +484,57 @@ struct MessageDecodingTests {
         #expect(try decode(EmptyResult.self, "{}") == EmptyResult())
         #expect(try decode(EmptyResult.self, #"{"_meta":{}}"#) == EmptyResult())
         #expect(try jsonString(EmptyResult()) == "{}")
+    }
+}
+
+struct PatchTests {
+    /// A patch-style update with one field of each kind of value.
+    private struct Update: Codable, Equatable {
+        var title: Patch<String>
+        var count: Patch<Int>
+
+        private enum CodingKeys: String, CodingKey { case title, count }
+
+        init(title: Patch<String>, count: Patch<Int>) {
+            self.title = title
+            self.count = count
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            title = container.patch(String.self, forKey: .title)
+            count = container.patch(Int.self, forKey: .count)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(title, forKey: .title)
+            try container.encode(count, forKey: .count)
+        }
+    }
+
+    @Test func missingNullValueAndUndecodable() throws {
+        #expect(try decode(Update.self, "{}") == Update(title: .unchanged, count: .unchanged))
+        #expect(try decode(Update.self, #"{"title":null,"count":3}"#) == Update(title: .clear, count: .set(3)))
+        #expect(try decode(Update.self, #"{"title":"Fix it","count":"three"}"#) == Update(title: .set("Fix it"), count: .unchanged))
+    }
+
+    @Test func roundTripsInTheShapeItWasRead() throws {
+        for update in [Update(title: .unchanged, count: .unchanged), Update(title: .clear, count: .set(3)), Update(title: .set("a"), count: .clear)] {
+            #expect(try decode(Update.self, jsonString(update)) == update)
+        }
+        #expect(try decode(JSONValue.self, jsonString(Update(title: .clear, count: .unchanged))) == ["title": .null])
+    }
+
+    @Test func applying() {
+        var title: String? = "Old"
+        Patch<String>.unchanged.apply(to: &title)
+        #expect(title == "Old")
+        Patch.set("New").apply(to: &title)
+        #expect(title == "New")
+        Patch<String>.clear.apply(to: &title)
+        #expect(title == nil)
+        #expect(Patch.set(2).applied(to: nil) == 2)
+        #expect(Patch<Int>.unchanged.applied(to: 1) == 1)
     }
 }

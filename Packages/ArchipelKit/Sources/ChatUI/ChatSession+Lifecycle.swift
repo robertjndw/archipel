@@ -17,12 +17,18 @@ extension ChatSession {
     /// Starts over after `phase` became `.failed` or `.ended`, such as after a terminal sign-in or
     /// a crash. Restores the conversation when there is one worth restoring, and resends a prompt
     /// that was refused for want of a sign-in.
-    public func retry() async {
+    ///
+    /// Pass `afterSignIn` once a terminal sign-in the app ran has finished. If the agent still
+    /// wants a sign-in, while opening the session or for the prompt that is resent, the chat asks
+    /// again and `notice` says the sign-in didn't finish. An agent that opens sessions signed out
+    /// and has no prompt to resend cannot be caught out this way; it asks at the next prompt.
+    public func retry(afterSignIn: Bool = false) async {
         guard let configuration, hasStarted, !isShuttingDown else { return }
         switch phase {
         case .failed, .ended: break
         case .starting, .ready: return
         }
+        isCheckingSignIn = afterSignIn
         let restoring: String? = if isAgentSessionIDConfirmed {
             agentSessionID
         } else if let restoringID {
@@ -79,15 +85,26 @@ extension ChatSession {
     /// Gives the agent `limit` to answer `request`, a step of the start. When it does not, the
     /// start is abandoned; that stops the agent, which fails `request` through the closed
     /// connection, so nothing is left waiting and nothing is resumed twice.
+    ///
+    /// While the agent waits on the user for a question it asked, the clock stops; once the
+    /// question is answered, the agent gets `limit` again.
     func withDeadline<Result>(_ limit: Duration, launchID: Int, _ request: () async throws -> Result) async throws -> Result {
         let timer = Task { [weak self] in
-            do {
-                try await Task.sleep(for: limit)
-            } catch {
+            while true {
+                do {
+                    try await Task.sleep(for: limit)
+                } catch {
+                    return
+                }
+                guard let self, self.isCurrent(launchID) else { return }
+                if !self.elicitations.isEmpty {
+                    self.startDeadlineHolds += 1
+                    await self.waitUntilNoElicitations()
+                    continue
+                }
+                self.abandonStart(message: "\(self.agentName) didn't respond.")
                 return
             }
-            guard let self, self.isCurrent(launchID) else { return }
-            self.abandonStart(message: "\(self.agentName) didn't respond.")
         }
         defer { timer.cancel() }
         return try await request()
@@ -99,6 +116,7 @@ extension ChatSession {
         let launchID = generation
         phase = .starting(.preparing)
         notice = nil
+        connectedCapabilities = nil
         // A refused prompt survives a restart and goes out once the chat is ready; a refused
         // session setup is done again by this launch.
         if case .openSession = pendingRetry { pendingRetry = nil }
@@ -125,6 +143,7 @@ extension ChatSession {
             return
         }
         guard isCurrent(launchID) else { return }
+        resolvedLaunch = launch
 
         phase = .starting(.connecting)
         let connection: ChatAgentConnection
@@ -148,7 +167,11 @@ extension ChatSession {
         let response: InitializeResponse
         do {
             response = try await withDeadline(configuration.timing.request, launchID: launchID) {
-                try await client.initialize(clientInfo: configuration.clientInfo, rendersTerminalOutput: configuration.rendersTerminalOutput)
+                try await client.initialize(
+                    clientInfo: configuration.clientInfo,
+                    rendersTerminalOutput: configuration.rendersTerminalOutput,
+                    features: configuration.features.subtracting(withheldFeatures)
+                )
             }
         } catch {
             guard isCurrent(launchID) else { return }
@@ -167,6 +190,7 @@ extension ChatSession {
         guard isCurrent(launchID) else { return }
         agentInfo = response.agentInfo
         agentCapabilities = response.agentCapabilities
+        connectedCapabilities = response.agentCapabilities
         promptCapabilities = response.agentCapabilities.promptCapabilities
         authMethods = response.authMethods
 
@@ -193,6 +217,10 @@ extension ChatSession {
         let directory = configuration.workingDirectory
         let timing = configuration.timing
         restoringID = existingID
+        let offered = await configuration.mcpServers()
+        guard isCurrent(launchID) else { return }
+        let (servers, skipped) = MCPServer.supported(offered, by: agentCapabilities.mcpCapabilities)
+        skippedMCPServers = skipped.compactMap(\.name)
         do {
             var restored = false
             if let existingID, agentCapabilities.loadSession {
@@ -205,7 +233,7 @@ extension ChatSession {
                 isReplayPending = true
                 do {
                     let setup = try await withDeadline(timing.loadSession, launchID: launchID) {
-                        let setup = try await client.loadSession(id: existingID, cwd: directory)
+                        let setup = try await client.loadSession(id: existingID, cwd: directory, mcpServers: servers)
                         await waitForReplayEnd()
                         return setup
                     }
@@ -223,7 +251,7 @@ extension ChatSession {
                 agentSessionID = existingID
                 do {
                     let setup = try await withDeadline(timing.request, launchID: launchID) {
-                        try await client.resumeSession(id: existingID, cwd: directory)
+                        try await client.resumeSession(id: existingID, cwd: directory, mcpServers: servers)
                     }
                     guard isCurrent(launchID) else { return }
                     transcript.apply(setup)
@@ -240,7 +268,7 @@ extension ChatSession {
             } else {
                 agentSessionID = nil
                 let response = try await withDeadline(timing.request, launchID: launchID) {
-                    try await client.newSession(cwd: directory)
+                    try await client.newSession(cwd: directory, mcpServers: servers)
                 }
                 guard isCurrent(launchID) else { return }
                 agentSessionID = response.sessionId
@@ -254,6 +282,7 @@ extension ChatSession {
                 // Codex refuses `session/new` until signed in.
                 pendingRetry = .openSession(restoring: existingID)
                 fail(signInFailure())
+                reportUnfinishedSignIn()
             } else {
                 failToStart(error)
             }
@@ -262,6 +291,9 @@ extension ChatSession {
 
         restoringID = nil
         phase = .ready
+        // A resent prompt is the agent's last chance to refuse; without one, the sign-in held.
+        if case .prompt = pendingRetry {} else { isCheckingSignIn = false }
+        if let message = Self.skippedServersNotice(skipped, agentName: agentName) { notice = message }
         var effects: [Event] = [.agent(.sessionStarted)]
         reportTitleAndUsage(into: &effects)
         emit(effects)
@@ -269,6 +301,27 @@ extension ChatSession {
             pendingRetry = nil
             submit(blocks, showsBubble: false)
         }
+    }
+
+    /// What to tell the user about servers that were left out, or nil when none were.
+    static func skippedServersNotice(_ skipped: [MCPServer], agentName: String) -> String? {
+        let names = skipped.compactMap(\.name)
+        guard !names.isEmpty else { return nil }
+        let list: String
+        if names.count == 1 {
+            list = names[0]
+        } else {
+            list = names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        }
+        if names.count == 1, let server = skipped.first(where: { $0.name != nil }) {
+            let kind = switch server {
+            case .http: "HTTP servers"
+            case .sse: "SSE servers"
+            default: "this server type"
+            }
+            return "\(list) was not connected: \(agentName) does not support \(kind)."
+        }
+        return "\(list) were not connected: \(agentName) does not support their server type."
     }
 
     /// Agents report a session they do not know in different ways (-32002, an internal error
@@ -333,13 +386,15 @@ extension ChatSession {
     }
 
     func signInFailure() -> ChatFailure {
-        let agentMethods = authMethods.filter { $0.type == .agent }
-        let terminalMethods = authMethods.filter { $0.type == .terminal }
-        return ChatFailure(
-            reason: .signInRequired(agentMethods: agentMethods, terminalMethods: terminalMethods),
-            title: "Sign In to \(agentName)",
-            message: "\(agentName) needs you to sign in before it can answer."
-        )
+        ChatFailure.signInRequired(agentName: agentName, methods: authMethods)
+    }
+
+    /// Says so when the agent refused right after `retry(afterSignIn: true)`. Call after the
+    /// chat went back to asking.
+    func reportUnfinishedSignIn() {
+        guard isCheckingSignIn else { return }
+        isCheckingSignIn = false
+        notice = "Signing in to \(agentName) didn't finish."
     }
 
     // MARK: Stopping
@@ -351,27 +406,48 @@ extension ChatSession {
     /// SIGTERM to its process group if it is still running then. A restart needs that: it must not
     /// start a new agent on the same conversation while the old one may still be working on it.
     /// Without a limit, this returns when the agent is gone, after the usual grace period.
-    public func shutDown(exitWithin limit: Duration? = nil) async {
+    ///
+    /// `closingSession` also sends `session/close` when the agent offers it, so the agent frees
+    /// what it holds for the conversation. Closing deletes nothing: the conversation can still be
+    /// loaded later. For a chat that is going away, such as a closed tab; not for a restart, which
+    /// reopens the same conversation right after. The agent gets at most a second for it, and at
+    /// most half of `limit`.
+    public func shutDown(exitWithin limit: Duration? = nil, closingSession: Bool = false) async {
         guard !isShuttingDown else { return }
         isShuttingDown = true
         let client = self.client
         let connection = self.connection
         let runningSession = isTurnRunning ? agentSessionID : nil
+        let closableSession = closingSession && agentCapabilities.sessionCapabilities.close && closeReason == nil
+            ? openAgentSessionID
+            : nil
         startTask?.cancel()
         endLocally()
         guard let client else { return }
         // Closing the input alone leaves an agent in the middle of a turn free to run tools
         // until it notices; Claude's adapter takes seconds to.
         if let runningSession { await client.cancel(sessionId: runningSession) }
+        let started = ContinuousClock.now
+        if let closableSession {
+            let bound = min(Self.sessionCloseLimit, (limit ?? Self.sessionCloseLimit * 2) / 2)
+            _ = await runBounded(bound) { try await client.closeSession(id: closableSession) }
+        }
         guard let limit, let connection else {
             await client.shutdown()
             return
         }
-        // Goes on after this returns, escalating to SIGKILL if it has to.
-        Task { await client.shutdown() }
-        if await connection.waitForExit(limit) { return }
-        connection.terminateNow()
-        _ = await connection.waitForExit(.seconds(1))
+        // The close came out of the same budget: the caller is waiting on `limit` as a whole.
+        await connection.stop(client, exitWithin: max(.zero, limit - (ContinuousClock.now - started)))
+    }
+
+    /// The longest `shutDown(closingSession: true)` waits for `session/close`.
+    static let sessionCloseLimit: Duration = .seconds(1)
+
+    /// The session open on the current agent, nil while one is still being opened or restored.
+    var openAgentSessionID: String? {
+        guard client != nil, connectedCapabilities != nil else { return nil }
+        if case .starting = phase { return nil }
+        return agentSessionID
     }
 
     /// Stops the agent at once without waiting, for app quit.
@@ -385,9 +461,12 @@ extension ChatSession {
 
     private func endLocally() {
         inbox = nil
+        connectedCapabilities = nil
         replayEnded()
+        transcript.endCompactions()
         if isTurnRunning { transcript.endTurn(nil) }
         endTurnState()
+        dropAllRequests(transcript: &transcript)
         // The process is stopped by whoever ended the chat; nothing here needs it any more.
         client = nil
         connection = nil
@@ -401,9 +480,14 @@ extension ChatSession {
         self.client = nil
         connection = nil
         inbox = nil
+        connectedCapabilities = nil
         replayEnded()
+        // A compaction goes with the process. Background calls are left to `.closed`, which
+        // reports them as over to the owner.
+        transcript.endCompactions()
         if isTurnRunning { transcript.endTurn(nil) }
         endTurnState()
+        dropAllRequests(transcript: &transcript)
         if let client {
             Task { await client.shutdown() }
         }
@@ -436,7 +520,11 @@ extension ChatSession {
     }
 
     func launchFailure(_ error: any Error) -> ChatFailure {
-        let message = Self.readableMessage(error)
+        Self.launchFailure(error, agentName: agentName)
+    }
+
+    nonisolated static func launchFailure(_ error: any Error, agentName: String) -> ChatFailure {
+        let message = readableMessage(error)
         switch error as? ChatLaunchError {
         case .nodeMissing:
             return ChatFailure(
@@ -445,12 +533,12 @@ extension ChatSession {
             )
         case .notInRegistry, .unsupportedDistribution, .installFailed:
             return ChatFailure(reason: .installFailed, title: "Could Not Install \(agentName)", message: message)
-        case .cliNotInstalled, .commandNotFound, .registryUnreachable, nil:
+        case .cliNotInstalled, .commandNotFound, .registryUnreachable, .adapterNotInstalled, nil:
             return ChatFailure(reason: .couldNotStart, title: "Could Not Start \(agentName)", message: message)
         }
     }
 
-    static func readableMessage(_ error: any Error) -> String {
+    nonisolated static func readableMessage(_ error: any Error) -> String {
         if case let .rpc(rpc) = error as? ACPError, !rpc.message.isEmpty { return rpc.message }
         return error.localizedDescription
     }

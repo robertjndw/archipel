@@ -1,5 +1,32 @@
 import Foundation
 
+/// Optional parts of the protocol a client can handle. `ACPClient.initialize` turns them into the
+/// capabilities it advertises.
+public struct ClientFeatures: OptionSet, Sendable, Hashable {
+    public let rawValue: Int
+
+    public init(rawValue: Int) {
+        self.rawValue = rawValue
+    }
+
+    /// `elicitation/create` in form mode.
+    public static let elicitationForm = ClientFeatures(rawValue: 1 << 0)
+    /// `elicitation/create` in URL mode.
+    public static let elicitationURL = ClientFeatures(rawValue: 1 << 1)
+    public static let subagents = ClientFeatures(rawValue: 1 << 2)
+    /// `plan_update` and `plan_removed`.
+    public static let plans = ClientFeatures(rawValue: 1 << 3)
+    public static let notices = ClientFeatures(rawValue: 1 << 4)
+    public static let compaction = ClientFeatures(rawValue: 1 << 5)
+    public static let booleanConfigOptions = ClientFeatures(rawValue: 1 << 6)
+    /// A draft of the protocol, which may still change.
+    public static let promptSuggestions = ClientFeatures(rawValue: 1 << 7)
+
+    /// What the app's chats handle. A feature joins only once it works end to end: an agent that
+    /// sees one advertised may stop sending the older form the app would otherwise show.
+    public static let chat: ClientFeatures = [.booleanConfigOptions, .notices, .compaction, .plans, .elicitationForm, .elicitationURL, .promptSuggestions]
+}
+
 /// The typed ACP client the app talks to: one agent process, any number of sessions.
 ///
 /// Everything the agent sends arrives through `events`, in wire order. Read it from one task for
@@ -11,8 +38,10 @@ public final class ACPClient: Sendable {
 
     public var events: AsyncStream<ACPEvent> { connection.events }
 
-    public init(transport: any ACPTransport, maximumMessageSize: Int = 256 << 20) {
-        connection = ACPConnection(transport: transport, maximumMessageSize: maximumMessageSize)
+    /// `cancellationGrace` is how long a request whose task was cancelled waits for the agent to
+    /// answer the `$/cancel_request` before it fails on its own.
+    public init(transport: any ACPTransport, maximumMessageSize: Int = 256 << 20, cancellationGrace: Duration = .seconds(2)) {
+        connection = ACPConnection(transport: transport, maximumMessageSize: maximumMessageSize, cancellationGrace: cancellationGrace)
     }
 
     /// Negotiates the protocol. Throws `ACPError.unsupportedProtocolVersion` when the agent
@@ -22,21 +51,44 @@ public final class ACPClient: Sendable {
     /// call's `_meta` (`terminal_output`, `terminal_exit`), as Zed's clients do. Claude's agent
     /// then also reports when a command it left running in the background exits, which it
     /// otherwise never says.
-    public func initialize(clientInfo: Implementation, rendersTerminalOutput: Bool = false) async throws -> InitializeResponse {
+    ///
+    /// `features` are what the caller can show beyond the basics. Agents change what they send
+    /// once a feature is advertised, so pass only what is handled end to end.
+    public func initialize(
+        clientInfo: Implementation,
+        rendersTerminalOutput: Bool = false,
+        features: ClientFeatures = []
+    ) async throws -> InitializeResponse {
         let params = InitializeRequest(
             protocolVersion: Self.protocolVersion,
-            // Files and terminals stay with the agent. Terminal sign-in is something the app can run.
-            clientCapabilities: ClientCapabilities(
-                fs: .init(), terminal: false, auth: .init(terminal: true),
-                meta: rendersTerminalOutput ? ["terminal_output": true] : nil
-            ),
+            clientCapabilities: Self.capabilities(for: features, rendersTerminalOutput: rendersTerminalOutput),
             clientInfo: clientInfo
         )
+        // Before the request goes out: an agent may ask the moment it knows it can.
+        await connection.acceptElicitations(form: features.contains(.elicitationForm), url: features.contains(.elicitationURL))
         let response = try await connection.request(ACPMethod.initialize, params: params, returning: InitializeResponse.self)
         guard response.protocolVersion == Self.protocolVersion else {
             throw ACPError.unsupportedProtocolVersion(response.protocolVersion)
         }
         return response
+    }
+
+    /// The one place features become wire capabilities.
+    static func capabilities(for features: ClientFeatures, rendersTerminalOutput: Bool) -> ClientCapabilities {
+        ClientCapabilities(
+            // Files and terminals stay with the agent. Terminal sign-in is something the app can run.
+            fs: .init(), terminal: false, auth: .init(terminal: true),
+            session: .init(
+                compaction: features.contains(.compaction),
+                notices: features.contains(.notices),
+                booleanConfigOptions: features.contains(.booleanConfigOptions),
+                promptSuggestions: features.contains(.promptSuggestions)
+            ),
+            subagents: features.contains(.subagents),
+            plan: features.contains(.plans),
+            elicitation: .init(form: features.contains(.elicitationForm), url: features.contains(.elicitationURL)),
+            meta: rendersTerminalOutput ? ["terminal_output": true] : nil
+        )
     }
 
     /// Runs an agent-type auth method.
@@ -45,22 +97,22 @@ public final class ACPClient: Sendable {
     }
 
     /// Starts a session in `cwd`, an absolute path. May fail with `isAuthenticationRequired`.
-    public func newSession(cwd: String) async throws -> NewSessionResponse {
-        try await connection.request(ACPMethod.sessionNew, params: NewSessionRequest(cwd: cwd), returning: NewSessionResponse.self)
+    public func newSession(cwd: String, mcpServers: [MCPServer] = []) async throws -> NewSessionResponse {
+        try await connection.request(ACPMethod.sessionNew, params: NewSessionRequest(cwd: cwd, mcpServers: mcpServers), returning: NewSessionResponse.self)
     }
 
     /// Reopens a session with its history, which the agent replays as updates before answering.
     /// Only when the agent advertises `loadSession`. `events` brackets the replay with
     /// `.replayStarted` and `.sessionLoaded`; go by those, since this method can return before
     /// the last replayed update is read.
-    public func loadSession(id: String, cwd: String) async throws -> SessionSetup {
-        try await connection.loadSession(ExistingSessionRequest(sessionId: id, cwd: cwd))
+    public func loadSession(id: String, cwd: String, mcpServers: [MCPServer] = []) async throws -> SessionSetup {
+        try await connection.loadSession(ExistingSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcpServers))
     }
 
     /// Reopens a session without replaying its history. Only when the agent advertises
     /// `sessionCapabilities.resume`.
-    public func resumeSession(id: String, cwd: String) async throws -> SessionSetup {
-        try await connection.request(ACPMethod.sessionResume, params: ExistingSessionRequest(sessionId: id, cwd: cwd), returning: SessionSetup.self)
+    public func resumeSession(id: String, cwd: String, mcpServers: [MCPServer] = []) async throws -> SessionSetup {
+        try await connection.request(ACPMethod.sessionResume, params: ExistingSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcpServers), returning: SessionSetup.self)
     }
 
     /// Ends a session on the agent's side. Only when the agent advertises `sessionCapabilities.close`.
@@ -72,16 +124,54 @@ public final class ACPClient: Sendable {
         }
     }
 
+    /// One page of the conversations the agent keeps, newest first as the agent orders them.
+    /// Only when the agent advertises `sessionCapabilities.list`. May fail with
+    /// `isAuthenticationRequired`.
+    public func listSessions(cwd: String? = nil, cursor: String? = nil) async throws -> ListSessionsResponse {
+        try await connection.request(ACPMethod.sessionList, params: ListSessionsRequest(cwd: cwd, cursor: cursor), returning: ListSessionsResponse.self)
+    }
+
+    /// Removes a conversation from the agent's history for good. Only when the agent advertises
+    /// `sessionCapabilities.delete`.
+    public func deleteSession(id: String) async throws {
+        do {
+            _ = try await connection.request(ACPMethod.sessionDelete, params: DeleteSessionRequest(sessionId: id), returning: EmptyResult.self)
+        } catch let error as ACPError where error.code == JSONRPCError.resourceNotFound {
+            // Already gone, which is what deleting wanted.
+        }
+    }
+
+    /// Ends the signed-in state. Only when the agent advertises `auth.logout`. What happens to
+    /// sessions already open is up to the agent.
+    public func logout() async throws {
+        _ = try await connection.request(ACPMethod.logout, params: EmptyResult(), returning: EmptyResult.self)
+    }
+
     /// Starts a turn. The turn ends with `.promptFinished` in `events`, after all its updates.
     @discardableResult
     public func prompt(sessionId: String, blocks: [ContentBlock]) async throws -> JSONRPCID {
         try await connection.sendPrompt(PromptRequest(sessionId: sessionId, prompt: blocks))
     }
 
-    /// Asks the agent to stop the running turn and answers its open permission requests with
-    /// `cancelled`. The turn still ends through `.promptFinished`, normally with `.cancelled`.
+    /// Asks the agent to stop the running turn and answers its open requests, such as permission
+    /// requests, as cancelled. The turn still ends through `.promptFinished`, normally with
+    /// `.cancelled`.
     public func cancel(sessionId: String) async {
         await connection.cancel(sessionId: sessionId)
+    }
+
+    /// Like `cancel(sessionId:)`, but answers the open requests of every session in `sessions`,
+    /// such as the session's own and those of its subagents.
+    public func cancel(sessionId: String, answeringRequestsOf sessions: Set<String>) async {
+        await connection.cancel(sessionId: sessionId, answeringRequestsOf: sessions)
+    }
+
+    /// Answers an open agent request as cancelled, whatever its kind: an elicitation with
+    /// `cancel`. Returns false when it was
+    /// already answered, withdrawn or the connection is gone.
+    @discardableResult
+    public func answerAsCancelled(_ id: JSONRPCID) async -> Bool {
+        await connection.answerAsCancelled(id)
     }
 
     /// Switches the session's mode. Agents send no `current_mode_update` for it, so update local
@@ -101,6 +191,13 @@ public final class ACPClient: Sendable {
     @discardableResult
     public func respond(toPermission id: JSONRPCID, with outcome: RequestPermissionOutcome) async -> Bool {
         await connection.respond(toPermission: id, with: outcome)
+    }
+
+    /// Answers an elicitation from `events`. Returns false when it was already answered,
+    /// withdrawn or the connection is gone.
+    @discardableResult
+    public func respond(toElicitation id: JSONRPCID, with response: ElicitationResponse) async -> Bool {
+        await connection.respond(toElicitation: id, with: response)
     }
 
     /// Closes the connection and stops the agent. With a `StdioTransport` this closes the agent's

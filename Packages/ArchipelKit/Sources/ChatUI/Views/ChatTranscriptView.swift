@@ -37,9 +37,13 @@ struct ChatTranscriptView: View {
     var body: some View {
         let items = session.transcript.items
         let rows = placedRows(openFolds: expanded)
-        let showsWorking = WorkingStatus.isShown(isTurnRunning: session.isTurnRunning, isAwaitingPermission: !session.permissionRequests.isEmpty)
+        // A compaction under way says so in its own line, which would otherwise sit right above
+        // a second line saying the same.
+        let showsWorking = WorkingStatus.isShown(isTurnRunning: session.isTurnRunning, isAwaitingUser: session.isAwaitingUser)
+            && !(rows.last?.row.isCompactionInProgress ?? false)
+        let continuableStopID = continuableStopID(in: items)
         let find = session.viewState.find
-        let request = FindRequest(find: find, items: items)
+        let request = FindRequest(find: find, transcript: session.transcript)
         let marks = FindMarks(find: find, rows: rows.map(\.row))
 
         ScrollViewReader { proxy in
@@ -57,8 +61,11 @@ struct ChatTranscriptView: View {
                             row: placed.row,
                             expanded: placed.row.expandedIDs(in: expanded),
                             mark: marks.mark(for: placed.row),
+                            offersContinue: placed.id == continuableStopID,
                             toggle: toggle,
-                            openFile: actions.openFile
+                            openFile: actions.openFile,
+                            continueTurn: continueTurn,
+                            cancelSubagent: cancelSubagent
                         )
                         .equatable()
                         .chatDetailIndent(placed.isInFold)
@@ -154,6 +161,11 @@ struct ChatTranscriptView: View {
             .onChange(of: find.revealRequests) {
                 reveal(find.current, in: rows, with: proxy)
             }
+            // A row elsewhere, such as the background work list, asked to see an item.
+            .onChange(of: session.viewState.itemReveal) { _, request in
+                guard let request else { return }
+                reveal(ChatFindMatch(itemID: request.itemID, field: 0, occurrence: 0, isInDetails: false, position: 0, text: ""), in: rows, with: proxy)
+            }
             .onChange(of: find.isPresented, initial: true) { old, isPresented in
                 // The first call is for a tab that comes back with its bar open, not for a bar
                 // that opens.
@@ -230,7 +242,7 @@ struct ChatTranscriptView: View {
 
     private func placedRows(openFolds: Set<String>) -> [PlacedRow] {
         PlacedRow.place(
-            ChatRow.rows(for: session.transcript.items, isTurnRunning: session.isTurnRunning, openFolds: openFolds),
+            ChatRow.rows(for: session.transcript, isTurnRunning: session.isTurnRunning, openFolds: openFolds, awaiting: session.subagentsAwaitingUser),
             heights: scrolled.heights,
             zoom: zoom
         )
@@ -361,6 +373,26 @@ struct ChatTranscriptView: View {
         }
     }
 
+    /// The turn end line that can offer Continue: the last one, once nothing runs, and only while
+    /// the conversation has not moved on past the turn it ends.
+    private func continuableStopID(in items: [ChatItem]) -> String? {
+        guard !session.isTurnRunning, session.phase.isReady,
+              let reason = session.transcript.lastStopReason, reason == .maxTokens || reason == .maxTurnRequests,
+              case let .turnStop(stop) = items.last(where: { if case .userMessage = $0 { true } else if case .turnStop = $0 { true } else { false } })
+        else { return nil }
+        return stop.id
+    }
+
+    private func continueTurn() {
+        actions.userInteracted()
+        session.continueTurn()
+    }
+
+    private func cancelSubagent(_ id: String) {
+        actions.userInteracted()
+        Task { await session.cancelSubagent(id) }
+    }
+
     private func jumpToLatest(animated: Bool) {
         isFollowing = true
         withAnimation(animated && !reduceMotion ? .snappy(duration: 0.3) : nil) {
@@ -475,20 +507,28 @@ private extension ChatRow {
     /// Height of the row with nothing opened, at 100% zoom: one line for a thought, one per call.
     var closedHeight: CGFloat {
         switch self {
-        case let .tools(_, calls, _): CGFloat(calls.count) * ChatMetrics.activityRowHeight
-        case .user, .agent, .thought, .fold: ChatMetrics.activityRowHeight
+        case let .tools(_, calls, _, _): CGFloat(calls.count) * ChatMetrics.activityRowHeight
+        case .user, .agent, .thought, .fold, .turnStop, .compaction, .question: ChatMetrics.activityRowHeight
         }
     }
 
     /// The open items that belong to this row, so a row is only redrawn for its own.
+    var isCompactionInProgress: Bool {
+        if case let .compaction(compaction) = self { compaction.status == .inProgress } else { false }
+    }
+
     func expandedIDs(in expanded: Set<String>) -> Set<String> {
         guard !expanded.isEmpty else { return [] }
         switch self {
-        case .user, .agent, .fold:
+        case .user, .agent, .fold, .turnStop:
             return []
         case let .thought(message, _):
             return expanded.contains(message.id) ? [message.id] : []
-        case let .tools(_, calls, _):
+        case let .question(question):
+            return expanded.contains(question.id) ? [question.id] : []
+        case let .compaction(compaction):
+            return expanded.contains(compaction.id) ? [compaction.id] : []
+        case let .tools(_, calls, _, _):
             return expanded.intersection(calls.map { ChatItem.toolCall($0).id })
         }
     }
@@ -501,11 +541,12 @@ private struct FindRequest: Equatable {
     var items: [ChatItem]
 
     @MainActor
-    init?(find: ChatFindModel, items: [ChatItem]) {
+    init?(find: ChatFindModel, transcript: ChatTranscript) {
         guard find.isPresented, ChatFindSearch.isSearchable(find.query) else { return nil }
         query = find.query
-        // What subagents did is not in the conversation, so it is not searched either.
-        self.items = ChatRow.mainItems(of: items).items
+        // As the conversation shows it: a subagent no call stands for is searched by its
+        // stand-in. What subagents did is not in the conversation, so it is not searched either.
+        items = transcript.presentation().items
     }
 }
 
@@ -563,7 +604,10 @@ struct FindMarks {
         var mark = RowFindMark(highlight: TextHighlight(query: query))
         // A reply's fields are its Markdown pieces one for one, so the field says which of
         // several cells that read alike the hit is in. Other rows tell it by the text alone.
-        let piece: Int? = if case .agent = row { current.field } else { nil }
+        let piece: Int? = switch row {
+        case .agent, .compaction: current.field
+        default: nil
+        }
         mark.highlight.current = .init(text: current.text, occurrence: current.occurrence, piece: piece)
         if case .tools = row { mark.currentCall = current.itemID }
         return mark
@@ -576,11 +620,15 @@ private struct ChatRowView: View, Equatable {
     let row: ChatRow
     let expanded: Set<String>
     let mark: RowFindMark?
+    /// For a turn's end line: whether it offers to go on, which only the last one can.
+    var offersContinue = false
     let toggle: (String) -> Void
     let openFile: (URL, Int?) -> Void
+    var continueTurn: @MainActor () -> Void = {}
+    var cancelSubagent: (String) -> Void = { _ in }
 
     nonisolated static func == (lhs: ChatRowView, rhs: ChatRowView) -> Bool {
-        lhs.row == rhs.row && lhs.expanded == rhs.expanded && lhs.mark == rhs.mark
+        lhs.row == rhs.row && lhs.expanded == rhs.expanded && lhs.mark == rhs.mark && lhs.offersContinue == rhs.offersContinue
     }
 
     var body: some View {
@@ -597,10 +645,19 @@ private struct ChatRowView: View, Equatable {
             AgentMessageView(message: message, showsCopyButton: endsTurn && !isStreaming)
         case let .thought(message, _):
             ThoughtRow(message: message, isExpanded: expanded.contains(message.id), toggle: { toggle(message.id) })
-        case let .tools(_, calls, steps):
-            ToolCallGroup(calls: calls, steps: steps, expanded: expanded, mark: mark, toggle: toggle, openFile: openFile)
+        case let .tools(_, calls, steps, subagents):
+            ToolCallGroup(
+                calls: calls, steps: steps, subagents: subagents, expanded: expanded, mark: mark,
+                toggle: toggle, openFile: openFile, cancelSubagent: cancelSubagent
+            )
         case let .fold(fold):
             ActivityFoldRow(fold: fold, toggle: { toggle(fold.id) })
+        case let .turnStop(stop):
+            TurnEndNote(reason: stop.reason, continueTurn: offersContinue ? continueTurn : nil)
+        case let .compaction(compaction):
+            CompactionDivider(compaction: compaction, isExpanded: expanded.contains(compaction.id), toggle: { toggle(compaction.id) })
+        case let .question(question):
+            QuestionRecordRow(record: question, isExpanded: expanded.contains(question.id), toggle: { toggle(question.id) })
         }
     }
 }

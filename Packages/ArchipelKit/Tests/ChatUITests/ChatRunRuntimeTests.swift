@@ -104,6 +104,51 @@ struct ChatRunRuntimeTests {
         #expect(await result == TurnResult(outcome: .endTurn, text: "Handoff."))
     }
 
+    @Test func aRunChatDoesNotAdvertiseQuestions() async throws {
+        harness.features = [.elicitationForm, .elicitationURL, .promptSuggestions, .plans, .subagents]
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        let capabilities = try #require(agent.requests(ACPMethod.initialize).first?.params["clientCapabilities"])
+        #expect(capabilities["elicitation"] == nil)
+        #expect(capabilities["session"]?["promptSuggestions"] == nil)
+        #expect(capabilities["subagents"] == nil)
+        #expect(capabilities["plan"] == [:])
+
+        // An agent that asks anyway is told the method is unknown, as before questions existed.
+        try agent.requestForm(id: .int(1), properties: #"{"a":{"type":"string"}}"#)
+        try await waitUntil("it is answered") { agent.response(to: .int(1)) != nil }
+        #expect(agent.response(to: .int(1)).flatMap { if case let .failure(error) = $0 { error.code } else { nil } } == JSONRPCError.methodNotFound)
+        #expect(runtime.chat(for: id)?.elicitations.isEmpty == true)
+    }
+
+    /// The second guard, for a question that reaches the chat anyway: it is put away at once and
+    /// the engine's turn ends as it would have.
+    @Test func aQuestionThatArrivesAnywayIsDismissedAndTheRunGoesOn() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        let chat = try #require(runtime.chat(for: id))
+
+        async let result = runtime.runTurn("Do the task", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        // The connection refuses questions it did not advertise, so this one is handed to the
+        // chat directly, as if a connection had let it through.
+        let inbox = try #require(chat.inbox)
+        let question = CreateElicitationRequest(
+            message: "Which fruit?", scope: .session(sessionId: "s-new", toolCallId: nil),
+            mode: .form(ElicitationSchema(fields: [ElicitationField(name: "a", kind: .text(.init()))]))
+        )
+        _ = inbox.append(.elicitationRequest(id: .int(41), question))
+        chat.drain(inbox)
+        try await waitUntil("the question is put away") { chat.elicitations.isEmpty }
+        #expect(chat.transcript.items.contains(.question(ChatQuestionRecord(id: "question-0", message: "Which fruit?", outcome: .cancelled))))
+
+        try agent.agentText("s-new", "Went on without it.")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+        #expect(await result == TurnResult(outcome: .endTurn, text: "Went on without it."))
+    }
+
     @Test func anAgentWithoutAChatCannotStart() async throws {
         harness.available = false
         await #expect(throws: (any Error).self) {
@@ -126,6 +171,23 @@ struct ChatRunRuntimeTests {
         #expect(prompt.params["prompt"] == [["type": "text", "text": "pages of instructions"]])
         let chat = try #require(runtime.chat(for: id))
         #expect(chat.transcript.readableItems == ["user: Task T1: Add schema", "agent: All done."])
+    }
+
+    @Test func aNoticeDuringATurnLeavesItsResultAlone() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+
+        async let result = runtime.runTurn("Do the task", displayedAs: "Task T1", in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        let prompt = try #require(agent.requests(ACPMethod.sessionPrompt).first)
+        try agent.agentText("s-new", "All done.")
+        try agent.update("s-new", #"{"sessionUpdate":"notice","severity":"error","title":"Usage limit reached"}"#)
+        let chat = try #require(runtime.chat(for: id))
+        try await waitUntil("the notice shows") { !chat.agentNotices.isEmpty }
+        try agent.finishPrompt(prompt.id)
+
+        #expect(await result == TurnResult(outcome: .endTurn, text: "All done."))
     }
 
     @Test func aTurnTheUserStartedIsReportedAsTheirs() async throws {
@@ -266,6 +328,18 @@ struct ChatRunRuntimeTests {
         #expect(await runtime.runTurn("again", displayedAs: nil, in: id).outcome == .processExited)
     }
 
+    @Test func endingASessionClosesItOnTheAgent() async throws {
+        harness.script.initialize = .result(ScriptedAgent.initializeResult(close: true))
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+
+        await runtime.endSession(id)
+
+        #expect(agent.requests(ACPMethod.sessionClose).map(\.params) == [["sessionId": "s-new"]])
+        #expect(agent.requests(ACPMethod.sessionDelete).isEmpty)
+    }
+
     @Test func anAgentThatDiesEndsTheTurnAndTheSession() async throws {
         let id = UUID()
         _ = try await runtime.startSession(harness.request(id))
@@ -326,13 +400,15 @@ struct ChatRunRuntimeTests {
 final class RuntimeHarness {
     var script = ScriptedAgent.Script()
     var available = true
+    /// What each chat is configured to advertise, before the runtime takes anything away.
+    var features: ClientFeatures = []
     private var agents: [ObjectIdentifier: Locked<[ScriptedAgent]>] = [:]
     private(set) lazy var runtime = ChatRunRuntime(
         makeChat: { [unowned self] _, folder, resuming in
             guard self.available else { return nil }
             let launched = Locked<[ScriptedAgent]>([])
             let script = self.script
-            let chat = ChatSession(configuration: ChatSession.Configuration(
+            var configuration = ChatSession.Configuration(
                 agentName: "Fake Agent",
                 workingDirectory: folder.path,
                 existingAgentSessionID: resuming,
@@ -350,7 +426,9 @@ final class RuntimeHarness {
                     )
                 },
                 timing: ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5))
-            ))
+            )
+            configuration.features = self.features
+            let chat = ChatSession(configuration: configuration)
             self.agents[ObjectIdentifier(chat)] = launched
             return chat
         },

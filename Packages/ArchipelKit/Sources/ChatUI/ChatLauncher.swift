@@ -14,6 +14,37 @@ public struct ChatLaunch: Sendable, Equatable {
         self.arguments = arguments
         self.environment = environment
     }
+
+    /// The command for a terminal-type sign-in method: this launch with the method's `args`
+    /// appended and its `env` set on top, as the protocol prescribes. The agent names no command
+    /// of its own, so it cannot have the app run some other program.
+    ///
+    /// Variables that change how programs, libraries or certificates are found are left out:
+    /// the spec asks clients not to apply those without the user's approval, and the agents
+    /// that offer terminal sign-in need none of them.
+    public func forTerminalAuth(_ method: AuthMethod) -> ChatLaunch {
+        var launch = self
+        launch.arguments += method.args
+        for (name, value) in method.env where !Self.isRestrictedAuthVariable(name) {
+            launch.environment[name] = value
+        }
+        return launch
+    }
+
+    /// Whether a sign-in method may not set `name`.
+    public static func isRestrictedAuthVariable(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        if restrictedAuthVariables.contains(upper) { return true }
+        return restrictedAuthPrefixes.contains { upper.hasPrefix($0) }
+    }
+
+    private static let restrictedAuthVariables: Set<String> = [
+        "PATH", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+        "BASH_ENV", "ENV", "ZDOTDIR", "SHELL", "PERL5LIB", "PERL5OPT", "RUBYOPT", "RUBYLIB",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    ]
+
+    private static let restrictedAuthPrefixes = ["LD_", "DYLD_"]
 }
 
 /// Why an agent could not be prepared for a chat. Every case reads as a sentence for the user.
@@ -32,6 +63,8 @@ public enum ChatLaunchError: Error, Equatable, Sendable, LocalizedError {
     case installFailed(agentName: String, reason: String)
     /// Checking for an update needs the registry itself, and it could not be reached.
     case registryUnreachable
+    /// The caller asked not to install anything, and no version of the adapter is installed.
+    case adapterNotInstalled(agentName: String)
 
     public var errorDescription: String? {
         switch self {
@@ -49,6 +82,8 @@ public enum ChatLaunchError: Error, Equatable, Sendable, LocalizedError {
             "Couldn't install \(agentName). \(reason)"
         case .registryUnreachable:
             "Couldn't reach the registry."
+        case let .adapterNotInstalled(agentName):
+            "The chat adapter for \(agentName) isn't installed yet."
         }
     }
 }
@@ -151,13 +186,18 @@ public struct ChatLauncher: Sendable {
     // MARK: Resolving
 
     /// Works out what to start, installing the adapter first if no version of it is installed.
-    public func resolve(progress: @escaping @Sendable (Progress) -> Void = { _ in }) async throws(ChatLaunchError) -> ChatLaunch {
+    /// With `installing` false nothing is downloaded or installed, and an adapter that is not
+    /// already there throws `.adapterNotInstalled`: for work the user did not ask a chat for.
+    public func resolve(
+        installing: Bool = true,
+        progress: @escaping @Sendable (Progress) -> Void = { _ in }
+    ) async throws(ChatLaunchError) -> ChatLaunch {
         switch support.launch {
         case let .cli(arguments):
             guard let cliPath else { throw .cliNotInstalled(agentName: agentName) }
             return ChatLaunch(executable: cliPath, arguments: arguments, environment: environment(adding: [:]))
         case let .registry(cliExecutableVariable):
-            let installed = try await installedOrInstall(progress: progress)
+            let installed = try await installedOrInstall(installing: installing, progress: progress)
             return try launch(for: installed, cliExecutableVariable: cliExecutableVariable)
         }
     }
@@ -212,7 +252,7 @@ public struct ChatLauncher: Sendable {
         return result.index
     }
 
-    private func installedOrInstall(progress: @escaping @Sendable (Progress) -> Void) async throws(ChatLaunchError) -> ACPInstalledAgent {
+    private func installedOrInstall(installing: Bool, progress: @escaping @Sendable (Progress) -> Void) async throws(ChatLaunchError) -> ACPInstalledAgent {
         if let version = await installedVersion(),
            let entry = try? entry(in: await registry.offlineIndex().index),
            let distribution = try? distribution(of: entry),
@@ -221,11 +261,14 @@ public struct ChatLauncher: Sendable {
            // progress is passed on: "Installing" must not flash up on every start. A failure
            // here (files deleted by hand, Node.js gone) falls through to a fresh install, which
            // reports the real problem.
-           let installed = try? await install(entry, version: version, distribution: pinned, forLaunch: true, progress: { _ in })
+           let installed = try? await install(
+               entry, version: version, distribution: pinned, forLaunch: true, existingOnly: !installing, progress: { _ in }
+           )
         {
             progress(.done)
             return installed
         }
+        guard installing else { throw .adapterNotInstalled(agentName: agentName) }
         progress(.checkingRegistry)
         let entry = try entry(in: await registry.index().index)
         let installed = try await install(
@@ -240,6 +283,7 @@ public struct ChatLauncher: Sendable {
         version: String,
         distribution: ACPDistribution,
         forLaunch: Bool = false,
+        existingOnly: Bool = false,
         progress: @escaping @Sendable (Progress) -> Void
     ) async throws(ChatLaunchError) -> ACPInstalledAgent {
         do {
@@ -250,7 +294,7 @@ public struct ChatLauncher: Sendable {
                 progress(.downloading(fraction: 0))
                 return try await installer.install(
                     agentID: support.registryID, version: version, distribution: distribution,
-                    allowsFileArchives: registry.isLocal, forLaunch: forLaunch,
+                    allowsFileArchives: registry.isLocal, forLaunch: forLaunch, existingOnly: existingOnly,
                     progress: { fraction in progress(.downloading(fraction: fraction)) }
                 )
             case .npx:
@@ -262,7 +306,7 @@ public struct ChatLauncher: Sendable {
                 progress(.installingPackages)
                 return try await installer.installPackage(
                     agentID: support.registryID, version: version, distribution: distribution, tools: tools,
-                    forLaunch: forLaunch
+                    forLaunch: forLaunch, existingOnly: existingOnly
                 )
             case .uvx:
                 throw ChatLaunchError.unsupportedDistribution(agentName: agentName)

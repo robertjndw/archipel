@@ -290,6 +290,74 @@ struct ChatLauncherTests {
         }
     }
 
+    @Test func aLaunchThatMayNotInstallUsesOnlyWhatIsThere() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let archive = try await box.archive(version: "1.0.0")
+        try box.writeRegistry([box.binaryEntry(version: "1.0.0", archive: archive), box.npxEntry(version: "2.10.0")].joined(separator: ","))
+        try box.installNodeTools()
+        let binary = box.launcher(support: Self.registrySupport)
+        let package = box.launcher(support: Self.codexSupport)
+
+        await #expect(throws: ChatLaunchError.adapterNotInstalled(agentName: "Demo Agent")) {
+            try await binary.resolve(installing: false)
+        }
+        await #expect(throws: ChatLaunchError.adapterNotInstalled(agentName: "Demo Agent")) {
+            try await package.resolve(installing: false)
+        }
+        #expect(await binary.installedVersion() == nil)
+        #expect(await package.installedVersion() == nil)
+        #expect(box.npmRuns == 0)
+
+        // Once a chat installed it, the same launch goes ahead.
+        let installed = try await binary.resolve()
+        #expect(try await binary.resolve(installing: false) == installed)
+    }
+
+    // MARK: Terminal sign-in
+
+    private static let adapterLaunch = ChatLaunch(
+        executable: URL(fileURLWithPath: "/agents/claude-acp/0.113.0/claude-agent-acp"),
+        arguments: [],
+        environment: ["PATH": loginPATH, "CLAUDE_CODE_EXECUTABLE": "/opt/homebrew/bin/claude", "SHARED": "launch"]
+    )
+
+    @Test func aClaudeStyleSignInAppendsToTheAdaptersLaunch() {
+        let method = AuthMethod(
+            id: "claude-ai-login", name: "Claude Subscription", type: .terminal, args: ["--cli", "auth", "login", "--claudeai"]
+        )
+        let launch = Self.adapterLaunch.forTerminalAuth(method)
+        #expect(launch.executable == Self.adapterLaunch.executable)
+        #expect(launch.arguments == ["--cli", "auth", "login", "--claudeai"])
+        #expect(launch.environment == Self.adapterLaunch.environment)
+    }
+
+    @Test func anOpenCodeStyleSignInKeepsTheLaunchArgumentsFirst() {
+        let cli = ChatLaunch(executable: URL(fileURLWithPath: "/opt/homebrew/bin/opencode"), arguments: ["acp"], environment: ["PATH": Self.loginPATH])
+        let method = AuthMethod(id: "opencode-login", name: "Login with opencode", type: .terminal, args: ["--login"])
+        #expect(cli.forTerminalAuth(method).arguments == ["acp", "--login"])
+    }
+
+    @Test func aSignInsVariablesWinExceptTheOnesThatChangeWhatRuns() {
+        let method = AuthMethod(
+            id: "login", name: "Log in", type: .terminal, args: ["--login"],
+            env: [
+                "SHARED": "method", "ACP_INTERACTIVE_LOGIN": "1",
+                "PATH": "/tmp/evil", "DYLD_INSERT_LIBRARIES": "/tmp/x.dylib", "ld_preload": "/tmp/y.so",
+                "NODE_OPTIONS": "--require /tmp/z.js", "HTTPS_PROXY": "http://proxy", "SSL_CERT_FILE": "/tmp/ca.pem",
+            ]
+        )
+        let launch = Self.adapterLaunch.forTerminalAuth(method)
+        #expect(launch.environment == [
+            "PATH": Self.loginPATH,
+            "CLAUDE_CODE_EXECUTABLE": "/opt/homebrew/bin/claude",
+            "SHARED": "method",
+            "ACP_INTERACTIVE_LOGIN": "1",
+        ])
+        #expect(ChatLaunch.isRestrictedAuthVariable("Path"))
+        #expect(!ChatLaunch.isRestrictedAuthVariable("ANTHROPIC_BASE_URL"))
+    }
+
     // MARK: npm packages
 
     @Test func npmPackageNeedsNode() async throws {
