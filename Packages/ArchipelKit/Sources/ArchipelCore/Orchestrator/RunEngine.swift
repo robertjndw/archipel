@@ -17,6 +17,21 @@ public struct PendingPermission: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A question an agent asked through its chat, waiting for the user's answer there.
+public struct PendingQuestion: Identifiable, Equatable, Sendable {
+    public var sessionID: UUID
+    public var role: RunRole
+    public var message: String
+
+    public var id: UUID { sessionID }
+
+    public init(sessionID: UUID, role: RunRole, message: String) {
+        self.sessionID = sessionID
+        self.role = role
+        self.message = message
+    }
+}
+
 /// Drives one run: feeds events to the reducer, saves the run, and carries out what the reducer asks
 /// for against the agent runtime and the workspace.
 ///
@@ -34,6 +49,9 @@ public final class RunEngine {
     /// Requests the policy would not answer, oldest first. They are per session and transient, so
     /// they never change `run.hold`; the app shows the run as needing attention while any wait.
     public private(set) var pendingPermissions: [PendingPermission] = []
+    /// The question each session waits on, oldest first. Like the requests above they are
+    /// answered in the session's chat and never change `run.hold`.
+    public private(set) var pendingQuestions: [PendingQuestion] = []
     /// The run file came from a newer build. Nothing is started, changed or saved.
     public let isReadOnly: Bool
     /// The last save failed. No new work starts until `retryPersistence()` succeeds.
@@ -184,6 +202,7 @@ public final class RunEngine {
         hardBudgets = [:]
         stalled = []
         pendingPermissions = []
+        pendingQuestions = []
         dropCheckpointRequest()
     }
 
@@ -258,6 +277,7 @@ public final class RunEngine {
         stopTimers(id)
         turns.removeValue(forKey: id)?.cancel()
         pendingPermissions.removeAll { $0.ask.sessionID == id }
+        pendingQuestions.removeAll { $0.sessionID == id }
     }
 
     private func startSession(_ launch: SessionLaunch) {
@@ -475,6 +495,19 @@ public final class RunEngine {
         case .permissionWithdrawn(let askID, let sessionID):
             pendingPermissions.removeAll { $0.ask.id == askID && $0.ask.sessionID == sessionID }
             userStoppedWaiting(on: sessionID)
+        case .questionAsked(let sessionID, let message):
+            guard let session = run.agentSession(sessionID), session.endedAt == nil else { return }
+            let question = PendingQuestion(sessionID: sessionID, role: session.role, message: message)
+            if let index = pendingQuestions.firstIndex(where: { $0.sessionID == sessionID }) {
+                pendingQuestions[index] = question
+            } else {
+                pendingQuestions.append(question)
+            }
+            stallTimers.removeValue(forKey: sessionID)?.cancel()
+            pauseHardTimer(sessionID)
+        case .questionsSettled(let sessionID):
+            pendingQuestions.removeAll { $0.sessionID == sessionID }
+            userStoppedWaiting(on: sessionID)
         case .activity(let sessionID):
             rearmStallTimer(sessionID)
             if stalled.remove(sessionID) != nil { send(.activityResumed(sessionID)) }
@@ -505,8 +538,7 @@ public final class RunEngine {
         stallTimers.removeValue(forKey: id)?.cancel()
         stallTimers[id] = timer(.seconds(seconds)) { engine in
             engine.stallTimers[id] = nil
-            guard engine.turns[id] != nil,
-                  !engine.pendingPermissions.contains(where: { $0.ask.sessionID == id }) else { return }
+            guard engine.turns[id] != nil, !engine.isWaitingOnUser(id) else { return }
             engine.stalled.insert(id)
             engine.send(.stalled(id))
         }
@@ -514,19 +546,23 @@ public final class RunEngine {
 
     /// Restarts the stall interval, but only while the engine's own turn runs in the session.
     private func rearmStallTimer(_ id: UUID) {
-        guard turns[id] != nil, !pendingPermissions.contains(where: { $0.ask.sessionID == id }) else { return }
+        guard turns[id] != nil, !isWaitingOnUser(id) else { return }
         armStallTimer(id, seconds: run.settings.limits.stallSeconds)
     }
 
+    /// A session with a permission request or a question open is neither stalled nor working.
+    private func isWaitingOnUser(_ id: UUID) -> Bool {
+        pendingPermissions.contains { $0.ask.sessionID == id } || pendingQuestions.contains { $0.sessionID == id }
+    }
+
     private func userStoppedWaiting(on id: UUID) {
-        guard !pendingPermissions.contains(where: { $0.ask.sessionID == id }) else { return }
+        guard !isWaitingOnUser(id) else { return }
         rearmStallTimer(id)
         armHardTimer(id)
     }
 
     private func armHardTimer(_ id: UUID) {
-        guard hardTimers[id] == nil, let budget = hardBudgets[id],
-              !pendingPermissions.contains(where: { $0.ask.sessionID == id }) else { return }
+        guard hardTimers[id] == nil, let budget = hardBudgets[id], !isWaitingOnUser(id) else { return }
         hardBudgets[id] = (budget.remaining, elapsed())
         hardTimers[id] = timer(budget.remaining) { engine in
             engine.hardTimers[id] = nil

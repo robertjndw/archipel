@@ -212,6 +212,7 @@ extension AppModel {
         let state = RunAttention.state(
             of: engine.run,
             pendingPermission: engine.pendingPermissions.first?.ask.title,
+            pendingQuestion: engine.pendingQuestions.first.map { $0.message.isEmpty ? "The planner has a question." : $0.message },
             persistenceFailed: engine.persistenceError != nil
         )
         // The planner's chat is also typed into by the user, and the run only hears of such a turn

@@ -103,6 +103,11 @@ public enum TurnOutcome: Sendable, Equatable {
 public enum RuntimeEvent: Sendable {
     case permissionAsked(PermissionAsk)
     case permissionWithdrawn(id: String, sessionID: UUID)
+    /// The agent asked the user something through a form and waits for the answer. Sent again
+    /// when the question at the front changes.
+    case questionAsked(sessionID: UUID, message: String)
+    /// No question of the session is open any more: answered, put away or withdrawn.
+    case questionsSettled(sessionID: UUID)
     case activity(sessionID: UUID)
     case agentSessionIDConfirmed(sessionID: UUID, id: String)
     case sessionEnded(sessionID: UUID)

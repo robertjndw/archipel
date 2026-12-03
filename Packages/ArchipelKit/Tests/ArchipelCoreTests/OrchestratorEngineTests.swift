@@ -372,6 +372,27 @@ struct OrchestratorEngineTests {
         #expect(h.engine.pendingPermissions.isEmpty)
     }
 
+    @Test func anOpenQuestionIsNotAStallAndGoesWhenAnswered() async throws {
+        let h = try EngineHarness(settings: settings(.handsOff) { $0.stallSeconds = 60 })
+        defer { h.cleanUp() }
+        h.runtime.script = { _ in nil }
+        h.engine.submitGoal("Add offline mode")
+        try await h.wait("the planner's turn runs with its stall timer") { h.runtime.waitingTurns.count == 1 && h.clock.sleeperCount == 1 }
+        let session = h.runtime.waitingTurns[0].session
+
+        h.runtime.emit(.questionAsked(sessionID: session, message: "Which database?"))
+        try await h.wait("the question is open") { h.engine.pendingQuestions.count == 1 }
+        #expect(h.engine.pendingQuestions[0] == PendingQuestion(sessionID: session, role: .planner, message: "Which database?"))
+        h.clock.advance(by: .seconds(120))
+        #expect(h.run.hold == nil)
+
+        h.runtime.emit(.questionsSettled(sessionID: session))
+        try await h.wait("the question is gone and the stall timer runs again") {
+            h.engine.pendingQuestions.isEmpty && h.clock.sleeperCount == 1
+        }
+        #expect(h.run.hold == nil)
+    }
+
     @Test func safePermissionIsAnsweredAutomatically() async throws {
         let h = try EngineHarness()
         defer { h.cleanUp() }

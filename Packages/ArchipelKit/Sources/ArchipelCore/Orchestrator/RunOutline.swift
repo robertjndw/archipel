@@ -56,8 +56,10 @@ public struct RunOutline: Equatable, Sendable {
 
     public var allRows: [Row] { sections.flatMap(\.rows) }
 
-    public init(_ run: OrchestratorRun) {
-        var sections = [Section(id: "planner", rows: [Self.plannerRow(run)])]
+    /// `plannerAsks` is whether the planner has a question open in its chat, which the run
+    /// itself does not record.
+    public init(_ run: OrchestratorRun, plannerAsks: Bool = false) {
+        var sections = [Section(id: "planner", rows: [Self.plannerRow(run, asks: plannerAsks)])]
 
         for milestone in run.plan.milestones {
             let tasks = milestone.tasks.filter { $0.status != .dropped }
@@ -166,13 +168,19 @@ public struct RunOutline: Equatable, Sendable {
             .map { .review(milestoneID: milestoneID, round: $0) }
     }
 
-    private static func plannerRow(_ run: OrchestratorRun) -> Row {
+    private static func plannerRow(_ run: OrchestratorRun, asks: Bool) -> Row {
         let status: RunItemStatus
         if case .plannerNeedsUser = run.hold {
             status = .needsUser
+        } else if asks {
+            status = .needsUser
+        } else if run.agentSessions.isEmpty, run.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // A new run has a planner to show before it has anything for it to do.
+            status = .queued
         } else {
             switch run.phase {
-            case .planning, .replanning: status = .working
+            // A paused or cut-off run has no planner at work, whatever its phase says.
+            case .planning, .replanning: status = run.hold == .userPaused || run.hold == .interrupted ? .interrupted : .working
             case .awaitingPlanApproval: status = .needsUser
             default: status = .done
             }

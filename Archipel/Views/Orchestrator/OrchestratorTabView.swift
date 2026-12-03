@@ -3,8 +3,9 @@ import ChatUI
 import SwiftUI
 
 /// An orchestrator run in a tab: one header over the outline and the detail. The same structure
-/// in every phase, so nothing jumps when the run moves on: before there is a plan the outline is
-/// simply not there yet, and when the plan comes it slides in and the detail makes room.
+/// in every phase, also before the goal is sent, so a new run does not look like a chat and
+/// nothing jumps when it moves on: without a plan the outline shows the planner and a
+/// placeholder for the tasks.
 struct OrchestratorTabView: View {
     @Environment(AppModel.self) private var model
     private let runID: UUID
@@ -81,24 +82,21 @@ private struct RunTabContent: View {
         let engine = entry.engine
         let viewState = entry.viewState
         let run = engine.run
-        let outline = RunOutline(run)
+        let plannerAsks = engine.pendingQuestions.contains { $0.role == .planner }
+        let outline = RunOutline(run, plannerAsks: plannerAsks)
         let active = RunOutline.activeItem(of: run)
         let selection = OrchestratorTab.resolvedSelection(viewState.selection, in: run)
-        let showsOutline = run.hasStarted && (run.hasPlan || !run.isActive) && !isCompact
+        let showsOutline = !isCompact
         let waiting = Self.waitingItems(in: run, pending: engine.pendingPermissions)
         VStack(spacing: 0) {
-            // Before the goal is sent the tab already names the run and the goal screen has its own
-            // Settings link, so a header would only repeat them.
-            if run.hasStarted {
-                OrchestratorHeader(
-                    engine: engine,
-                    summary: Self.summary(of: run, waiting: waiting, picker: isCompact
-                        ? .init(outline: outline, current: selection) : nil),
-                    select: select
-                )
-                .equatable()
-                Divider()
-            }
+            OrchestratorHeader(
+                engine: engine,
+                summary: Self.summary(of: run, waiting: !waiting.isEmpty || plannerAsks, picker: isCompact
+                    ? .init(outline: outline, current: selection) : nil),
+                select: select
+            )
+            .equatable()
+            Divider()
             HStack(spacing: 0) {
                 if showsOutline {
                     RunOutlineList(
@@ -107,7 +105,8 @@ private struct RunTabContent: View {
                         outline: outline,
                         milestoneIDs: run.plan.milestones.map(\.id),
                         isEditing: run.isEditingPlan,
-                        planProblems: run.planProblems
+                        planProblems: run.planProblems,
+                        placeholder: Self.planPlaceholder(for: run)
                     )
                     .equatable()
                     .frame(width: dragWidth ?? viewState.listWidth)
@@ -207,12 +206,20 @@ private struct RunTabContent: View {
 
     // MARK: Summaries
 
-    private static func summary(of run: OrchestratorRun, waiting: [RunItemID], picker: OrchestratorHeader.ItemPicker?) -> OrchestratorHeader.Summary {
+    /// The outline's placeholder for the plan. Only a run that can still get a plan has one.
+    private static func planPlaceholder(for run: OrchestratorRun) -> RunOutlineList.PlanPlaceholder? {
+        guard run.isActive, !run.hasPlan else { return nil }
+        // A run that is held while planning has nobody at work on the plan.
+        return run.hasStarted && run.hold == nil ? .drafting : .empty
+    }
+
+    private static func summary(of run: OrchestratorRun, waiting: Bool, picker: OrchestratorHeader.ItemPicker?) -> OrchestratorHeader.Summary {
         let progress = run.progress
-        let (status, symbol, label) = headerStatus(of: run, waiting: !waiting.isEmpty)
+        let (status, symbol, label) = headerStatus(of: run, waiting: waiting)
         return OrchestratorHeader.Summary(
             title: run.displayTitle,
             isActive: run.isActive,
+            hasStarted: run.hasStarted,
             status: status,
             statusSymbol: symbol,
             statusLabel: label,
@@ -242,6 +249,7 @@ private struct RunTabContent: View {
         case nil: break
         }
         if waiting || run.isEditingPlan { return (.needsUser, nil, "Needs you") }
+        if !run.hasStarted { return (nil, "circle.dashed", "Not started") }
         if run.phase == .planning {
             let thinking = run.agentSessions.last { $0.role == .planner }?.awaitingReply ?? true
             return thinking ? (.working, nil, "Planning") : (nil, "text.bubble", "Your turn")

@@ -122,6 +122,36 @@ struct ChatRunRuntimeTests {
         #expect(runtime.chat(for: id)?.elicitations.isEmpty == true)
     }
 
+    /// The planner may ask through a form. The run is told about the question and about its
+    /// answer, the answer without waiting for the agent to say anything more.
+    @Test func thePlannerMayAskAndTheRunHearsOfTheQuestionAndItsAnswer() async throws {
+        harness.features = [.elicitationForm, .elicitationURL, .promptSuggestions, .plans, .subagents]
+        harness.script.newSession = [.result(["sessionId": "s-new", "configOptions": RuntimeHarness.options])]
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id, role: .planner, access: .readOnly))
+        let agent = try harness.agent(id)
+        let capabilities = try #require(agent.requests(ACPMethod.initialize).first?.params["clientCapabilities"])
+        #expect(capabilities["elicitation"]?["form"] != nil)
+        #expect(capabilities["elicitation"]?["url"] == nil)
+        #expect(capabilities["subagents"] == nil)
+        let chat = try #require(runtime.chat(for: id))
+        harness.record()
+
+        async let result = runtime.runTurn("Plan it", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        try agent.requestForm(id: .int(1), message: "Which database?", properties: #"{"a":{"type":"string"}}"#)
+        let asked = try await harness.next { if case let .questionAsked(session, message) = $0 { (session, message) } else { nil } }
+        #expect(asked == (id, "Which database?"))
+        let question = try #require(chat.elicitations.first)
+
+        #expect(await chat.submit(question, values: ["a": .string("SQLite")]).isEmpty)
+        _ = try await harness.next { if case .questionsSettled(id) = $0 { true } else { nil } }
+
+        try agent.agentText("s-new", "Planned.")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+        #expect(await result == TurnResult(outcome: .endTurn, text: "Planned."))
+    }
+
     /// The second guard, for a question that reaches the chat anyway: it is put away at once and
     /// the engine's turn ends as it would have.
     @Test func aQuestionThatArrivesAnywayIsDismissedAndTheRunGoesOn() async throws {
