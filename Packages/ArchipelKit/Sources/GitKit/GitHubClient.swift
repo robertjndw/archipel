@@ -6,17 +6,22 @@ public struct GitPullRequest: Equatable, Sendable {
     public var title: String
     public var state: State
     public var isDraft: Bool
+    /// The last commit of the head branch as GitHub has it. For a merged pull request that is the
+    /// last commit that went in, which is how a local branch is recognised as merged after a squash
+    /// or a rebase, when git itself cannot tell.
+    public var headCommit: String?
 
     public enum State: String, Sendable {
         case open, merged, closed
     }
 
-    public init(number: Int, url: URL, title: String, state: State, isDraft: Bool) {
+    public init(number: Int, url: URL, title: String, state: State, isDraft: Bool, headCommit: String? = nil) {
         self.number = number
         self.url = url
         self.title = title
         self.state = state
         self.isDraft = isDraft
+        self.headCommit = headCommit
     }
 }
 
@@ -44,7 +49,7 @@ public struct GitHubClient: Sendable {
 
     /// The pull request whose head is the current branch of `folder`; nil when there is none.
     public func pullRequest(in folder: URL) async throws -> GitPullRequest? {
-        let result = try await run(["pr", "view", "--json", "number,url,title,state,isDraft"], in: folder)
+        let result = try await run(["pr", "view", "--json", "number,url,title,state,isDraft,headRefOid"], in: folder)
         guard result.status == 0 else {
             // gh has no dedicated exit code for this case, so the message is the only signal.
             if result.stderr.localizedCaseInsensitiveContains("no pull requests found") { return nil }
@@ -71,9 +76,10 @@ enum GitHubParser {
         var title: String
         var state: String
         var isDraft: Bool
+        var headRefOid: String?
     }
 
-    /// Decodes `gh pr view --json number,url,title,state,isDraft`.
+    /// Decodes `gh pr view --json number,url,title,state,isDraft,headRefOid`.
     static func pullRequest(_ json: Data) throws -> GitPullRequest {
         let payload: Payload
         do {
@@ -84,6 +90,8 @@ enum GitHubParser {
         guard let state = GitPullRequest.State(rawValue: payload.state.lowercased()) else {
             throw GitError(message: "Unknown pull request state \(payload.state)")
         }
-        return GitPullRequest(number: payload.number, url: payload.url, title: payload.title, state: state, isDraft: payload.isDraft)
+        return GitPullRequest(
+            number: payload.number, url: payload.url, title: payload.title, state: state, isDraft: payload.isDraft, headCommit: payload.headRefOid
+        )
     }
 }

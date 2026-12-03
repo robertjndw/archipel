@@ -12,6 +12,10 @@ struct GitHubClientTests {
         let parsed = try GitHubParser.pullRequest(Data(draft.utf8))
         #expect(parsed.state == .open)
         #expect(parsed.isDraft)
+        #expect(parsed.headCommit == nil)
+
+        let withHead = #"{"number":7,"url":"https://github.com/o/r/pull/7","title":"Done","state":"MERGED","isDraft":false,"headRefOid":"0123abc"}"#
+        #expect(try GitHubParser.pullRequest(Data(withHead.utf8)).headCommit == "0123abc")
     }
 
     @Test func rejectsUnknownStateAndGarbage() {

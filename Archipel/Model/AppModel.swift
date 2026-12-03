@@ -1237,7 +1237,8 @@ final class AppModel {
     /// forcing past uncommitted changes when `force` is set (the sheet only sets it after warning
     /// about them). A folder that is missing only because its volume is not mounted is left
     /// registered with git, so the worktree works again once the volume is back. `deleteBranch` names the branch the user agreed to delete; it is deleted only if
-    /// the worktree still had it checked out, and git keeps it when unmerged.
+    /// the worktree still had it checked out, and git keeps it when unmerged, unless it is still at
+    /// the head of its merged pull request.
     /// Throws, leaving everything in place, when git refuses to remove the folder. A branch that
     /// cannot be deleted does not throw: the worktree is gone by then, so it is reported instead.
     func removeWorktree(_ id: Worktree.ID, deleteFolder: Bool, deleteBranch: String?, force: Bool) async throws -> BranchRemoval {
@@ -1252,6 +1253,11 @@ final class AppModel {
         // (`/private/var` for `/var`, say) can still be resolved to this worktree.
         let resolvedRoot = Self.resolvedKey(worktree.path) + "/"
         let unsavedInside = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(resolvedRoot) }
+        // Read before the removal, which drops the worktree's git state. Only an answer for the
+        // very branch the user confirmed counts.
+        let mergedHead = gitState(for: id)?.pullRequestLookup.flatMap { lookup in
+            lookup.branch == deleteBranch && lookup.pullRequest?.state == .merged ? lookup.pullRequest?.headCommit : nil
+        }
         var checkedOut: String?
         if deleteFolder, deleteBranch != nil, isGitAvailable {
             checkedOut = if folderExists {
@@ -1307,13 +1313,24 @@ final class AppModel {
             return .failed(branch, "the worktree no longer had it checked out.")
         }
         do {
-            return switch try await git.deleteBranch(branch, in: project.folderURL) {
+            return switch try await git.deleteBranch(branch, in: project.folderURL, mergedHead: mergedHead) {
             case .deleted: .deleted(branch)
             case .keptUnmerged: .keptUnmerged(branch)
             }
         } catch {
             return .failed(branch, error.localizedDescription)
         }
+    }
+
+    /// What the remove sheets start out with for `worktree`, from what the sidebar already knows.
+    func removalDefaults(for worktree: Worktree) -> WorktreeRemovalDefaults {
+        let state = gitState(for: worktree.id)
+        return WorktreeRemovalDefaults(
+            pullRequest: state?.pullRequest?.state,
+            changedFiles: state?.summary?.changedFiles,
+            isBusy: busySessionCount(in: worktree.id) > 0,
+            isPlaceholderBranch: worktree.isOnPlaceholderBranch
+        )
     }
 
     private func registeredBranch(ofWorktreeAt path: URL, in project: Project) async -> String? {

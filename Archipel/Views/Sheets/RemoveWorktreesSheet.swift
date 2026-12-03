@@ -13,8 +13,9 @@ struct RemoveWorktreesSheet: View {
     let worktrees: [Worktree]
 
     @State private var included: Set<Worktree.ID>
-    @State private var deleteFolders = false
-    @State private var deleteBranches = false
+    /// Nil until the user ticks or unticks the box themselves, as in `RemoveWorktreeSheet`.
+    @State private var foldersChoice: Bool?
+    @State private var branchesChoice: Bool?
     @State private var progress: Int?
     /// What is left to tell once the removals ran: branches git kept, worktrees it refused to remove.
     @State private var notes: [String]?
@@ -25,6 +26,19 @@ struct RemoveWorktreesSheet: View {
     }
 
     private var chosen: [Worktree] { worktrees.filter { included.contains($0.id) } }
+
+    /// The boxes apply to every checked row, so they start ticked only when that is the default
+    /// for each of them. Unchecking the one row that is not merged yet is enough to get there.
+    private var defaults: WorktreeRemovalDefaults {
+        let each = chosen.filter { !isMissing($0) }.map(model.removalDefaults(for:))
+        guard !each.isEmpty else { return .keepEverything }
+        return WorktreeRemovalDefaults(
+            deleteFolder: each.allSatisfy(\.deleteFolder),
+            deleteBranch: each.allSatisfy(\.deleteBranch)
+        )
+    }
+    private var deleteFolders: Bool { foldersChoice ?? defaults.deleteFolder }
+    private var deleteBranches: Bool { branchesChoice ?? defaults.deleteBranch }
 
     private func isMissing(_ worktree: Worktree) -> Bool { model.missingWorktrees.contains(worktree.id) }
     private func deletesFromDisk(_ worktree: Worktree) -> Bool { deleteFolders && !isMissing(worktree) }
@@ -224,9 +238,9 @@ struct RemoveWorktreesSheet: View {
 
     private var options: some View {
         Section {
-            Toggle("Also delete the folders from disk", isOn: $deleteFolders)
+            Toggle("Also delete the folders from disk", isOn: Binding(get: { deleteFolders }, set: { foldersChoice = $0 }))
             if worktrees.contains(where: { $0.branch != nil }) {
-                Toggle("Also delete their branches", isOn: $deleteBranches)
+                Toggle("Also delete their branches", isOn: Binding(get: { deleteBranches }, set: { branchesChoice = $0 }))
                     .padding(.leading, 20)
                     .disabled(!deleteFolders)
             }
@@ -243,7 +257,7 @@ struct RemoveWorktreesSheet: View {
             if !deleteFolders {
                 Text("The folders and branches stay on disk. You can add the worktrees back from Add Worktree.")
             } else {
-                Text("A branch is kept unless git finds it fully merged, which includes being pushed to its upstream. Missing folders are only taken out of the sidebar.")
+                Text("A branch is kept unless git finds it fully merged, which includes being pushed to its upstream or being the branch of a merged pull request. Missing folders are only taken out of the sidebar.")
             }
         }
         .disabled(isWorking)
@@ -265,7 +279,7 @@ struct RemoveWorktreesSheet: View {
     private func loadStatus() async {
         guard model.isGitAvailable else { return }
         for worktree in worktrees where !isMissing(worktree) {
-            await model.gitState(for: worktree.id)?.refresh()
+            await model.gitState(for: worktree.id)?.refresh(GitRefreshRequest(pullRequestAge: RemoveWorktreeSheet.pullRequestAge))
         }
     }
 
@@ -273,6 +287,9 @@ struct RemoveWorktreesSheet: View {
     /// removal. A worktree git refuses to remove does not stop the others.
     private func remove() async {
         let chosen = chosen
+        // Pinned: the defaults are read from state that the removals take away one by one.
+        foldersChoice = deleteFolders
+        branchesChoice = deleteBranches
         var notes: [String] = []
         for (index, worktree) in chosen.enumerated() {
             progress = index
