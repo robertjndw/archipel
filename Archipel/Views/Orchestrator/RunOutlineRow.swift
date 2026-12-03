@@ -92,12 +92,20 @@ struct RunPlanPlaceholder: View {
     /// Uneven, like task titles are.
     private static let widths: [CGFloat] = [132, 96, 116]
 
+    /// With a line of text per row this gives the rows the list's own pitch, so the tasks that
+    /// replace them land where they were instead of spreading out.
+    private static let rowGap: CGFloat = 16
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Self.rowGap) {
                 ForEach(Self.widths, id: \.self) { width in
                     HStack(spacing: 8) {
-                        RunStatusGlyph(status: .queued)
+                        // The glyph's slot in `RunOutlineRow`.
+                        Text(" ")
+                            .hidden()
+                            .frame(width: 18)
+                            .overlay { RunStatusGlyph(status: .queued) }
                         Capsule()
                             .frame(maxWidth: width)
                             .frame(height: 8)

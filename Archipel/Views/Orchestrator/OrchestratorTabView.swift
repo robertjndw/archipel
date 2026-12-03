@@ -88,11 +88,13 @@ private struct RunTabContent: View {
         let selection = OrchestratorTab.resolvedSelection(viewState.selection, in: run)
         let showsOutline = !isCompact
         let waiting = Self.waitingItems(in: run, pending: engine.pendingPermissions)
+        // A run that is only its planner has nothing to pick between.
+        let picker: OrchestratorHeader.ItemPicker? = isCompact && outline.allRows.count > 1
+            ? .init(outline: outline, current: selection) : nil
         VStack(spacing: 0) {
             OrchestratorHeader(
                 engine: engine,
-                summary: Self.summary(of: run, waiting: !waiting.isEmpty || plannerAsks, picker: isCompact
-                    ? .init(outline: outline, current: selection) : nil),
+                summary: Self.summary(of: run, waiting: !waiting.isEmpty || plannerAsks, picker: picker),
                 select: select
             )
             .equatable()
