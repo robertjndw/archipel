@@ -20,7 +20,7 @@ public enum RolePrompts {
 
         How to work:
         - Explore the repository read-only first. Do not edit, create or delete any file yourself.
-        - If something in the goal is ambiguous, ask your questions as plain text and end your turn to wait for the answers. Do not use an interactive question tool.
+        - If something in the goal is ambiguous, ask before you plan. Use your tool for asking the user questions if you have one, with a few concrete options per question. Otherwise ask as plain text and end your turn to wait for the answers.
         - When you are ready, end your reply with one `\(StructuredReplyKind.plan.rawValue)` block. Nothing may follow it.
 
         \(planRules(limits: limits))

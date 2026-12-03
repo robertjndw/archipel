@@ -2,9 +2,10 @@ import AppKit
 import ArchipelCore
 import SwiftUI
 
-/// The run's one line of chrome once it has started: where it stands, how far it got, and one
-/// menu with what steers it. Asking for the user is left to the bar under the detail; here it only
-/// colors the status glyph.
+/// The run's one line of chrome: where it stands, how far it got, and one menu with what steers
+/// it. It is there before the goal is sent, with Start Run disabled until there is a plan, so a
+/// new run does not look like a chat. Asking for the user is left to the bar under the detail;
+/// here it only colors the status glyph.
 ///
 /// It takes a summary of the run rather than the run, and is Equatable on it, so a turn in some
 /// chat or an edit to a task's text does not redraw it. Its menus are AppKit menus: the header
@@ -13,6 +14,8 @@ struct OrchestratorHeader: View, Equatable {
     nonisolated struct Summary: Equatable {
         var title: String
         var isActive = true
+        /// False while the tab still asks for the goal.
+        var hasStarted = true
         var status: RunItemStatus?
         var statusSymbol: String?
         var statusLabel = ""
@@ -96,7 +99,7 @@ struct OrchestratorHeader: View, Equatable {
                 itemPicker(picker)
                     .layoutPriority(Priority.picker)
             }
-            if summary.isEditingPlan {
+            if showsStart {
                 Button("Start Run", systemImage: "play.fill") {
                     // A task being edited hands its text over when its field loses the keyboard.
                     // The button does not take the keyboard by itself, so without this the last
@@ -111,8 +114,8 @@ struct OrchestratorHeader: View, Equatable {
                     .buttonStyle(.glassProminent)
                     .buttonBorderShape(.capsule)
                     .fixedSize()
-                    .disabled(!summary.canApprove)
-                    .help(summary.canApprove ? "Approve the plan and start working through it" : "The plan has no tasks yet")
+                    .disabled(!canStart)
+                    .help(startHelp)
                     .accessibilityIdentifier("orchestrator.approve")
                     .layoutPriority(Priority.fixed)
                     .transition(.opacity)
@@ -127,7 +130,7 @@ struct OrchestratorHeader: View, Equatable {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .animation(reduceMotion ? nil : Motion.hover, value: summary.isEditingPlan)
+        .animation(reduceMotion ? nil : Motion.hover, value: showsStart)
         .animation(reduceMotion ? nil : Motion.page, value: summary.total > 0)
         .animation(reduceMotion ? nil : Motion.hover, value: summary.isActive)
         .confirmationDialog("Stop this run?", isPresented: $confirmsStop) {
@@ -137,6 +140,25 @@ struct OrchestratorHeader: View, Equatable {
         } message: {
             Text("The agents stop now, and a stopped run can't be resumed. Changes made so far stay in the worktree.")
         }
+    }
+
+    // MARK: Start
+
+    /// Start Run is shown until the plan is approved. A run set to start without approval does
+    /// not show it, unless its plan ended up waiting for the user anyway.
+    private var showsStart: Bool {
+        guard summary.isActive, !summary.isPlanApproved else { return false }
+        return summary.isEditingPlan || summary.settings.requiresPlanApproval
+    }
+
+    private var canStart: Bool { summary.isEditingPlan && summary.canApprove }
+
+    private var startHelp: String {
+        if canStart { return "Approve the plan and start working through it" }
+        if summary.isEditingPlan { return "The plan has no tasks yet" }
+        return summary.hasStarted
+            ? "Available once the planner has proposed a plan"
+            : "Describe the goal first. The planner then proposes a plan for you to start"
     }
 
     // MARK: Title and progress
@@ -306,8 +328,11 @@ struct OrchestratorHeader: View, Equatable {
         }
         menu.addItem(.separator())
         menu.addItem(Self.identified(actions.item("Run Settings…") { showsSettings = true }, "orchestrator.settings"))
-        menu.addItem(.separator())
-        menu.addItem(Self.identified(actions.item("Stop Run…") { confirmsStop = true }, "orchestrator.stop"))
+        // A run without a goal has nothing to stop; closing the tab is how it goes away.
+        if summary.hasStarted {
+            menu.addItem(.separator())
+            menu.addItem(Self.identified(actions.item("Stop Run…") { confirmsStop = true }, "orchestrator.stop"))
+        }
         // popUp blocks until the menu closes, so `actions` lives long enough.
         optionsAnchor.popUp(menu)
     }
@@ -329,11 +354,16 @@ private func previewHeader(_ summary: OrchestratorHeader.Summary, width: CGFloat
 
 private let longTitle = "Add offline mode to the sync engine, queue changes and replay them on reconnect"
 
-/// The states with the most in the line: a plan waiting for approval, a run at work, the same run
-/// in a pane too narrow for the outline so the header picks the item, and a run that has ended.
+/// A new run, a run being planned, and the states with the most in the line: a plan waiting for
+/// approval, a run at work, the same run in a pane too narrow for the outline so the header picks
+/// the item, and a run that has ended.
 private func previewWidths(_ width: CGFloat) -> some View {
     let outline = RunOutline(OrchestratorStore.Entry.preview(.preview(.running)).engine.run)
     return VStack(spacing: 0) {
+        previewHeader(.init(title: "New Run", hasStarted: false, statusSymbol: "circle.dashed", statusLabel: "Not started"), width: width)
+        Divider()
+        previewHeader(.init(title: longTitle, status: .working, statusLabel: "Planning"), width: width)
+        Divider()
         previewHeader(.init(
             title: longTitle, status: .needsUser, statusLabel: "Needs you", done: 0, total: 5, isEditingPlan: true, canApprove: true
         ), width: width)

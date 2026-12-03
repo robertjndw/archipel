@@ -37,6 +37,13 @@ struct OrchestratorRunAttentionTests {
         #expect(RunAttention.state(of: planning, pendingPermission: nil) == .replied("Which database?"))
     }
 
+    @Test func aQuestionInThePlannersChatWaitsForTheUser() {
+        var planning = run(.planning)
+        planning.agentSessions = [RunAgentSession(id: UUID(), role: .planner, agent: .claude, awaitingReply: true)]
+        #expect(RunAttention.state(of: planning, pendingPermission: nil, pendingQuestion: "Which database?") == .waiting(.question, "Which database?"))
+        #expect(RunAttention.state(of: planning, pendingPermission: "Run ls", pendingQuestion: "Which database?") == .waiting(.permission, "Run ls"))
+    }
+
     @Test func aPlanToApproveWaitsForTheUser() {
         let ready = run(.awaitingPlanApproval, tasks: [PlanTask(id: "T1"), PlanTask(id: "T2")])
         #expect(RunAttention.state(of: ready, pendingPermission: nil) == .waiting(.question, "Plan ready: 2 tasks"))

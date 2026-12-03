@@ -54,7 +54,9 @@ final class OrchestratorTests: ArchipelUITestCase {
     /// Waits until the planner's plan is in the outline for the user to look over.
     private func waitForPlan(firstTask: String = "Add greeting", file: StaticString = #filePath, line: UInt = #line) {
         assertExists(orchestratorItem(firstTask), "The plan's first task should be in the outline.", file: file, line: line)
-        assertExists(orchestratorControl("approve"), "A proposed plan should offer Start Run.", file: file, line: line)
+        // Start Run is in the header from the start; a plan to approve is what switches it on.
+        let approve = orchestratorControl("approve")
+        waitUntil("a proposed plan switches Start Run on", file: file, line: line) { approve.exists && approve.isEnabled }
     }
 
     private func approvePlan(file: StaticString = #filePath, line: UInt = #line) {
@@ -131,6 +133,13 @@ final class OrchestratorTests: ArchipelUITestCase {
         assertExists(tab("New Run"), "The shortcut should open a run in a tab.")
         assertExists(orchestratorGoal, "A new run should ask for its goal.")
         XCTAssertEqual(tabs.count, 1)
+        // The run's own layout is there before the goal: the outline with the planner, and Start
+        // Run switched off until there is a plan.
+        assertExists(orchestratorItem("Planner"), "A new run should show the planner in its outline.")
+        assertExists(orchestratorControl("planPlaceholder"), "The outline should say where the plan will be.")
+        let approve = orchestratorControl("approve")
+        assertExists(approve, "A new run should show Start Run.")
+        XCTAssertFalse(approve.isEnabled, "Start Run should be off until the planner has a plan.")
     }
 
     func testANewRunOpensFromThePaneMenu() throws {
@@ -382,7 +391,8 @@ final class OrchestratorTests: ArchipelUITestCase {
         XCTAssertEqual(tabs.count, 1)
         assertExists(orchestratorItem("Add greeting"), "The plan should be back in the outline.")
         assertExists(orchestratorItem("Add farewell"), "The plan should be back in the outline.")
-        assertExists(orchestratorControl("approve"), "The plan should still wait for approval.")
+        let approve = orchestratorControl("approve")
+        waitUntil("the plan still waits for approval") { approve.exists && approve.isEnabled }
         assertRunNeedsUser("The run should still say it needs the user.")
         XCTAssertFalse(orchestratorGoal.exists, "A run that has a goal does not ask for one again.")
 

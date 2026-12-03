@@ -14,6 +14,15 @@ struct RunOutlineList: View, Equatable {
     let milestoneIDs: [String]
     let isEditing: Bool
     let planProblems: [String]
+    /// Shown in place of the tasks while there is no plan.
+    var placeholder: PlanPlaceholder?
+
+    nonisolated enum PlanPlaceholder: Equatable {
+        /// Nobody is at work on a plan: the run has no goal yet, or is held.
+        case empty
+        /// The planner is at work on the plan.
+        case drafting
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isFocused: Bool
@@ -24,6 +33,7 @@ struct RunOutlineList: View, Equatable {
     nonisolated static func == (lhs: RunOutlineList, rhs: RunOutlineList) -> Bool {
         lhs.engine === rhs.engine && lhs.viewState === rhs.viewState && lhs.outline == rhs.outline
             && lhs.milestoneIDs == rhs.milestoneIDs && lhs.isEditing == rhs.isEditing && lhs.planProblems == rhs.planProblems
+            && lhs.placeholder == rhs.placeholder
     }
 
     var body: some View {
@@ -50,11 +60,21 @@ struct RunOutlineList: View, Equatable {
                     }
                 }
             }
+            if let placeholder {
+                Section {
+                    RunPlanPlaceholder(isDrafting: placeholder == .drafting)
+                        .selectionDisabled()
+                        .transition(.opacity)
+                } header: {
+                    Text("Plan")
+                }
+            }
         }
         .listStyle(.sidebar)
         // One surface for the whole tab: the list sits on the content's background, not its own.
         .scrollContentBackground(.hidden)
         .animation(reduceMotion ? nil : Motion.page, value: outline.allRows.map(\.id))
+        .animation(reduceMotion ? nil : Motion.page, value: placeholder)
         .contextMenu(forSelectionType: RunItemID.self) { items in
             contextMenu(for: items)
         } primaryAction: { items in
@@ -251,12 +271,15 @@ private func previewList(_ state: OrchestratorRun.PreviewState) -> some View {
     entry.viewState.selection = RunOutline.activeItem(of: run)
     return RunOutlineList(
         engine: entry.engine, viewState: entry.viewState, outline: RunOutline(run),
-        milestoneIDs: run.plan.milestones.map(\.id), isEditing: run.isEditingPlan, planProblems: run.planProblems
+        milestoneIDs: run.plan.milestones.map(\.id), isEditing: run.isEditingPlan, planProblems: run.planProblems,
+        placeholder: run.hasPlan || !run.isActive ? nil : run.hasStarted && run.hold == nil ? .drafting : .empty
     )
     .frame(width: 280, height: 520)
     .background(Color(nsColor: .textBackgroundColor))
 }
 
+#Preview("Outline, No Goal") { previewList(.noGoal) }
+#Preview("Outline, Planning, Dark") { previewList(.planning).preferredColorScheme(.dark) }
 #Preview("Outline, Running") { previewList(.running) }
 #Preview("Outline, Editing") { previewList(.planEdited) }
 #Preview("Outline, Finished, Dark") { previewList(.finished).preferredColorScheme(.dark) }

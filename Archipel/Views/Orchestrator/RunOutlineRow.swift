@@ -84,7 +84,64 @@ struct RunOutlineSectionHeader: View {
     }
 }
 
+/// Stands in for the plan while a run has none: a few empty task rows and a line saying what
+/// goes there. While the planner is at work it shimmers the way a working row does.
+struct RunPlanPlaceholder: View {
+    let isDrafting: Bool
+
+    /// Uneven, like task titles are.
+    private static let widths: [CGFloat] = [132, 96, 116]
+
+    /// With a line of text per row this gives the rows the list's own pitch, so the tasks that
+    /// replace them land where they were instead of spreading out.
+    private static let rowGap: CGFloat = 16
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Self.rowGap) {
+                ForEach(Self.widths, id: \.self) { width in
+                    HStack(spacing: 8) {
+                        // The glyph's slot in `RunOutlineRow`.
+                        Text(" ")
+                            .hidden()
+                            .frame(width: 18)
+                            .overlay { RunStatusGlyph(status: .queued) }
+                        Capsule()
+                            .frame(maxWidth: width)
+                            .frame(height: 8)
+                            .shimmer(
+                                isActive: isDrafting,
+                                base: Color(nsColor: .quaternaryLabelColor),
+                                highlight: Color(nsColor: .tertiaryLabelColor)
+                            )
+                    }
+                }
+            }
+            .accessibilityHidden(true)
+            Text(isDrafting ? "The planner is working out the tasks." : "Tasks appear here once the planner has a plan.")
+                .font(.callout)
+                .foregroundStyle(.tertiary)
+                // A sidebar row keeps its text to one line unless told otherwise.
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("orchestrator.planPlaceholder")
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 #if DEBUG
+#Preview("Plan Placeholder") {
+    List {
+        Section("Plan") { RunPlanPlaceholder(isDrafting: false) }
+        Section("Plan") { RunPlanPlaceholder(isDrafting: true) }
+    }
+    .listStyle(.sidebar)
+    .scrollContentBackground(.hidden)
+    .frame(width: 260, height: 320)
+    .background(Color(nsColor: .textBackgroundColor))
+}
+
 #Preview("Rows") {
     List {
         RunOutlineRow(row: .init(id: .planner, title: "Planner", status: .done, symbolName: "sparkles"))

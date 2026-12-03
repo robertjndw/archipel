@@ -36,6 +36,10 @@ public final class ChatRunRuntime: RunRuntime {
     @ObservationIgnored private var idleWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     /// Permission requests already passed on, to notice the ones the user answered in the chat.
     @ObservationIgnored private var reportedAsks: [UUID: Set<String>] = [:]
+    /// Sessions whose agent may ask the user questions, and the question each was last reported
+    /// to wait on.
+    @ObservationIgnored private var takesQuestions: Set<UUID> = []
+    @ObservationIgnored private var reportedQuestions: [UUID: String] = [:]
     @ObservationIgnored private var ended: Set<UUID> = []
 
     public init(makeChat: @escaping MakeChat, modes: AccessModes = .builtIn) {
@@ -64,7 +68,19 @@ public final class ChatRunRuntime: RunRuntime {
         // good. Not advertised, the agent never asks: it falls back as it does for any client
         // without them. Suggestions are for someone typing, which nobody is, and a run reads
         // its result from the turn, so subagents stay inside the agent as they are without them.
-        chat.withheldFeatures = [.elicitationForm, .elicitationURL, .promptSuggestions, .subagents]
+        //
+        // The planner is the exception for questions: the user is part of that conversation, and
+        // picking from options is quicker than answering a paragraph. While a question is open
+        // the run shows that it waits for the user.
+        var withheld: ClientFeatures = [.elicitationURL, .promptSuggestions, .subagents]
+        if request.role == .planner {
+            takesQuestions.insert(id)
+        } else {
+            takesQuestions.remove(id)
+            withheld.insert(.elicitationForm)
+        }
+        reportedQuestions[id] = nil
+        chat.withheldFeatures = withheld
         chat.onEvent = { [weak self, weak chat] event in
             guard let self, let chat, self.chats[id] === chat else { return }
             self.receive(event, from: chat, in: id)
@@ -74,6 +90,7 @@ public final class ChatRunRuntime: RunRuntime {
         chats[id] = chat
         agents[id] = request.agent
         ended.remove(id)
+        if takesQuestions.contains(id) { watchQuestions(of: chat, in: id) }
         await chat.start()
 
         switch chat.phase {
@@ -147,6 +164,7 @@ public final class ChatRunRuntime: RunRuntime {
         userTurns.remove(session)
         releaseIdleWaiters(of: session)
         reportedAsks[session] = nil
+        reportedQuestions[session] = nil
         // The run is done with this conversation for good, so the agent may free it.
         await chat.shutDown(closingSession: true)
     }
@@ -166,6 +184,7 @@ public final class ChatRunRuntime: RunRuntime {
                 userTurns.remove(id)
                 releaseIdleWaiters(of: id)
                 reportedAsks[id] = nil
+                reportedQuestions[id] = nil
             }
             // A chat already asked to end returns at once here; its agent was told to stop then.
             await chat.shutDown(exitWithin: .seconds(3))
@@ -215,16 +234,44 @@ public final class ChatRunRuntime: RunRuntime {
             break
         }
         syncPermissions(of: chat, in: id)
-        dismissQuestions(of: chat)
+        syncQuestions(of: chat, in: id)
     }
 
-    /// A question that arrives anyway, from an agent that asks without being told it may, is
-    /// put away at once so the turn goes on.
-    private func dismissQuestions(of chat: ChatSession) {
+    /// Tells the run which question a session waits on, and when it waits on none any more.
+    ///
+    /// In a session that may not ask, a question that arrives anyway, from an agent that asks
+    /// without being told it may, is put away at once so the turn goes on.
+    private func syncQuestions(of chat: ChatSession, in id: UUID) {
         let open = chat.elicitations
-        guard !open.isEmpty else { return }
-        Task {
-            for elicitation in open { await chat.dismiss(elicitation) }
+        guard takesQuestions.contains(id) else {
+            guard !open.isEmpty else { return }
+            Task {
+                for elicitation in open { await chat.dismiss(elicitation) }
+            }
+            return
+        }
+        if let message = open.first?.message, !ended.contains(id) {
+            guard reportedQuestions[id] != message else { return }
+            reportedQuestions[id] = message
+            continuation.yield(.questionAsked(sessionID: id, message: message))
+        } else if reportedQuestions.removeValue(forKey: id) != nil {
+            continuation.yield(.questionsSettled(sessionID: id))
+        }
+    }
+
+    /// The chat sends no event when the user answers a question, and the agent may think for a
+    /// while before the next one. Observing the questions tells the run right away that it no
+    /// longer waits.
+    private func watchQuestions(of chat: ChatSession, in id: UUID) {
+        withObservationTracking {
+            _ = chat.elicitations
+        } onChange: { [weak self, weak chat] in
+            // This runs before the change is applied, so the read is deferred.
+            Task { @MainActor in
+                guard let self, let chat, self.chats[id] === chat else { return }
+                self.syncQuestions(of: chat, in: id)
+                if !self.ended.contains(id) { self.watchQuestions(of: chat, in: id) }
+            }
         }
     }
 

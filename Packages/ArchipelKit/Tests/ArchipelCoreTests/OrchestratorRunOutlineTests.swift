@@ -26,6 +26,16 @@ struct OrchestratorRunOutlineTests {
         return tasks.map { t in row(outline, .task(t.id))?.status }
     }
 
+    @Test func thePlannerRowRestsUntilThereIsAGoalAndNeedsTheUserWhileItAsks() {
+        var new = OrchestratorRun(goal: "")
+        #expect(RunOutline(new).allRows == [RunOutline.Row(id: .planner, title: "Planner", status: .queued, symbolName: "sparkles")])
+        new.goal = "Add offline mode"
+        #expect(row(RunOutline(new), .planner)?.status == .working)
+        #expect(row(RunOutline(new, plannerAsks: true), .planner)?.status == .needsUser)
+        new.hold = .interrupted
+        #expect(row(RunOutline(new), .planner)?.status == .interrupted)
+    }
+
     @Test func taskStatusMapping() {
         let all: [(TaskStatus, RunItemStatus)] = [
             (.pending, .queued), (.running, .working), (.done, .done),

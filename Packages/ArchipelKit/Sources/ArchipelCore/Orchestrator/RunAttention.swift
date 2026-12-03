@@ -16,8 +16,11 @@ public enum RunAttentionState: Equatable, Sendable {
 /// sums up, badges or announces sessions then covers runs without knowing about them, and the
 /// unread mark and its rules stay in one place.
 public enum RunAttention {
-    /// `pendingPermission` is what the oldest unanswered permission request wants to do.
-    public static func state(of run: OrchestratorRun, pendingPermission: String?, persistenceFailed: Bool = false) -> RunAttentionState {
+    /// `pendingPermission` is what the oldest unanswered permission request wants to do, and
+    /// `pendingQuestion` what the oldest question an agent asked in its chat says.
+    public static func state(
+        of run: OrchestratorRun, pendingPermission: String?, pendingQuestion: String? = nil, persistenceFailed: Bool = false
+    ) -> RunAttentionState {
         if persistenceFailed { return .waiting(.question, "This run could not be saved, so it has stopped.") }
         switch run.phase {
         case .completed:
@@ -30,6 +33,8 @@ public enum RunAttention {
         // A request is about a tool call that is waiting right now, which is more pressing than
         // whatever the run as a whole is held for.
         if let pendingPermission { return .waiting(.permission, pendingPermission) }
+        // A question holds its agent's turn the same way, until it is answered in the chat.
+        if let pendingQuestion { return .waiting(.question, pendingQuestion) }
         if let hold = run.hold { return state(for: hold, in: run) }
         switch run.phase {
         case .planning:
