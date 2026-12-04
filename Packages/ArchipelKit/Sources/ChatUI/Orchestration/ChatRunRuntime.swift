@@ -1,3 +1,4 @@
+import AgentKit
 import ACPKit
 import ArchipelCore
 import Foundation
@@ -445,36 +446,19 @@ public struct AccessModes: Sendable {
         table[agent.rawValue]?[access] ?? []
     }
 
+    /// What each agent's `ACPSupport.accessModes` declares. An agent without chat support has no
+    /// entry.
+    ///
     /// No entry names a mode whose point is to skip the agent's own checks, such as Codex's full
     /// access: a run works unattended, and those checks are what is left when nobody is watching.
     ///
-    /// What "edit" means still differs by agent, and the difference matters. Claude's auto mode
-    /// and Codex's agent mode decide by themselves which commands are safe to run and ask about
-    /// the rest, which is what lets a run go on without the user. OpenCode's build mode asks about
-    /// nothing, so a run's own permission rules never see what an OpenCode worker does. It also
-    /// has no mode that asks before each change, so it has no entry for `.ask` and cannot take a
-    /// worker's role when the user wants to be asked about everything.
-    ///
-    /// Claude's plan mode is left out on purpose. It ends with a request to leave the mode, which
-    /// a run would have to refuse, and a planner or reviewer in the manual mode cannot edit
-    /// anything without asking either.
-    public static let builtIn = AccessModes([
-        "claude": [
-            .explore: ["default"],
-            .readOnly: ["default"],
-            .edit: ["auto", "acceptEdits"],
-            .ask: ["default"],
-        ],
-        "codex": [
-            .explore: ["read-only"],
-            .readOnly: ["read-only"],
-            .edit: ["agent", "workspace-write"],
-            .ask: ["read-only"],
-        ],
-        "opencode": [
-            .explore: ["plan"],
-            .readOnly: ["plan"],
-            .edit: ["build"],
-        ],
-    ])
+    /// What "edit" means still differs by agent, and the difference matters; each adapter says what
+    /// its modes stand for, and what it cannot take on.
+    public static let builtIn = AccessModes(registry: .builtIn)
+
+    public init(registry: AgentRegistry) {
+        self.init(Dictionary(uniqueKeysWithValues: registry.adapters.compactMap { adapter in
+            adapter.acp.map { (adapter.id, $0.accessModes) }
+        }))
+    }
 }

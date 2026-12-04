@@ -49,4 +49,41 @@ struct EffectiveAgentTests {
         #expect(!agent.isDetected)
         #expect(agent.reportsLifecycleThroughHooks == persisted.adapter.capabilities.reportsLifecycleThroughHooks)
     }
+
+    @Test func lookupsGoThroughTheGivenRegistry() {
+        let registry = AgentRegistry(adapters: [PromptlessAdapter(id: "claude", acceptsPrompts: false)])
+        // The built-in Claude accepts prompts, so a false here can only come from the fake.
+        #expect(!EffectiveAgent.resolve(persisted: .claude, runtime: nil, registry: registry).acceptsPrompts)
+        #expect(!EffectiveAgent.resolve(persisted: .claude, runtime: nil, interface: .acp, registry: registry).acceptsPrompts)
+        #expect(!EffectiveAgent.resolve(persisted: .shell, runtime: detected, registry: registry).acceptsPrompts)
+    }
+
+    @Test func aKindTheRegistryLacksRunsAsAShell() {
+        let registry = AgentRegistry(adapters: [])
+        #expect(EffectiveAgent.resolve(persisted: .claude, runtime: nil, registry: registry)
+            == EffectiveAgent(kind: .claude, acceptsPrompts: false, reportsLifecycleThroughHooks: false, isDetected: false))
+    }
+}
+
+private struct PromptlessAdapter: AgentAdapter {
+    let id: String
+    let acceptsPrompts: Bool
+    let displayName = "Fake"
+    let symbolName = "questionmark"
+    let executableName = "fake"
+    let hookSources: Set<String> = []
+
+    var capabilities: AgentCapabilities {
+        AgentCapabilities(
+            sessionID: .none, lifecycle: .terminal, acceptsPrompts: acceptsPrompts, answersApprovalsInTerminal: false,
+            usage: nil, reportsContextInTerminal: false, tracksSubagents: false, presetPlaceholder: "", settingsSections: []
+        )
+    }
+
+    func launchCommand(for context: LaunchContext) -> LaunchCommand {
+        LaunchCommand(executable: "/usr/bin/true", arguments: [], environment: [:])
+    }
+
+    func resumeCommand(for context: LaunchContext, agentSessionID: String) -> LaunchCommand? { nil }
+    func attentionReason(forTerminalNotification body: String) -> AttentionReason? { nil }
 }

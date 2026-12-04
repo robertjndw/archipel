@@ -1,3 +1,5 @@
+import ArchipelCore
+
 /// How an agent runs as a chat over the Agent Client Protocol instead of in a terminal.
 public struct ACPSupport: Sendable, Equatable {
     /// The agent's id in the ACP registry, which is where its adapter program and version come from.
@@ -17,6 +19,14 @@ public struct ACPSupport: Sendable, Equatable {
     /// describes, once the client says it can take them. Off unless the adapter is known to: one
     /// that is told so may stop reporting subagents the way the chat shows them without it.
     public var exposesSubagents: Bool
+    /// Which of the agent's mode ids fit each level of access an orchestrated run gives a role,
+    /// tried in order against the modes the agent offers. A level without an entry cannot be served
+    /// by this agent.
+    ///
+    /// No entry names a mode whose point is to skip the agent's own checks: a run works unattended,
+    /// and those checks are what is left when nobody is watching. What "edit" means still differs by
+    /// agent, so each adapter says what its entries stand for.
+    public var accessModes: [AccessLevel: [String]]
 
     public enum Launch: Sendable, Equatable {
         /// The agent's own CLI speaks ACP when started with these arguments.
@@ -33,7 +43,8 @@ public struct ACPSupport: Sendable, Equatable {
         sharesConversationIDs: Bool,
         environment: [String: String] = [:],
         rendersTerminalOutput: Bool = false,
-        exposesSubagents: Bool = false
+        exposesSubagents: Bool = false,
+        accessModes: [AccessLevel: [String]] = [:]
     ) {
         self.registryID = registryID
         self.launch = launch
@@ -41,5 +52,6 @@ public struct ACPSupport: Sendable, Equatable {
         self.environment = environment
         self.rendersTerminalOutput = rendersTerminalOutput
         self.exposesSubagents = exposesSubagents
+        self.accessModes = accessModes
     }
 }

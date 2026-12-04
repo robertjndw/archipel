@@ -41,21 +41,12 @@ extension AppModel {
         guard let launcher = await chatLauncher(for: agent) else {
             return ChatAgentServiceError.unsupported.signOutResult(agentName: agent.displayName)
         }
-        // A folder of its own, as for the model catalog: an agent reads the instructions and
-        // settings of where it starts, and no project of the user's should be opened to sign out.
-        let folder = runsDirectory.deletingLastPathComponent().appending(path: "agent-account", directoryHint: .isDirectory)
+        let service: ChatAgentService
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            service = try chatOpener.service(for: .account, launcher: launcher)
         } catch {
             return .failed("Couldn't sign out. \(error.localizedDescription)")
         }
-        let service = ChatAgentService(configuration: ChatSession.Configuration(
-            launcher: launcher,
-            workingDirectory: folder.path(percentEncoded: false),
-            clientInfo: Self.chatClientInfo,
-            // Signing out is no reason to download an adapter; one never installed holds no sign-in.
-            installsAdapter: false
-        ))
         let patience = Self.signOutPatience
         let agentName = agent.displayName
         return await withTaskGroup(of: SignOutResult?.self) { group in

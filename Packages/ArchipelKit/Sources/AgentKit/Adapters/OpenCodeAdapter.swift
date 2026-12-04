@@ -11,7 +11,30 @@ public struct OpenCodeAdapter: AgentAdapter {
     public let hookSources: Set<String> = ["opencode"]
 
     public var acp: ACPSupport? {
-        ACPSupport(registryID: "opencode", launch: .cli(arguments: ["acp"]), sharesConversationIDs: true)
+        ACPSupport(
+            registryID: "opencode",
+            launch: .cli(arguments: ["acp"]),
+            sharesConversationIDs: true,
+            // Build mode asks about nothing, so a run's own permission rules never see what an
+            // OpenCode worker does. There is no mode that asks before each change, so there is no
+            // entry for `.ask` and OpenCode cannot take a worker's role when the user wants to be
+            // asked about everything.
+            accessModes: [
+                .explore: ["plan"],
+                .readOnly: ["plan"],
+                .edit: ["build"],
+            ]
+        )
+    }
+
+    public var installURL: URL? { URL(string: "https://opencode.ai")! }
+
+    public var effortTiers: [RunEffort: RunEffortProfile.Tier] {
+        [
+            .economy: .init(thoughtLevel: "low"),
+            .balanced: .init(thoughtLevel: "medium"),
+            .thorough: .init(thoughtLevel: "high"),
+        ]
     }
 
     /// OpenCode rejects ids that do not start with this.
@@ -27,10 +50,45 @@ public struct OpenCodeAdapter: AgentAdapter {
             // The permission prompt is a row of buttons without a numbered menu to type into.
             answersApprovalsInTerminal: false,
             usage: nil,
+            reportsContextInTerminal: false,
             tracksSubagents: false,
             presetPlaceholder: "--standalone",
-            settingsSections: [.openCodeIntegration]
+            settingsSections: [
+                AgentSettingsSection(
+                    rows: [
+                        .folder(
+                            label: "Plugin",
+                            location: { Self.pluginDirectory(in: $0) },
+                            accessibilityIdentifier: "settings.openCode.reveal"
+                        ),
+                    ],
+                    footer: "OpenCode keeps using your background service and your providers. Archipel adds its plugin to each OpenCode it starts, next to the plugins in your own cli.json."
+                ),
+            ]
         )
+    }
+
+    /// OpenCode only loads a TUI plugin from a directory holding `tui.js`, and the bundled copy lives
+    /// inside the app, whose path changes with every update. A copy in the support directory also
+    /// keeps the path stable for the sessions that are still running.
+    static func pluginDirectory(in supportDirectory: URL) -> URL {
+        supportDirectory.appending(path: "opencode-plugin", directoryHint: .isDirectory)
+    }
+
+    static let pluginFileName = "tui.js"
+
+    /// When the plugin cannot be put in place, OpenCode runs without it.
+    public func prepare(_ context: PreparationContext) {
+        guard let source = context.bundledResource("archipel-opencode-tui", "js"),
+              let contents = try? Data(contentsOf: source)
+        else { return }
+        let directory = Self.pluginDirectory(in: context.supportDirectory)
+        let destination = directory.appending(path: Self.pluginFileName)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A running OpenCode may be reading the file, so only touch it when something changed.
+        if (try? Data(contentsOf: destination)) != contents {
+            try? contents.write(to: destination, options: .atomic)
+        }
     }
 
     /// `opencode --session` creates the session when the id is new and resumes it when it exists.
@@ -111,12 +169,23 @@ public struct OpenCodeAdapter: AgentAdapter {
     static func environment(_ context: LaunchContext) -> [String: String] {
         var environment = hookEnvironment(context)
         environment["ARCHIPEL_HOOK_BIN"] = context.hookExecutableURL.path
-        if let directory = context.opencodePluginDirectory, let userPlugins = context.opencodeUserPlugins {
+        if let directory = installedPluginDirectory(context),
+           // Read for each launch: OpenCode replaces its plugin list with ours, so a stale copy
+           // would drop plugins the user added since. Nil when the config cannot be read safely.
+           let userPlugins = OpenCodeCLIConfig.userPlugins(environment: context.environment, homeDirectory: context.homeDirectory) {
             environment["OPENCODE_CLI_CONFIG_CONTENT"] = OpenCodeCLIConfig.injectedConfig(
                 userPlugins: userPlugins,
                 pluginDirectory: directory
             )
         }
         return environment
+    }
+
+    /// Nil when `prepare(_:)` could not put the plugin in place.
+    static func installedPluginDirectory(_ context: LaunchContext) -> URL? {
+        guard let support = context.supportDirectory else { return nil }
+        let directory = pluginDirectory(in: support)
+        let installed = FileManager.default.fileExists(atPath: directory.appending(path: pluginFileName).path)
+        return installed ? directory : nil
     }
 }

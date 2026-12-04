@@ -12,9 +12,10 @@ public enum ClaudeUserHooks {
     public static let launchedByArchipelVariable = "ARCHIPEL_CLAUDE_HOOKS"
     public static let launchedByArchipelValue = "settings"
 
-    public enum Status: Equatable, Sendable {
-        case notInstalled, installed, outdated
-    }
+    public typealias Status = UserHooksStatus
+
+    /// Moves Claude's config directory, and with it the settings file.
+    public static let configDirectoryVariable = "CLAUDE_CONFIG_DIR"
 
     public enum Failure: Error, Equatable, LocalizedError {
         case invalidJSON(file: String)

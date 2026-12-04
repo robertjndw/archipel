@@ -2,14 +2,16 @@ import AgentKit
 import Foundation
 import Observation
 
-/// Installs and maintains Archipel's opt-in hook entries in the user's own Claude settings, so a
-/// Claude typed by hand into a shell tab reports to the app.
+/// Installs and maintains Archipel's opt-in hook entries in the user's own config of one agent
+/// (`AgentAdapter.userSettingsHooks`), so that agent typed by hand into a shell tab reports to the
+/// app.
 ///
 /// The entries point at the `HelperLink` in the support directory rather than into the app bundle,
 /// so moving or updating the app does not leave a stale path in a file the user owns. The link is
-/// repointed at launch while the setting is on, and stays when it is off since Codex uses it too.
+/// repointed at launch while the setting is on, and stays when it is off since agents that trust
+/// hooks by command line point at it too.
 @Observable
-final class ClaudeUserHooksController {
+final class UserSettingsHooksController {
     enum State: Equatable {
         case unknown, notInstalled, installed, outdated
         /// Running from a read-only randomized path (a downloaded app opened without being moved),
@@ -19,9 +21,12 @@ final class ClaudeUserHooksController {
     }
 
     private(set) var state: State = .unknown
-    /// Where the entries live. Nil until the login shell has been asked for CLAUDE_CONFIG_DIR.
+    /// Where the entries live. Nil until the login shell has been asked for the variables that
+    /// locate it.
     private(set) var settingsFile: URL?
+    let agentID: String
 
+    @ObservationIgnored private let hooks: UserSettingsHooks
     @ObservationIgnored private let helperLink: HelperLink
     @ObservationIgnored private var link: URL { helperLink.url }
     @ObservationIgnored private let socketURL: URL
@@ -30,28 +35,41 @@ final class ClaudeUserHooksController {
     /// the file half-written.
     @ObservationIgnored private var lastOperation: Task<Void, Never>?
 
-    init(helperLink: HelperLink, socketURL: URL, settings: AppSettings) {
+    init(agentID: String, hooks: UserSettingsHooks, helperLink: HelperLink, socketURL: URL, settings: AppSettings) {
+        self.agentID = agentID
+        self.hooks = hooks
         self.helperLink = helperLink
         self.socketURL = socketURL
         self.settings = settings
-        settingsFile = settings.claudeUserHooksFilePath.map { URL(fileURLWithPath: $0) }
+        settingsFile = settings.userHooksFilePath(for: agentID).map { URL(fileURLWithPath: $0) }
+    }
+
+    /// The switch in Settings, as the user last left it.
+    var isEnabled: Bool {
+        get { settings.userHooksEnabled(for: agentID) }
+        set { settings.setUserHooksEnabled(newValue, for: agentID) }
+    }
+
+    private var rememberedFilePath: String? {
+        get { settings.userHooksFilePath(for: agentID) }
+        set { settings.setUserHooksFilePath(newValue, for: agentID) }
     }
 
     /// Fire and forget. Does nothing while the switch is off, so launches skip the login shell
     /// lookup unless the feature is in use.
     func refreshAtLaunch() {
         enqueue { [self] in
-            guard settings.claudeUserHooksEnabled else { return }
+            guard isEnabled else { return }
             if isTranslocated {
                 set(.translocated)
                 return
             }
             let (file, isRemembered) = await targetFile()
-            let (link, helperLink, socket) = (link, helperLink, socketURL)
-            let result = await Task.detached { () -> Result<ClaudeUserHooks.Status, Error> in
+            let (hooks, link, helperLink, socket) = (hooks, link, helperLink, socketURL)
+            let result = await Task.detached { () -> Result<UserHooksStatus, Error> in
                 Result {
                     try helperLink.refresh()
-                    return try ClaudeUserHooks.status(file: file, link: link, socket: socket)
+                    return try hooks.status(file, link, socket)
                 }
             }.value
             switch result {
@@ -62,8 +80,8 @@ final class ClaudeUserHooksController {
                 // out) may be the wrong file, and turning the switch off then would leave live
                 // entries behind with nothing to remove them.
                 if isRemembered {
-                    settings.claudeUserHooksEnabled = false
-                    settings.claudeUserHooksFilePath = nil
+                    isEnabled = false
+                    rememberedFilePath = nil
                 }
                 set(.notInstalled)
             case .success(.installed):
@@ -77,17 +95,17 @@ final class ClaudeUserHooksController {
     func setEnabled(_ on: Bool) async {
         await run { [self] in
             if on, isTranslocated {
-                settings.claudeUserHooksEnabled = false
+                isEnabled = false
                 set(.translocated)
                 return
             }
             let (file, _) = on ? (await resolveSettingsFile(), false) : await targetFile()
-            // Turning on after CLAUDE_CONFIG_DIR changed would otherwise strand the old file's entries.
-            let previous = settings.claudeUserHooksFilePath.map { URL(fileURLWithPath: $0) }
+            // Turning on after the config directory moved would otherwise strand the old file's entries.
+            let previous = rememberedFilePath.map { URL(fileURLWithPath: $0) }
             let succeeded = await apply(install: on, file: file, alsoRemoveFrom: on && previous != file ? previous : nil)
             // A failed install leaves nothing behind, so the switch stays off. A failed removal may
             // leave entries in place, but the user asked for off.
-            settings.claudeUserHooksEnabled = on && succeeded
+            isEnabled = on && succeeded
         }
     }
 
@@ -117,12 +135,12 @@ final class ClaudeUserHooksController {
 
     private func refreshState() async {
         let (file, _) = await targetFile()
-        let (link, socket) = (link, socketURL)
+        let (hooks, link, socket) = (hooks, link, socketURL)
         let result = await Task.detached {
-            Result { try ClaudeUserHooks.status(file: file, link: link, socket: socket) }
+            Result { try hooks.status(file, link, socket) }
         }.value
         switch result {
-        case .success(.notInstalled): set(isTranslocated && settings.claudeUserHooksEnabled ? .translocated : .notInstalled)
+        case .success(.notInstalled): set(isTranslocated && isEnabled ? .translocated : .notInstalled)
         case .success(.installed): set(.installed)
         case .success(.outdated): set(.outdated)
         case .failure(let error): set(.failed(error.localizedDescription))
@@ -132,22 +150,22 @@ final class ClaudeUserHooksController {
     /// Returns whether the file ended up as asked.
     @discardableResult
     private func apply(install: Bool, file: URL, alsoRemoveFrom old: URL? = nil) async -> Bool {
-        let (link, helperLink, socket) = (link, helperLink, socketURL)
-        let result = await Task.detached { () -> Result<ClaudeUserHooks.Status, Error> in
+        let (hooks, link, helperLink, socket) = (hooks, link, helperLink, socketURL)
+        let result = await Task.detached { () -> Result<UserHooksStatus, Error> in
             Result {
-                if let old { try? ClaudeUserHooks.uninstall(file: old, link: link) }
+                if let old { try? hooks.uninstall(old, link) }
                 if install {
                     try helperLink.refresh()
-                    try ClaudeUserHooks.install(file: file, link: link, socket: socket)
+                    try hooks.install(file, link, socket)
                 } else {
-                    try ClaudeUserHooks.uninstall(file: file, link: link)
+                    try hooks.uninstall(file, link)
                 }
-                return try ClaudeUserHooks.status(file: file, link: link, socket: socket)
+                return try hooks.status(file, link, socket)
             }
         }.value
         switch result {
         case .success(let status):
-            settings.claudeUserHooksFilePath = install ? file.path : nil
+            rememberedFilePath = install ? file.path : nil
             if settingsFile != file { settingsFile = file }
             set(status == .installed ? .installed : status == .outdated ? .outdated : .notInstalled)
             return true
@@ -164,28 +182,29 @@ final class ClaudeUserHooksController {
     /// Prefers the remembered file, since that is where our entries are. Asks the login shell only
     /// when there is none.
     private func targetFile() async -> (file: URL, isRemembered: Bool) {
-        if let path = settings.claudeUserHooksFilePath {
+        if let path = rememberedFilePath {
             return (URL(fileURLWithPath: path), true)
         }
         return (await resolveSettingsFile(), false)
     }
 
-    /// Claude's config directory is usually exported from an rc file, which an app started from
-    /// the Dock never sees. A value is cached for the app's lifetime. Nil is not, since an unset
-    /// variable looks the same as a shell that timed out.
-    @ObservationIgnored private var configDirectory: String?
+    /// The variables that locate the file (an agent's config directory, say) are usually exported
+    /// from an rc file, which an app started from the Dock never sees. A value is cached for the
+    /// app's lifetime. Nil is not, since an unset variable looks the same as a shell that timed out.
+    @ObservationIgnored private var loginVariables: [String: String] = [:]
 
     private func resolveSettingsFile() async -> URL {
-        if configDirectory == nil {
+        for name in hooks.settingsFileVariables where loginVariables[name] == nil {
             // Detached because the lookup blocks on a subprocess and would otherwise run on the
             // main actor, which this class inherits.
-            let fromShell = await Task.detached { await LoginEnvironment.resolveVariable("CLAUDE_CONFIG_DIR") }.value
-            configDirectory = fromShell
+            let fromShell = await Task.detached { await LoginEnvironment.resolveVariable(name) }.value
+            loginVariables[name] = fromShell
         }
-        let file = ClaudeUserHooks.settingsFile(
-            configDirectory: configDirectory ?? ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"],
-            home: FileManager.default.homeDirectoryForCurrentUser
-        )
+        var environment: [String: String] = [:]
+        for name in hooks.settingsFileVariables {
+            environment[name] = loginVariables[name] ?? ProcessInfo.processInfo.environment[name]
+        }
+        let file = hooks.settingsFile(environment, FileManager.default.homeDirectoryForCurrentUser)
         if settingsFile != file { settingsFile = file }
         return file
     }

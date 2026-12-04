@@ -93,9 +93,9 @@ extension ChatSession {
         public var listFiles: @Sendable (_ folder: URL) async throws -> [String] = WorktreeFileIndex.gitFiles
         /// See `ACPClient.initialize(clientInfo:rendersTerminalOutput:features:)`.
         public var rendersTerminalOutput = false
-        /// What the chat advertises to the agent; the app passes `.chat`. Empty by default, so
-        /// a session nobody looks at, such as one that only reads the model list, asks for
-        /// nothing it would not show.
+        /// What the chat advertises to the agent, as `ChatOpener` decides it for the chat's
+        /// purpose. Empty by default, so a session nobody looks at, such as one that only reads
+        /// the model list, asks for nothing it would not show.
         public var features: ClientFeatures = []
         /// The MCP servers to give the agent, asked once for each attempt to open a session so a
         /// retry or restart sees edited settings, and so secret values are read as late as
@@ -118,27 +118,6 @@ extension ChatSession {
             self.resolveLaunch = resolveLaunch
             self.connect = connect
             self.timing = timing
-        }
-
-        /// Launches through `launcher`. With `installsAdapter` false an adapter that is not
-        /// installed yet is not installed either, and starting fails with
-        /// `ChatLaunchError.adapterNotInstalled`: for `ChatAgentService` work the user did not
-        /// open a chat for.
-        public init(
-            launcher: ChatLauncher,
-            workingDirectory: String,
-            existingAgentSessionID: String? = nil,
-            clientInfo: Implementation,
-            installsAdapter: Bool = true
-        ) {
-            self.init(
-                agentName: launcher.agentName,
-                workingDirectory: workingDirectory,
-                existingAgentSessionID: existingAgentSessionID,
-                clientInfo: clientInfo,
-                resolveLaunch: { progress in try await launcher.resolve(installing: installsAdapter, progress: progress) }
-            )
-            rendersTerminalOutput = launcher.support.rendersTerminalOutput
         }
     }
 }
@@ -182,6 +161,20 @@ public struct ChatFailure: Sendable, Equatable {
             ),
             title: "Sign In to \(agentName)",
             message: "\(agentName) needs you to sign in before it can answer."
+        )
+    }
+
+    /// The agent could not be prepared, started or initialized.
+    static func couldNotStart(agentName: String, message: String, details: String? = nil) -> ChatFailure {
+        ChatFailure(reason: .couldNotStart, title: "Could Not Start \(agentName)", message: message, details: details)
+    }
+
+    /// The agent answered `initialize` with a protocol `version` this app does not speak.
+    static func unsupportedProtocolVersion(_ version: Int, agentName: String) -> ChatFailure {
+        ChatFailure(
+            reason: .unsupportedProtocolVersion(version),
+            title: "This Version of \(agentName) Is Not Supported",
+            message: "\(agentName) uses chat protocol version \(version), but Archipel supports version \(ACPClient.protocolVersion). Updating Archipel or \(agentName) may help."
         )
     }
 }

@@ -31,3 +31,18 @@ enum LaunchFixture {
         return try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
     }
 }
+
+/// A transcript in a temporary file, for reading through an adapter's `TranscriptReader`.
+enum TranscriptFile {
+    static func make(_ lines: [String]) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "transcript-\(UUID().uuidString).jsonl")
+        try Data(lines.joined(separator: "\n").utf8).write(to: url)
+        return url
+    }
+
+    static func with<T>(_ lines: [String], _ body: (URL) throws -> T) throws -> T {
+        let url = try make(lines)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try body(url)
+    }
+}

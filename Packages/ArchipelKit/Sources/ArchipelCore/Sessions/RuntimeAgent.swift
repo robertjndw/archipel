@@ -6,11 +6,11 @@ public struct RuntimeAgent: Equatable, Sendable {
     public var kind: AgentKind
     /// Nil while only a hook has announced the agent and no scan has found its process yet.
     public var process: ProcessIdentity?
-    /// Set once a hook from the user's own Claude settings arrived from this run. Until then the
+    /// Set once a hook from the user's own agent settings arrived from this run. Until then the
     /// app relies on the terminal alone.
     public var reportsThroughHooks: Bool
-    /// The conversation whose hooks count. Others arrive too, from a `claude -p` the agent runs
-    /// through its Bash tool, which inherits the tab's environment.
+    /// The conversation whose hooks count. Others arrive too from a nested run that inherits the
+    /// tab's environment, such as a `claude -p` that Claude runs through its Bash tool.
     public var agentSessionID: String?
 
     public init(kind: AgentKind, process: ProcessIdentity? = nil, reportsThroughHooks: Bool = false, agentSessionID: String? = nil) {
@@ -38,12 +38,13 @@ public struct ForegroundObservation: Equatable, Sendable {
 
 /// Which agent, if any, is running inside one shell tab. Two sources feed it: scans of the
 /// terminal's foreground, which see any agent but only every few seconds, and hooks from the
-/// user's Claude settings, which are precise but only there when the user installed them.
+/// user's own agent settings, which are precise but only there when the user installed them.
 ///
-/// A hook can carry a `sender`, the nearest Claude process above the hook helper. Once the agent's
-/// process is known, that separates the agent's own hooks from those of a `claude -p` it runs
-/// through its Bash tool, which inherits the tab's environment. Older helpers send no sender, and
-/// then only the conversation id tells them apart.
+/// A hook can carry a `sender`, the nearest process above the hook helper that is the agent the
+/// hook came from. Once the agent's process is known, that separates the agent's own hooks from
+/// those of a nested run that inherits the tab's environment, such as a `claude -p` that Claude
+/// runs through its Bash tool. Older helpers send no sender, and then only the conversation id
+/// tells them apart.
 public struct RuntimeAgentState: Equatable, Sendable {
     /// Claude still takes a moment to shut down after SessionEnd, and a scan in that moment must not
     /// bring it back. Longer, and a SessionEnd that did not end the process (a conversation switch,
@@ -102,13 +103,24 @@ public struct RuntimeAgentState: Equatable, Sendable {
         if ended?.process == process { ended = nil }
     }
 
-    /// Claude's SessionStart. `source` is `startup`, `resume`, `clear` or `compact`.
-    public mutating func hookStarted(agentSessionID: String?, source: String?, sender: ProcessIdentity? = nil, at now: Date = Date()) {
+    /// The start of a conversation, reported by a hook of the agent `kind`. While another kind of
+    /// agent holds the tab, its hooks are not this one's to act on: an agent can run a different
+    /// one through its shell tool, which inherits the tab's environment, and without a sender only
+    /// the kind tells the two apart. The same goes for `hookEnded` and `hookEvent`. `source` says what
+    /// started it, in Claude's SessionStart terms: `startup`, `resume`, `clear` or `compact`.
+    public mutating func hookStarted(
+        kind: AgentKind,
+        agentSessionID: String?,
+        source: String?,
+        sender: ProcessIdentity? = nil,
+        at now: Date = Date()
+    ) {
         guard var current = agent else {
-            agent = RuntimeAgent(kind: .claude, reportsThroughHooks: true, agentSessionID: agentSessionID)
+            agent = RuntimeAgent(kind: kind, reportsThroughHooks: true, agentSessionID: agentSessionID)
             unattachedSince = now
             return
         }
+        guard current.kind == kind else { return }
         switch origin(of: sender) {
         case .other:
             return
@@ -116,14 +128,15 @@ public struct RuntimeAgentState: Equatable, Sendable {
             current.agentSessionID = agentSessionID ?? current.agentSessionID
         case .unknown:
             if current.agentSessionID == nil {
-                // A scan found this Claude but none of its hooks arrived. Its own SessionStart would
-                // have arrived right away, so a startup now is more likely a `claude -p` it runs.
+                // A scan found this agent but none of its hooks arrived. Its own start would have
+                // arrived right away, so a startup now is more likely a nested run, such as a
+                // `claude -p` that Claude runs.
                 if source == "startup", current.process != nil, !current.reportsThroughHooks { return }
                 current.agentSessionID = agentSessionID
             } else if current.agentSessionID == agentSessionID {
                 break
             } else if source == "startup" {
-                // A second Claude starting up inside the first one.
+                // A second agent starting up inside the first one.
                 return
             } else {
                 // /clear and /resume carry on in the same process under another conversation id.
@@ -134,10 +147,16 @@ public struct RuntimeAgentState: Equatable, Sendable {
         agent = current
     }
 
-    /// Claude's SessionEnd.
-    public mutating func hookEnded(agentSessionID: String?, reason: String?, sender: ProcessIdentity? = nil, at now: Date = Date()) {
+    /// The end of a conversation, in Claude's SessionEnd terms.
+    public mutating func hookEnded(
+        kind: AgentKind,
+        agentSessionID: String?,
+        reason: String?,
+        sender: ProcessIdentity? = nil,
+        at now: Date = Date()
+    ) {
         // /clear ends the conversation, not the process; SessionStart with the new id follows.
-        guard reason != "clear", let current = agent else { return }
+        guard reason != "clear", let current = agent, current.kind == kind else { return }
         switch origin(of: sender) {
         case .other:
             return
@@ -150,12 +169,12 @@ public struct RuntimeAgentState: Equatable, Sendable {
         clearAgent()
     }
 
-    /// Any other hook. False when it comes from some other Claude and must be ignored.
-    public mutating func hookEvent(agentSessionID: String?, sender: ProcessIdentity? = nil) -> Bool {
-        // Without an agent this is a straggler from one that already ended, or from a Claude
+    /// Any other hook. False when it comes from some other run and must be ignored.
+    public mutating func hookEvent(kind: AgentKind, agentSessionID: String?, sender: ProcessIdentity? = nil) -> Bool {
+        // Without an agent this is a straggler from one that already ended, or from an agent
         // started before the hooks were installed that no scan has found yet. Either way the
         // next scan decides.
-        guard var current = agent else { return false }
+        guard var current = agent, current.kind == kind else { return false }
         switch origin(of: sender) {
         case .other:
             return false
@@ -190,19 +209,10 @@ public struct RuntimeAgentState: Equatable, Sendable {
     }
 }
 
-/// Recognises agents and shells by their process label (see `ProcessLabel`).
+/// Recognises shells by their process label (see `ProcessLabel`). Which agent runs under a label is
+/// each agent's own business, declared with its adapter.
 public enum AgentProcessMatcher {
     private static let shells: Set<String> = ["sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "tcsh", "csh", "elvish"]
-
-    /// The native install runs as `claude` (its kernel name is the version number, so only argv
-    /// says what it is). The npm package runs as `node .../@anthropic-ai/claude-code/cli.js`,
-    /// which `ProcessLabel` names after the package.
-    public static func agent(forLabel label: String) -> AgentKind? {
-        switch label {
-        case "claude", "claude-code": .claude
-        default: nil
-        }
-    }
 
     /// Login shells are started with a leading dash in argv[0].
     public static func isShell(label: String) -> Bool {
@@ -224,16 +234,5 @@ public enum AgentProcessMatcher {
             // `-c` also hides in a group of short options, as in `zsh -lc`.
             return argument.hasPrefix("--") || !argument.contains("c")
         }
-    }
-}
-
-/// Claude's own OSC 9 desktop notifications, the only requests a Claude without hooks reports.
-public enum ClaudeTerminalNotification {
-    /// Nil for the idle reminder Claude posts a minute after a turn ends. It asks for nothing.
-    public static func reason(forBody body: String) -> AttentionReason? {
-        let text = body.lowercased()
-        if text.contains("waiting for your input") { return nil }
-        if text.contains("permission") { return .permission }
-        return .question
     }
 }

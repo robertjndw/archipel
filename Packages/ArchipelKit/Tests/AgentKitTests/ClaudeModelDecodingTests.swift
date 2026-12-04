@@ -25,6 +25,23 @@ struct ClaudeModelDecodingTests {
         #expect(try decode(#"{"model":{"id":"claude-fable-5","display_name":""}}"#)?.model == "claude-fable-5")
     }
 
+    /// Before the first reply, as after /clear, the status line has no context to report, and
+    /// whatever the session showed belongs to the conversation that came before.
+    @Test func aStatusLineWithoutAContextClearsIt() throws {
+        let fresh = try #require(try decode(#"{"model":{"id":"claude-fable-5"}}"#))
+        #expect(fresh.clearsContext)
+        let window = #""context_window":{"total_input_tokens":1000,"context_window_size":200000,"current_usage":{}}"#
+        #expect(try decode("{\(window)}")?.clearsContext == false)
+    }
+
+    /// Claude runs no hook when a turn is interrupted, but redraws its status line.
+    @Test func everyStatusLineIsACueThatTheConversationMayHaveChanged() throws {
+        #expect(try decode(#"{"model":{"id":"claude-fable-5"}}"#)?.conversationMayHaveChanged == true)
+        let stop = try #require(HookDecoder.decode(source: "claude", payload: ["hook_event_name": "Stop"]))
+        #expect(!stop.conversationMayHaveChanged)
+        #expect(!stop.clearsContext)
+    }
+
     @Test func theModelReachesTheHookMessage() throws {
         let session = UUID()
         let line = Data(#"{"session": "\#(session.uuidString)", "source": "claude-statusline", "payload": {"model": {"display_name": "Fable 5"}}}"#.utf8)

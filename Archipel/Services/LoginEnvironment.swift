@@ -31,6 +31,18 @@ enum LoginEnvironment {
         return answer
     }
 
+    /// The app's own environment with what the login shell exports laid over it, for reading an
+    /// agent's files where its sessions write them. Empty exports count as unset, as in
+    /// `resolveVariable`, so the app's own value stands then.
+    nonisolated static func resolvedEnvironment() async -> [String: String] {
+        resolvedEnvironment(exported: await exported.value ?? [:])
+    }
+
+    /// The same, for a caller that already awaited `exported`.
+    nonisolated static func resolvedEnvironment(exported: [String: String]) -> [String: String] {
+        ProcessInfo.processInfo.environment.merging(exported.filter { !$0.value.isEmpty }) { $1 }
+    }
+
     private nonisolated static let startMarker = Data("<<archipel:env>>".utf8)
     private nonisolated static let endMarker = Data("<<archipel:end>>".utf8)
 

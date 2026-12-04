@@ -18,7 +18,7 @@ struct UsageDecoderTests {
         }}
         """)
         let usage = try #require(UsageDecoder.claudeStatusLine(payload, at: now))
-        #expect(usage == ProviderUsage(provider: .claude, windows: [
+        #expect(usage == ProviderUsage(provider: ClaudeAdapter.usageProvider, windows: [
             UsageWindow(usedPercent: 42, windowMinutes: 300, resetsAt: Date(timeIntervalSince1970: 1_800_003_600)),
             UsageWindow(usedPercent: 18.5, windowMinutes: 10080, resetsAt: Date(timeIntervalSince1970: 1_800_400_000)),
         ], updatedAt: now))
@@ -47,7 +47,7 @@ struct UsageDecoderTests {
         {"timestamp":"2026-11-06T22:46:00Z","type":"response_item","payl
         """
         let usage = try #require(UsageDecoder.latestCodexUsage(inLog: Data(log.utf8), at: now))
-        #expect(usage.provider == .codex)
+        #expect(usage.provider == CodexAdapter.usageProvider)
         #expect(usage.windows.map(\.usedPercent) == [12, 4])
         #expect(usage.windows.map(\.shortLabel) == ["5h", "week"])
     }
@@ -93,12 +93,19 @@ struct UsageDecoderTests {
     }
 }
 
-struct CodexSessionLogsTests {
+/// Codex's limits are read again on demand from its session logs, which it keeps in
+/// `$CODEX_HOME/sessions/YYYY/MM/DD/*.jsonl`.
+struct CodexUsageRefreshTests {
+    private func read(codexHome: URL) throws -> ProviderUsage? {
+        let refresh = try #require(CodexAdapter().capabilities.usage?.refresh)
+        return refresh.read(["CODEX_HOME": codexHome.path])
+    }
+
     @Test func findsTheNewestLogWithLimits() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "codex-logs-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let home = FileManager.default.temporaryDirectory.appending(path: "codex-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
         func write(_ path: String, _ text: String) throws {
-            let url = root.appending(path: path)
+            let url = home.appending(path: "sessions").appending(path: path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
         }
@@ -110,12 +117,12 @@ struct CodexSessionLogsTests {
         // Newest, but the session never got a reply.
         try write("2026/11/07/rollout-c.jsonl", #"{"type":"session_meta","payload":{}}"# + "\n")
 
-        #expect(CodexSessionLogs.newest(in: root, limit: 5).map(\.lastPathComponent) == ["rollout-c.jsonl", "rollout-b.jsonl", "rollout-a.jsonl"])
-        #expect(CodexSessionLogs.latestUsage(in: root, at: now)?.windows.first?.usedPercent == 7)
+        let usage = try #require(try read(codexHome: home))
+        #expect(usage.provider == CodexAdapter.usageProvider)
+        #expect(usage.windows.first?.usedPercent == 7)
     }
 
-    @Test func missingFolder() {
-        let root = URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)")
-        #expect(CodexSessionLogs.latestUsage(in: root, at: now) == nil)
+    @Test func missingFolder() throws {
+        #expect(try read(codexHome: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)")) == nil)
     }
 }

@@ -3,7 +3,7 @@ import ArchipelCore
 import Foundation
 
 extension AppModel {
-    /// Claude's status line sends the context window on every redraw. Only a request going out or
+    /// A status line can send the context window on every redraw. Only a request going out or
     /// coming back changes it, so the rest are dropped before they re-render the status bar.
     func recordContext(_ context: SessionContext, for id: Session.ID) {
         let previous = sessionContexts[id]
@@ -20,17 +20,23 @@ extension AppModel {
     /// Reads when the session's prompt cache goes cold from the end of its transcript, which can
     /// run to many megabytes, so off the main actor.
     func refreshPromptCache(for id: Session.ID) {
-        guard let path = sessionContexts[id]?.transcriptPath else { return }
+        guard let path = sessionContexts[id]?.transcriptPath, let reader = transcriptReader(for: id) else { return }
         promptCacheReads[id]?.cancel()
         promptCacheReads[id] = Task {
             let url = URL(fileURLWithPath: path)
-            let state = await Task.detached(priority: .utility) { ClaudeTranscript.cacheState(at: url) }.value
+            let state = await Task.detached(priority: .utility) { reader.promptCache(at: url) }.value
             // A newer read was started meanwhile, or the session went away.
             guard !Task.isCancelled, sessionContexts[id]?.transcriptPath == path else { return }
             promptCacheReads[id] = nil
             // A transcript that could not be read says nothing new, so what was known stays.
             if let state, state != promptCaches[id] { promptCaches[id] = state }
         }
+    }
+
+    /// The reader for the transcript of the agent the session was started with. Only that agent's
+    /// hooks are admitted, and they are what name the transcript.
+    func transcriptReader(for id: Session.ID) -> (any TranscriptReader)? {
+        workspace.session(id: id)?.agent.adapter.transcriptReader
     }
 
     /// The model the session runs on. A chat knows it from its agent. A terminal has what Claude's

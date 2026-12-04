@@ -20,13 +20,13 @@ struct RuntimeAgentTests {
     private func hooked(_ id: String = "a") -> RuntimeAgentState {
         var state = RuntimeAgentState()
         state.observe(claude(first))
-        state.hookStarted(agentSessionID: id, source: "startup", sender: first)
+        state.hookStarted(kind: .claude, agentSessionID: id, source: "startup", sender: first)
         return state
     }
 
     /// `#expect` cannot take a mutating call.
     private func accepts(_ state: inout RuntimeAgentState, _ id: String, sender: ProcessIdentity? = nil) -> Bool {
-        state.hookEvent(agentSessionID: id, sender: sender)
+        state.hookEvent(kind: .claude, agentSessionID: id, sender: sender)
     }
 
     /// Found by a scan, before any of its hooks (or with the hooks turned on while it ran).
@@ -74,7 +74,7 @@ struct RuntimeAgentTests {
 
     @Test func aHookOnlyAgentWaitsForTheShell() {
         var state = RuntimeAgentState()
-        state.hookStarted(agentSessionID: "a", source: "startup")
+        state.hookStarted(kind: .claude, agentSessionID: "a", source: "startup")
         #expect(state.agent == RuntimeAgent(kind: .claude, reportsThroughHooks: true, agentSessionID: "a"))
         // An unrecognised wrapper in the foreground doesn't tell whether Claude runs under it.
         state.observe(otherProgram)
@@ -83,14 +83,14 @@ struct RuntimeAgentTests {
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first, reportsThroughHooks: true, agentSessionID: "a"))
 
         var waiting = RuntimeAgentState()
-        waiting.hookStarted(agentSessionID: "a", source: "startup")
+        waiting.hookStarted(kind: .claude, agentSessionID: "a", source: "startup")
         waiting.observe(shellBack)
         #expect(waiting.agent == nil)
     }
 
     @Test func anAgentThatEndedIsNotFoundAgainWhileItShutsDown() {
         var state = hooked()
-        state.hookEnded(agentSessionID: "a", reason: "prompt_input_exit")
+        state.hookEnded(kind: .claude, agentSessionID: "a", reason: "prompt_input_exit")
         #expect(state.agent == nil)
         state.observe(claude(first))
         #expect(state.agent == nil)
@@ -102,10 +102,10 @@ struct RuntimeAgentTests {
 
     @Test func aNestedClaudeIsIgnored() {
         var state = hooked()
-        state.hookStarted(agentSessionID: "nested", source: "startup")
+        state.hookStarted(kind: .claude, agentSessionID: "nested", source: "startup")
         #expect(state.agent?.agentSessionID == "a")
         #expect(accepts(&state, "nested") == false)
-        state.hookEnded(agentSessionID: "nested", reason: "other")
+        state.hookEnded(kind: .claude, agentSessionID: "nested", reason: "other")
         #expect(state.agent?.agentSessionID == "a")
         #expect(accepts(&state, "a"))
     }
@@ -113,9 +113,9 @@ struct RuntimeAgentTests {
     @Test func clearMovesToTheNewConversation() {
         var state = hooked()
         // Only /clear ends a conversation without ending the process.
-        state.hookEnded(agentSessionID: "a", reason: "clear")
+        state.hookEnded(kind: .claude, agentSessionID: "a", reason: "clear")
         #expect(state.agent?.agentSessionID == "a")
-        state.hookStarted(agentSessionID: "b", source: "clear")
+        state.hookStarted(kind: .claude, agentSessionID: "b", source: "clear")
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first, reportsThroughHooks: true, agentSessionID: "b"))
         #expect(accepts(&state, "a") == false)
         #expect(accepts(&state, "b"))
@@ -123,7 +123,7 @@ struct RuntimeAgentTests {
 
     @Test func resumeRepinsWithoutAnEnd() {
         var state = hooked()
-        state.hookStarted(agentSessionID: "b", source: "resume")
+        state.hookStarted(kind: .claude, agentSessionID: "b", source: "resume")
         #expect(state.agent?.agentSessionID == "b")
         #expect(state.agent?.process == first)
     }
@@ -138,15 +138,15 @@ struct RuntimeAgentTests {
     @Test func hooksWithoutAnAgentAreIgnored() {
         var state = RuntimeAgentState()
         #expect(accepts(&state, "a") == false)
-        state.hookEnded(agentSessionID: "a", reason: "other")
+        state.hookEnded(kind: .claude, agentSessionID: "a", reason: "other")
         #expect(state == RuntimeAgentState())
     }
 
     @Test func endOfAnotherConversationIsIgnored() {
         var state = hooked()
-        state.hookEnded(agentSessionID: "z", reason: "logout")
+        state.hookEnded(kind: .claude, agentSessionID: "z", reason: "logout")
         #expect(state.agent != nil)
-        state.hookEnded(agentSessionID: "a", reason: "logout")
+        state.hookEnded(kind: .claude, agentSessionID: "a", reason: "logout")
         #expect(state.agent == nil)
     }
 
@@ -154,10 +154,10 @@ struct RuntimeAgentTests {
 
     @Test func aNestedClaudeCannotTakeOverAScannedOne() {
         var state = scanned()
-        state.hookStarted(agentSessionID: "nested", source: "startup", sender: nested, at: now)
+        state.hookStarted(kind: .claude, agentSessionID: "nested", source: "startup", sender: nested, at: now)
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first))
         #expect(accepts(&state, "nested", sender: nested) == false)
-        state.hookEnded(agentSessionID: "nested", reason: "other", sender: nested, at: now)
+        state.hookEnded(kind: .claude, agentSessionID: "nested", reason: "other", sender: nested, at: now)
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first))
         // Its end must not keep the real one from being found either.
         state.observe(claude(first), at: now + 1)
@@ -166,7 +166,7 @@ struct RuntimeAgentTests {
 
     @Test func aNestedClaudeCannotTakeOverAHookedOne() {
         var state = hooked()
-        state.hookStarted(agentSessionID: "nested", source: "resume", sender: nested, at: now)
+        state.hookStarted(kind: .claude, agentSessionID: "nested", source: "resume", sender: nested, at: now)
         #expect(state.agent?.agentSessionID == "a")
         #expect(accepts(&state, "a", sender: nested) == false)
     }
@@ -175,9 +175,9 @@ struct RuntimeAgentTests {
         // An older helper sends no sender, and the scanned Claude's own SessionStart would have
         // arrived long ago.
         var state = scanned()
-        state.hookStarted(agentSessionID: "nested", source: "startup", at: now)
+        state.hookStarted(kind: .claude, agentSessionID: "nested", source: "startup", at: now)
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first))
-        state.hookStarted(agentSessionID: "b", source: "startup", sender: first, at: now)
+        state.hookStarted(kind: .claude, agentSessionID: "b", source: "startup", sender: first, at: now)
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first, reportsThroughHooks: true, agentSessionID: "b"))
     }
 
@@ -185,8 +185,33 @@ struct RuntimeAgentTests {
         var state = hooked()
         #expect(accepts(&state, "z", sender: first))
         #expect(state.agent?.agentSessionID == "z")
-        state.hookEnded(agentSessionID: "other", reason: "logout", sender: first, at: now)
+        state.hookEnded(kind: .claude, agentSessionID: "other", reason: "logout", sender: first, at: now)
         #expect(state.agent == nil)
+    }
+
+    /// Nothing here is Claude's: the agent a hook announces is whoever sent it, and a scan of
+    /// another agent replaces it as it would any other run.
+    @Test func anyAgentCanBeAnnouncedByItsHooks() {
+        let other = AgentKind(rawValue: "other")
+        var state = RuntimeAgentState()
+        state.hookStarted(kind: other, agentSessionID: "a", source: "startup", at: now)
+        #expect(state.agent == RuntimeAgent(kind: other, reportsThroughHooks: true, agentSessionID: "a"))
+        state.observe(ForegroundObservation(agent: other, process: first, shellInForeground: false), at: now)
+        #expect(state.agent == RuntimeAgent(kind: other, process: first, reportsThroughHooks: true, agentSessionID: "a"))
+        state.observe(claude(second), at: now)
+        #expect(state.agent == RuntimeAgent(kind: .claude, process: second))
+    }
+
+    @Test func hooksOfAnotherKindOfAgentAreIgnored() {
+        let other = AgentKind(rawValue: "other")
+        var state = scanned()
+        _ = accepts(&state, "a")
+        let tracked = state.agent
+        state.hookStarted(kind: other, agentSessionID: "b", source: "resume", at: now)
+        let accepted = state.hookEvent(kind: other, agentSessionID: "a")
+        #expect(!accepted)
+        state.hookEnded(kind: other, agentSessionID: "a", reason: "exit", at: now)
+        #expect(state.agent == tracked)
     }
 
     // MARK: Expiry
@@ -194,7 +219,7 @@ struct RuntimeAgentTests {
     @Test func aReportedEndStopsBlockingAfterTheGrace() {
         var state = scanned()
         _ = accepts(&state, "a")
-        state.hookEnded(agentSessionID: "a", reason: "resume", at: now)
+        state.hookEnded(kind: .claude, agentSessionID: "a", reason: "resume", at: now)
         #expect(state.agent == nil)
         state.observe(claude(first), at: now + 1)
         #expect(state.agent == nil)
@@ -205,8 +230,8 @@ struct RuntimeAgentTests {
     @Test func aHookFromTheEndedProcessBringsItBackAtOnce() {
         var state = scanned()
         _ = accepts(&state, "a")
-        state.hookEnded(agentSessionID: "a", reason: "resume", at: now)
-        state.hookStarted(agentSessionID: "b", source: "resume", sender: first, at: now)
+        state.hookEnded(kind: .claude, agentSessionID: "a", reason: "resume", at: now)
+        state.hookStarted(kind: .claude, agentSessionID: "b", source: "resume", sender: first, at: now)
         state.attach(first)
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first, reportsThroughHooks: true, agentSessionID: "b"))
         state.observe(claude(first), at: now + 1)
@@ -217,7 +242,7 @@ struct RuntimeAgentTests {
         // Under tmux the shell never comes back to the foreground, and a Claude killed without
         // SessionEnd would otherwise stay for as long as tmux runs.
         var state = RuntimeAgentState()
-        state.hookStarted(agentSessionID: "a", source: "startup", at: now)
+        state.hookStarted(kind: .claude, agentSessionID: "a", source: "startup", at: now)
         state.observe(otherProgram, at: now + RuntimeAgentState.unattachedLimit - 1)
         #expect(state.agent != nil)
         state.observe(otherProgram, at: now + RuntimeAgentState.unattachedLimit)
@@ -226,24 +251,13 @@ struct RuntimeAgentTests {
 
     @Test func anAttachedAgentDoesNotExpire() {
         var state = RuntimeAgentState()
-        state.hookStarted(agentSessionID: "a", source: "startup", at: now)
+        state.hookStarted(kind: .claude, agentSessionID: "a", source: "startup", at: now)
         state.attach(first)
         state.observe(claude(first), at: now + 100)
         #expect(state.agent == RuntimeAgent(kind: .claude, process: first, reportsThroughHooks: true, agentSessionID: "a"))
     }
 
     // MARK: Matching
-
-    @Test(arguments: [
-        (ProcessLabel.label(name: "2.1.3", arguments: ["claude"]), true),
-        (ProcessLabel.label(name: "2.1.3", arguments: ["/Users/me/.local/bin/claude", "--resume"]), true),
-        (ProcessLabel.label(name: "node", arguments: ["node", "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"]), true),
-        (ProcessLabel.label(name: "node", arguments: ["node", "/srv/app/server.js"]), false),
-        (ProcessLabel.label(name: "codex", arguments: ["codex"]), false),
-    ])
-    func claudeIsRecognisedByItsLabel(label: String, isClaude: Bool) {
-        #expect((AgentProcessMatcher.agent(forLabel: label) == .claude) == isClaude)
-    }
 
     @Test(arguments: ["-zsh", "zsh", "fish", "-fish", "bash", "nu", ProcessLabel.label(name: "fish", arguments: ["/opt/homebrew/bin/fish", "-l"])])
     func shellsAreRecognised(label: String) {
@@ -253,14 +267,5 @@ struct RuntimeAgentTests {
     @Test(arguments: ["vim", "claude", "-", "zshrc"])
     func otherProgramsAreNotShells(label: String) {
         #expect(!AgentProcessMatcher.isShell(label: label))
-    }
-
-    @Test(arguments: [
-        ("Claude needs your permission to use Bash", AttentionReason?.some(.permission)),
-        ("Claude is waiting for your input", nil),
-        ("Claude has a question for you", .question),
-    ])
-    func terminalNotifications(body: String, reason: AttentionReason?) {
-        #expect(ClaudeTerminalNotification.reason(forBody: body) == reason)
     }
 }

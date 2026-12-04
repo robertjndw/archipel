@@ -79,7 +79,7 @@ extension ChatSession {
         startTask?.cancel()
         startTask = nil
         discardClient()
-        fail(ChatFailure(reason: .couldNotStart, title: "Could Not Start \(agentName)", message: message, details: details))
+        fail(.couldNotStart(agentName: agentName, message: message, details: details))
     }
 
     /// Gives the agent `limit` to answer `request`, a step of the start. When it does not, the
@@ -150,10 +150,7 @@ extension ChatSession {
         do {
             connection = try configuration.connect(launch, configuration.workingDirectory)
         } catch {
-            fail(ChatFailure(
-                reason: .couldNotStart, title: "Could Not Start \(agentName)",
-                message: error.localizedDescription
-            ))
+            fail(.couldNotStart(agentName: agentName, message: error.localizedDescription))
             return
         }
         let client = ACPClient(transport: connection.transport)
@@ -177,11 +174,7 @@ extension ChatSession {
             guard isCurrent(launchID) else { return }
             if case let .unsupportedProtocolVersion(version) = error as? ACPError {
                 discardClient()
-                fail(ChatFailure(
-                    reason: .unsupportedProtocolVersion(version),
-                    title: "This Version of \(agentName) Is Not Supported",
-                    message: "\(agentName) uses chat protocol version \(version), but Archipel supports version \(ACPClient.protocolVersion). Updating Archipel or \(agentName) may help."
-                ))
+                fail(.unsupportedProtocolVersion(version, agentName: agentName))
             } else {
                 failToStart(error)
             }
@@ -512,7 +505,7 @@ extension ChatSession {
             Self.readableMessage(error)
         }
         discardClient()
-        fail(ChatFailure(reason: .couldNotStart, title: "Could Not Start \(agentName)", message: message, details: details))
+        fail(.couldNotStart(agentName: agentName, message: message, details: details))
     }
 
     private static func closeReason(_ error: ACPError) -> ACPCloseReason? {
@@ -534,7 +527,7 @@ extension ChatSession {
         case .notInRegistry, .unsupportedDistribution, .installFailed:
             return ChatFailure(reason: .installFailed, title: "Could Not Install \(agentName)", message: message)
         case .cliNotInstalled, .commandNotFound, .registryUnreachable, .adapterNotInstalled, nil:
-            return ChatFailure(reason: .couldNotStart, title: "Could Not Start \(agentName)", message: message)
+            return .couldNotStart(agentName: agentName, message: message)
         }
     }
 

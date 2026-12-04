@@ -3,8 +3,8 @@ import ArchipelCore
 import Foundation
 
 extension AppModel {
-    /// Claude's readings arrive through its status line. They are kept across launches, because Claude
-    /// only sends them again once a session is running.
+    /// Readings that arrive with an agent's hooks are kept across launches, because the agent only
+    /// sends them again once a session is running.
     func recordUsage(_ reading: ProviderUsage) {
         // The status line redraws far more often than the numbers change; skip the identical ones
         // so the bar does not re-render and the defaults are not rewritten on every keystroke.
@@ -16,15 +16,16 @@ extension AppModel {
         UsageArchive.save(usage)
     }
 
-    /// Codex has no live feed, so its session logs are read at launch and after each Codex turn.
-    func refreshCodexUsage() {
+    /// Reads the limits of `adapter`'s subscription again, for an agent that keeps them where they
+    /// can be read at any time. One without a live feed is read at launch and after each of its
+    /// turns; one whose readings only arrive with its hooks has nothing to read.
+    func refreshUsage(of adapter: any AgentAdapter) {
+        guard let refresh = adapter.capabilities.usage?.refresh else { return }
         Task {
             let reading = await Task.detached(priority: .utility) {
-                // The same CODEX_HOME the sessions are started with, which a shell profile usually
-                // sets and the app's own environment then lacks.
-                let codexHome = await LoginEnvironment.resolveVariable("CODEX_HOME")
-                let environment = codexHome.map { ["CODEX_HOME": $0] } ?? ProcessInfo.processInfo.environment
-                return CodexSessionLogs.latestUsage(in: CodexSessionLogs.defaultSessionsDirectory(environment: environment))
+                // Where the agent keeps its files is often set in a shell profile (CODEX_HOME), which
+                // the sessions see and the app's own environment lacks.
+                refresh.read(await LoginEnvironment.resolvedEnvironment())
             }.value
             if let reading { recordUsage(reading) }
         }

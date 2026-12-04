@@ -415,6 +415,19 @@ struct ChatRunRuntimeTests {
         #expect(ChatRunRuntime.match("sonnet", among: choices) == nil)
     }
 
+    @Test func builtInModesComeFromTheAdapters() {
+        let expected: [String: [AccessLevel: [String]]] = [
+            "claude": [.explore: ["default"], .readOnly: ["default"], .edit: ["auto", "acceptEdits"], .ask: ["default"]],
+            "codex": [.explore: ["read-only"], .readOnly: ["read-only"], .edit: ["agent", "workspace-write"], .ask: ["read-only"]],
+            "opencode": [.explore: ["plan"], .readOnly: ["plan"], .edit: ["build"]],
+        ]
+        for agent in [AgentKind.claude, .codex, .opencode, .shell] {
+            for access in [AccessLevel.explore, .readOnly, .edit, .ask] {
+                #expect(AccessModes.builtIn.candidates(for: agent, access: access) == expected[agent.rawValue]?[access] ?? [])
+            }
+        }
+    }
+
     @Test func noBuiltInModeSkipsTheAgentsOwnChecks() {
         let unchecked: Set<String> = ["bypassPermissions", "agent-full-access", "danger-full-access", "yolo"]
         for agent in [AgentKind.claude, .codex, .opencode] {

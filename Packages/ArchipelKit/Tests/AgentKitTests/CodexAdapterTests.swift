@@ -51,6 +51,17 @@ struct CodexAdapterTests {
         #expect(!command.arguments.filter { $0.hasPrefix("hooks.") }.contains { $0.contains("Archipel's Copy") })
     }
 
+    /// The trust Codex records is bound to the hook command, so the token has to be exactly what the
+    /// launch overrides run.
+    @Test func trustTokenIsTheHookCommandOverTheStableLink() throws {
+        let token = try #require(codex.hookTrustToken(link: LaunchFixture.stableHook))
+        #expect(token == "'/Users/me/Library/Application Support/Archipel/bin/archipel-hook' event codex-hooks")
+        #expect(token == CodexAdapter.hookCommand(link: LaunchFixture.stableHook))
+        let command = codex.launchCommand(for: LaunchFixture.context(agentSessionID: nil))
+        #expect(command.arguments.filter { $0.hasPrefix("hooks.") }.allSatisfy { $0.contains(Self.hookCommand) })
+        #expect(codex.hookTrustToken(link: URL(fileURLWithPath: "/elsewhere/archipel-hook")) != token)
+    }
+
     @Test func withoutAStableLinkOnlyTheFallbackIsInstalled() {
         let command = codex.launchCommand(for: LaunchFixture.context(agentSessionID: nil, stableHook: nil))
         #expect(!command.arguments.contains { $0.hasPrefix("hooks.") })
@@ -71,10 +82,20 @@ struct CodexAdapterTests {
         #expect(capabilities.lifecycle == .hooksOnceSeen)
         #expect(!capabilities.reportsLifecycleThroughHooks)
         #expect(capabilities.acceptsPrompts)
-        #expect(capabilities.usage == .codexLogs)
-        #expect(capabilities.usage?.canRefreshOnDemand == true)
+        #expect(capabilities.usage?.provider == CodexAdapter.usageProvider)
+        #expect(capabilities.usage?.name == "Codex")
+        #expect(capabilities.usage?.refresh != nil)
+        #expect(!capabilities.reportsContextInTerminal)
+        #expect(codex.transcriptReader == nil)
         #expect(capabilities.presetPlaceholder == "--model gpt-5")
-        #expect(capabilities.settingsSections == [.codexHooksStatus])
+        #expect(capabilities.settingsSections.map(\.rows.count) == [1])
+        #expect(capabilities.settingsSections.first?.footer == nil)
+        guard case .hookTrustStatus(_, let identifier)? = capabilities.settingsSections.first?.rows.first else {
+            Issue.record("Codex's settings should show whether its hooks are trusted")
+            return
+        }
+        #expect(identifier == "settings.codexHooks.status")
+        #expect(codex.userSettingsHooks == nil)
         #expect(capabilities.tracksSubagents)
         #expect(codex.hookSources == ["codex", "codex-hooks"])
         #expect(codex.fallbackHookSources == ["codex"])

@@ -12,11 +12,14 @@ public struct LaunchContext: Sendable {
     /// then left out.
     public var stableHookURL: URL?
     public var socketURL: URL
-    /// The folder holding the OpenCode plugin, or nil when the app could not install it.
-    public var opencodePluginDirectory: URL?
-    /// The plugins from the user's own OpenCode CLI config, as JSON fragments, or nil when that
-    /// config could not be read. Injecting ours replaces that list, so without it we must not.
-    public var opencodeUserPlugins: [String]?
+    /// The app's support directory, where adapters put what `AgentAdapter.prepare(_:)` installs.
+    /// Nil where the app has none to offer; whatever lives there is then left out.
+    public var supportDirectory: URL?
+    /// The user's login shell environment laid over the app's own, which is where the agent's
+    /// sessions get theirs, so an adapter reading the agent's config looks where the agent will.
+    /// Empty when the app has none to offer.
+    public var environment: [String: String]
+    public var homeDirectory: URL
 
     public init(
         archipelSessionID: UUID,
@@ -24,16 +27,18 @@ public struct LaunchContext: Sendable {
         hookExecutableURL: URL,
         stableHookURL: URL? = nil,
         socketURL: URL,
-        opencodePluginDirectory: URL? = nil,
-        opencodeUserPlugins: [String]? = nil
+        supportDirectory: URL? = nil,
+        environment: [String: String] = [:],
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
         self.archipelSessionID = archipelSessionID
         self.agentSessionID = agentSessionID
         self.hookExecutableURL = hookExecutableURL
         self.stableHookURL = stableHookURL
         self.socketURL = socketURL
-        self.opencodePluginDirectory = opencodePluginDirectory
-        self.opencodeUserPlugins = opencodeUserPlugins
+        self.supportDirectory = supportDirectory
+        self.environment = environment
+        self.homeDirectory = homeDirectory
     }
 }
 

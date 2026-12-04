@@ -217,7 +217,7 @@ struct StatusBarPreview: View {
     // Made once, so the countdown runs down instead of starting over on every redraw.
     @State private var cache = PromptCacheState(lastRequestAt: .now.addingTimeInterval(-12 * 60), ttl: 3600)
     @State private var reading = ProviderUsage(
-        provider: .claude,
+        provider: ClaudeAdapter.usageProvider,
         windows: [
             UsageWindow(usedPercent: 42, windowMinutes: 300, resetsAt: .now.addingTimeInterval(2 * 3600)),
             UsageWindow(usedPercent: 18, windowMinutes: 7 * 24 * 60, resetsAt: .now.addingTimeInterval(3 * 86400)),

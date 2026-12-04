@@ -61,27 +61,20 @@ extension AppModel {
             let chosen = settings.executablePath(for: adapter.id).map { Self.locateExecutable(adapter, override: $0, inPATH: path) }
             // A chosen CLI that is gone is only a problem when the chat runs it. Codex's adapter
             // brings its own, and an agent missing from the PATH is for the launcher to explain.
-            if let file = chosen?.unusableChosenPath, Self.runsOwnCLI(support) {
+            if let file = chosen?.unusableChosenPath, ChatOpener.runsUsersCLI(support) {
                 launchFailures[id] = "The \(adapter.displayName) executable chosen in Settings, \(file), is missing or can't be run."
                 apply(.processExited(code: 127), to: id)
                 return
             }
             guard let launcher = chatLauncher(for: adapter, inPATH: path, exported: exported) else { return }
-            var configuration = ChatSession.Configuration(
-                launcher: launcher,
-                workingDirectory: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)),
-                existingAgentSessionID: session.agentSessionID,
-                clientInfo: Self.chatClientInfo
-            )
-            configuration.features = .chat(for: support)
-            configuration.mcpServers = { [weak self] in await self?.mcpServers.wireServers() ?? [] }
-            // Files for @ mentions. Checked at each listing and not here, since git can be
-            // installed while the chat is open. Throwing makes the chat walk the folder itself.
-            configuration.listFiles = { [weak self, git] folder in
-                guard await self?.isGitAvailable == true else { throw CocoaError(.featureUnsupported) }
-                return try await git.listFiles(in: folder)
-            }
-            let chat = ChatSession(configuration: configuration)
+            let chat = ChatSession(configuration: chatOpener.configuration(
+                for: .conversation(
+                    folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)),
+                    resuming: session.agentSessionID,
+                    mcpServers: { [weak self] in await self?.mcpServers.wireServers() ?? [] }
+                ),
+                launcher: launcher
+            ))
             chat.onEvent = { [weak self, weak chat] event in
                 // A chat replaced by a restart or a switch may still be finishing a step.
                 guard let self, let chat, self.chats[id] === chat else { return }
@@ -120,11 +113,19 @@ extension AppModel {
         )
     }
 
-    private static func runsOwnCLI(_ support: ACPSupport) -> Bool {
-        switch support.launch {
-        case .cli: true
-        case .registry(let cliExecutableVariable): cliExecutableVariable != nil
-        }
+    /// Opens the app's chats and the agents' side work. Scratch folders go next to the runs, in
+    /// the app's own support data.
+    var chatOpener: ChatOpener {
+        ChatOpener(
+            clientInfo: Self.chatClientInfo,
+            scratchRoot: runsDirectory.deletingLastPathComponent(),
+            // Files for @ mentions. Checked at each listing and not here, since git can be
+            // installed while the chat is open. Throwing makes the chat walk the folder itself.
+            listFiles: { [weak self, git] folder in
+                guard await self?.isGitAvailable == true else { throw CocoaError(.featureUnsupported) }
+                return try await git.listFiles(in: folder)
+            }
+        )
     }
 
     private func receive(_ event: ChatSession.Event, for id: Session.ID) {
@@ -143,7 +144,7 @@ extension AppModel {
                 apply(event, to: id)
             }
             // The chat's agent writes the same logs as the CLI.
-            if case .turnFinished = event, session.agent.adapter.capabilities.usage == .codexLogs { refreshCodexUsage() }
+            if case .turnFinished = event { refreshUsage(of: session.agent.adapter) }
 
         case .agentSessionIDConfirmed(let agentSessionID):
             guard session.agentSessionID != agentSessionID else { return }
@@ -236,7 +237,7 @@ extension AppModel {
               session.script == nil, scriptSessions[id] == nil, session.arguments == nil,
               session.effectiveInterface == .acp ? hasTerminalEngine : chatAgents != nil
         else { return false }
-        return support.sharesConversationIDs || session.agentSessionID == nil
+        return ChatOpener.canCarryConversation(of: support, hasConversation: session.agentSessionID != nil)
     }
 
     /// Switches, asking first when that would stop a turn.

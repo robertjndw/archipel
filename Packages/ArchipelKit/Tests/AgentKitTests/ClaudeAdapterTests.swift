@@ -62,9 +62,22 @@ struct ClaudeAdapterTests {
         #expect(capabilities.lifecycle == .hooks)
         #expect(capabilities.reportsLifecycleThroughHooks)
         #expect(capabilities.acceptsPrompts)
-        #expect(capabilities.usage == .claudeStatusLine)
+        #expect(capabilities.usage?.provider == ClaudeAdapter.usageProvider)
+        #expect(capabilities.usage?.name == "Claude")
+        // The status line is the only source; there is nothing to read again.
+        #expect(capabilities.usage?.refresh == nil)
+        #expect(capabilities.reportsContextInTerminal)
+        #expect(claude.transcriptReader != nil)
         #expect(capabilities.presetPlaceholder == "--model opus")
-        #expect(capabilities.settingsSections == [.claudeShellHooks])
+        #expect(capabilities.settingsSections.map(\.rows.count) == [1])
+        guard case .userSettingsHooks(_, _, let identifier)? = capabilities.settingsSections.first?.rows.first else {
+            Issue.record("Claude's settings should offer its hooks for shell tabs")
+            return
+        }
+        #expect(identifier == "settings.claudeUserHooks")
+        #expect(capabilities.settingsSections.first?.footer != nil)
+        #expect(claude.userSettingsHooks != nil)
+        #expect(claude.hookTrustToken(link: LaunchFixture.stableHook) == nil)
         #expect(claude.hookSources == ["claude", "claude-statusline"])
     }
 
@@ -79,11 +92,14 @@ struct ClaudeAdapterTests {
         #expect(acp.environment["ARCHIPEL_SOCKET"] == nil)
     }
 
-    @Test func terminalNotificationsOfAHandStartedClaude() {
-        // A hand-started Claude prints "waiting for input" after every turn, so it is skipped.
-        for body in ["Claude needs your permission to use Bash", "Claude is waiting for your input", "something else"] {
-            #expect(claude.attentionReason(forTerminalNotification: body) == ClaudeTerminalNotification.reason(forBody: body))
-        }
+    /// A hand-started Claude prints "waiting for input" after every turn, so it is skipped.
+    @Test(arguments: [
+        ("Claude needs your permission to use Bash", AttentionReason?.some(.permission)),
+        ("Claude is waiting for your input", nil),
+        ("Claude has a question for you", .question),
+    ])
+    func terminalNotificationsOfAHandStartedClaude(body: String, reason: AttentionReason?) {
+        #expect(claude.attentionReason(forTerminalNotification: body) == reason)
     }
 
     @Test func commandLineRoundTripsThroughShell() async throws {

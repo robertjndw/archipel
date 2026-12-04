@@ -245,8 +245,9 @@ final class AppModel {
     /// False when the hook server could not start. Another Archipel may be listening on the socket
     /// then, and it would take this one's hooks for its own sessions.
     private var ownsHookSocket = false
-    /// Claude hooks in the user's own settings, for Claude started by hand in a shell tab.
-    let claudeUserHooks: ClaudeUserHooksController
+    /// Hooks in the user's own config of each agent that offers them, for that agent started by hand
+    /// in a shell tab. In registry order.
+    let userSettingsHooks: [UserSettingsHooksController]
     let notifier = AttentionNotifier()
     /// Most recently focused tabs first, for Ctrl-Tab. Not observed: nothing on screen draws from it
     /// until the switcher opens, and it changes on every focus move.
@@ -255,17 +256,15 @@ final class AppModel {
     )
     private static let recentTabsKey = "recentTabIDs"
     private let hookExecutableURL: URL
-    /// The helper's stable link, or nil when it could not be created. Codex remembers what the user
-    /// trusted by command line, so its hooks must not point into the app bundle.
+    /// The helper's stable link, or nil when it could not be created. An agent that remembers what
+    /// the user trusted by command line (`AgentAdapter.hookTrustToken(link:)`) must not have its
+    /// hooks point into the app bundle.
     private let stableHookURL: URL?
-    /// Where the OpenCode plugin was installed this launch, or nil when that failed.
-    private let opencodePluginDirectory: URL?
-    /// `XDG_CONFIG_HOME` as the login shell sets it. OpenCode reads its cli.json from there, and an
-    /// app started from the Dock never sees variables exported only in a shell profile.
-    @ObservationIgnored private var loginXDGConfigHome: String?
-    /// Sessions whose agent has reported through its hooks since it last started.
+    /// Sessions whose agent has reported through its hooks since it last started. A copy of the
+    /// intake's, written only when it changes: Claude's status line sends a message on every
+    /// redraw, and views that read this would otherwise re-render with each one.
     private(set) var hookedSessions = HookedSessions()
-    @ObservationIgnored private var codexHookTrust = CodexHookTrust()
+    @ObservationIgnored private var hookIntake = HookIntake()
     private(set) var loginPATH: Task<String, Never>
     private var eventTasks: [Session.ID: Task<Void, Never>] = [:]
     private var saveTask: Task<Void, Never>?
@@ -321,14 +320,12 @@ final class AppModel {
         hookServer = HookServer(socketURL: support.appending(path: "hook.sock"))
         hookExecutableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-hook")
         let helperLink = HelperLink(supportDirectory: support, bundledHelper: hookExecutableURL)
-        // Before any session starts, so the first Codex launch already has a link to point its hooks at.
+        // Before any session starts, so the first launch of an agent that trusts hooks by command
+        // line already has a link to point them at, and finds whatever its adapter puts in place.
         stableHookURL = (try? helperLink.refresh()) == nil ? nil : helperLink.url
-        opencodePluginDirectory = OpenCodePluginInstaller.install(in: support)
-        claudeUserHooks = ClaudeUserHooksController(
-            helperLink: helperLink,
-            socketURL: hookServer.socketURL,
-            settings: settings
-        )
+        let preparation = PreparationContext(supportDirectory: support) { Bundle.main.url(forResource: $0, withExtension: $1) }
+        for adapter in AgentRegistry.builtIn.adapters { adapter.prepare(preparation) }
+        userSettingsHooks = Self.makeUserSettingsHooks(helperLink: helperLink, socketURL: hookServer.socketURL, settings: settings)
         let loginPATH = Task.detached { await LoginEnvironment.resolvePATH() }
         self.loginPATH = loginPATH
         // git starts hooks, git-lfs and gpg, which a Dock launch does not find any more than `gh`.
@@ -400,12 +397,6 @@ final class AppModel {
             }
         }
         refreshAttention()
-        // Sessions restored right below may start before this answers; they read the app's own
-        // environment then, which only matters when XDG_CONFIG_HOME is set in a shell profile alone.
-        Task { [weak self] in
-            let value = await Task.detached { await LoginEnvironment.resolveVariable("XDG_CONFIG_HOME") }.value
-            self?.loginXDGConfigHome = value
-        }
         for id in visibleSessionIDs { ensureRunning(id) }
         openVisibleWebPages()
         loadOrchestratorRuns()
@@ -418,7 +409,7 @@ final class AppModel {
         refreshGitStatus(lookingUpPullRequests: true)
         startGitWatching()
         loadProjectIcons()
-        refreshCodexUsage()
+        for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
         watchSessionInteraction()
         devServers.start(terminals: { [weak self] in self?.terminals ?? [:] },
                            processIDs: { [weak self] in self?.resources.processIDs ?? [:] })
@@ -427,7 +418,19 @@ final class AppModel {
         terminalApp?.acceptsDroppedText = { [weak self] in !(self?.isInternalDragPayload($0) ?? false) }
         terminalColors = terminalApp?.colors
         terminalApp?.onColorsChange = { [weak self] in self?.terminalColors = $0 }
-        claudeUserHooks.refreshAtLaunch()
+        for hooks in userSettingsHooks { hooks.refreshAtLaunch() }
+    }
+
+    private static func makeUserSettingsHooks(helperLink: HelperLink, socketURL: URL, settings: AppSettings) -> [UserSettingsHooksController] {
+        AgentRegistry.builtIn.adapters.compactMap { adapter in
+            adapter.userSettingsHooks.map {
+                UserSettingsHooksController(agentID: adapter.id, hooks: $0, helperLink: helperLink, socketURL: socketURL, settings: settings)
+            }
+        }
+    }
+
+    func userSettingsHooks(for agentID: String) -> UserSettingsHooksController? {
+        userSettingsHooks.first { $0.agentID == agentID }
     }
 
     #if DEBUG
@@ -457,8 +460,7 @@ final class AppModel {
         chatFacts = AgentChatFacts(defaults: nil)
         mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
         stableHookURL = nil
-        opencodePluginDirectory = nil
-        claudeUserHooks = ClaudeUserHooksController(
+        userSettingsHooks = Self.makeUserSettingsHooks(
             helperLink: HelperLink(supportDirectory: scratch, bundledHelper: hookExecutableURL),
             socketURL: hookServer.socketURL,
             settings: settings
@@ -1796,8 +1798,7 @@ final class AppModel {
         // Here and not at launch: starting an agent is what gives the question its context.
         if script == nil, adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
         launchFailures[id] = nil
-        // The agent may be trusted differently this time, so it has to prove its hooks again.
-        hookedSessions.reset(id)
+        forgetHooks(of: id)
         apply(.launched, to: id)
         launchGenerations[id, default: 0] += 1
         let launch = launchGenerations[id]
@@ -1812,20 +1813,6 @@ final class AppModel {
             rootPath: workspace.project(containing: id)?.folderURL ?? worktree.path,
             branch: worktree.branch
         )
-        var command = if let script {
-            ScriptLaunch.command(
-                script: script.command,
-                context: LaunchContext(
-                    archipelSessionID: id,
-                    agentSessionID: nil,
-                    hookExecutableURL: hookExecutableURL,
-                    socketURL: hookServer.socketURL
-                ),
-                worktree: location
-            )
-        } else {
-            agentCommand(for: session, adapter: adapter).adding(location)
-        }
         Task {
             let path = await loginPATH.value
             // A switch from a chat resumes its conversation, which its agent may still be at.
@@ -1838,6 +1825,23 @@ final class AppModel {
                 launchFailures[id] = "The folder \(worktree.path.path) no longer exists."
                 apply(.processExited(code: 1), to: id)
                 return
+            }
+            // Built only now that the login shell has answered: adapters read the agent's own config
+            // where its sessions will look, which can be set in a shell profile alone.
+            var command = if let script {
+                ScriptLaunch.command(
+                    script: script.command,
+                    context: LaunchContext(
+                        archipelSessionID: id,
+                        agentSessionID: nil,
+                        hookExecutableURL: hookExecutableURL,
+                        socketURL: hookServer.socketURL
+                    ),
+                    worktree: location
+                )
+            } else {
+                agentCommand(for: session, adapter: adapter, environment: LoginEnvironment.resolvedEnvironment(exported: exported))
+                    .adding(location)
             }
             let chosenLocation: ExecutableLocation? = if script == nil, let chosen = settings.executablePath(for: adapter.id) {
                 Self.locateExecutable(adapter, override: chosen, inPATH: path)
@@ -1872,7 +1876,7 @@ final class AppModel {
                 ))
                 terminals[id] = terminal
                 terminalStartTimes[id] = .now
-                let launched = script == nil ? LaunchedModel.name(in: command.arguments) : nil
+                let launched = script == nil ? adapter.launchedModel(in: command.arguments) : nil
                 if launchedModels[id] != launched { launchedModels[id] = launched }
                 terminal.setOccluded(!visibleSessionIDs.contains(id))
                 observe(terminal, for: id)
@@ -1892,7 +1896,8 @@ final class AppModel {
         }
     }
 
-    private func agentCommand(for session: Session, adapter: any AgentAdapter) -> LaunchCommand {
+    /// `environment` is the login shell's laid over the app's own; see `LaunchContext.environment`.
+    private func agentCommand(for session: Session, adapter: any AgentAdapter, environment: [String: String]) -> LaunchCommand {
         // Some agents let us choose the conversation id up front. It is only
         // persisted once a hook confirms it, so a session that never really
         // started is not "resumed" into an error on the next launch.
@@ -1901,22 +1906,16 @@ final class AppModel {
         // become a word on the agent's command line. One that does not look like an id is not
         // resumed.
         let savedID = session.agentSessionID.flatMap { adapter.acceptsSessionID($0) ? $0 : nil }
-        var context = LaunchContext(
+        let context = LaunchContext(
             archipelSessionID: session.id,
             agentSessionID: savedID ?? presetID,
             hookExecutableURL: hookExecutableURL,
             stableHookURL: stableHookURL,
-            socketURL: hookServer.socketURL
+            socketURL: hookServer.socketURL,
+            supportDirectory: Self.supportDirectory,
+            environment: environment,
+            homeDirectory: FileManager.default.homeDirectoryForCurrentUser
         )
-        if adapter.id == AgentKind.opencode.rawValue, let directory = opencodePluginDirectory {
-            context.opencodePluginDirectory = directory
-            // Read for each launch: OpenCode replaces its plugin list with ours, so a stale copy
-            // would drop plugins the user added since.
-            context.opencodeUserPlugins = OpenCodeCLIConfig.userPlugins(
-                environment: ["XDG_CONFIG_HOME": loginXDGConfigHome ?? ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? ""],
-                homeDirectory: FileManager.default.homeDirectoryForCurrentUser
-            )
-        }
         var command = adapter.launchCommand(for: context)
         if savedID != nil, let resume = adapter.resumeCommand(for: context) {
             command = resume
@@ -2017,67 +2016,76 @@ final class AppModel {
     }
 
     private func receive(_ message: HookMessage) {
-        // Limits belong to the account, so a reading counts even if its session was closed meanwhile.
-        if let reading = message.usage { recordUsage(reading) }
-        guard let session = workspace.session(id: message.sessionID) else { return }
-        // A chat's agent never gets the hook environment, so a hook naming a chat comes from the
-        // terminal it replaced, which is on its way out and would only muddle the chat's status.
-        if session.effectiveInterface == .acp { return }
-        if message.origin == .userSettings {
-            // The user's hooks also fire for a hand-started Claude in a Codex or script tab. Only
-            // plain shells track one.
-            if isPlainShell(session) { receiveUserSettingsHook(message, for: session.id) }
-            return
+        let session = workspace.session(id: message.sessionID)
+        let facts = session.map {
+            HookIntake.SessionFacts(
+                agent: $0.agent,
+                interface: $0.effectiveInterface,
+                isPlainShell: isPlainShell($0),
+                agentSessionID: $0.agentSessionID,
+                launchedAt: terminalStartTimes[$0.id]
+            )
         }
-        // Archipel never launches a plain shell with hooks, so a launch hook here comes from an
-        // older helper that sends no origin. Acting on it would save a Claude conversation id on
-        // the shell session.
-        if isPlainShell(session) { return }
-        let admission = hookedSessions.admit(message, agent: session.agent)
-        if admission == .dropped || admission == .foreign { return }
-        // Remembered so Settings can say whether the hooks are trusted, even before the next
-        // session. Compared first: this runs for every hook, and the setting writes to disk.
-        switch codexHookTrust.judge(message, admission: admission, launchedAt: terminalStartTimes[session.id]) {
-        case .trusted:
-            if settings.codexHooksTrustedCommand != codexHookCommand { settings.codexHooksTrustedCommand = codexHookCommand }
-        case .untrusted:
-            if settings.codexHooksTrustedCommand != nil { settings.codexHooksTrustedCommand = nil }
-        case nil:
-            break
+        let effects = hookIntake.receive(message, session: facts)
+        syncHookedSessions()
+        let id = message.sessionID
+        for effect in effects {
+            switch effect {
+            case .recordUsage(let reading):
+                recordUsage(reading)
+            case .userSettingsHook(let agent):
+                receiveUserSettingsHook(message, from: agent, for: id)
+            case .hookTrust(let verdict, let agent):
+                // Remembered so Settings can say whether the hooks are trusted, even before the next
+                // session. Compared first: this runs for every hook, and the setting writes to disk.
+                let token = verdict == .trusted ? hookTrustToken(for: agent.adapter) : nil
+                if settings.trustedHookToken(for: agent.rawValue) != token { settings.setTrustedHookToken(token, for: agent.rawValue) }
+            case .model(let model):
+                if sessionModels[id] != model { sessionModels[id] = model }
+            case .context(let context):
+                recordContext(context, for: id)
+            case .contextCleared:
+                forgetContext(of: id)
+            case .transcriptPath(let path):
+                interruptionWatches[id, default: InterruptionWatch()].transcriptPath = path
+            case .checkConversation:
+                checkForInterruptionSoon(id)
+            case .saveAgentSessionID(let agentSessionID):
+                mutate { $0.updateSession(id: id) { $0.agentSessionID = agentSessionID } }
+            case .conversationEvent:
+                interruptionWatches[id, default: InterruptionWatch()].lastEventAt = .now
+            case .event(let event):
+                apply(event, to: id)
+                // The turn's last request has made it into the transcript by now.
+                if case .turnFinished = event { refreshPromptCache(for: id) }
+            case .usageMayHaveChanged(let agent):
+                refreshUsage(of: agent.adapter)
+            }
         }
-        if let model = message.model, sessionModels[session.id] != model { sessionModels[session.id] = model }
-        if let context = message.context {
-            recordContext(context, for: session.id)
-        } else if message.source == ClaudeAdapter.statusLineSource {
-            // A status line without a context is one drawn before the first reply, as after /clear.
-            forgetContext(of: session.id)
-        }
-        if let path = message.transcriptPath { interruptionWatches[session.id, default: InterruptionWatch()].transcriptPath = path }
-        // Claude redraws its status line when the conversation changes, an interruption included.
-        if message.source == ClaudeAdapter.statusLineSource { checkForInterruptionSoon(session.id) }
-        // An agent that has only started has no conversation on disk yet, and
-        // resuming that id would fail. Wait for proof of a first turn.
-        let hasConversation = switch message.event {
-        case .promptSubmitted, .activity, .attentionRequested, .attentionReminder, .turnFinished: true
-        default: false
-        }
-        // The workspace file outlives this check, and the id becomes a word on the agent's
-        // command line at the next resume.
-        if hasConversation, let agentSessionID = message.agentSessionID, session.agentSessionID != agentSessionID,
-           session.agent.adapter.acceptsSessionID(agentSessionID) {
-            mutate { $0.updateSession(id: session.id) { $0.agentSessionID = agentSessionID } }
-        }
-        if hasConversation { interruptionWatches[session.id, default: InterruptionWatch()].lastEventAt = .now }
-        if let event = message.event { apply(event, to: session.id) }
-        // The agent has just written the turn's token counts, and its limits with them, to its log.
-        if session.agent.adapter.capabilities.usage == .codexLogs, case .turnFinished? = message.event { refreshCodexUsage() }
-        // The turn's last request has made it into the transcript by now.
-        if case .turnFinished? = message.event { refreshPromptCache(for: session.id) }
     }
 
-    /// What Codex runs for each hook, which is also what its trust is bound to.
-    var codexHookCommand: String? {
-        stableHookURL.map(CodexAdapter.hookCommand(link:))
+    /// The agent may be trusted differently after a (re)launch, so it has to prove its hooks again.
+    private func forgetHooks(of id: Session.ID) {
+        hookIntake.forgetHooks(of: id)
+        syncHookedSessions()
+    }
+
+    private func syncHookedSessions() {
+        if hookedSessions != hookIntake.hookedSessions { hookedSessions = hookIntake.hookedSessions }
+    }
+
+    /// What the agent's trust of its hooks is bound to this launch, or nil when nothing can be
+    /// trusted: the agent does not ask, or there is no stable link for its hooks to run.
+    func hookTrustToken(for adapter: any AgentAdapter) -> String? {
+        stableHookURL.flatMap(adapter.hookTrustToken(link:))
+    }
+
+    /// Whether the agent's latest sessions ran the hooks this launch gives them, going by what they
+    /// sent. The agent skips hooks it was not told to trust, so until the user has confirmed them,
+    /// and again after the trust was taken back, its status comes from its fallback sources.
+    func hooksAreTrusted(by adapter: any AgentAdapter) -> Bool {
+        guard let token = hookTrustToken(for: adapter) else { return false }
+        return settings.trustedHookToken(for: adapter.id) == token
     }
 
     func apply(_ event: AgentEvent, to id: Session.ID) {

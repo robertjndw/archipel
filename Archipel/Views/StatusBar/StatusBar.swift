@@ -91,7 +91,7 @@ private struct UsageItems: View {
     @State private var showsDetails = false
 
     var body: some View {
-        let readings = UsageProvider.allCases.compactMap { model.usage[$0] }
+        let readings = model.agentRegistry.ordered(model.usage)
         Button {
             showsDetails.toggle()
         } label: {
@@ -124,6 +124,7 @@ private struct UsageItems: View {
 }
 
 struct UsageItem: View {
+    @Environment(AppModel.self) private var model
     let reading: ProviderUsage
     let now: Date
     let display: AppSettings.UsageDisplay
@@ -131,8 +132,9 @@ struct UsageItem: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let subscription = UsageSubscription(reading.provider, in: model.agentRegistry)
         HStack(spacing: 6) {
-            Image(symbol: reading.provider.symbolName)
+            Image(symbol: subscription.symbolName)
             switch display {
             case .numbers:
                 ForEach(reading.windows, id: \.windowMinutes) { window in
@@ -160,21 +162,30 @@ struct UsageItem: View {
         .lineLimit(1)
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .help("\(reading.provider.displayName) usage")
-        .accessibilityLabel("\(reading.provider.displayName) usage")
+        .help("\(subscription.name) usage")
+        .accessibilityLabel("\(subscription.name) usage")
         .accessibilityValue(reading.windows.map { "\($0.longLabel) \(Int($0.usedPercent(at: now).rounded())) percent" }.joined(separator: ", "))
     }
 }
 
-private extension UsageProvider {
+/// How the status bar presents one provider's limits, as the agent that reports them describes it.
+private struct UsageSubscription {
+    /// The agent the limits come from, which is asked to read them again.
+    var adapter: (any AgentAdapter)?
+    var name: String
     /// The agent logo the sidebar uses.
-    var symbolName: String {
-        AgentRegistry.builtIn.adapter(forUsage: self)?.symbolName ?? "gauge.with.dots.needle.33percent"
-    }
+    var symbolName: String
+    /// Nil for limits that only come in live, which have nothing to re-read.
+    var refresh: UsageRefresh?
 
-    /// Claude's numbers come in live through its status line and have nothing to re-read.
-    var canRefreshOnDemand: Bool {
-        AgentRegistry.builtIn.adapter(forUsage: self)?.capabilities.usage?.canRefreshOnDemand == true
+    /// A reading kept from an agent the app no longer offers still shows, under its provider's id.
+    init(_ provider: UsageProvider, in registry: AgentRegistry) {
+        let adapter = registry.adapter(forUsage: provider)
+        let usage = adapter?.capabilities.usage
+        self.adapter = adapter
+        name = usage?.name ?? provider.rawValue.capitalized
+        symbolName = adapter?.symbolName ?? "gauge.with.dots.needle.33percent"
+        refresh = usage?.refresh
     }
 }
 
@@ -223,17 +234,20 @@ private struct UsageDetails: View {
 
     var body: some View {
         let settings = model.settings
+        let reporters = model.agentRegistry.usageReporters
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 14) {
                 if readings.isEmpty {
                     Text("No usage yet")
                         .font(.headline)
-                    Text("Claude reports its limits once a session has answered, Codex after its first turn. Accounts that pay per token have no limits to show.")
+                    Text(Self.whenLimitsShowUp(reporters) + " Accounts that pay per token have no limits to show.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    // Codex writes its limits to disk, so they can be looked for without a running session.
-                    Button("Check Codex Again") { model.refreshCodexUsage() }
-                        .buttonStyle(.link)
+                    // Limits written to disk can be looked for without a running session.
+                    ForEach(reporters.filter { $0.capabilities.usage?.refresh != nil }, id: \.id) { adapter in
+                        Button("Check \(adapter.capabilities.usage?.name ?? adapter.displayName) Again") { model.refreshUsage(of: adapter) }
+                            .buttonStyle(.link)
+                    }
                 } else {
                     ForEach(readings, id: \.provider) { reading in
                         // Percentages have no fill setting, so the popover reads like the item that opened it.
@@ -248,6 +262,16 @@ private struct UsageDetails: View {
     }
 }
 
+extension UsageDetails {
+    /// "Claude reports its limits once a session has answered, Codex after its first turn."
+    static func whenLimitsShowUp(_ reporters: [any AgentAdapter]) -> String {
+        let parts = reporters.compactMap(\.capabilities.usage).enumerated().map { index, usage in
+            index == 0 ? "\(usage.name) reports its limits \(usage.firstReading)" : "\(usage.name) \(usage.firstReading)"
+        }
+        return parts.isEmpty ? "" : parts.joined(separator: ", ") + "."
+    }
+}
+
 private struct ProviderDetails: View {
     @Environment(AppModel.self) private var model
     let reading: ProviderUsage
@@ -256,26 +280,27 @@ private struct ProviderDetails: View {
     @State private var refreshes = 0
 
     var body: some View {
+        let subscription = UsageSubscription(reading.provider, in: model.agentRegistry)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 // The status bar only shows the logo, so spell out the name here.
-                Label(reading.provider.displayName, symbol: reading.provider.symbolName)
+                Label(subscription.name, symbol: subscription.symbolName)
                     .font(.headline)
                 Spacer()
                 Text("Updated \(reading.updatedAt.formatted(.relative(presentation: .named)))")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
-                if reading.provider.canRefreshOnDemand {
+                if let adapter = subscription.adapter, let refresh = subscription.refresh {
                     Button("Refresh", systemImage: "arrow.clockwise") {
                         refreshes += 1
-                        model.refreshCodexUsage()
+                        model.refreshUsage(of: adapter)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .symbolEffect(.rotate, value: refreshes)
-                    .help("Read Codex's limits from its latest session logs again")
+                    .help("Read \(subscription.name)'s limits from \(refresh.source) again")
                 }
             }
             ForEach(reading.windows, id: \.windowMinutes) { window in
@@ -418,16 +443,16 @@ private extension AppModel {
     static func previewNearLimit() -> AppModel {
         let model = AppModel.preview()
         model.usage = [
-            .claude: ProviderUsage(
-                provider: .claude,
+            ClaudeAdapter.usageProvider: ProviderUsage(
+                provider: ClaudeAdapter.usageProvider,
                 windows: [
                     UsageWindow(usedPercent: 96, windowMinutes: 300, resetsAt: .now.addingTimeInterval(40 * 60)),
                     UsageWindow(usedPercent: 78, windowMinutes: 7 * 24 * 60, resetsAt: .now.addingTimeInterval(2 * 86400)),
                 ],
                 updatedAt: .now
             ),
-            .codex: ProviderUsage(
-                provider: .codex,
+            CodexAdapter.usageProvider: ProviderUsage(
+                provider: CodexAdapter.usageProvider,
                 windows: [UsageWindow(usedPercent: 100, windowMinutes: 300, resetsAt: .now.addingTimeInterval(90 * 60))],
                 updatedAt: .now.addingTimeInterval(-15 * 60)
             ),
@@ -464,8 +489,8 @@ private func previewStatusBars() -> some View {
 }
 
 #Preview("Usage Items") {
-    let low = PreviewFixtures.usage[.claude]!
-    let high = AppModel.previewNearLimit().usage[.claude]!
+    let low = PreviewFixtures.usage[ClaudeAdapter.usageProvider]!
+    let high = AppModel.previewNearLimit().usage[ClaudeAdapter.usageProvider]!
     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
         GridRow {
             Text("Numbers").foregroundStyle(.secondary)
@@ -485,13 +510,14 @@ private func previewStatusBars() -> some View {
     }
     .font(.system(size: 11))
     .padding()
+    .environment(AppModel.preview())
 }
 
 #Preview("Usage Details") {
     let model = AppModel.preview()
     HStack(alignment: .top, spacing: 24) {
-        UsageDetails(readings: UsageProvider.allCases.compactMap { model.usage[$0] })
-        UsageDetails(readings: UsageProvider.allCases.compactMap { AppModel.previewNearLimit().usage[$0] })
+        UsageDetails(readings: model.agentRegistry.ordered(model.usage))
+        UsageDetails(readings: model.agentRegistry.ordered(AppModel.previewNearLimit().usage))
         UsageDetails(readings: [])
     }
     .environment(model)

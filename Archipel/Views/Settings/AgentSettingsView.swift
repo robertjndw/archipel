@@ -196,7 +196,7 @@ private struct AgentDetails: View {
                 }
             }
 
-            ForEach(agent.capabilities.settingsSections, id: \.self) { section in
+            ForEach(Array(agent.capabilities.settingsSections.enumerated()), id: \.offset) { _, section in
                 settingsSection(section)
             }
         }
@@ -251,17 +251,38 @@ private struct AgentDetails: View {
     }
 
     @ViewBuilder private func settingsSection(_ section: AgentSettingsSection) -> some View {
-        switch section {
-        case .claudeShellHooks:
+        if let footer = section.footer {
             Section {
-                ShellHooksRows(controller: model.claudeUserHooks)
+                settingsRows(section.rows)
             } footer: {
-                Text("Gives a Claude you start in a shell tab the same status as one Archipel starts. Adds hooks to your Claude settings.json that only run inside Archipel and leaves your other settings alone. Applies to Claude started after you turn this on.")
+                Text(footer)
             }
-        case .codexHooksStatus:
-            Section { CodexHooksStatusRows() }
-        case .openCodeIntegration:
-            OpenCodeIntegrationRows()
+        } else {
+            Section { settingsRows(section.rows) }
+        }
+    }
+
+    private func settingsRows(_ rows: [AgentSettingsRow]) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            settingsRow(row)
+        }
+    }
+
+    @ViewBuilder private func settingsRow(_ row: AgentSettingsRow) -> some View {
+        switch row {
+        case .hookTrustStatus(let inactiveExplanation, let identifier):
+            HookTrustStatusRows(agent: agent, inactiveExplanation: inactiveExplanation, accessibilityIdentifier: identifier)
+        case .folder(let label, let location, let identifier):
+            IntegrationFolderRow(label: label, folder: location(AppModel.supportDirectory), accessibilityIdentifier: identifier)
+        case .userSettingsHooks(let title, let accessibilityLabel, let identifier):
+            if let controller = model.userSettingsHooks(for: agent.id) {
+                UserSettingsHooksRows(
+                    controller: controller,
+                    title: title,
+                    accessibilityLabel: accessibilityLabel,
+                    accessibilityIdentifier: identifier
+                )
+            }
         }
     }
 }
@@ -350,24 +371,27 @@ extension AppModel {
     }
 }
 
-/// The opt-in switch that makes a Claude typed by hand into a shell tab report to Archipel.
-private struct ShellHooksRows: View {
-    @Environment(AppModel.self) private var model
-    let controller: ClaudeUserHooksController
+/// The opt-in switch that makes an agent typed by hand into a shell tab report to Archipel, through
+/// hooks in the agent's own config (`AgentAdapter.userSettingsHooks`).
+private struct UserSettingsHooksRows: View {
+    let controller: UserSettingsHooksController
+    let title: String
+    let accessibilityLabel: String
+    let accessibilityIdentifier: String
 
     var body: some View {
         Toggle(isOn: enabled) {
-            Text("Full status in shell tabs")
+            Text(title)
             if let message = statusMessage {
                 Text(message).foregroundStyle(isProblem ? .orange : .secondary)
             }
         }
         // In a grouped form SwiftUI gives the switch no accessible name, so VoiceOver would read it
         // as just "switch".
-        .accessibilityLabel("Full status for Claude started in a shell tab")
-        .accessibilityIdentifier("settings.claudeUserHooks")
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(accessibilityIdentifier)
         .task { await controller.reload() }
-        if model.settings.claudeUserHooksEnabled, let file = controller.settingsFile {
+        if controller.isEnabled, let file = controller.settingsFile {
             LabeledContent("Settings file") {
                 HStack(spacing: 8) {
                     Text(file.abbreviatedPath)
@@ -384,9 +408,9 @@ private struct ShellHooksRows: View {
 
     private var enabled: Binding<Bool> {
         Binding(
-            get: { model.settings.claudeUserHooksEnabled },
+            get: { controller.isEnabled },
             set: { on in
-                model.settings.claudeUserHooksEnabled = on
+                controller.isEnabled = on
                 Task { await controller.setEnabled(on) }
             }
         )
@@ -395,7 +419,7 @@ private struct ShellHooksRows: View {
     private var isProblem: Bool {
         switch controller.state {
         case .failed, .translocated: true
-        case .outdated: model.settings.claudeUserHooksEnabled
+        case .outdated: controller.isEnabled
         default: false
         }
     }
@@ -407,7 +431,7 @@ private struct ShellHooksRows: View {
         case .failed(let message): return message
         default: break
         }
-        guard model.settings.claudeUserHooksEnabled else { return nil }
+        guard controller.isEnabled else { return nil }
         switch controller.state {
         case .unknown: return "Checking..."
         case .notInstalled: return "Not installed"

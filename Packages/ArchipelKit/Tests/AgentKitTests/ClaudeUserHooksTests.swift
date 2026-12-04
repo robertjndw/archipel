@@ -171,11 +171,13 @@ struct ClaudeUserHooksTests {
 
     // MARK: settingsFile
 
-    @Test func settingsFileHonoursConfigDirectory() {
+    @Test func settingsFileHonoursConfigDirectory() throws {
+        let hooks = try #require(ClaudeAdapter().userSettingsHooks)
         let home = URL(fileURLWithPath: "/Users/me")
-        #expect(ClaudeUserHooks.settingsFile(configDirectory: "/opt/claude", home: home).path == "/opt/claude/settings.json")
-        #expect(ClaudeUserHooks.settingsFile(configDirectory: "", home: home).path == "/Users/me/.claude/settings.json")
-        #expect(ClaudeUserHooks.settingsFile(configDirectory: nil, home: home).path == "/Users/me/.claude/settings.json")
+        #expect(hooks.settingsFileVariables == ["CLAUDE_CONFIG_DIR"])
+        #expect(hooks.settingsFile(["CLAUDE_CONFIG_DIR": "/opt/claude"], home).path == "/opt/claude/settings.json")
+        #expect(hooks.settingsFile(["CLAUDE_CONFIG_DIR": ""], home).path == "/Users/me/.claude/settings.json")
+        #expect(hooks.settingsFile([:], home).path == "/Users/me/.claude/settings.json")
     }
 }
 
@@ -198,13 +200,15 @@ struct ClaudeUserHooksFileTests {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appending(path: "nested/.claude/settings.json")
+        // Through the adapter, which is how the app reaches these.
+        let hooks = try #require(ClaudeAdapter().userSettingsHooks)
 
-        #expect(try ClaudeUserHooks.status(file: file, link: link, socket: socket) == .notInstalled)
-        try ClaudeUserHooks.install(file: file, link: link, socket: socket)
-        #expect(try ClaudeUserHooks.status(file: file, link: link, socket: socket) == .installed)
+        #expect(try hooks.status(file, link, socket) == .notInstalled)
+        try hooks.install(file, link, socket)
+        #expect(try hooks.status(file, link, socket) == .installed)
 
-        try ClaudeUserHooks.uninstall(file: file, link: link)
-        #expect(try ClaudeUserHooks.status(file: file, link: link, socket: socket) == .notInstalled)
+        try hooks.uninstall(file, link)
+        #expect(try hooks.status(file, link, socket) == .notInstalled)
         #expect(try object(file).isEmpty)
     }
 

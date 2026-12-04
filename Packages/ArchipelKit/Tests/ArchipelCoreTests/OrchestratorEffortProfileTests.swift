@@ -3,23 +3,22 @@ import Testing
 @testable import ArchipelCore
 
 struct OrchestratorEffortProfileTests {
-    let profile = RunEffortProfile.builtIn
+    /// The tiers of today's built-in agents, spelled out here because ArchipelCore does not know any.
+    let profile = RunEffortProfile(tiers: [
+        "claude": [
+            .economy: .init(model: "sonnet", thoughtLevel: "low"),
+            .balanced: .init(model: "opus", thoughtLevel: "medium"),
+            .thorough: .init(model: "fable", thoughtLevel: "high"),
+        ],
+        "codex": [
+            .economy: .init(thoughtLevel: "low"),
+            .balanced: .init(thoughtLevel: "medium"),
+            .thorough: .init(thoughtLevel: "high"),
+        ],
+    ])
 
     func tier(_ role: RunRole, _ effort: RunEffort, agent: AgentKind = .claude, assignment: RoleAssignment? = nil) -> RunEffortProfile.Tier {
         profile.tier(for: role, assignment: assignment, agent: agent, effort: effort)
-    }
-
-    @Test func builtInRows() {
-        let claude = profile.tiers["claude"]
-        #expect(claude?[.economy] == .init(model: "sonnet", thoughtLevel: "low"))
-        #expect(claude?[.balanced] == .init(model: "opus", thoughtLevel: "medium"))
-        #expect(claude?[.thorough] == .init(model: "fable", thoughtLevel: "high"))
-        for agent in ["codex", "opencode"] {
-            #expect(profile.tiers[agent]?[.economy] == .init(model: nil, thoughtLevel: "low"))
-            #expect(profile.tiers[agent]?[.balanced] == .init(model: nil, thoughtLevel: "medium"))
-            #expect(profile.tiers[agent]?[.thorough] == .init(model: nil, thoughtLevel: "high"))
-        }
-        #expect(profile.tiers.keys.sorted() == ["claude", "codex", "opencode"])
     }
 
     @Test func workersRunAtTheRunsEffort() {
@@ -68,7 +67,7 @@ struct OrchestratorEffortProfileTests {
         #expect(try JSONDecoder().decode(RunEffortProfile.self, from: data) == custom)
     }
 
-    @Test func builtInRoundTrips() throws {
+    @Test func profileRoundTrips() throws {
         let data = try JSONEncoder().encode(profile)
         #expect(try JSONDecoder().decode(RunEffortProfile.self, from: data) == profile)
     }

@@ -29,9 +29,42 @@ struct AgentRegistryTests {
         #expect(registry.adapter(forHookSource: "") == nil)
     }
 
+    @Test(arguments: [
+        ProcessLabel.label(name: "2.1.3", arguments: ["claude"]),
+        ProcessLabel.label(name: "2.1.3", arguments: ["/Users/me/.local/bin/claude", "--resume"]),
+        ProcessLabel.label(name: "node", arguments: ["node", "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"]),
+    ])
+    func claudeIsRecognisedByItsProcessLabel(label: String) {
+        #expect(registry.adapter(forProcessLabel: label)?.id == "claude")
+    }
+
+    @Test(arguments: [
+        "-zsh",
+        ProcessLabel.label(name: "fish", arguments: ["/opt/homebrew/bin/fish", "-l"]),
+        ProcessLabel.label(name: "node", arguments: ["node", "/srv/app/server.js"]),
+        // Nobody has checked how a hand-started Codex labels itself or what its notifications say.
+        ProcessLabel.label(name: "codex", arguments: ["codex"]),
+        "",
+    ])
+    func otherProcessLabelsHaveNoAgent(label: String) {
+        #expect(registry.adapter(forProcessLabel: label) == nil)
+    }
+
     @Test func usageProviders() {
-        #expect(registry.adapter(forUsage: .claude)?.id == "claude")
-        #expect(registry.adapter(forUsage: .codex)?.id == "codex")
+        #expect(registry.adapter(forUsage: UsageProvider(rawValue: "claude"))?.id == "claude")
+        #expect(registry.adapter(forUsage: UsageProvider(rawValue: "codex"))?.id == "codex")
+        #expect(registry.adapter(forUsage: UsageProvider(rawValue: "gone")) == nil)
+        #expect(registry.usageReporters.map(\.id) == ["claude", "codex"])
+    }
+
+    @Test func readingsInStatusBarOrder() {
+        func reading(_ id: String) -> ProviderUsage {
+            ProviderUsage(provider: UsageProvider(rawValue: id), windows: [], updatedAt: .distantPast)
+        }
+        let readings = Dictionary(uniqueKeysWithValues: ["zeta", "codex", "gone", "claude"].map { (UsageProvider(rawValue: $0), reading($0)) })
+        // Known providers in menu order, then whatever an agent the app no longer has left behind.
+        #expect(registry.ordered(readings).map(\.provider.rawValue) == ["claude", "codex", "gone", "zeta"])
+        #expect(registry.ordered([:]).isEmpty)
     }
 }
 

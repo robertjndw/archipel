@@ -32,3 +32,29 @@ struct UsagePaceTests {
         #expect(fresh.projectedExhaustion(at: now) == nil)
     }
 }
+
+struct ProviderUsageArchiveTests {
+    /// What earlier versions saved under `usage.lastReadings`, when the provider was a closed enum.
+    private let archived = #"[{"provider":"claude","windows":[{"usedPercent":42,"windowMinutes":300,"resetsAt":800003600}],"updatedAt":800000000},{"provider":"codex","windows":[],"updatedAt":800000000}]"#
+
+    @Test func readsReadingsSavedBefore() throws {
+        let readings = try JSONDecoder().decode([ProviderUsage].self, from: Data(archived.utf8))
+        #expect(readings.map(\.provider) == [UsageProvider(rawValue: "claude"), UsageProvider(rawValue: "codex")])
+        #expect(readings.first?.windows == [UsageWindow(usedPercent: 42, windowMinutes: 300, resetsAt: Date(timeIntervalSinceReferenceDate: 800_003_600))])
+        #expect(readings.first?.updatedAt == Date(timeIntervalSinceReferenceDate: 800_000_000))
+    }
+
+    /// An older version reading what this one saved still finds a bare string where it expects its enum.
+    @Test func writesTheProviderAsABareString() throws {
+        let reading = ProviderUsage(provider: UsageProvider(rawValue: "codex"), windows: [], updatedAt: Date(timeIntervalSinceReferenceDate: 0))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let json = String(decoding: try encoder.encode(reading), as: UTF8.self)
+        #expect(json == #"{"provider":"codex","updatedAt":0,"windows":[]}"#)
+    }
+
+    @Test func keepsAProviderNoAgentKnows() throws {
+        let json = #"{"provider":"gemini","windows":[],"updatedAt":0}"#
+        #expect(try JSONDecoder().decode(ProviderUsage.self, from: Data(json.utf8)).provider.rawValue == "gemini")
+    }
+}

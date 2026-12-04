@@ -24,16 +24,9 @@ public struct LaunchPreset: Codable, Equatable, Identifiable, Sendable {
         return trimmed.isEmpty ? "Untitled Preset" : trimmed
     }
 
-    /// Seeded on a fresh install. The ids are fixed because these aren't written to disk until
-    /// the user edits them, and new ids on every launch would churn the palette.
-    public static let defaults: [LaunchPreset] = [
-        ("Fable", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A01"),
-        ("Opus", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A02"),
-        ("Sonnet", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A03"),
-        ("Haiku", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A04"),
-    ].map { name, id in
-        LaunchPreset(id: UUID(uuidString: id)!, agentID: ClaudeAdapter().id, name: name, arguments: "--model \(name.lowercased())")
-    }
+    /// Seeded on a fresh install: what each built-in agent declares, in menu order. Each adapter
+    /// keeps the ids of its presets fixed, see `AgentAdapter.defaultPresets`.
+    public static let defaults: [LaunchPreset] = AgentRegistry.builtIn.adapters.flatMap(\.defaultPresets)
 
     /// Turns the old per-agent "Extra arguments" field into a preset called "Default", marked as
     /// that agent's default and put first in its list. Agents whose field was empty get nothing,

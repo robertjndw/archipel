@@ -1,14 +1,20 @@
 import Foundation
 
-/// A subscription whose rate limits Archipel shows. Usage is per account, not per session.
-public enum UsageProvider: String, Codable, CaseIterable, Sendable {
-    case claude, codex
+/// A subscription whose rate limits Archipel shows. Usage is per account, not per session, and
+/// agents sharing an account report under the same provider. Persisted as a bare string, like
+/// `AgentKind`, so a new agent's subscription needs no format migration.
+public struct UsageProvider: RawRepresentable, Hashable, Codable, Sendable {
+    public var rawValue: String
 
-    public var displayName: String {
-        switch self {
-        case .claude: "Claude"
-        case .codex: "Codex"
-        }
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public init(from decoder: any Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 

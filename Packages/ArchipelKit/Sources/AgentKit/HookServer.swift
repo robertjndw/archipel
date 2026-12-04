@@ -7,36 +7,41 @@ import Synchronization
 public enum HookOrigin: String, Sendable {
     /// The `--settings` the app passes to an agent it launches.
     case launch
-    /// The user's own Claude settings, for a Claude started by hand in a shell tab.
+    /// The user's own settings for the agent, for one started by hand in a shell tab.
     case userSettings = "user-settings"
 }
 
-/// The start or end of a Claude conversation, with Claude's `source` or `reason` for it.
+/// The start or end of an agent conversation, with the `source` or `reason` the agent reports for it.
 public enum HookLifecycle: Equatable, Sendable {
     case started(source: String?)
     case ended(reason: String?)
 }
 
+/// One hook envelope: what its adapter decoded from the payload, and which session and hook
+/// configuration it came through.
 public struct HookMessage: Equatable, Sendable {
     public var sessionID: UUID
-    public var event: AgentEvent?
-    public var agentSessionID: String?
-    /// Subscription limits, from Claude's status line. Never set together with an event.
-    public var usage: ProviderUsage?
+    public var decoded: DecodedHook
     public var origin: HookOrigin
     /// The envelope's source, which says which of an adapter's hook configurations sent it.
     public var source: String?
-    public var lifecycle: HookLifecycle?
-    /// The processes above the hook helper, its parent first, so the app can tell which Claude sent
+    /// The processes above the hook helper, its parent first, so the app can tell which agent sent
     /// it. Only hooks from the user's settings carry them, and older helpers send none.
     public var ancestorPIDs: [Int32]
 
-    /// Context window fill, from Claude's status line. Never set together with an event.
-    public var context: SessionContext?
-    /// The file the agent writes the conversation to, when the payload names it.
-    public var transcriptPath: String?
-    /// The model Claude's status line names, known from the first draw unlike the context.
-    public var model: String?
+    public init(
+        sessionID: UUID,
+        decoded: DecodedHook,
+        origin: HookOrigin = .launch,
+        source: String? = nil,
+        ancestorPIDs: [Int32] = []
+    ) {
+        self.sessionID = sessionID
+        self.decoded = decoded
+        self.origin = origin
+        self.source = source
+        self.ancestorPIDs = ancestorPIDs
+    }
 
     public init(
         sessionID: UUID,
@@ -51,18 +56,30 @@ public struct HookMessage: Equatable, Sendable {
         lifecycle: HookLifecycle? = nil,
         ancestorPIDs: [Int32] = []
     ) {
-        self.sessionID = sessionID
-        self.event = event
-        self.agentSessionID = agentSessionID
-        self.usage = usage
-        self.context = context
-        self.transcriptPath = transcriptPath
-        self.model = model
-        self.origin = origin
-        self.source = source
-        self.lifecycle = lifecycle
-        self.ancestorPIDs = ancestorPIDs
+        self.init(
+            sessionID: sessionID,
+            decoded: DecodedHook(
+                event: event,
+                agentSessionID: agentSessionID,
+                lifecycle: lifecycle,
+                usage: usage,
+                context: context,
+                transcriptPath: transcriptPath,
+                model: model
+            ),
+            origin: origin,
+            source: source,
+            ancestorPIDs: ancestorPIDs
+        )
     }
+
+    public var event: AgentEvent? { decoded.event }
+    public var agentSessionID: String? { decoded.agentSessionID }
+    public var lifecycle: HookLifecycle? { decoded.lifecycle }
+    public var usage: ProviderUsage? { decoded.usage }
+    public var context: SessionContext? { decoded.context }
+    public var transcriptPath: String? { decoded.transcriptPath }
+    public var model: String? { decoded.model }
 }
 
 public enum HookServerError: Error, Equatable, CustomStringConvertible {
@@ -282,15 +299,9 @@ public final class HookServer: Sendable {
         let origin = (envelope["origin"] as? String).flatMap(HookOrigin.init(rawValue:)) ?? .launch
         return HookMessage(
             sessionID: session,
-            event: decoded.event,
-            agentSessionID: decoded.agentSessionID,
-            usage: decoded.usage,
-            context: decoded.context,
-            transcriptPath: decoded.transcriptPath,
-            model: decoded.model,
+            decoded: decoded,
             origin: origin,
             source: source,
-            lifecycle: decoded.lifecycle,
             ancestorPIDs: ((envelope["ancestorPIDs"] as? [Any]) ?? []).compactMap { ($0 as? Int).flatMap(Int32.init(exactly:)) }
         )
     }

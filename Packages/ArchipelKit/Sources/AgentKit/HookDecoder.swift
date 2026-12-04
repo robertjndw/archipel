@@ -14,6 +14,12 @@ public struct DecodedHook: Equatable, Sendable {
     public var transcriptPath: String?
     /// The model the agent says it runs on. Never set together with an event.
     public var model: String?
+    /// The context window is empty again, as at the start of a conversation. Only meaningful
+    /// without a `context`.
+    public var clearsContext: Bool
+    /// The agent sends this message whenever its conversation changes, including in ways no hook
+    /// reports, so the app should look at the conversation again.
+    public var conversationMayHaveChanged: Bool
 
     public init(
         event: AgentEvent?,
@@ -22,7 +28,9 @@ public struct DecodedHook: Equatable, Sendable {
         usage: ProviderUsage? = nil,
         context: SessionContext? = nil,
         transcriptPath: String? = nil,
-        model: String? = nil
+        model: String? = nil,
+        clearsContext: Bool = false,
+        conversationMayHaveChanged: Bool = false
     ) {
         self.event = event
         self.agentSessionID = agentSessionID
@@ -31,6 +39,8 @@ public struct DecodedHook: Equatable, Sendable {
         self.context = context
         self.transcriptPath = transcriptPath
         self.model = model
+        self.clearsContext = clearsContext
+        self.conversationMayHaveChanged = conversationMayHaveChanged
     }
 }
 

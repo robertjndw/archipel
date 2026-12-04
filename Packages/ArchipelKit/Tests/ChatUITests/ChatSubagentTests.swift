@@ -230,14 +230,6 @@ struct ChatSubagentTests {
 
     // MARK: Advertising
 
-    @Test func onlyAgentsKnownToExposeSubagentsAreToldTheChatTakesThem() {
-        #expect(ClientFeatures.chat(for: ClaudeAdapter().acp!).contains(.subagents))
-        #expect(ClientFeatures.chat(for: CodexAdapter().acp!).contains(.subagents))
-        #expect(!ClientFeatures.chat(for: OpenCodeAdapter().acp!).contains(.subagents))
-        #expect(!ClientFeatures.chat.contains(.subagents))
-        #expect(ClientFeatures.chat(for: OpenCodeAdapter().acp!) == .chat)
-    }
-
     @Test func theSubagentsCapabilityGoesOutWhenAsked() async throws {
         let harness = ChatHarness(features: [.subagents])
         try await harness.start()

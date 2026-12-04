@@ -1,4 +1,4 @@
-@testable import AgentKit
+import AgentKit
 import ArchipelCore
 import Foundation
 import Testing
@@ -71,37 +71,38 @@ struct ClaudeTranscriptTests {
         """
     }
 
-    private func state(_ lines: [String]) -> PromptCacheState? {
-        ClaudeTranscript.cacheState(inTail: Data(lines.joined(separator: "\n").utf8))
+    private func state(_ lines: [String]) throws -> PromptCacheState? {
+        let reader = try #require(ClaudeAdapter().transcriptReader)
+        return try TranscriptFile.with(lines) { reader.promptCache(at: $0) }
     }
 
     private func date(_ iso: String) -> Date {
         try! Date(iso, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 
-    @Test func oneHourTTL() {
-        let result = state([line(id: "a", at: "2026-11-19T14:56:53.167Z", h1: 735)])
+    @Test func oneHourTTL() throws {
+        let result = try state([line(id: "a", at: "2026-11-19T14:56:53.167Z", h1: 735)])
         #expect(result == PromptCacheState(lastRequestAt: date("2026-11-19T14:56:53.167Z"), ttl: 3600))
     }
 
-    @Test func fiveMinuteTTL() {
-        #expect(state([line(id: "a", at: "2026-11-19T14:56:53.167Z", m5: 10)])?.ttl == 300)
+    @Test func fiveMinuteTTL() throws {
+        #expect(try state([line(id: "a", at: "2026-11-19T14:56:53.167Z", m5: 10)])?.ttl == 300)
     }
 
-    @Test func fullCacheHitUsesTheEarlierTTLButTheNewerTime() {
-        let result = state([
+    @Test func fullCacheHitUsesTheEarlierTTLButTheNewerTime() throws {
+        let result = try state([
             line(id: "a", at: "2026-11-19T14:00:00.000Z", h1: 500),
             line(id: "b", at: "2026-11-19T14:10:00.000Z"),
         ])
         #expect(result == PromptCacheState(lastRequestAt: date("2026-11-19T14:10:00.000Z"), ttl: 3600))
     }
 
-    @Test func fullCacheHitWithNoKnownTTLIsNil() {
-        #expect(state([line(id: "b", at: "2026-11-19T14:10:00.000Z")]) == nil)
+    @Test func fullCacheHitWithNoKnownTTLIsNil() throws {
+        #expect(try state([line(id: "b", at: "2026-11-19T14:10:00.000Z")]) == nil)
     }
 
-    @Test func sidechainAndSyntheticLinesAreIgnored() {
-        let result = state([
+    @Test func sidechainAndSyntheticLinesAreIgnored() throws {
+        let result = try state([
             line(id: "a", at: "2026-11-19T14:00:00.000Z", m5: 5),
             line(id: "side", at: "2026-11-19T15:00:00.000Z", h1: 5, sidechain: true),
             line(id: "syn", at: "2026-11-19T16:00:00.000Z", h1: 5, model: "<synthetic>"),
@@ -109,8 +110,8 @@ struct ClaudeTranscriptTests {
         #expect(result == PromptCacheState(lastRequestAt: date("2026-11-19T14:00:00.000Z"), ttl: 300))
     }
 
-    @Test func linesOfOneMessageUseTheEarliestTimestamp() {
-        let result = state([
+    @Test func linesOfOneMessageUseTheEarliestTimestamp() throws {
+        let result = try state([
             line(id: "a", at: "2026-11-19T14:00:00.000Z", m5: 5),
             line(id: "b", at: "2026-11-19T14:10:05.000Z", h1: 9),
             line(id: "b", at: "2026-11-19T14:10:01.000Z", h1: 9),
@@ -119,17 +120,17 @@ struct ClaudeTranscriptTests {
         #expect(result == PromptCacheState(lastRequestAt: date("2026-11-19T14:10:01.000Z"), ttl: 3600))
     }
 
-    @Test func partialFirstLineIsSkipped() {
-        let result = state([
+    @Test func partialFirstLineIsSkipped() throws {
+        let result = try state([
             #"cache_read_input_tokens":1}}}"#,
             line(id: "a", at: "2026-11-19T14:00:00.000Z", m5: 5),
         ])
         #expect(result?.ttl == 300)
     }
 
-    @Test func noAssistantLinesIsNil() {
-        #expect(state([line(id: "u", at: "2026-11-19T14:00:00.000Z", h1: 5, type: "user"), "{}"]) == nil)
-        #expect(state([]) == nil)
+    @Test func noAssistantLinesIsNil() throws {
+        #expect(try state([line(id: "u", at: "2026-11-19T14:00:00.000Z", h1: 5, type: "user"), "{}"]) == nil)
+        #expect(try state([]) == nil)
     }
 
     @Test func warmUntilTheTTLRunsOut() {
@@ -139,11 +140,8 @@ struct ClaudeTranscriptTests {
         #expect(!cache.isWarm(at: now.addingTimeInterval(300)))
     }
 
-    @Test func readsTheTailOfAFile() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "transcript-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try Data(line(id: "a", at: "2026-11-19T14:00:00.000Z", h1: 1).utf8).write(to: url)
-        #expect(ClaudeTranscript.cacheState(at: url)?.ttl == 3600)
-        #expect(ClaudeTranscript.cacheState(at: url.appending(path: "missing")) == nil)
+    @Test func aMissingTranscriptSaysNothing() throws {
+        let reader = try #require(ClaudeAdapter().transcriptReader)
+        #expect(reader.promptCache(at: FileManager.default.temporaryDirectory.appending(path: "missing-\(UUID().uuidString).jsonl")) == nil)
     }
 }
