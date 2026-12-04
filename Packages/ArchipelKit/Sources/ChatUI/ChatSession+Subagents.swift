@@ -47,11 +47,3 @@ extension ChatSession {
         return permissions + dropElicitations(where: { $0.subagentID == id }, transcript: &transcript)
     }
 }
-
-extension ClientFeatures {
-    /// What the app's chats with this agent handle: `.chat`, and `.subagents` for an agent whose
-    /// adapter is known to expose them the way the protocol describes.
-    public static func chat(for support: ACPSupport) -> ClientFeatures {
-        support.exposesSubagents ? chat.union(.subagents) : chat
-    }
-}

@@ -16,7 +16,7 @@ public enum UsageDecoder {
             }
         }
         guard !windows.isEmpty else { return nil }
-        return ProviderUsage(provider: .claude, windows: windows, updatedAt: date)
+        return ProviderUsage(provider: ClaudeAdapter.usageProvider, windows: windows, updatedAt: date)
     }
 
     /// The `rate_limits` object of a Codex `token_count` event. Codex names its windows primary and
@@ -31,7 +31,7 @@ public enum UsageDecoder {
             return window(raw, percentKey: "used_percent", minutes: minutes)
         }
         guard !windows.isEmpty else { return nil }
-        return ProviderUsage(provider: .codex, windows: windows, updatedAt: date)
+        return ProviderUsage(provider: CodexAdapter.usageProvider, windows: windows, updatedAt: date)
     }
 
     /// The newest rate limits in a Codex session log (JSON lines), or nil when it has none.
@@ -110,15 +110,15 @@ public enum UsageDecoder {
 }
 
 /// Finds the newest Codex session logs. Codex keeps them in `$CODEX_HOME/sessions/YYYY/MM/DD/*.jsonl`.
-public enum CodexSessionLogs {
-    public static func defaultSessionsDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+enum CodexSessionLogs {
+    static func sessionsDirectory(environment: [String: String]) -> URL {
         let home = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
             ?? URL.homeDirectory.appending(path: ".codex", directoryHint: .isDirectory)
         return home.appending(path: "sessions", directoryHint: .isDirectory)
     }
 
     /// Newest first. Walks the date folders from the newest down instead of listing every log ever written.
-    public static func newest(in sessions: URL, limit: Int) -> [URL] {
+    static func newest(in sessions: URL, limit: Int) -> [URL] {
         let fm = FileManager.default
         func children(_ url: URL) -> [URL] {
             (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -145,23 +145,12 @@ public enum CodexSessionLogs {
 
     /// The newest rate limits across the last few logs. A log that never got a reply has none, so the
     /// newest file alone is not enough.
-    public static func latestUsage(in sessions: URL = defaultSessionsDirectory(), at date: Date = .now) -> ProviderUsage? {
+    static func latestUsage(in sessions: URL, at date: Date = .now) -> ProviderUsage? {
         for log in newest(in: sessions, limit: 5) {
-            guard let tail = readTail(of: log, maxBytes: 1 << 20) else { continue }
+            guard let tail = FileTail.read(of: log, maxBytes: 1 << 20) else { continue }
             let modified = (try? log.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? date
             if let usage = UsageDecoder.latestCodexUsage(inLog: tail, at: modified) { return usage }
         }
         return nil
-    }
-
-    /// Logs of long sessions run to many megabytes and the limits we want are near the end.
-    static func readTail(of url: URL, maxBytes: Int) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-        let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
-        try? handle.seek(toOffset: start)
-        // The read can start mid-line. That first line won't parse and gets skipped.
-        return try? handle.readToEnd()
     }
 }

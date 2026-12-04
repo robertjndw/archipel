@@ -109,6 +109,7 @@ private struct UncheckedResumeAdapter: AgentAdapter {
             acceptsPrompts: false,
             answersApprovalsInTerminal: false,
             usage: nil,
+            reportsContextInTerminal: false,
             tracksSubagents: false,
             presetPlaceholder: "",
             settingsSections: []

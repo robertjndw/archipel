@@ -188,16 +188,6 @@ final class AppSettings {
     var playsNotificationSound: Bool { didSet { defaults.set(playsNotificationSound, forKey: Key.playsNotificationSound) } }
     var showsDockBadge: Bool { didSet { defaults.set(showsDockBadge, forKey: Key.showsDockBadge) } }
     var bouncesDockForAttention: Bool { didSet { defaults.set(bouncesDockForAttention, forKey: Key.bouncesDockForAttention) } }
-    /// Adds Archipel's hook entries to the user's Claude settings so a Claude started by hand in a
-    /// shell tab reports its status. Off until the user asks, since it edits a file they own.
-    var claudeUserHooksEnabled: Bool { didSet { defaults.set(claudeUserHooksEnabled, forKey: Key.claudeUserHooksEnabled) } }
-    /// The settings file the entries were written to. CLAUDE_CONFIG_DIR is read from a login shell,
-    /// which can time out, so checks and removal use this path instead of guessing again.
-    var claudeUserHooksFilePath: String? { didSet { defaults.set(claudeUserHooksFilePath, forKey: Key.claudeUserHooksFilePath) } }
-    /// The Codex hook command the latest Codex sessions reported through, which means the user
-    /// trusts it. A different command (the path changed) has to be trusted again, and it is
-    /// cleared when a session finishes a turn without its hooks: the trust was taken back.
-    var codexHooksTrustedCommand: String? { didSet { defaults.set(codexHooksTrustedCommand, forKey: Key.codexHooksTrustedCommand) } }
     var showsMenuBarExtra: Bool { didSet { defaults.set(showsMenuBarExtra, forKey: Key.showsMenuBarExtra) } }
     /// Banners for a session you are not looking at are redundant while Archipel itself is frontmost.
     var suppressesNotificationsWhileActive: Bool {
@@ -206,6 +196,49 @@ final class AppSettings {
     /// Banners and sounds wait while the screen is shared, then arrive as one summary.
     var holdsNotificationsWhileSharingScreen: Bool {
         didSet { defaults.set(holdsNotificationsWhileSharingScreen, forKey: Key.holdsNotificationsWhileSharingScreen) }
+    }
+
+    // MARK: Agent hooks
+
+    /// Per agent id, whether Archipel's hook entries go into the user's own config of the agent so
+    /// one started by hand in a shell tab reports its status (`AgentAdapter.userSettingsHooks`).
+    /// Off until the user asks, since it edits a file they own.
+    private(set) var userHooksEnabled: [String: Bool]
+    /// Per agent id, the settings file those entries were written to. Where it is can depend on a
+    /// variable read from a login shell, which can time out, so checks and removal use this path
+    /// instead of guessing again.
+    private(set) var userHooksFilePaths: [String: String]
+    /// Per agent id, the `AgentAdapter.hookTrustToken(link:)` the agent's latest sessions reported
+    /// through, which means the user trusts it. A different token (the path changed) has to be
+    /// trusted again, and it is cleared when a session finishes a turn without its hooks: the trust
+    /// was taken back.
+    private(set) var trustedHookTokens: [String: String]
+
+    func userHooksEnabled(for agentID: String) -> Bool {
+        userHooksEnabled[agentID] ?? false
+    }
+
+    func setUserHooksEnabled(_ enabled: Bool, for agentID: String) {
+        userHooksEnabled[agentID] = enabled
+        defaults.set(enabled, forKey: Key.userHooksEnabled(agentID))
+    }
+
+    func userHooksFilePath(for agentID: String) -> String? {
+        userHooksFilePaths[agentID]
+    }
+
+    func setUserHooksFilePath(_ path: String?, for agentID: String) {
+        userHooksFilePaths[agentID] = path
+        defaults.set(path, forKey: Key.userHooksFilePath(agentID))
+    }
+
+    func trustedHookToken(for agentID: String) -> String? {
+        trustedHookTokens[agentID]
+    }
+
+    func setTrustedHookToken(_ token: String?, for agentID: String) {
+        trustedHookTokens[agentID] = token
+        defaults.set(token, forKey: Key.trustedHookToken(agentID))
     }
 
     // MARK: Orchestrator
@@ -369,9 +402,15 @@ final class AppSettings {
         playsNotificationSound = bool(Key.playsNotificationSound, true)
         showsDockBadge = bool(Key.showsDockBadge, true)
         bouncesDockForAttention = bool(Key.bouncesDockForAttention, false)
-        claudeUserHooksEnabled = bool(Key.claudeUserHooksEnabled, false)
-        claudeUserHooksFilePath = defaults.string(forKey: Key.claudeUserHooksFilePath)
-        codexHooksTrustedCommand = defaults.string(forKey: Key.codexHooksTrustedCommand)
+        // Read for the agents this version knows. Values of others stay in the defaults untouched.
+        let agentIDs = AgentRegistry.builtIn.adapters.map(\.id)
+        userHooksEnabled = Dictionary(uniqueKeysWithValues: agentIDs.map { ($0, bool(Key.userHooksEnabled($0), false)) })
+        userHooksFilePaths = Dictionary(uniqueKeysWithValues: agentIDs.compactMap { id in
+            defaults.string(forKey: Key.userHooksFilePath(id)).map { (id, $0) }
+        })
+        trustedHookTokens = Dictionary(uniqueKeysWithValues: agentIDs.compactMap { id in
+            defaults.string(forKey: Key.trustedHookToken(id)).map { (id, $0) }
+        })
         showsMenuBarExtra = bool(Key.showsMenuBarExtra, true)
         suppressesNotificationsWhileActive = bool(Key.suppressesNotificationsWhileActive, false)
         holdsNotificationsWhileSharingScreen = bool(Key.holdsNotificationsWhileSharingScreen, true)
@@ -432,9 +471,12 @@ final class AppSettings {
         static let playsNotificationSound = "settings.playsNotificationSound"
         static let bouncesDockForAttention = "settings.bouncesDockForAttention"
         static let showsDockBadge = "settings.showsDockBadge"
-        static let claudeUserHooksEnabled = "settings.claudeUserHooksEnabled"
-        static let claudeUserHooksFilePath = "settings.claudeUserHooksFilePath"
-        static let codexHooksTrustedCommand = "settings.codexHooksTrustedCommand"
+        // These keys are spelled like the ones the values were first stored under, when only one
+        // agent had them: "settings.claudeUserHooksEnabled", "settings.claudeUserHooksFilePath" and
+        // "settings.codexHooksTrustedCommand". Keep the pattern, or existing users lose them.
+        static func userHooksEnabled(_ agentID: String) -> String { "settings.\(agentID)UserHooksEnabled" }
+        static func userHooksFilePath(_ agentID: String) -> String { "settings.\(agentID)UserHooksFilePath" }
+        static func trustedHookToken(_ agentID: String) -> String { "settings.\(agentID)HooksTrustedCommand" }
         static let showsMenuBarExtra = "settings.showsMenuBarExtra"
         static let suppressesNotificationsWhileActive = "settings.suppressesNotificationsWhileActive"
         static let holdsNotificationsWhileSharingScreen = "settings.holdsNotificationsWhileSharingScreen"

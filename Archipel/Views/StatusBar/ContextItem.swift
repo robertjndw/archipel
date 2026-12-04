@@ -265,20 +265,20 @@ struct ContextDetails: View {
         }
     }
 
-    /// Codex and the other terminal agents never report a context window, so don't promise one.
+    /// Most terminal agents never report a context window, so don't promise one.
     private var canReportContext: Bool {
         guard let session = model.workspace.session(id: sessionID) else { return false }
-        return session.effectiveInterface == .acp || model.effectiveAgent(for: session).adapter.id == AgentKind.claude.rawValue
+        return session.effectiveInterface == .acp || model.effectiveAgent(for: session).adapter.capabilities.reportsContextInTerminal
     }
 
     private func header(modelName: String?) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            // Claude's status line reports the context window, and so does every chat.
-            let session = model.workspace.session(id: sessionID)
-            let agent = session.map { model.effectiveAgent(for: $0).adapter } ?? ClaudeAdapter()
-            Label(session?.displayTitle ?? agent.displayName, symbol: agent.symbolName)
-                .font(.headline)
-                .lineLimit(1)
+            if let session = model.workspace.session(id: sessionID) {
+                let agent = model.effectiveAgent(for: session).adapter
+                Label(session.displayTitle, symbol: agent.symbolName)
+                    .font(.headline)
+                    .lineLimit(1)
+            }
             Spacer()
             if let modelName {
                 Text(modelName)

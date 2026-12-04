@@ -3,29 +3,65 @@ import ArchipelCore
 import Foundation
 import Testing
 
+/// A support directory, a home and an XDG config home of their own, all inside one throwaway folder
+/// and never the real ones.
+struct OpenCodeHost {
+    let root: URL
+    var support: URL { root.appending(path: "Support", directoryHint: .isDirectory) }
+    var home: URL { root.appending(path: "home", directoryHint: .isDirectory) }
+    var configHome: URL { root.appending(path: "config", directoryHint: .isDirectory) }
+    var pluginFile: URL { support.appending(path: "opencode-plugin/tui.js") }
+    /// Stands in for the plugin the app bundles.
+    var bundledPlugin: URL { root.appending(path: "bundle/archipel-opencode-tui.js") }
+
+    static func with(_ body: (OpenCodeHost) throws -> Void) throws {
+        let host = OpenCodeHost(root: FileManager.default.temporaryDirectory.appending(path: "opencode-host-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: host.root) }
+        for folder in [host.support, host.home, host.configHome, host.bundledPlugin.deletingLastPathComponent()] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try Data("export default {}\n".utf8).write(to: host.bundledPlugin)
+        try body(host)
+    }
+
+    var preparation: PreparationContext {
+        let bundled = bundledPlugin
+        return PreparationContext(supportDirectory: support) { name, ext in
+            name == "archipel-opencode-tui" && ext == "js" ? bundled : nil
+        }
+    }
+
+    func writeConfig(_ text: String) throws {
+        let file = configHome.appending(path: "opencode/cli.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+    }
+
+    func context(agentSessionID: String? = "ses_abc") -> LaunchContext {
+        var context = LaunchFixture.context(agentSessionID: agentSessionID)
+        context.supportDirectory = support
+        context.environment = ["XDG_CONFIG_HOME": configHome.path]
+        context.homeDirectory = home
+        return context
+    }
+}
+
 struct OpenCodeAdapterTests {
     let opencode = OpenCodeAdapter()
-    let pluginDirectory = URL(fileURLWithPath: "/Users/me/Library/Application Support/Archipel/opencode-plugin")
 
-    func context(
-        agentSessionID: String? = "ses_abc",
-        userPlugins: [String]? = [],
-        directory: URL? = URL(fileURLWithPath: "/Users/me/Library/Application Support/Archipel/opencode-plugin")
-    ) -> LaunchContext {
-        var context = LaunchFixture.context(agentSessionID: agentSessionID)
-        context.opencodePluginDirectory = directory
-        context.opencodeUserPlugins = userPlugins
-        return context
+    func injectedPlugins(_ command: LaunchCommand) throws -> [Any]? {
+        guard let json = command.environment["OPENCODE_CLI_CONFIG_CONTENT"] else { return nil }
+        return try #require((try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["plugins"] as? [Any])
     }
 
     @Test func freshAndResumeUseTheSessionFlag() throws {
-        let fresh = opencode.launchCommand(for: context(agentSessionID: "ses_abc"))
+        let fresh = opencode.launchCommand(for: LaunchFixture.context(agentSessionID: "ses_abc"))
         #expect(fresh.executable == "opencode")
         #expect(fresh.arguments == ["--session=ses_abc"])
         LaunchFixture.expectHookEnvironment(fresh)
         #expect(fresh.environment["ARCHIPEL_HOOK_BIN"] == LaunchFixture.hook.path)
 
-        let resumed = try #require(opencode.resumeCommand(for: context(agentSessionID: "ses_old")))
+        let resumed = try #require(opencode.resumeCommand(for: LaunchFixture.context(agentSessionID: "ses_old")))
         #expect(resumed.arguments == ["--session=ses_old"])
     }
 
@@ -37,19 +73,97 @@ struct OpenCodeAdapterTests {
         #expect(first != opencode.makePresetSessionID())
     }
 
-    @Test func injectedConfigKeepsTheUsersPluginsFirst() throws {
-        let command = opencode.launchCommand(for: context(userPlugins: [#""@scope/theirs""#, #"["local",{"a":1}]"#]))
-        let json = try #require(command.environment["OPENCODE_CLI_CONFIG_CONTENT"])
-        let plugins = try #require((try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["plugins"] as? [Any])
-        #expect(plugins.count == 3)
-        #expect(plugins[0] as? String == "@scope/theirs")
-        #expect((plugins[1] as? [Any])?.first as? String == "local")
-        #expect(plugins[2] as? String == pluginDirectory.path)
+    // MARK: Plugin
+
+    @Test func preparingInstallsThePluginAndLeavesAnIdenticalCopyAlone() throws {
+        try OpenCodeHost.with { host in
+            opencode.prepare(host.preparation)
+            #expect(try Data(contentsOf: host.pluginFile) == Data(contentsOf: host.bundledPlugin))
+
+            let stamp = Date(timeIntervalSince1970: 1_000_000)
+            try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: host.pluginFile.path)
+            opencode.prepare(host.preparation)
+            let unchanged = try FileManager.default.attributesOfItem(atPath: host.pluginFile.path)[.modificationDate] as? Date
+            #expect(unchanged == stamp)
+
+            try Data("export default { v: 2 }\n".utf8).write(to: host.bundledPlugin)
+            opencode.prepare(host.preparation)
+            #expect(try Data(contentsOf: host.pluginFile) == Data(contentsOf: host.bundledPlugin))
+        }
     }
 
-    @Test func nothingIsInjectedWithoutASafeBase() {
-        #expect(opencode.launchCommand(for: context(userPlugins: nil)).environment["OPENCODE_CLI_CONFIG_CONTENT"] == nil)
-        #expect(opencode.launchCommand(for: context(directory: nil)).environment["OPENCODE_CLI_CONFIG_CONTENT"] == nil)
+    @Test func preparingWithoutTheBundledPluginInstallsNothing() throws {
+        try OpenCodeHost.with { host in
+            opencode.prepare(PreparationContext(supportDirectory: host.support) { _, _ in nil })
+            #expect(!FileManager.default.fileExists(atPath: host.pluginFile.path))
+        }
+    }
+
+    @Test func injectedConfigKeepsTheUsersPluginsFirst() throws {
+        try OpenCodeHost.with { host in
+            opencode.prepare(host.preparation)
+            try host.writeConfig(#"{"plugins": ["@scope/theirs", ["local", {"a": 1}]]}"#)
+            for command in [opencode.launchCommand(for: host.context()), try #require(opencode.resumeCommand(for: host.context()))] {
+                let plugins = try #require(try injectedPlugins(command))
+                #expect(plugins.count == 3)
+                #expect(plugins[0] as? String == "@scope/theirs")
+                #expect((plugins[1] as? [Any])?.first as? String == "local")
+                #expect(plugins[2] as? String == host.pluginFile.deletingLastPathComponent().path)
+            }
+        }
+    }
+
+    @Test func injectedConfigIsByteForByteWhatOpenCodeGetsTold() throws {
+        try OpenCodeHost.with { host in
+            opencode.prepare(host.preparation)
+            try host.writeConfig(#"{"plugins": ["a", {"b": 1}]}"#)
+            let directory = host.pluginFile.deletingLastPathComponent()
+            #expect(opencode.launchCommand(for: host.context()).environment["OPENCODE_CLI_CONFIG_CONTENT"]
+                == OpenCodeCLIConfig.injectedConfig(userPlugins: [#""a""#, #"{"b":1}"#], pluginDirectory: directory))
+        }
+    }
+
+    @Test func configIsReadForEveryLaunch() throws {
+        try OpenCodeHost.with { host in
+            opencode.prepare(host.preparation)
+            #expect(try injectedPlugins(opencode.launchCommand(for: host.context()))?.count == 1)
+            try host.writeConfig(#"{"plugins": ["added-since"]}"#)
+            #expect(try injectedPlugins(opencode.launchCommand(for: host.context()))?.first as? String == "added-since")
+        }
+    }
+
+    @Test func configIsFoundThroughTheHomeWithoutXDG() throws {
+        try OpenCodeHost.with { host in
+            opencode.prepare(host.preparation)
+            let file = host.home.appending(path: ".config/opencode/cli.json")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(#"{"plugins": ["from-home"]}"#.utf8).write(to: file)
+            var context = host.context()
+            context.environment = [:]
+            #expect(try injectedPlugins(opencode.launchCommand(for: context))?.first as? String == "from-home")
+        }
+    }
+
+    @Test func nothingIsInjectedWhenTheConfigCannotBeRead() throws {
+        try OpenCodeHost.with { host in
+            opencode.prepare(host.preparation)
+            try host.writeConfig(#"{"plugins": "not a list"}"#)
+            #expect(opencode.launchCommand(for: host.context()).environment["OPENCODE_CLI_CONFIG_CONTENT"] == nil)
+            #expect(opencode.resumeCommand(for: host.context())?.environment["OPENCODE_CLI_CONFIG_CONTENT"] == nil)
+        }
+    }
+
+    @Test func nothingIsInjectedWithoutThePlugin() throws {
+        try OpenCodeHost.with { host in
+            try host.writeConfig(#"{"plugins": ["a"]}"#)
+            #expect(opencode.launchCommand(for: host.context()).environment["OPENCODE_CLI_CONFIG_CONTENT"] == nil)
+
+            var context = host.context()
+            context.supportDirectory = nil
+            opencode.prepare(host.preparation)
+            #expect(opencode.launchCommand(for: context).environment["OPENCODE_CLI_CONFIG_CONTENT"] == nil)
+            #expect(opencode.launchCommand(for: host.context()).environment["OPENCODE_CLI_CONFIG_CONTENT"] != nil)
+        }
     }
 
     @Test func chatSupport() throws {
@@ -66,7 +180,18 @@ struct OpenCodeAdapterTests {
         #expect(capabilities.lifecycle == .hooksOnceSeen)
         #expect(!capabilities.answersApprovalsInTerminal)
         #expect(capabilities.usage == nil)
-        #expect(capabilities.settingsSections == [.openCodeIntegration])
+        #expect(!capabilities.reportsContextInTerminal)
+        #expect(opencode.transcriptReader == nil)
+        #expect(capabilities.settingsSections.map(\.rows.count) == [1])
+        guard case .folder(let label, let location, let identifier)? = capabilities.settingsSections.first?.rows.first else {
+            Issue.record("OpenCode's settings should show where its plugin lives")
+            return
+        }
+        #expect(label == "Plugin")
+        #expect(location(URL(fileURLWithPath: "/support")).path == "/support/opencode-plugin")
+        #expect(identifier == "settings.openCode.reveal")
+        #expect(opencode.hookTrustToken(link: LaunchFixture.stableHook) == nil)
+        #expect(opencode.userSettingsHooks == nil)
         #expect(AgentRegistry.builtIn.adapter(forHookSource: "opencode")?.id == "opencode")
     }
 

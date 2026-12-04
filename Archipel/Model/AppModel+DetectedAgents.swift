@@ -3,13 +3,14 @@ import ArchipelCore
 import Foundation
 import TerminalKit
 
-/// Claude started by hand in a shell tab. The tab acts as a Claude session while Claude runs, with
-/// its icon and status, and goes back to being a shell when Claude exits. The saved session stays a
-/// shell throughout.
+/// An agent started by hand in a shell tab, such as `claude` typed at the prompt. The tab acts as
+/// a session of that agent while it runs, with its icon and status, and goes back to being a shell
+/// when it exits. The saved session stays a shell throughout.
 ///
-/// Scans of the terminal's foreground find any Claude, and its OSC 9;4 progress tells working
-/// from idle. If the user installed Archipel's hooks into their Claude settings, those give the
-/// same detail as for a session the app launched.
+/// Scans of the terminal's foreground find any agent whose adapter declares the process labels it
+/// runs under, and its OSC 9;4 progress tells working from idle. If the user installed Archipel's
+/// hooks into the agent's own settings, those give the same detail as for a session the app
+/// launched.
 extension AppModel {
     // MARK: Effective agent
 
@@ -46,7 +47,11 @@ extension AppModel {
             guard let entry = ProcessSampler.process(process.pid), entry.identity == process else { return false }
             return entry.processGroupID == group
         }
-        return ProcessSampler.foregroundLeader(group: group).flatMap { AgentProcessMatcher.agent(forLabel: $0.label) } != nil
+        return ProcessSampler.foregroundLeader(group: group).flatMap { agentKind(forProcessLabel: $0.label) } != nil
+    }
+
+    private func agentKind(forProcessLabel label: String) -> AgentKind? {
+        agentRegistry.adapter(forProcessLabel: label).map { AgentKind(rawValue: $0.id) }
     }
 
     // MARK: Finding the agent
@@ -80,8 +85,8 @@ extension AppModel {
 
     private func record(_ observation: ForegroundObservation, for id: Session.ID) {
         updateRuntimeAgent(id) { $0.observe(observation) }
-        // Progress some other program left set, or a Claude killed mid-turn, would otherwise make
-        // the next Claude found here look busy from the start.
+        // Progress some other program left set, or an agent killed mid-turn, would otherwise make
+        // the next agent found here look busy from the start.
         if observation.shellInForeground, runtimeAgents[id]?.agent == nil {
             progressTurns[id] = nil
             stopFollowingProgress(id)
@@ -92,9 +97,10 @@ extension AppModel {
     private func foregroundObservation(of terminal: TerminalSession, for id: Session.ID) -> ForegroundObservation? {
         guard let group = terminal.foregroundProcessID else { return nil }
         // A few libproc calls per shell tab. The leader is the command the user typed. Checking it
-        // also catches `exec claude`, which the scan skips because it has the shell's pid.
+        // also catches an agent started with `exec`, which the scan skips because it has the
+        // shell's pid.
         let leader = ProcessSampler.foregroundLeader(group: group)
-        if let leader, let kind = AgentProcessMatcher.agent(forLabel: leader.label) {
+        if let leader, let kind = agentKind(forProcessLabel: leader.label) {
             return ForegroundObservation(agent: kind, process: leader.identity, shellInForeground: false)
         }
         if let leader, AgentProcessMatcher.isShell(label: leader.label) {
@@ -105,7 +111,7 @@ extension AppModel {
         // counts only while its process is still in the foreground.
         let rows = resources.sessions[id]?.processes ?? []
         for row in rows where row.isForeground {
-            guard let kind = AgentProcessMatcher.agent(forLabel: row.label),
+            guard let kind = agentKind(forProcessLabel: row.label),
                   let entry = ProcessSampler.process(row.id.pid), entry.identity == row.id, entry.processGroupID == group
             else { continue }
             return ForegroundObservation(agent: kind, process: row.id, shellInForeground: false)
@@ -180,12 +186,13 @@ extension AppModel {
 
     // MARK: Hooks from the user's settings
 
-    func receiveUserSettingsHook(_ message: HookMessage, for id: Session.ID) {
-        let sender = hookSender(message.ancestorPIDs)
+    /// `agent` is whoever the message's hook source belongs to.
+    func receiveUserSettingsHook(_ message: HookMessage, from agent: AgentKind, for id: Session.ID) {
+        let sender = hookSender(message.ancestorPIDs, agent: agent)
         switch message.lifecycle {
         case .started(let source)?:
             updateRuntimeAgent(id) {
-                $0.hookStarted(agentSessionID: message.agentSessionID, source: source, sender: sender)
+                $0.hookStarted(kind: agent, agentSessionID: message.agentSessionID, source: source, sender: sender)
             }
             if let sender, runtimeAgents[id]?.agent?.agentSessionID == message.agentSessionID {
                 updateRuntimeAgent(id) { $0.attach(sender) }
@@ -194,28 +201,29 @@ extension AppModel {
             checkForegroundSoon(id)
         case .ended(let reason)?:
             updateRuntimeAgent(id) {
-                $0.hookEnded(agentSessionID: message.agentSessionID, reason: reason, sender: sender)
+                $0.hookEnded(kind: agent, agentSessionID: message.agentSessionID, reason: reason, sender: sender)
             }
         case nil:
             guard let event = message.event else { return }
             var accepted = false
-            updateRuntimeAgent(id) { accepted = $0.hookEvent(agentSessionID: message.agentSessionID, sender: sender) }
+            updateRuntimeAgent(id) { accepted = $0.hookEvent(kind: agent, agentSessionID: message.agentSessionID, sender: sender) }
             guard accepted else { return }
             if let sender { updateRuntimeAgent(id) { $0.attach(sender) } }
             // The conversation id is not saved. The session is a shell, and resuming the
-            // conversation on the next launch would start Claude where the user asked for a shell.
+            // conversation on the next launch would start the agent where the user asked for a shell.
             apply(event, to: id)
         }
     }
 
-    /// The nearest Claude above the hook helper. Finding the tab's Claude anywhere in the chain is
-    /// not enough, since a `claude -p` it runs has it there too. Claude runs hooks through a shell,
-    /// so the match is usually the second pid.
-    private func hookSender(_ ancestors: [Int32]) -> ProcessIdentity? {
+    /// The nearest process above the hook helper that is `agent`, the one whose hook this is.
+    /// Finding the tab's agent anywhere in the chain is not enough, since a nested run has it there
+    /// too. A `claude -p` that Claude runs through its Bash tool is one. Claude runs hooks through a
+    /// shell, so for Claude the match is usually the second pid.
+    private func hookSender(_ ancestors: [Int32], agent: AgentKind) -> ProcessIdentity? {
         for pid in ancestors {
             guard let entry = ProcessSampler.process(pid) else { continue }
             let (name, arguments) = ProcessSampler.name(of: pid)
-            if AgentProcessMatcher.agent(forLabel: ProcessLabel.label(name: name, arguments: arguments)) != nil {
+            if agentKind(forProcessLabel: ProcessLabel.label(name: name, arguments: arguments)) == agent {
                 return entry.identity
             }
         }

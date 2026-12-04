@@ -19,6 +19,7 @@ struct WelcomeView: View {
         let symbol: String
         let isInstalled: Bool
         let isDefault: Bool
+        let installURL: URL?
     }
 
     struct Checks: Equatable {
@@ -261,7 +262,7 @@ struct WelcomeView: View {
             Spacer(minLength: 12)
             if !agent.isInstalled {
                 Text("Not installed").foregroundStyle(.secondary)
-                if let url = Self.installURLs[agent.id] { Link("Install", destination: url) }
+                if let url = agent.installURL { Link("Install", destination: url) }
             } else if agent.isDefault {
                 badge("Default")
             } else {
@@ -325,12 +326,6 @@ struct WelcomeView: View {
         }
         .font(.callout)
     }
-
-    private static let installURLs: [String: URL] = [
-        "claude": URL(string: "https://docs.anthropic.com/en/docs/claude-code")!,
-        "codex": URL(string: "https://github.com/openai/codex")!,
-        "opencode": URL(string: "https://opencode.ai")!,
-    ]
 }
 
 private extension SessionInterface {
@@ -545,7 +540,8 @@ struct WelcomeScreen: View {
             agents: model.agentRegistry.adapters.filter(\.capabilities.acceptsPrompts).map {
                 WelcomeView.Agent(
                     id: $0.id, name: $0.displayName, symbol: $0.symbolName,
-                    isInstalled: model.isInstalled($0), isDefault: $0.id == defaultID
+                    isInstalled: model.isInstalled($0), isDefault: $0.id == defaultID,
+                    installURL: $0.installURL
                 )
             },
             isGitInstalled: model.isGitAvailable,
@@ -581,7 +577,8 @@ private func previewAgents(installed: Set<String>, default defaultID: String = "
     AgentRegistry.builtIn.adapters.filter(\.capabilities.acceptsPrompts).map {
         WelcomeView.Agent(
             id: $0.id, name: $0.displayName, symbol: $0.symbolName,
-            isInstalled: installed.contains($0.id), isDefault: $0.id == defaultID
+            isInstalled: installed.contains($0.id), isDefault: $0.id == defaultID,
+            installURL: $0.installURL
         )
     }
 }

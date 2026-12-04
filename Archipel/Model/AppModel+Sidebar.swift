@@ -16,7 +16,8 @@ extension AppModel {
     var defaultAgent: any AgentAdapter {
         let chosen = agentRegistry.adapter(id: settings.defaultAgentID)
         if let chosen, settings.isEnabled(chosen.id) { return chosen }
-        return enabledAgents.first ?? chosen ?? ClaudeAdapter()
+        return enabledAgents.first ?? chosen
+            ?? agentRegistry.adapters.first { $0.capabilities.acceptsPrompts } ?? ShellAdapter()
     }
 
     /// The order of the File menu and the palette: the default agent gets ⌘T, the others follow.

@@ -204,16 +204,7 @@ extension AppModel {
     /// nothing needs to start where the user's project and its agent instructions are.
     private func historyService(for adapter: any AgentAdapter) async -> ChatAgentService? {
         guard let launcher = await chatLauncher(for: adapter) else { return nil }
-        let folder = runsDirectory.deletingLastPathComponent().appending(path: "agent-history", directoryHint: .isDirectory)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
-        return ChatAgentService(configuration: ChatSession.Configuration(
-            launcher: launcher,
-            workingDirectory: folder.path(percentEncoded: false),
-            clientInfo: Self.chatClientInfo,
-            // Looking at a list is no reason to download an adapter; one never installed has
-            // no conversations to show.
-            installsAdapter: false
-        ))
+        return try? chatOpener.service(for: .history, launcher: launcher)
     }
 
     /// Asks the agent to delete a conversation; returns what to tell the user when it could not.

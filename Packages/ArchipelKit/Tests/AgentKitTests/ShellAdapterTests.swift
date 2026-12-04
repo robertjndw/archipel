@@ -29,6 +29,8 @@ struct ShellAdapterTests {
         #expect(capabilities.lifecycle == .terminal)
         #expect(!capabilities.acceptsPrompts)
         #expect(capabilities.usage == nil)
+        #expect(!capabilities.reportsContextInTerminal)
+        #expect(shell.transcriptReader == nil)
         #expect(shell.hookSources.isEmpty)
         #expect(shell.attentionReason(forTerminalNotification: "done") == .question)
     }

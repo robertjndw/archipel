@@ -130,16 +130,16 @@ enum PreviewFixtures {
     ]
 
     static let usage: [UsageProvider: ProviderUsage] = [
-        .claude: ProviderUsage(
-            provider: .claude,
+        ClaudeAdapter.usageProvider: ProviderUsage(
+            provider: ClaudeAdapter.usageProvider,
             windows: [
                 UsageWindow(usedPercent: 42, windowMinutes: 300, resetsAt: .now.addingTimeInterval(2 * 3600)),
                 UsageWindow(usedPercent: 87, windowMinutes: 7 * 24 * 60, resetsAt: .now.addingTimeInterval(3 * 86400)),
             ],
             updatedAt: .now
         ),
-        .codex: ProviderUsage(
-            provider: .codex,
+        CodexAdapter.usageProvider: ProviderUsage(
+            provider: CodexAdapter.usageProvider,
             windows: [UsageWindow(usedPercent: 12, windowMinutes: 300, resetsAt: .now.addingTimeInterval(4 * 3600))],
             updatedAt: .now
         ),

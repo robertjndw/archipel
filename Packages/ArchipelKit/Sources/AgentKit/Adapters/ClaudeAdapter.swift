@@ -5,6 +5,8 @@ public struct ClaudeAdapter: AgentAdapter {
     /// Not a hook: Claude's status line, which runs on every redraw and carries no event, only the
     /// limits and the context window.
     public static let statusLineSource = "claude-statusline"
+    /// The subscription Claude's status line reports limits for.
+    public static let usageProvider = UsageProvider(rawValue: "claude")
 
     public init() {}
 
@@ -13,6 +15,10 @@ public struct ClaudeAdapter: AgentAdapter {
     public let symbolName = "claude.logo"
     public let executableName = "claude"
     public let hookSources: Set<String> = ["claude", Self.statusLineSource]
+    /// The native install runs as `claude` (its kernel name is the version number, so only argv
+    /// says what it is). The npm package runs as `node .../@anthropic-ai/claude-code/cli.js`,
+    /// which `ProcessLabel` names after the package.
+    public let processLabels: Set<String> = ["claude", "claude-code"]
 
     public var acp: ACPSupport? {
         ACPSupport(
@@ -23,8 +29,43 @@ public struct ClaudeAdapter: AgentAdapter {
             rendersTerminalOutput: true,
             // claude-agent-acp 0.113 announces each subagent with `subagent_update`, sends its
             // calls and permission requests under the subagent's session, and lets it be cancelled.
-            exposesSubagents: true
+            exposesSubagents: true,
+            // Auto mode decides by itself which commands are safe to run and asks about the rest,
+            // which is what lets a run go on without the user.
+            //
+            // Plan mode is left out on purpose. It ends with a request to leave the mode, which a
+            // run would have to refuse, and a planner or reviewer in the manual mode cannot edit
+            // anything without asking either.
+            accessModes: [
+                .explore: ["default"],
+                .readOnly: ["default"],
+                .edit: ["auto", "acceptEdits"],
+                .ask: ["default"],
+            ]
         )
+    }
+
+    public var installURL: URL? { URL(string: "https://docs.anthropic.com/en/docs/claude-code")! }
+
+    public var effortTiers: [RunEffort: RunEffortProfile.Tier] {
+        [
+            .economy: .init(model: "sonnet", thoughtLevel: "low"),
+            .balanced: .init(model: "opus", thoughtLevel: "medium"),
+            .thorough: .init(model: "fable", thoughtLevel: "high"),
+        ]
+    }
+
+    /// The ids are fixed because these aren't written to disk until the user edits them, and new ids
+    /// on every launch would churn the palette.
+    public var defaultPresets: [LaunchPreset] {
+        [
+            ("Fable", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A01"),
+            ("Opus", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A02"),
+            ("Sonnet", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A03"),
+            ("Haiku", "5A0F1C2E-3B4D-4E5F-8A6B-7C8D9E0F1A04"),
+        ].map { name, presetID in
+            LaunchPreset(id: UUID(uuidString: presetID)!, agentID: id, name: name, arguments: "--model \(name.lowercased())")
+        }
     }
 
     public var capabilities: AgentCapabilities {
@@ -33,12 +74,40 @@ public struct ClaudeAdapter: AgentAdapter {
             lifecycle: .hooks,
             acceptsPrompts: true,
             answersApprovalsInTerminal: true,
-            usage: .claudeStatusLine,
+            // The status line sends the limits live while a session runs, and nothing on disk
+            // keeps them for reading again.
+            usage: UsageReporting(provider: Self.usageProvider, name: "Claude", firstReading: "once a session has answered", refresh: nil),
+            reportsContextInTerminal: true,
             tracksSubagents: true,
             presetPlaceholder: "--model opus",
-            settingsSections: [.claudeShellHooks]
+            settingsSections: [
+                AgentSettingsSection(
+                    rows: [
+                        .userSettingsHooks(
+                            title: "Full status in shell tabs",
+                            accessibilityLabel: "Full status for Claude started in a shell tab",
+                            accessibilityIdentifier: "settings.claudeUserHooks"
+                        ),
+                    ],
+                    footer: "Gives a Claude you start in a shell tab the same status as one Archipel starts. Adds hooks to your Claude settings.json that only run inside Archipel and leaves your other settings alone. Applies to Claude started after you turn this on."
+                ),
+            ]
         )
     }
+
+    public var userSettingsHooks: UserSettingsHooks? {
+        UserSettingsHooks(
+            settingsFileVariables: [ClaudeUserHooks.configDirectoryVariable],
+            settingsFile: { environment, home in
+                ClaudeUserHooks.settingsFile(configDirectory: environment[ClaudeUserHooks.configDirectoryVariable], home: home)
+            },
+            status: { try ClaudeUserHooks.status(file: $0, link: $1, socket: $2) },
+            install: { try ClaudeUserHooks.install(file: $0, link: $1, socket: $2) },
+            uninstall: { try ClaudeUserHooks.uninstall(file: $0, link: $1) }
+        )
+    }
+
+    public var transcriptReader: (any TranscriptReader)? { ClaudeTranscript() }
 
     public func launchCommand(for context: LaunchContext) -> LaunchCommand {
         // Without a preset id Claude picks its own; the SessionStart hook reports it. The id is
@@ -83,7 +152,12 @@ public struct ClaudeAdapter: AgentAdapter {
             let model = UsageDecoder.claudeModel(payload)
             guard usage != nil || context != nil || transcriptPath != nil || model != nil else { return nil }
             return DecodedHook(
-                event: nil, agentSessionID: nil, usage: usage, context: context, transcriptPath: transcriptPath, model: model
+                event: nil, agentSessionID: nil, usage: usage, context: context, transcriptPath: transcriptPath, model: model,
+                // A status line without a context is one drawn before the first reply, as after /clear.
+                clearsContext: context == nil,
+                // Claude redraws its status line when the conversation changes, an interruption
+                // included, and runs no hook for an interruption.
+                conversationMayHaveChanged: true
             )
         }
         return DecodedHook(
@@ -216,5 +290,16 @@ public struct ClaudeAdapter: AgentAdapter {
 
     static func environment(_ context: LaunchContext) -> [String: String] {
         hookEnvironment(context).merging(launchedByArchipelEnvironment) { $1 }
+    }
+}
+
+/// Claude's own OSC 9 desktop notifications, the only requests a Claude without hooks reports.
+enum ClaudeTerminalNotification {
+    /// Nil for the idle reminder Claude posts a minute after a turn ends. It asks for nothing.
+    static func reason(forBody body: String) -> AttentionReason? {
+        let text = body.lowercased()
+        if text.contains("waiting for your input") { return nil }
+        if text.contains("permission") { return .permission }
+        return .question
     }
 }

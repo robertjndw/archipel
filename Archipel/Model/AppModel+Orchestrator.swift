@@ -185,23 +185,18 @@ extension AppModel {
         guard let adapter = agentRegistry.adapter(id: agent.rawValue), adapter.acp != nil,
               let launcher = await chatLauncher(for: adapter)
         else { return nil }
-        var configuration = ChatSession.Configuration(
-            launcher: launcher,
-            workingDirectory: folder.path(percentEncoded: false),
-            existingAgentSessionID: resuming,
-            clientInfo: Self.chatClientInfo
-        )
-        configuration.features = .chat
-        configuration.listFiles = { [weak self, git] folder in
-            guard await self?.isGitAvailable == true else { throw CocoaError(.featureUnsupported) }
-            return try await git.listFiles(in: folder)
-        }
-        // Read for every session start and not here, so switching it applies from the next task.
-        configuration.mcpServers = { [weak self] in
-            guard let self, await self.settings.orchestratorUsesMCPServers else { return [] }
-            return await self.mcpServers.wireServers()
-        }
-        return ChatSession(configuration: configuration)
+        return ChatSession(configuration: chatOpener.configuration(
+            for: .run(
+                folder: folder.path(percentEncoded: false),
+                resuming: resuming,
+                // Read for every session start and not here, so switching it applies from the next task.
+                mcpServers: { [weak self] in
+                    guard let self, await self.settings.orchestratorUsesMCPServers else { return [] }
+                    return await self.mcpServers.wireServers()
+                }
+            ),
+            launcher: launcher
+        ))
     }
 
     // MARK: Attention

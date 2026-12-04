@@ -24,26 +24,6 @@ public struct RunEffortProfile: Codable, Equatable, Sendable {
         self.tiers = tiers
     }
 
-    public static let builtIn = RunEffortProfile(tiers: [
-        AgentKind.claude.rawValue: [
-            .economy: Tier(model: "sonnet", thoughtLevel: "low"),
-            .balanced: Tier(model: "opus", thoughtLevel: "medium"),
-            .thorough: Tier(model: "fable", thoughtLevel: "high"),
-        ],
-        // Codex model ids change often and have no cheap-to-strong order to rely on, so only the
-        // thinking level scales.
-        AgentKind.codex.rawValue: [
-            .economy: Tier(thoughtLevel: "low"),
-            .balanced: Tier(thoughtLevel: "medium"),
-            .thorough: Tier(thoughtLevel: "high"),
-        ],
-        AgentKind.opencode.rawValue: [
-            .economy: Tier(thoughtLevel: "low"),
-            .balanced: Tier(thoughtLevel: "medium"),
-            .thorough: Tier(thoughtLevel: "high"),
-        ],
-    ])
-
     /// What a role should run on. An explicit choice in `assignment` wins field by field; otherwise the tier for
     /// the role's effective effort. Planner and reviewer run one level above the run's effort (capped at
     /// thorough) because planning and review are where judgment pays off and they are a small share of

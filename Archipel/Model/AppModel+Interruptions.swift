@@ -2,7 +2,7 @@ import AgentKit
 import ArchipelCore
 import Foundation
 
-/// What is known about the turns of one Claude session that the user may have interrupted.
+/// What is known about the turns of one session that the user may have interrupted.
 struct InterruptionWatch {
     /// When the main agent's hooks last reported something.
     var lastEventAt: Date?
@@ -12,12 +12,12 @@ struct InterruptionWatch {
     /// A cue came in while `check` was running, too late for the looks it had left to be sure
     /// of seeing what the cue was about.
     var cueDuringCheck = false
-    /// Where Claude writes the conversation, from the first hook or status line that says so.
+    /// Where the agent writes the conversation, from the first hook or status line that says so.
     /// Kept apart from the context window, which is unknown until the first reply.
     var transcriptPath: String?
     /// The transcript as it was at the last look that got an answer, so one that has not been
     /// written to since is not read again.
-    var lastLook: (path: String, stamp: ClaudeTranscript.Stamp)?
+    var lastLook: (path: String, stamp: TranscriptStamp)?
 }
 
 /// Claude runs no hook when the user stops a turn with Esc or dismisses a permission prompt, so
@@ -71,19 +71,20 @@ extension AppModel {
         interruptionWatches.removeValue(forKey: id)?.check?.cancel()
     }
 
-    /// Only a Claude the app launched: its hooks and status line are what tell the app where the
-    /// transcript is.
+    /// Only an agent the app launched, with a transcript the app can read: its hooks and status
+    /// line are what tell the app where the transcript is.
     private func mayBeInterrupted(_ id: Session.ID) -> Bool {
-        guard workspace.session(id: id)?.agent == .claude, interruptionWatches[id]?.transcriptPath != nil else { return false }
+        guard transcriptReader(for: id) != nil, interruptionWatches[id]?.transcriptPath != nil else { return false }
         return activity(for: id).status.isMidTurn
     }
 
     /// True when there is nothing left to look for.
     private func settleInterruption(of id: Session.ID) async -> Bool {
-        guard mayBeInterrupted(id), let path = interruptionWatches[id]?.transcriptPath else { return true }
+        guard mayBeInterrupted(id), let path = interruptionWatches[id]?.transcriptPath, let reader = transcriptReader(for: id)
+        else { return true }
         let lastStamp = interruptionWatches[id]?.lastLook.flatMap { $0.path == path ? $0.stamp : nil }
         let look = await Task.detached(priority: .utility) {
-            ClaudeTranscript.lookForInterruption(at: URL(fileURLWithPath: path), since: lastStamp)
+            reader.lookForInterruption(at: URL(fileURLWithPath: path), since: lastStamp)
         }.value
         // The turn may have ended or the conversation changed while the file was read.
         guard !Task.isCancelled, mayBeInterrupted(id), interruptionWatches[id]?.transcriptPath == path else { return true }

@@ -5,8 +5,7 @@ import Foundation
 public enum ChatAgentServiceError: Error, Sendable, Equatable, LocalizedError {
     /// The agent does not offer what was asked, such as `session/list`.
     case unsupported
-    /// The configuration may not install the adapter (`installsAdapter: false`), and none is
-    /// installed yet.
+    /// The service may not install the adapter, and none is installed yet.
     case notInstalled
     /// The agent wants a sign-in first. The failure carries its methods, split by who runs them.
     case signInRequired(ChatFailure)
@@ -35,8 +34,8 @@ public enum ChatAgentServiceError: Error, Sendable, Equatable, LocalizedError {
 /// requests and stops the agent again, also when it fails or the calling task is cancelled. It
 /// never opens a session, so it leaves nothing behind in the agent's history. Every wait on the
 /// agent is bounded by the configuration's request time. Only `resolveLaunch`, `connect`,
-/// `workingDirectory`, `agentName`, `clientInfo` and `timing` of the configuration are used;
-/// build it with `installsAdapter: false` so a call never installs anything.
+/// `workingDirectory`, `agentName`, `clientInfo` and `timing` of the configuration are used.
+/// `ChatOpener.service(for:launcher:)` builds one that never installs anything.
 public struct ChatAgentService: Sendable {
     public let configuration: ChatSession.Configuration
 
@@ -119,7 +118,7 @@ public struct ChatAgentService: Sendable {
         do {
             connection = try configuration.connect(launch, configuration.workingDirectory)
         } catch {
-            throw .couldNotStart(ChatFailure(reason: .couldNotStart, title: "Could Not Start \(agentName)", message: error.localizedDescription))
+            throw .couldNotStart(.couldNotStart(agentName: agentName, message: error.localizedDescription))
         }
         let client = ACPClient(transport: connection.transport)
         let result = await talk(to: client, connection: connection, requiring: offers, body)
@@ -142,22 +141,14 @@ public struct ChatAgentService: Sendable {
         } catch Interrupted.cancelled {
             return .failure(.cancelled)
         } catch Interrupted.timedOut {
-            return .failure(.couldNotStart(ChatFailure(
-                reason: .couldNotStart, title: "Could Not Start \(agentName)", message: "\(agentName) didn't respond.",
-                details: connection.stderrTail()
-            )))
+            return .failure(.couldNotStart(.couldNotStart(agentName: agentName, message: "\(agentName) didn't respond.", details: connection.stderrTail())))
         } catch ACPError.unsupportedProtocolVersion(let version) {
-            return .failure(.couldNotStart(ChatFailure(
-                reason: .unsupportedProtocolVersion(version),
-                title: "This Version of \(agentName) Is Not Supported",
-                message: "\(agentName) uses chat protocol version \(version), but Archipel supports version \(ACPClient.protocolVersion). Updating Archipel or \(agentName) may help."
-            )))
+            return .failure(.couldNotStart(.unsupportedProtocolVersion(version, agentName: agentName)))
         } catch let error as ACPError where error.isAuthenticationRequired {
             return .failure(.signInRequired(ChatFailure.signInRequired(agentName: agentName, methods: [])))
         } catch {
-            return .failure(.couldNotStart(ChatFailure(
-                reason: .couldNotStart, title: "Could Not Start \(agentName)", message: Self.failureMessage(error, agentName: agentName),
-                details: connection.stderrTail()
+            return .failure(.couldNotStart(.couldNotStart(
+                agentName: agentName, message: Self.failureMessage(error, agentName: agentName), details: connection.stderrTail()
             )))
         }
         guard offers(response.agentCapabilities) else { return .failure(.unsupported) }

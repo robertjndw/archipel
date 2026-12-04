@@ -81,24 +81,10 @@ extension AppModel {
 
     private func loadModelCatalog(for adapter: any AgentAdapter) async {
         await modelCatalogs.load(for: adapter.id) {
-            guard persistsRuns, let support = adapter.acp, let launcher = await chatLauncher(for: adapter) else { return nil }
-            // Opening Settings is not a request to install anything. An adapter that is not there
-            // yet is installed by the first chat, and that chat fills the catalog.
-            if case .registry = support.launch, await launcher.installedVersion() == nil { return nil }
-            // A folder of its own: an agent reads the instructions and settings of where it starts,
-            // and none of the user's projects should be opened for a question about models.
-            let folder = runsDirectory.deletingLastPathComponent().appending(path: "model-catalog", directoryHint: .isDirectory)
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            } catch {
-                return nil
-            }
-            return ChatSession(configuration: ChatSession.Configuration(
-                launcher: launcher,
-                workingDirectory: folder.path(percentEncoded: false),
-                existingAgentSessionID: nil,
-                clientInfo: Self.chatClientInfo
-            ))
+            guard persistsRuns, let launcher = await chatLauncher(for: adapter),
+                  let configuration = await chatOpener.modelProbe(launcher: launcher)
+            else { return nil }
+            return ChatSession(configuration: configuration)
         }
     }
 }

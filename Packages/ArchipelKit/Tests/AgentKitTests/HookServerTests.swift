@@ -384,6 +384,7 @@ private struct EchoAdapter: AgentAdapter {
         acceptsPrompts: true,
         answersApprovalsInTerminal: false,
         usage: nil,
+        reportsContextInTerminal: false,
         tracksSubagents: false,
         presetPlaceholder: "",
         settingsSections: []

@@ -24,6 +24,7 @@ public struct EffectiveAgent: Equatable, Sendable {
 
     /// `hooksSeen`: the session's hooks have reported, which turns an agent with
     /// `LifecycleSource.hooksOnceSeen` into one that reports through hooks.
+    /// `registry`: where the adapters are looked up; a kind it does not list runs as a plain shell.
     /// `interface`: what the session runs as. A chat learns every request and turn end from the
     /// protocol from the start, so it reports precisely whatever the agent's terminal lifecycle is,
     /// and there is no shell in which another agent could be found.
@@ -31,12 +32,14 @@ public struct EffectiveAgent: Equatable, Sendable {
         persisted: AgentKind,
         runtime: RuntimeAgent?,
         hooksSeen: Bool = false,
-        interface: SessionInterface = .terminal
+        interface: SessionInterface = .terminal,
+        registry: AgentRegistry = .builtIn
     ) -> EffectiveAgent {
+        func adapter(_ kind: AgentKind) -> any AgentAdapter { registry.adapter(id: kind.rawValue) ?? ShellAdapter() }
         if interface == .acp {
             return EffectiveAgent(
                 kind: persisted,
-                acceptsPrompts: persisted.adapter.capabilities.acceptsPrompts,
+                acceptsPrompts: adapter(persisted).capabilities.acceptsPrompts,
                 reportsLifecycleThroughHooks: true,
                 isDetected: false
             )
@@ -44,14 +47,14 @@ public struct EffectiveAgent: Equatable, Sendable {
         if persisted == .shell, let runtime {
             return EffectiveAgent(
                 kind: runtime.kind,
-                acceptsPrompts: runtime.kind.adapter.capabilities.acceptsPrompts,
+                acceptsPrompts: adapter(runtime.kind).capabilities.acceptsPrompts,
                 // Claude launched by the app always reports through hooks; one started by hand
                 // only does once the user's settings carry them.
                 reportsLifecycleThroughHooks: runtime.reportsThroughHooks,
                 isDetected: true
             )
         }
-        let capabilities = persisted.adapter.capabilities
+        let capabilities = adapter(persisted).capabilities
         return EffectiveAgent(
             kind: persisted,
             acceptsPrompts: capabilities.acceptsPrompts,

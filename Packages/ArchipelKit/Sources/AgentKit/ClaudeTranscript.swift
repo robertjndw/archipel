@@ -1,44 +1,11 @@
 import Foundation
 
-/// How full the context window of a Claude session is, from the status line input.
-public struct SessionContext: Equatable, Sendable {
-    public var usedTokens: Int
-    public var windowSize: Int
-    /// 0...100.
-    public var usedPercent: Double
-    public var transcriptPath: String?
-    public var model: String?
-
-    public init(usedTokens: Int, windowSize: Int, usedPercent: Double, transcriptPath: String?, model: String?) {
-        self.usedTokens = usedTokens
-        self.windowSize = windowSize
-        self.usedPercent = usedPercent
-        self.transcriptPath = transcriptPath
-        self.model = model
-    }
-}
-
-/// When the prompt cache of a session goes cold, going by the last request that touched it.
-public struct PromptCacheState: Equatable, Sendable {
-    public var lastRequestAt: Date
-    public var ttl: TimeInterval
-
-    public init(lastRequestAt: Date, ttl: TimeInterval) {
-        self.lastRequestAt = lastRequestAt
-        self.ttl = ttl
-    }
-
-    public var expiresAt: Date { lastRequestAt.addingTimeInterval(ttl) }
-
-    public func isWarm(at date: Date) -> Bool { date < expiresAt }
-}
-
-/// Reads cache activity out of a Claude Code transcript (JSONL).
-public enum ClaudeTranscript {
+/// Reads cache activity and interruptions out of a Claude Code transcript (JSONL).
+struct ClaudeTranscript: TranscriptReader {
     /// Every request that reads or writes the cache restarts its TTL, and a request that wrote cache
     /// says which TTL it asked for. One that only read it does not, so that falls back to the TTL of
     /// the newest earlier request that wrote. Nil when none is known.
-    public static func cacheState(inTail data: Data) -> PromptCacheState? {
+    static func cacheState(inTail data: Data) -> PromptCacheState? {
         var newestID: String?
         var earliest: Date?
         var ttl: TimeInterval?
@@ -61,21 +28,8 @@ public enum ClaudeTranscript {
         return PromptCacheState(lastRequestAt: earliest, ttl: ttl)
     }
 
-    public static func cacheState(at url: URL) -> PromptCacheState? {
-        CodexSessionLogs.readTail(of: url, maxBytes: 1 << 20).flatMap { cacheState(inTail: $0) }
-    }
-
-    /// Where the user stopped a turn. Claude runs no hook for that, but it does write a line of
-    /// its own to the transcript.
-    public struct Interruption: Equatable, Sendable {
-        /// The transcript entry's `uuid`, so the same interruption is not acted on twice.
-        public var id: String
-        public var date: Date
-
-        public init(id: String, date: Date) {
-            self.id = id
-            self.date = date
-        }
+    func promptCache(at url: URL) -> PromptCacheState? {
+        FileTail.read(of: url, maxBytes: 1 << 20).flatMap { Self.cacheState(inTail: $0) }
     }
 
     /// What Claude writes as the user's message when a turn is interrupted with Esc, and when a
@@ -86,9 +40,9 @@ public enum ClaudeTranscript {
         "[Request interrupted by user for tool use]",
     ]
 
-    /// The interruption the conversation ends on, or nil when its newest message is anything else:
-    /// then the turn was not interrupted, or the conversation has moved on since.
-    public static func interruption(inTail data: Data) -> Interruption? {
+    /// Claude runs no hook when the user stops a turn, but it does write a line of its own to the
+    /// transcript. Its `uuid` is the interruption's id.
+    static func interruption(inTail data: Data) -> TranscriptInterruption? {
         // Newest first. A read can start mid-line; that line fails to parse and is skipped.
         for line in data.split(separator: UInt8(ascii: "\n")).reversed() {
             guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
@@ -108,51 +62,14 @@ public enum ClaudeTranscript {
                       try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
                   })
             else { return nil }
-            return Interruption(id: id, date: date)
+            return TranscriptInterruption(id: id, date: date)
         }
         return nil
     }
 
     /// Only the last few lines matter, and the interruption is a short one.
-    public static func interruption(at url: URL) -> Interruption? {
-        CodexSessionLogs.readTail(of: url, maxBytes: 256 << 10).flatMap { interruption(inTail: $0) }
-    }
-
-    /// What a transcript file looked like from outside at one look. Claude only ever appends, so
-    /// a file with the same stamp has the same end.
-    public struct Stamp: Equatable, Sendable {
-        public var size: UInt64
-        public var modified: Date
-
-        public init(size: UInt64, modified: Date) {
-            self.size = size
-            self.modified = modified
-        }
-
-        /// Nil when the file cannot be examined, as before Claude has written its first line.
-        public init?(of url: URL) {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let size = attributes[.size] as? UInt64,
-                  let modified = attributes[.modificationDate] as? Date
-            else { return nil }
-            self.init(size: size, modified: modified)
-        }
-    }
-
-    public enum Look: Equatable, Sendable {
-        /// Nothing was written since the look that gave the stamp, so what it found still holds.
-        case unchanged
-        /// The stamp is nil when the file could not be examined; the next look reads again then.
-        case read(Interruption?, stamp: Stamp?)
-    }
-
-    /// `interruption(at:)`, without reading a transcript that has not changed since `last`. A
-    /// working session is looked at every few seconds, and most looks find the file as it was.
-    public static func lookForInterruption(at url: URL, since last: Stamp?) -> Look {
-        // Taken before reading: a line written in between then shows as a change next time.
-        let stamp = Stamp(of: url)
-        if let stamp, stamp == last { return .unchanged }
-        return .read(interruption(at: url), stamp: stamp)
+    func interruption(at url: URL) -> TranscriptInterruption? {
+        FileTail.read(of: url, maxBytes: 256 << 10).flatMap { Self.interruption(inTail: $0) }
     }
 
     private static func isInterruption(_ content: Any?) -> Bool {

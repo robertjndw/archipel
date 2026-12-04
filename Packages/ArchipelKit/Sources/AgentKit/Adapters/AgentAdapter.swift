@@ -40,12 +40,59 @@ public protocol AgentAdapter: Sendable {
     func conversationTitle(fromTerminalTitle title: String) -> String?
     /// How the agent runs as a chat over the Agent Client Protocol. Nil when it only has a terminal.
     var acp: ACPSupport? { get }
+    /// Reads what the agent writes to its transcript that no hook reports. Nil when the app has no
+    /// reader for it.
+    var transcriptReader: (any TranscriptReader)? { get }
+    /// The model the launch arguments ask for, as typed, or nil when they leave it to the agent.
+    /// Defaults to the last `--model X`, `--model=X` or `-m X`.
+    func launchedModel(in arguments: [String]) -> String?
+    /// Puts what the agent needs outside its command line into the support directory, such as a
+    /// plugin it loads. Called once per app launch, before any session starts. Failing leaves the
+    /// agent without it; `launchCommand(for:)` must then leave out whatever points at it.
+    func prepare(_ context: PreparationContext)
+    /// What the agent's trust of the app's hooks is bound to, given the helper's stable link, for an
+    /// agent that only runs hooks the user trusted. The app remembers it while the agent's hooks
+    /// report and shows them as active only while it still matches, so a different value means the
+    /// user has to trust them again. Nil for an agent that runs its hooks without asking.
+    func hookTrustToken(link: URL) -> String?
+    /// Hooks the agent can take into the user's own config for sessions started by hand. Nil when
+    /// it has none.
+    var userSettingsHooks: UserSettingsHooks? { get }
+    /// The labels `ProcessLabel` gives the agent's process, by which the app recognises the agent
+    /// when the user starts it by hand in a shell tab. Empty, the default, leaves such a run a plain
+    /// shell.
+    ///
+    /// The app did not launch a run found this way, so none of the flags or overrides from
+    /// `launchCommand(for:)` apply to it. An adapter that declares labels must make
+    /// `attentionReason(forTerminalNotification:)` correct for such a run, since without the user's
+    /// own hooks the terminal's notifications are all the app hears from it.
+    var processLabels: Set<String> { get }
+    /// Where the user can get the agent when it is not installed. Nil when there is no page to send
+    /// them to.
+    var installURL: URL? { get }
+    /// Presets seeded on a fresh install. The ids must be fixed; see `LaunchPreset.defaults`.
+    var defaultPresets: [LaunchPreset] { get }
+    /// The model and thinking level an orchestrated run gives this agent at each effort level.
+    /// Empty leaves the agent on its own defaults at every level.
+    var effortTiers: [RunEffort: RunEffortProfile.Tier] { get }
 }
 
 extension AgentAdapter {
     public var executableToLocate: String { executableName }
     public var fallbackHookSources: Set<String> { [] }
     public var acp: ACPSupport? { nil }
+    public var transcriptReader: (any TranscriptReader)? { nil }
+    public var userSettingsHooks: UserSettingsHooks? { nil }
+    public var processLabels: Set<String> { [] }
+    public var installURL: URL? { nil }
+    public var defaultPresets: [LaunchPreset] { [] }
+    public var effortTiers: [RunEffort: RunEffortProfile.Tier] { [:] }
+
+    public func prepare(_ context: PreparationContext) {}
+
+    public func hookTrustToken(link: URL) -> String? { nil }
+
+    public func launchedModel(in arguments: [String]) -> String? { LaunchedModel.name(in: arguments) }
 
     /// Nil when the agent cannot resume, no agent session id is known yet or the one that was
     /// saved does not look like an id; start fresh then.
@@ -81,7 +128,10 @@ public struct AgentCapabilities: Sendable {
     public var acceptsPrompts: Bool
     /// `ApprovalPrompt` can read the agent's approval prompt from its screen.
     public var answersApprovalsInTerminal: Bool
-    public var usage: UsageSource?
+    public var usage: UsageReporting?
+    /// The status line or hooks of the agent's terminal sessions report its context window. A chat
+    /// reports it whatever this says.
+    public var reportsContextInTerminal: Bool
     /// Hooks report subagents starting and stopping, so a turn is not over while they run.
     public var tracksSubagents: Bool
     /// Example arguments shown in an empty preset field.
@@ -94,7 +144,8 @@ public struct AgentCapabilities: Sendable {
         lifecycle: LifecycleSource,
         acceptsPrompts: Bool,
         answersApprovalsInTerminal: Bool,
-        usage: UsageSource?,
+        usage: UsageReporting?,
+        reportsContextInTerminal: Bool,
         tracksSubagents: Bool,
         presetPlaceholder: String,
         settingsSections: [AgentSettingsSection]
@@ -104,6 +155,7 @@ public struct AgentCapabilities: Sendable {
         self.acceptsPrompts = acceptsPrompts
         self.answersApprovalsInTerminal = answersApprovalsInTerminal
         self.usage = usage
+        self.reportsContextInTerminal = reportsContextInTerminal
         self.tracksSubagents = tracksSubagents
         self.presetPlaceholder = presetPlaceholder
         self.settingsSections = settingsSections
@@ -137,32 +189,39 @@ public enum LifecycleSource: Sendable {
     case terminal
 }
 
-/// Where the subscription limits shown in the status bar come from.
-public enum UsageSource: Sendable {
-    /// Claude's status line input, sent live while a session runs.
-    case claudeStatusLine
-    /// The token counts Codex writes to its session logs, which can be read again at any time.
-    case codexLogs
+/// The subscription limits an agent reports, which the status bar shows.
+public struct UsageReporting: Sendable {
+    /// Whose limits these are. Readings are kept per provider, so agents on one account share them.
+    public var provider: UsageProvider
+    /// The short name the status bar gives the subscription.
+    public var name: String
+    /// When the first reading comes in, finishing "<name> reports its limits ...".
+    public var firstReading: String
+    /// Nil when readings only arrive with the agent's hooks, live while a session runs.
+    public var refresh: UsageRefresh?
 
-    public var provider: UsageProvider {
-        switch self {
-        case .claudeStatusLine: .claude
-        case .codexLogs: .codex
-        }
+    public init(provider: UsageProvider, name: String, firstReading: String, refresh: UsageRefresh?) {
+        self.provider = provider
+        self.name = name
+        self.firstReading = firstReading
+        self.refresh = refresh
     }
-
-    /// The numbers live on disk, so the user can ask for them to be read again.
-    public var canRefreshOnDemand: Bool { self == .codexLogs }
 }
 
-/// Agent specific settings. AgentKit has no UI, so the app maps each case to its own view.
-public enum AgentSettingsSection: Hashable, Sendable {
-    /// Archipel's hooks in the user's own Claude settings, for a Claude started by hand.
-    case claudeShellHooks
-    /// Whether Codex has been told to trust Archipel's hooks.
-    case codexHooksStatus
-    /// The plugin Archipel loads into OpenCode.
-    case openCodeIntegration
+/// Reads an agent's limits again at any time, from where it leaves them on disk.
+public struct UsageRefresh: Sendable {
+    /// Where the limits are read from, finishing "Read <name>'s limits from ... again".
+    public var source: String
+    /// The newest reading, or nil when there is none. `environment` is the user's login shell
+    /// environment laid over the app's own, which is where the agent's sessions get theirs, so its
+    /// files are looked for where those sessions write them. Reads files, so keep it off the main
+    /// actor.
+    public var read: @Sendable (_ environment: [String: String]) -> ProviderUsage?
+
+    public init(source: String, read: @escaping @Sendable (_ environment: [String: String]) -> ProviderUsage?) {
+        self.source = source
+        self.read = read
+    }
 }
 
 extension AgentKind {

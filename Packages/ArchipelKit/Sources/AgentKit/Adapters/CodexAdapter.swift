@@ -12,6 +12,8 @@ public struct CodexAdapter: AgentAdapter {
     public static let notifySource = "codex"
     /// What the hook commands send. Trust must have been given before Codex runs them.
     public static let hooksSource = "codex-hooks"
+    /// The subscription whose limits Codex writes to its session logs.
+    public static let usageProvider = UsageProvider(rawValue: "codex")
 
     public let hookSources: Set<String> = [Self.notifySource, Self.hooksSource]
     /// Notify also fires for Codex's internal title thread, which hooks never do, so once hooks
@@ -21,7 +23,33 @@ public struct CodexAdapter: AgentAdapter {
     public var acp: ACPSupport? {
         // codex-acp 2.11 announces each subagent thread with `subagent_update`, sends its items and
         // approvals under the subagent's session, and links the calls that wait on it.
-        ACPSupport(registryID: "codex-acp", launch: .registry(cliExecutableVariable: nil), sharesConversationIDs: true, exposesSubagents: true)
+        ACPSupport(
+            registryID: "codex-acp",
+            launch: .registry(cliExecutableVariable: nil),
+            sharesConversationIDs: true,
+            exposesSubagents: true,
+            // Agent mode decides by itself which commands are safe to run and asks about the rest,
+            // which is what lets a run go on without the user. Full access is left out: see
+            // `ACPSupport.accessModes`.
+            accessModes: [
+                .explore: ["read-only"],
+                .readOnly: ["read-only"],
+                .edit: ["agent", "workspace-write"],
+                .ask: ["read-only"],
+            ]
+        )
+    }
+
+    public var installURL: URL? { URL(string: "https://github.com/openai/codex")! }
+
+    public var effortTiers: [RunEffort: RunEffortProfile.Tier] {
+        // Codex model ids change often and have no cheap-to-strong order to rely on, so only the
+        // thinking level scales.
+        [
+            .economy: .init(thoughtLevel: "low"),
+            .balanced: .init(thoughtLevel: "medium"),
+            .thorough: .init(thoughtLevel: "high"),
+        ]
     }
 
     public var capabilities: AgentCapabilities {
@@ -32,11 +60,35 @@ public struct CodexAdapter: AgentAdapter {
             lifecycle: .hooksOnceSeen,
             acceptsPrompts: true,
             answersApprovalsInTerminal: true,
-            usage: .codexLogs,
+            // The token counts Codex writes to its session logs carry the limits, and the logs
+            // can be read again at any time.
+            usage: UsageReporting(
+                provider: Self.usageProvider,
+                name: "Codex",
+                firstReading: "after its first turn",
+                refresh: UsageRefresh(source: "its latest session logs") { environment in
+                    CodexSessionLogs.latestUsage(in: CodexSessionLogs.sessionsDirectory(environment: environment))
+                }
+            ),
+            reportsContextInTerminal: false,
             tracksSubagents: true,
             presetPlaceholder: "--model gpt-5",
-            settingsSections: [.codexHooksStatus]
+            settingsSections: [
+                // Codex skips hooks it was not told to trust, so until the user has confirmed them,
+                // and again after the trust was taken back in Codex, status comes from notify.
+                AgentSettingsSection(rows: [
+                    .hookTrustStatus(
+                        inactiveExplanation: "Codex only runs hooks you have trusted. When it asks, choose Trust all and continue, or trust them in /hooks. Until then, status comes from Codex's notifications, which report finished turns and approvals but not when a turn starts.",
+                        accessibilityIdentifier: "settings.codexHooks.status"
+                    ),
+                ]),
+            ]
         )
+    }
+
+    /// Codex binds its trust to the hook command, so that is what has to match.
+    public func hookTrustToken(link: URL) -> String? {
+        Self.hookCommand(link: link)
     }
 
     public func launchCommand(for context: LaunchContext) -> LaunchCommand {
@@ -58,11 +110,18 @@ public struct CodexAdapter: AgentAdapter {
         )
     }
 
+    /// Codex also takes the model as a config override, a TOML value: `-c model="gpt-5"`.
+    public func launchedModel(in arguments: [String]) -> String? {
+        LaunchedModel.name(in: arguments, configOptions: ["-c", "--config"])
+    }
+
     /// Codex names its threads with UUIDs.
     public func acceptsSessionID(_ id: String) -> Bool { AgentSessionID.isUUID(id) }
 
     public func attentionReason(forTerminalNotification body: String) -> AttentionReason? {
-        // The launch overrides restrict Codex to approval notifications.
+        // The launch overrides restrict Codex to approval notifications, so this only holds for a
+        // Codex the app launched. One started by hand notifies under the user's own config, which
+        // is why Codex declares no `processLabels` until its notifications are read for real.
         .permission
     }
 

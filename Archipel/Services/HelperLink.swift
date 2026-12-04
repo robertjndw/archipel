@@ -3,8 +3,8 @@ import Foundation
 /// A stable path to the bundled `archipel-hook`, in the support directory.
 ///
 /// Anything that stores the helper's path, or a hash of it, needs one that survives moving or
-/// updating the app: the hook entries in the user's Claude settings, and the trust Codex records
-/// for a hook by its command line.
+/// updating the app: hook entries in a config the user owns (`AgentAdapter.userSettingsHooks`),
+/// and the trust an agent records for a hook by its command line (`hookTrustToken(link:)`).
 nonisolated struct HelperLink {
     let url: URL
     let bundledHelper: URL
