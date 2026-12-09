@@ -150,7 +150,7 @@ private struct PalettePanel: View {
                                 }
                         }
                     }
-                    .padding(rowInset)
+                    .padding(.horizontal, rowInset)
                     // Only the panel height animates when the result count changes. Every keystroke
                     // brings different rows, so animating them makes rows cross each other, and the
                     // removed ones fade out below the panel as it shrinks.
@@ -160,6 +160,10 @@ private struct PalettePanel: View {
                 // sits heavy on the glass, and the selection already shows where in the list you are.
                 // `.hidden` would still show it for anyone whose scroll bars are always on.
                 .scrollIndicators(.never)
+                // Margins and not padding on the rows: the arrow keys scroll the selected row to
+                // the edge, and this keeps it clear of the fade there.
+                .contentMargins(.vertical, rowInset, for: .scrollContent)
+                .paletteEdgeFade()
                 .frame(height: min(CGFloat(palette.rows.count), CGFloat(maxVisibleRows)) * rowHeight + rowInset * 2)
                 .onChange(of: palette.selection) { _, selection in
                     guard palette.rows.indices.contains(selection) else { return }
@@ -181,6 +185,50 @@ private struct PalettePanel: View {
         if palette.isLoadingFiles { return String(localized: "Loading files…") }
         if palette.mode == .openFile, palette.query.isEmpty { return String(localized: "No files in this worktree") }
         return String(localized: "No results")
+    }
+}
+
+/// Fades the rows out at an edge while more of them are cut off there, which is what says the list
+/// goes on now that it has no scroll bar.
+///
+/// A mask, where the inspector's lists and the tab row lay their background color over the edge:
+/// the panel is glass, so there is no one color to fade into.
+private struct PaletteEdgeFade: ViewModifier {
+    @State private var clipped = ClippedEdges()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let height: CGFloat = 24
+
+    struct ClippedEdges: Equatable {
+        var top = false
+        var bottom = false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: ClippedEdges.self) { geometry in
+                // Half a point of slack so rubber-banding and rounding do not flicker the fade.
+                let top = geometry.contentOffset.y + geometry.contentInsets.top > 0.5
+                let bottom = geometry.visibleRect.maxY < geometry.contentSize.height - 0.5
+                return ClippedEdges(top: top, bottom: bottom)
+            } action: { _, edges in
+                withAnimation(reduceMotion ? nil : Motion.hover) { clipped = edges }
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(clipped.top ? 0 : 1), .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.height)
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(clipped.bottom ? 0 : 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.height)
+                }
+            }
+    }
+}
+
+private extension View {
+    func paletteEdgeFade() -> some View {
+        modifier(PaletteEdgeFade())
     }
 }
 
