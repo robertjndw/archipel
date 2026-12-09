@@ -110,6 +110,9 @@ struct FixtureRepository {
         environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
         environment["GIT_CONFIG_NOSYSTEM"] = "1"
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        // A `git status` polled from a test would otherwise take index.lock to refresh the index,
+        // and the app's own `git add` fails if it starts in that moment.
+        environment["GIT_OPTIONAL_LOCKS"] = "0"
         process.environment = environment
         let output = Pipe()
         let errors = Pipe()
