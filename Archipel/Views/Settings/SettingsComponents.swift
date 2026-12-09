@@ -2,6 +2,7 @@ import AgentKit
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A row of picture tiles with a caption under each, like the appearance choice in System Settings.
 struct TilePicker<Value: Hashable, Preview: View>: View {
@@ -457,6 +458,17 @@ extension NSImage {
         let icon = NSWorkspace.shared.icon(forFile: path).copy() as! NSImage
         icon.size = NSSize(width: 16, height: 16)
         return icon
+    }
+
+    /// Like `menuIcon(forFile:)` for a folder that may not exist yet, such as a default that is only
+    /// created on first use. The workspace draws a blank document for a missing path.
+    static func menuIcon(forFolder url: URL) -> NSImage {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            let icon = NSWorkspace.shared.icon(for: .folder).copy() as! NSImage
+            icon.size = NSSize(width: 16, height: 16)
+            return icon
+        }
+        return menuIcon(forFile: url.path)
     }
 }
 

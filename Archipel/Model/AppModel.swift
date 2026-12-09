@@ -154,6 +154,19 @@ final class AppModel {
     /// when the selected island or worktree changes.
     var sidebarSelection: Set<Worktree.ID> = []
     var isCreatingIsland = false
+    /// The Clone Repository sheet. See AppModel+Clone.
+    var cloneRequest: CloneRequest?
+    /// The signed-in user's GitHub repositories as last listed, kept so the clone sheet shows
+    /// them at once the next time it opens and refreshes behind them. Nil until listed once.
+    var gitHubRepositories: [GitHubRepository]?
+    var gitHubAccess = GitHubAccess.unknown
+    /// How gh clones, which decides the URL a picked repository is cloned from.
+    var gitHubCloneProtocol = GitHubProtocol.https
+    @ObservationIgnored var gitHubRepositoryRefresh: Task<Void, Never>?
+    /// The github.com repository each project's origin points at, for telling the clone sheet what
+    /// is already here. Projects without one are in `checkedProjectRemotes` only.
+    var projectGitHubRemotes: [Project.ID: GitHubRemote] = [:]
+    @ObservationIgnored var checkedProjectRemotes: Set<Project.ID> = []
     /// What the palette asked to edit, delete or remove. The sidebar and the switcher keep the same
     /// for their context menus in state of their own.
     var islandBeingEdited: Island?
@@ -866,9 +879,12 @@ final class AppModel {
 
     /// One at a time, so two picked worktrees of the same repository end up in one project
     /// instead of racing to create it twice.
-    func addProjects(folders: [URL]) {
+    ///
+    /// - Parameter island: Where new projects go. Nil means the island selected when each one is
+    ///   inserted, which the git lookups before that leave time to change.
+    func addProjects(folders: [URL], to island: Island.ID? = nil) {
         Task {
-            for folder in folders { await addProject(folder: folder) }
+            for folder in folders { await addProject(folder: folder, to: island) }
             refreshBranches()
             refreshWorktreeDiscovery()
         }
@@ -877,7 +893,7 @@ final class AppModel {
     /// Like VS Code, a picked linked worktree is treated as part of its repository: the main
     /// checkout becomes the project (and its locked primary), and the picked folder joins it as a
     /// worktree. Plain folders and main checkouts become projects as they are.
-    private func addProject(folder: URL) async {
+    private func addProject(folder: URL, to island: Island.ID?) async {
         if let tracked = project(atFolder: folder), let main = tracked.worktrees.first(where: \.isMain) {
             changingSelection { $0.selectWorktree(main.id) }
             return
@@ -899,11 +915,11 @@ final class AppModel {
                 }
                 return
             }
-            let project = insertProject(folder: main)
+            let project = insertProject(folder: main, to: island)
             changingSelection { _ = $0.addWorktree(worktree, to: project.id) }
             return
         }
-        insertProject(folder: folder)
+        insertProject(folder: folder, to: island)
     }
 
     private func project(atFolder folder: URL) -> Project? {
@@ -913,10 +929,11 @@ final class AppModel {
     }
 
     @discardableResult
-    private func insertProject(folder: URL) -> Project {
+    private func insertProject(folder: URL, to islandID: Island.ID? = nil) -> Project {
         let main = Worktree(path: folder, isMain: true)
         let project = Project(name: folder.lastPathComponent, folderURL: folder, worktrees: [main])
-        guard let island = selectedIsland else { return project }
+        // An island deleted while git was asked falls back to the selected one.
+        guard let island = islandID.flatMap({ workspace.island(id: $0) }) ?? selectedIsland else { return project }
         changingSelection {
             _ = $0.addProject(project, to: island.id)
             $0.selectWorktree(main.id)

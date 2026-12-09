@@ -393,7 +393,7 @@ public struct GitClient: Sendable {
         guard result.status == 0 else { throw GitError(command: "git fetch", output: result) }
     }
 
-    private func sshEnvironment(batchMode: Bool, in folder: URL) async -> [String: String] {
+    func sshEnvironment(batchMode: Bool, in folder: URL) async -> [String: String] {
         let configured = try? await run(["config", "--get", "core.sshCommand"], in: folder)
         return Self.sshEnvironment(
             batchMode: batchMode,
@@ -422,7 +422,7 @@ public struct GitClient: Sendable {
     /// Deliberately more patient than `fetch(branch:)`. While a server packs objects or runs its
     /// receive hooks, all that arrives is a few keepalive bytes every five seconds, and a limit of
     /// 1000 bytes per second would cut off a slow but healthy push or a fetch of a large repository.
-    private static let stallOptions = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"]
+    static let stallOptions = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"]
 
     /// Fetches, then fast-forwards the branch to its upstream. Never merges or rebases. A diverged
     /// branch is refused with an explanation, since sorting that out needs someone in a terminal.
@@ -931,7 +931,8 @@ enum GitProcess {
         readOnly: Bool,
         environment extra: [String: String] = [:],
         lane: Lane = .local,
-        searchPATH: SearchPATH = GitProcess.searchPATH
+        searchPATH: SearchPATH = GitProcess.searchPATH,
+        onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
         var environment = ["GIT_TERMINAL_PROMPT": "0"].merging(extra) { _, new in new }
         if readOnly {
@@ -946,7 +947,9 @@ enum GitProcess {
             if let path { environment["PATH"] = path }
         }
         // Without core.quotepath=false, diff headers escape non-ASCII file names as octal.
-        return try await run(gitExecutable, ["-c", "core.quotepath=false"] + arguments, in: folder, environment: environment, lane: lane)
+        return try await run(
+            gitExecutable, ["-c", "core.quotepath=false"] + arguments, in: folder, environment: environment, lane: lane, onStderr: onStderr
+        )
     }
 
     /// Runs on a GCD thread so the blocking reads never tie up the caller or the cooperative pool.
@@ -960,12 +963,16 @@ enum GitProcess {
     /// `CancellationError`. Local commands run to the end regardless: they are quick, half of them
     /// write to the repository, and the views that poll them are cancelled every time the app
     /// leaves the foreground, where a killed status or diff would only surface as an error.
+    ///
+    /// `onStderr` sees each chunk as it is read, on the reading thread, for progress that has to
+    /// show while the command runs. The returned output still holds all of stderr.
     static func run(
         _ executable: URL,
         _ arguments: [String],
         in folder: URL,
         environment: [String: String],
-        lane: Lane = .local
+        lane: Lane = .local,
+        onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
         let limiter = lane.limiter
         await limiter.acquire()
@@ -973,7 +980,7 @@ enum GitProcess {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let result = Result { try runBlocking(executable, arguments, in: folder, environment: environment, child: child) }
+                    let result = Result { try runBlocking(executable, arguments, in: folder, environment: environment, child: child, onStderr: onStderr) }
                     // Before resuming, so the slot is never held by a call whose caller is already running again.
                     limiter.release()
                     continuation.resume(with: result)
@@ -989,7 +996,8 @@ enum GitProcess {
         _ arguments: [String],
         in folder: URL,
         environment overrides: [String: String],
-        child: Child
+        child: Child,
+        onStderr: (@Sendable (Data) -> Void)?
     ) throws -> Output {
         let process = Process()
         process.executableURL = executable
@@ -1012,7 +1020,7 @@ enum GitProcess {
         }
         child.started(process)
 
-        let (outputData, errorData) = collect(stdout.fileHandleForReading, stderr.fileHandleForReading, of: process)
+        let (outputData, errorData) = collect(stdout.fileHandleForReading, stderr.fileHandleForReading, of: process, onStderr: onStderr)
         process.waitUntilExit()
         if child.finished() { throw CancellationError() }
 
@@ -1029,7 +1037,9 @@ enum GitProcess {
     /// sides hang. And not simply to end of file, because that only comes once every process
     /// holding the pipe has exited. An ssh ControlPersist master or a credential helper daemon
     /// started by git inherits it and lives on for minutes after git itself is done.
-    private static func collect(_ stdout: FileHandle, _ stderr: FileHandle, of process: Process) -> (stdout: Data, stderr: Data) {
+    private static func collect(
+        _ stdout: FileHandle, _ stderr: FileHandle, of process: Process, onStderr: (@Sendable (Data) -> Void)?
+    ) -> (stdout: Data, stderr: Data) {
         var descriptors = [stdout, stderr].map { pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0) }
         var collected = [Data(), Data()]
         var scratch = [UInt8](repeating: 0, count: 64 * 1024)
@@ -1056,6 +1066,7 @@ enum GitProcess {
                 let count = scratch.withUnsafeMutableBytes { read(descriptors[index].fd, $0.baseAddress, $0.count) }
                 if count > 0 {
                     collected[index].append(contentsOf: scratch[..<count])
+                    if index == 1, let onStderr { onStderr(Data(scratch[..<count])) }
                 } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
                     // poll skips negative descriptors, which is how a closed pipe leaves the set.
                     descriptors[index].fd = -1

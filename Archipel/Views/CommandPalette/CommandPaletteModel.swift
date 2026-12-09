@@ -151,6 +151,7 @@ struct PaletteCommand: Identifiable {
 
         return newSessions + runCommands + [
             PaletteCommand(id: "add-project", title: "Add Project…", symbol: "folder.badge.plus", shortcutHint: "⇧⌘O", refocusesTab: false) { actions.addProject() },
+            PaletteCommand(id: "clone-repository", title: "Clone Repository…", symbol: "square.and.arrow.down.on.square", shortcutHint: "⌥⇧⌘O", refocusesTab: false) { actions.cloneRepository() },
             PaletteCommand(id: "new-island", title: "New Island…", symbol: "plus.square.on.square", refocusesTab: false) {
                 if model.readyForSheet() { model.isCreatingIsland = true }
             },
