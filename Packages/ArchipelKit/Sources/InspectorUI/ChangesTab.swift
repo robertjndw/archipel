@@ -769,6 +769,7 @@ struct ChangesTab: View {
                 .foregroundStyle(.secondary)
                 .help(staged ? "Unstage All Changes" : "Stage All Changes")
             }
+            .padding(.trailing, ScrollerGutter.header)
         }
     }
 
@@ -779,6 +780,17 @@ struct ChangesTab: View {
     private func refreshRemoteInfo() {
         Task { await model.refreshRemoteInfo() }
     }
+}
+
+/// Room kept free at the trailing edge of the list. An overlay scroller draws over the content
+/// there and takes the clicks while it shows, 17pt wide once the pointer is on it, so anything
+/// clickable has to end before it. Padding inside the rows rather than a content margin on the
+/// list, which would pull the selection in on one side only.
+private enum ScrollerGutter {
+    static let row: CGFloat = 4
+    /// A sidebar list insets its section headers 11pt less than its rows. Making that up, plus
+    /// 3pt for the room around the status letter, centers the last header button over the letters.
+    static let header: CGFloat = row + 14
 }
 
 private struct ChangeRow: View {
@@ -830,6 +842,7 @@ private struct ChangeRow: View {
                 .frame(minWidth: 14)
                 .accessibilityLabel(change.kind.description)
         }
+        .padding(.trailing, ScrollerGutter.row)
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
         .modifier(FileDragModifier(url: change.kind == .deleted ? nil : model.url(for: change)))
