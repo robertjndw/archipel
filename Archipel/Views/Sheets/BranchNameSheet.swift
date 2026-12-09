@@ -54,7 +54,7 @@ struct BranchNameSheet: View {
         .animation(.smooth(duration: 0.2), value: suggestion)
         .formStyle(.grouped)
         .scrollDisabled(true)
-        .frame(width: 460)
+        .frame(width: SheetLayout.width)
         .fixedSize(horizontal: false, vertical: true)
         .navigationTitle(purpose == .publish ? "Publish Branch" : "Rename Branch")
         .toolbar {
@@ -73,6 +73,7 @@ struct BranchNameSheet: View {
                 ToolbarItem(placement: .status) { ProgressView().controlSize(.small) }
             }
         }
+        .sheetButtons()
         .interactiveDismissDisabled(isWorking)
         .task {
             guard asksForSuggestion, worktree.isOnPlaceholderBranch, model.suggester(for: .branchNames) != nil else { return }
@@ -84,9 +85,7 @@ struct BranchNameSheet: View {
     private var footer: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let message = failure ?? problem?.message {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
+                SheetFailureLabel(message)
             } else if let resolvedName, resolvedName != typed.trimmingCharacters(in: .whitespacesAndNewlines) {
                 // The prefix setting and the dash for spaces would otherwise come as a surprise on the remote.
                 Text("The branch will be called \(resolvedName).")

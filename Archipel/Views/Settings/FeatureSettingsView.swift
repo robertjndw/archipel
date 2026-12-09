@@ -195,6 +195,7 @@ private struct FeatureOptionsSheet: View {
                         .accessibilityIdentifier("settings.\(feature.rawValue).options.done")
                 }
             }
+            .sheetButtons()
     }
 }
 

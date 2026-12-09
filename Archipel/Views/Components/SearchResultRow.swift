@@ -27,15 +27,7 @@ struct SearchResultRow: View {
                 // The branch name is the part worth truncating.
                 .fixedSize()
         }
-        .padding(.horizontal, 8)
-        .frame(maxHeight: .infinity)
-        .background {
-            if isSelected {
-                // The same soft accent as the command palette. A solid fill needs white text, which
-                // is unreadable on a light accent such as yellow.
-                RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous).fill(.tint.opacity(0.22))
-            }
-        }
+        .searchRowSelection(isSelected)
     }
 
     private var detailStyle: AnyShapeStyle {
