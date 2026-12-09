@@ -128,7 +128,7 @@ private struct WorktreesFolderPicker: View {
         Label {
             Text(isStandard ? "\(url.lastPathComponent) (Default)" : url.lastPathComponent)
         } icon: {
-            Image(nsImage: .menuIcon(forFile: url.path))
+            Image(nsImage: .menuIcon(forFolder: url))
         }
     }
 }

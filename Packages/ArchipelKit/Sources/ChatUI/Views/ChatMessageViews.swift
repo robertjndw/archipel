@@ -78,6 +78,9 @@ struct AgentMessageView: View {
         .contextMenu {
             Button("Copy Message", systemImage: "doc.on.doc", action: copy)
         }
+        // A group around its texts. Left to SwiftUI, the stack became one text element whose
+        // value could stay at the first streamed chunk while the text inside kept growing.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.message.agent")
     }
 

@@ -156,10 +156,10 @@ extension ArchipelUITestCase {
             .matching(NSPredicate(format: "label == %@", "You: \(text)")).element(boundBy: 0)
     }
 
-    /// A reply is Markdown, which may come out as more than one text, so this matches a part.
+    /// A reply is a group of the texts its Markdown comes out as, so this matches one of them.
     func chatAgentMessage(containing text: String) -> XCUIElement {
-        mainWindow.staticTexts.matching(identifier: "chat.message.agent")
-            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).element(boundBy: 0)
+        mainWindow.descendants(matching: .any).matching(identifier: "chat.message.agent")
+            .containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).element(boundBy: 0)
     }
 
     /// A tool call row reads as its title and its status, as in "Read README.md, completed".

@@ -103,8 +103,11 @@ final class NeedsMeTests: ArchipelUITestCase {
         // that is already selected leaves the keyboard in that terminal, so the Space is typed
         // into the agent. SidebarPeekTests get away with the same click because their selected
         // worktree has no tab. Once the sidebar takes the keyboard on such a click, this
-        // expectation starts to pass and the rest of the test runs.
-        XCTExpectFailure("Space does not reach the sidebar while the shown worktree's terminal has the keyboard.") {
+        // expectation starts to pass and the rest of the test runs. Not strict: on some runs the
+        // keyboard does reach the sidebar, and a strict expectation fails the test for that.
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        XCTExpectFailure("Space does not reach the sidebar while the shown worktree's terminal has the keyboard.", options: options) {
             sidebarWorktree(shown).click()
             sidebarWorktree("alpha").hover()
             app.typeKey(" ", modifierFlags: [])

@@ -1,4 +1,5 @@
 import ArchipelCore
+import GitKit
 import SwiftUI
 
 extension View {
@@ -263,7 +264,21 @@ final class SidebarDropController {
         // Back where it came from, or a drop that brought no project to put anywhere: nothing
         // is left to wait for.
         if landing != nil, !landed { endDrag() }
-        if !folders.isEmpty { model.addProjects(folders: folders) }
+        if !folders.isEmpty {
+            model.addProjects(folders: folders)
+        } else if let address = remoteRepositoryAddress(in: items) {
+            model.cloneRepository(prefill: address)
+        }
+    }
+
+    /// A link dragged from a browser, when it is the only thing dropped and names a repository.
+    /// Several links, or links mixed with folders, are more likely a mistake than a request.
+    private func remoteRepositoryAddress(in items: [SidebarDropItem]) -> String? {
+        let links = items.compactMap { item -> URL? in
+            if case .url(let url) = item, !url.isFileURL { url } else { nil }
+        }
+        guard links.count == 1, let link = links.first, items.count == 1 else { return nil }
+        return CloneSource(typed: link.absoluteString) == nil ? nil : link.absoluteString
     }
 
     fileprivate func clear(_ target: UUID) {

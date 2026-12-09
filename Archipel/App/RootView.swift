@@ -94,6 +94,9 @@ struct RootView: View {
         .sheet(item: $model.worktreesAwaitingRemoval) { batch in
             RemoveWorktreesSheet(worktrees: batch.worktrees)
         }
+        .sheet(item: $model.cloneRequest) { request in
+            CloneRepositorySheet(prefill: request.prefill)
+        }
         .sheet(isPresented: $model.isCreatingIsland) {
             IslandEditor(mode: .create)
         }
@@ -190,7 +193,7 @@ struct RootView: View {
             // Not a bottom safeAreaInset: the panes sit in an NSSplitView that ignores it,
             // so the terminal would extend under the status bar and hide its last row.
             VStack(spacing: 0) {
-                WorktreeContentView(addProject: { isAddingProject = true })
+                WorktreeContentView(addProject: { isAddingProject = true }, cloneRepository: { model.cloneRepository() })
                     // The tab row replaces the title bar, so the content has to
                     // reach the top edge of the window.
                     .ignoresSafeArea(edges: .top)

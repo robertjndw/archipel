@@ -192,6 +192,10 @@ public struct Workspace: Codable, Equatable, Sendable {
         updateIsland(id: id) { $0.name = name }
     }
 
+    public mutating func setCloneDirectory(_ url: URL?, ofIsland id: Island.ID) {
+        updateIsland(id: id) { $0.cloneDirectory = url }
+    }
+
     /// Returns false when the island is unknown or is the last one left.
     @discardableResult
     public mutating func removeIsland(id: Island.ID) -> Bool {

@@ -38,6 +38,7 @@ struct WelcomeView: View {
     /// Stored per agent in the settings, so the caller decides which agents a choice here covers.
     @Binding var interface: SessionInterface
     var onAddProject: () -> Void = {}
+    var onCloneRepository: () -> Void = {}
     var onMakeDefault: (String) -> Void = { _ in }
     var onStepChange: (Step) -> Void = { _ in }
 
@@ -51,6 +52,7 @@ struct WelcomeView: View {
         interface: Binding<SessionInterface>,
         startingAt step: Step = .welcome,
         onAddProject: @escaping () -> Void = {},
+        onCloneRepository: @escaping () -> Void = {},
         onMakeDefault: @escaping (String) -> Void = { _ in },
         onStepChange: @escaping (Step) -> Void = { _ in }
     ) {
@@ -59,6 +61,7 @@ struct WelcomeView: View {
         _interface = interface
         _step = State(initialValue: step)
         self.onAddProject = onAddProject
+        self.onCloneRepository = onCloneRepository
         self.onMakeDefault = onMakeDefault
         self.onStepChange = onStepChange
     }
@@ -170,11 +173,16 @@ struct WelcomeView: View {
 
         case .ready:
             StepLayout(symbol: "folder.fill.badge.plus", title: "Add Your First Project", message: "Choose a folder with a git repository. It becomes the first project on this island.") {
-                VStack(alignment: .leading, spacing: 12) {
-                    shortcut("⌘K", "Go to any island, worktree, session or command")
-                    shortcut("⌘T", "Start a session with your default agent")
-                    shortcut("⇧⌘N", "Add a worktree for a new task")
-                    shortcut("⇧⌘U", "Jump to the next session that needs you")
+                VStack(spacing: 24) {
+                    // Under the message it answers, so the footer keeps one action beside the page dots.
+                    Button("Or clone a repository…", action: onCloneRepository)
+                        .buttonStyle(.link)
+                    VStack(alignment: .leading, spacing: 12) {
+                        shortcut("⌘K", "Go to any island, worktree, session or command")
+                        shortcut("⌘T", "Start a session with your default agent")
+                        shortcut("⇧⌘N", "Add a worktree for a new task")
+                        shortcut("⇧⌘U", "Jump to the next session that needs you")
+                    }
                 }
             }
         }
@@ -509,6 +517,7 @@ private struct InterfacePreview: View {
 struct WelcomeScreen: View {
     @Environment(AppModel.self) private var model
     let onAddProject: () -> Void
+    let onCloneRepository: () -> Void
 
     @State private var isGitHubCLIInstalled: Bool?
 
@@ -520,6 +529,7 @@ struct WelcomeScreen: View {
             // After the tour, an empty workspace only needs Add Project.
             startingAt: model.settings.hasSeenWelcome ? .ready : .welcome,
             onAddProject: onAddProject,
+            onCloneRepository: onCloneRepository,
             onMakeDefault: { id in
                 if let agent = model.agentRegistry.adapter(id: id) { model.makeDefault(agent) }
             },

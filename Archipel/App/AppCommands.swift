@@ -68,6 +68,10 @@ struct AppActions {
         if model.readyForSheet() { isAddingProject.wrappedValue = true }
     }
 
+    func cloneRepository() {
+        model.cloneRepository()
+    }
+
     /// Tabs and sessions live in the main window. A command that changes them with that window
     /// closed, or behind Settings, would act where nobody sees it, so the window comes forward first.
     func inMainWindow(_ action: () -> Void) {
@@ -428,6 +432,8 @@ private struct FileMenuItems: View {
         Divider()
         Button("Add Project…", systemImage: "folder.badge.plus") { actions.addProject() }
             .keyboardShortcut("o", modifiers: [.command, .shift])
+        Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square") { actions.cloneRepository() }
+            .keyboardShortcut("o", modifiers: [.command, .option, .shift])
         Divider()
         Button(model.focusedTab == nil ? "Close" : "Close Tab", systemImage: "xmark") { actions.closeTabOrWindow() }
             .keyboardShortcut("w")

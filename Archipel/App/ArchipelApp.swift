@@ -79,6 +79,12 @@ extension AppModel {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
 
+    // Before any window is built. Set later, it reaches most views but not all: the sidebar's
+    // empty state kept dark text on a light sidebar.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        model?.applyAppearance()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let model { AppIconChanger.apply(model.settings.appIcon, atLaunch: true) }
     }

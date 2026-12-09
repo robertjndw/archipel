@@ -12,6 +12,7 @@ struct WorktreeContentView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(LayoutDefaults.showsInspector) private var showsInspector = true
     var addProject: () -> Void = {}
+    var cloneRepository: () -> Void = {}
 
     var body: some View {
         if let worktree = model.shownWorktree {
@@ -46,7 +47,7 @@ struct WorktreeContentView: View {
             }
             .ignoresSafeArea(.container, edges: .top)
         } else if model.workspace.islands.allSatisfy(\.projects.isEmpty) {
-            WelcomeScreen(onAddProject: addProject)
+            WelcomeScreen(onAddProject: addProject, onCloneRepository: cloneRepository)
         } else {
             ContentUnavailableView(
                 "Nothing Selected",

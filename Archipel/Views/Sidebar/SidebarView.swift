@@ -1,4 +1,5 @@
 import AgentKit
+import AppKit
 import ArchipelCore
 import GitKit
 import SwiftUI
@@ -99,11 +100,22 @@ struct SidebarView: View {
                 } description: {
                     Text("Add a folder to \(island.name) to start running agents in it.")
                 } actions: {
-                    Button("Add Project…") { isAddingProject = true }
+                    VStack(spacing: 8) {
+                        // Glass and pill-shaped like the No Tabs actions; regular size, since only
+                        // large glass buttons are capsules on their own and large crowds the sidebar.
+                        Button("Add Project…") { isAddingProject = true }
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.capsule)
+                        // Quiet, so the sidebar's narrow width keeps one clear primary action.
+                        Button("Clone Repository…") { model.cloneRepository() }
+                            .buttonStyle(.link)
+                            .controlSize(.small)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
-        .listContextMenu(isAddingProject: $isAddingProject, islandEditor: $islandEditor)
+        .listContextMenu(isAddingProject: $isAddingProject, islandEditor: $islandEditor, cloneRepository: { model.cloneRepository() })
     }
 
     /// What needs the user across every island, grouped by island. It has no strip to swipe:
@@ -142,7 +154,7 @@ struct SidebarView: View {
                 .accessibilityIdentifier("sidebar.needsMe.empty")
             }
         }
-        .listContextMenu(isAddingProject: $isAddingProject, islandEditor: $islandEditor)
+        .listContextMenu(isAddingProject: $isAddingProject, islandEditor: $islandEditor, cloneRepository: { model.cloneRepository() })
     }
 
     /// The stack looks redundant and is not. Xcode's canvas crashes inside SwiftUI's outline list
@@ -224,9 +236,14 @@ struct SidebarView: View {
 extension View {
     /// For the empty part of the list. Rows and project headers bring their own menus, which a
     /// list-wide selection menu would replace on the headers.
-    fileprivate func listContextMenu(isAddingProject: Binding<Bool>, islandEditor: Binding<IslandEditor.Mode?>) -> some View {
+    fileprivate func listContextMenu(
+        isAddingProject: Binding<Bool>,
+        islandEditor: Binding<IslandEditor.Mode?>,
+        cloneRepository: @escaping () -> Void
+    ) -> some View {
         contextMenu {
             Button("Add Project…", systemImage: "folder.badge.plus") { isAddingProject.wrappedValue = true }
+            Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square", action: cloneRepository)
             Button("New Island…", systemImage: "plus.square.on.square") { islandEditor.wrappedValue = .create }
             Divider()
             ProjectsDisclosureButton()
@@ -310,7 +327,8 @@ private struct SidebarHeader: View {
                 // Its target is the selected island, which the filtered list does not show.
                 .disabled(model.showsOnlyNeedsMe)
             Button("Add Project", systemImage: "folder.badge.plus") { isAddingProject = true }
-                .help("Add a folder to this island (⇧⌘O)")
+                .help("Add a folder to this island (⇧⌘O). Right-click to clone a repository instead.")
+                .overlay(ContextMenuCatcher(menu: addMenu))
                 // The badge shifts the drawn folder about 1.3pt right of and 0.3pt below the symbol's
                 // center, which puts it close to the sidebar icon and below its neighbours.
                 .offset(x: -1.5, y: -0.5)
@@ -337,6 +355,16 @@ private struct SidebarHeader: View {
         // `SidebarToggle.trailingInset` has to match.
         .padding(.trailing, 6.5)
         .frame(height: PaneTabBar.height)
+    }
+
+    private func addMenu(_ actions: MenuActions) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        // The button is disabled while the list is filtered, and an AppKit overlay ignores that.
+        let enabled = !model.showsOnlyNeedsMe
+        menu.addItem(actions.item("Add Folder…", enabled: enabled) { isAddingProject = true })
+        menu.addItem(actions.item("Clone Repository…", enabled: enabled) { model.cloneRepository() })
+        return menu
     }
 
     /// 1 while the row starts where the window buttons end, 0 once it is `fade` points under them.
