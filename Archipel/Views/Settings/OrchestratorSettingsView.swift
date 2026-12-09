@@ -3,8 +3,8 @@ import ArchipelCore
 import ChatUI
 import SwiftUI
 
-/// Turns the orchestrator on, and sets what a new run starts with. Each of these can be changed
-/// for one run in its tab, so this pane only sets where runs begin.
+/// What a new orchestrator run starts with, shown from the orchestrator's card in Features. Each of
+/// these can be changed for one run in its tab, so this only sets where runs begin.
 struct OrchestratorSettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -22,103 +22,93 @@ struct OrchestratorSettingsView: View {
         let agents = model.enabledAgents.filter { $0.acp != nil }
         Form {
             Section {
-                Toggle(isOn: $settings.orchestratorEnabled) {
-                    Text("Enable Orchestrator")
-                    Text("Experimental. A run plans a goal, gives the tasks to agents and reviews their work. Expect bugs.")
+                Picker(selection: $settings.orchestratorEffort) {
+                    ForEach(Self.efforts, id: \.self) { Text($0.title).tag($0) }
+                } label: {
+                    Text("Effort")
+                    Text("Which models a run uses. Higher effort plans and reviews with stronger models and reviews each milestone more often.")
                 }
-                .accessibilityIdentifier("settings.orchestrator.enabled")
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings.orchestrator.effort")
+
+                Picker(selection: autonomy) {
+                    ForEach(RunAutonomy.Choice.allCases, id: \.self) { Text($0.title).tag($0) }
+                } label: {
+                    Text("Autonomy")
+                    Text(autonomy.wrappedValue.subtitle)
+                }
+                .accessibilityIdentifier("settings.orchestrator.autonomy")
+
+                Picker(selection: $settings.orchestratorCheckpointMode) {
+                    Text("Snapshots").tag(CheckpointMode.snapshots)
+                    Text("Commits").tag(CheckpointMode.commits)
+                } label: {
+                    Text("Checkpoints")
+                    Text(settings.orchestratorCheckpointMode == .commits
+                        ? "Each finished task is committed on the run's branch."
+                        : "Your branch stays untouched. You review and commit when the run is done.")
+                }
+                .accessibilityIdentifier("settings.orchestrator.checkpoints")
+
+                Toggle(isOn: $settings.orchestratorUsesMCPServers) {
+                    Text("Use MCP servers")
+                    Text("Agents in a run get the servers from MCP Servers settings.")
+                }
+                .accessibilityIdentifier("settings.orchestrator.mcpServers")
+            } footer: {
+                Text("A run never pushes, merges or opens a pull request.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if settings.orchestratorEnabled {
+            // Two sections and not one with a footer that is sometimes empty: an empty footer
+            // makes the form draw the section's last row outside its card.
+            if agents.isEmpty {
+                Section("Agents") {
+                    Text("A run needs an agent that can chat. Enable one under Agents.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
                 Section {
-                    Picker(selection: $settings.orchestratorEffort) {
-                        ForEach(Self.efforts, id: \.self) { Text($0.title).tag($0) }
-                    } label: {
-                        Text("Effort")
-                        Text("Which models a run uses. Higher effort plans and reviews with stronger models and reviews each milestone more often.")
+                    ForEach(Self.roles, id: \.self) { role in
+                        Picker(role.title, selection: agent(for: role)) {
+                            Text("Default Agent").tag(Self.defaultAgentTag)
+                            Divider()
+                            ForEach(agents, id: \.id) { agent in
+                                Label(agent.displayName, symbol: agent.symbolName).tag(agent.id)
+                            }
+                        }
+                        .accessibilityIdentifier("settings.orchestrator.\(role.rawValue).agent")
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("settings.orchestrator.effort")
-
-                    Picker(selection: autonomy) {
-                        ForEach(RunAutonomy.Choice.allCases, id: \.self) { Text($0.title).tag($0) }
-                    } label: {
-                        Text("Autonomy")
-                        Text(autonomy.wrappedValue.subtitle)
-                    }
-                    .accessibilityIdentifier("settings.orchestrator.autonomy")
-
-                    Picker(selection: $settings.orchestratorCheckpointMode) {
-                        Text("Snapshots").tag(CheckpointMode.snapshots)
-                        Text("Commits").tag(CheckpointMode.commits)
-                    } label: {
-                        Text("Checkpoints")
-                        Text(settings.orchestratorCheckpointMode == .commits
-                            ? "Each finished task is committed on the run's branch."
-                            : "Your branch stays untouched. You review and commit when the run is done.")
-                    }
-                    .accessibilityIdentifier("settings.orchestrator.checkpoints")
-
-                    Toggle(isOn: $settings.orchestratorUsesMCPServers) {
-                        Text("Use MCP servers")
-                        Text("Agents in a run get the servers from MCP Servers settings.")
-                    }
-                    .accessibilityIdentifier("settings.orchestrator.mcpServers")
+                } header: {
+                    Text("Agents")
                 } footer: {
-                    Text("A run never pushes, merges or opens a pull request.")
+                    Text("The planner and the reviewer run one level above the run's effort.")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
 
-                // Two sections and not one with a footer that is sometimes empty: an empty footer
-                // makes the form draw the section's last row outside its card.
-                if agents.isEmpty {
-                    Section("Agents") {
-                        Text("A run needs an agent that can chat. Enable one under Agents.")
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Section {
-                        ForEach(Self.roles, id: \.self) { role in
-                            Picker(role.title, selection: agent(for: role)) {
-                                Text("Default Agent").tag(Self.defaultAgentTag)
-                                Divider()
-                                ForEach(agents, id: \.id) { agent in
-                                    Label(agent.displayName, symbol: agent.symbolName).tag(agent.id)
-                                }
-                            }
-                            .accessibilityIdentifier("settings.orchestrator.\(role.rawValue).agent")
-                        }
-                    } header: {
-                        Text("Agents")
-                    } footer: {
-                        Text("The planner and the reviewer run one level above the run's effort.")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-
-                ForEach(agents, id: \.id) { agent in
-                    let catalog = model.modelCatalogs.catalogs[agent.id]
-                    Section {
-                        ForEach(Self.efforts, id: \.self) { effort in
-                            LabeledContent(effort.title) {
-                                HStack(spacing: 8) {
-                                    modelControl(agent, effort, catalog: catalog)
-                                    thinkingControl(agent.id, effort, catalog: catalog)
-                                }
+            ForEach(agents, id: \.id) { agent in
+                let catalog = model.modelCatalogs.catalogs[agent.id]
+                Section {
+                    ForEach(Self.efforts, id: \.self) { effort in
+                        LabeledContent(effort.title) {
+                            HStack(spacing: 8) {
+                                modelControl(agent, effort, catalog: catalog)
+                                thinkingControl(agent.id, effort, catalog: catalog)
                             }
                         }
-                    } header: {
-                        let isAsking = model.modelCatalogs.loading.contains(agent.id)
-                        HStack(spacing: 6) {
-                            Text("\(agent.displayName) Models")
-                            // Faded and not removed, so the header keeps its height when the answer is in.
-                            ProgressView()
-                                .controlSize(.small)
-                                .opacity(isAsking ? 1 : 0)
-                                .animation(.default, value: isAsking)
-                                .accessibilityLabel("Asking \(agent.displayName) for its models")
-                                .accessibilityHidden(!isAsking)
-                        }
+                    }
+                } header: {
+                    let isAsking = model.modelCatalogs.loading.contains(agent.id)
+                    HStack(spacing: 6) {
+                        Text("\(agent.displayName) Models")
+                        // Faded and not removed, so the header keeps its height when the answer is in.
+                        ProgressView()
+                            .controlSize(.small)
+                            .opacity(isAsking ? 1 : 0)
+                            .animation(.default, value: isAsking)
+                            .accessibilityLabel("Asking \(agent.displayName) for its models")
+                            .accessibilityHidden(!isAsking)
                     }
                 }
             }

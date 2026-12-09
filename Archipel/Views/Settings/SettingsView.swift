@@ -4,7 +4,7 @@ import SwiftUI
 /// The app-wide Settings window. Per-project options live in the project's own settings sheet.
 struct SettingsView: View {
     enum Pane: String {
-        case general, appearance, notifications, agents, mcp, orchestrator, worktrees, about
+        case general, appearance, notifications, agents, mcp, features, worktrees, about
     }
 
     // HIG: reopen on the pane that was used last.
@@ -24,10 +24,7 @@ struct SettingsView: View {
             Tab("MCP Servers", systemImage: "server.rack", value: .mcp) {
                 MCPSettingsView().frame(maxHeight: min(620, Self.maxPaneHeight))
             }
-            Tab("Orchestrator", systemImage: OrchestratorTab.symbolName, value: .orchestrator) {
-                // One section per agent that can chat, so the pane scrolls when there are several.
-                OrchestratorSettingsView().frame(maxHeight: min(620, Self.maxPaneHeight))
-            }
+            Tab("Features", systemImage: "switch.2", value: .features) { FeatureSettingsView() }
             Tab("Worktrees", systemImage: "arrow.triangle.branch", value: .worktrees) { WorktreeSettingsView() }
             Tab("About", systemImage: "info.circle", value: .about) { AboutSettingsView() }
         }
