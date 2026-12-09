@@ -156,6 +156,10 @@ private struct PalettePanel: View {
                     // removed ones fade out below the panel as it shrinks.
                     .transaction { $0.animation = nil }
                 }
+                // No scroll bar, like Spotlight: the system's knob is near black in light mode and
+                // sits heavy on the glass, and the selection already shows where in the list you are.
+                // `.hidden` would still show it for anyone whose scroll bars are always on.
+                .scrollIndicators(.never)
                 .frame(height: min(CGFloat(palette.rows.count), CGFloat(maxVisibleRows)) * rowHeight + rowInset * 2)
                 .onChange(of: palette.selection) { _, selection in
                     guard palette.rows.indices.contains(selection) else { return }
