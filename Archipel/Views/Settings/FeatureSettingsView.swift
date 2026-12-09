@@ -128,16 +128,15 @@ private struct FeatureCard: View {
     }
 }
 
-/// A white symbol on a tinted tile, the way System Settings marks its panes.
+/// Only the symbol, tinted. On a filled tile it looked like an app icon.
 private struct FeatureIcon: View {
     let feature: Feature
 
     var body: some View {
         Image(systemName: feature.symbolName)
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.white)
-            .frame(width: 28, height: 28)
-            .background(feature.tint.gradient, in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous))
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(feature.tint)
+            .frame(width: 22)
     }
 }
 
