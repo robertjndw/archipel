@@ -8,6 +8,9 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     public var hasCustomTitle: Bool
     /// The title the agent set for its conversation through the terminal title, if any.
     public var agentTitle: String?
+    /// A title written from the user's first prompt, for a conversation the agent does not name.
+    /// Ranked below `agentTitle`, so the agent's own name wins whenever it gives one.
+    public var suggestedTitle: String?
     public var agent: AgentKind
     /// The agent's own conversation id, used to resume after a relaunch.
     public var agentSessionID: String?
@@ -27,6 +30,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         title: String,
         hasCustomTitle: Bool = false,
         agentTitle: String? = nil,
+        suggestedTitle: String? = nil,
         agent: AgentKind,
         agentSessionID: String? = nil,
         script: ScriptKind? = nil,
@@ -38,6 +42,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         self.title = title
         self.hasCustomTitle = hasCustomTitle
         self.agentTitle = agentTitle
+        self.suggestedTitle = suggestedTitle
         self.agent = agent
         self.agentSessionID = agentSessionID
         self.script = script
@@ -52,6 +57,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         title = try c.decode(String.self, forKey: .title)
         hasCustomTitle = try c.decodeIfPresent(Bool.self, forKey: .hasCustomTitle) ?? false
         agentTitle = try c.decodeIfPresent(String.self, forKey: .agentTitle)
+        suggestedTitle = try c.decodeIfPresent(String.self, forKey: .suggestedTitle)
         agent = try c.decode(AgentKind.self, forKey: .agent)
         agentSessionID = try c.decodeIfPresent(String.self, forKey: .agentSessionID)
         // Read as a string so a kind added by a later version makes this a plain session instead of
@@ -66,7 +72,13 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     public var displayTitle: String {
         if hasCustomTitle { return title }
         if let agentTitle, !agentTitle.isEmpty { return agentTitle }
+        if let suggestedTitle, !suggestedTitle.isEmpty { return suggestedTitle }
         return title
+    }
+
+    /// Whether `displayTitle` shows a name of the session's own rather than its default one.
+    public var hasOwnTitle: Bool {
+        hasCustomTitle || agentTitle?.isEmpty == false || suggestedTitle?.isEmpty == false
     }
 
     /// The title of a new session of an agent, numbered among `siblings`, that agent's sessions in

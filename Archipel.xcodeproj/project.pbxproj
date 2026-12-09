@@ -21,6 +21,7 @@
 		AA000000000000000000010C /* ArchipelCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000208 /* ArchipelCore */; };
 		AA000000000000000000010D /* ACPKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000209 /* ACPKit */; };
 		AA000000000000000000010E /* ChatUI in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020A /* ChatUI */; };
+		AA000000000000000000010F /* SuggestionKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020B /* SuggestionKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -119,6 +120,7 @@
 				AA0000000000000000000109 /* EditorUI in Frameworks */,
 				AA000000000000000000010D /* ACPKit in Frameworks */,
 				AA000000000000000000010E /* ChatUI in Frameworks */,
+				AA000000000000000000010F /* SuggestionKit in Frameworks */,
 				AA000000000000000000010B /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -203,6 +205,7 @@
 				AA0000000000000000000206 /* EditorUI */,
 				AA0000000000000000000209 /* ACPKit */,
 				AA000000000000000000020A /* ChatUI */,
+				AA000000000000000000020B /* SuggestionKit */,
 				AA0000000000000000000207 /* Sparkle */,
 			);
 			productName = Archipel;
@@ -663,6 +666,10 @@
 		AA000000000000000000020A /* ChatUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ChatUI;
+		};
+		AA000000000000000000020B /* SuggestionKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SuggestionKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

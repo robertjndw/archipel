@@ -99,6 +99,10 @@ extension ArchipelUITestCase {
         mainWindow.descendants(matching: .any).matching(identifier: "changes.commitMessage").element(boundBy: 0)
     }
 
+    var suggestCommitMessageButton: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "changes.suggestMessage").element(boundBy: 0)
+    }
+
     var commitButton: XCUIElement {
         // Any type: while its action runs the button shows a spinner, and is then not reported as a button.
         mainWindow.descendants(matching: .any).matching(identifier: "changes.primaryAction").element(boundBy: 0)
@@ -318,6 +322,10 @@ extension ArchipelUITestCase {
 
     var branchNameKeepGenerated: XCUIElement {
         sheet.descendants(matching: .any).matching(identifier: "branchName.keepGenerated").element(boundBy: 0)
+    }
+
+    var branchNameUseSuggestion: XCUIElement {
+        sheet.descendants(matching: .any).matching(identifier: "branchName.useSuggestion").element(boundBy: 0)
     }
 
     /// Replaces what a focused text field holds.

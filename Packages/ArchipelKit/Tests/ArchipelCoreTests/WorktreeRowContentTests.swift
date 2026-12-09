@@ -44,6 +44,17 @@ struct WorktreeRowContentTests {
         #expect(read.metadata == [.folder("feature-folder")])
     }
 
+    @Test func aCondensedLineStandsInForTheMessage() {
+        let activity = SessionActivity(status: .finished, unread: true, lastMessage: "A long **markdown** result")
+        let condensed = WorktreeRowContent(worktree: feature, activity: activity, git: nil, attentionLine: .line("Fixed it"))
+        #expect(condensed.detail == .message("Fixed it", needsUser: false))
+        // Keeps the metadata while the line is written, so the second line changes only once.
+        let pending = WorktreeRowContent(worktree: feature, activity: activity, git: nil, attentionLine: .pending)
+        #expect(pending.metadata == [.folder("feature-folder")])
+        let hidden = WorktreeRowContent(worktree: feature, activity: activity, git: nil, options: .init(showsMessages: false), attentionLine: .line("Fixed it"))
+        #expect(hidden.metadata == [.folder("feature-folder")])
+    }
+
     @Test func messagesCanBeTurnedOff() {
         let activity = SessionActivity(status: .needsAttention(.question), lastMessage: "Which one?")
         let row = WorktreeRowContent(worktree: feature, activity: activity, git: nil, options: .init(showsMessages: false))

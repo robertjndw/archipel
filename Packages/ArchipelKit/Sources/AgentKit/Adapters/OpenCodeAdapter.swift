@@ -123,6 +123,9 @@ public struct OpenCodeAdapter: AgentAdapter {
             && AgentSessionID.isPlainWord(id, maxLength: 64)
     }
 
+    /// OpenCode has a model write each session's title after the first prompt.
+    public let namesConversations = true
+
     /// The terminal title is "OpenCode" until the conversation has a name, then "OC | <name>".
     public func conversationTitle(fromTerminalTitle title: String) -> String? {
         let prefix = "OC | "

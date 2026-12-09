@@ -193,6 +193,33 @@ final class SyncTests: ArchipelUITestCase {
         XCTAssertEqual(try repository.upstream(of: "login-flow"), "origin/login-flow")
     }
 
+    func testPublishingAGeneratedBranchOffersASuggestedNameWithoutTypingIt() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        _ = try sandbox.makeRemote(for: repository)
+        let generated = try repository.addWorktree(branch: "quiet-harbor", in: sandbox.worktreesRoot, placeholder: true)
+        // Without a change or a commit there is nothing to name the branch after.
+        try "work in progress\n".write(to: generated.path.appending(path: "login.txt"), atomically: true, encoding: .utf8)
+        try launch(with: repository.workspace(linkedWorktrees: [generated]), arguments: ["-settings.suggestions.enabled", "YES"])
+
+        sidebarWorktree("quiet-harbor").click()
+        assertExists(mainWindow(titled: "fixture - quiet-harbor"), "The generated worktree should be selected.")
+        waitForProjectMenuItem("Publish Branch…")
+        chooseMenu("Project", "Publish Branch…")
+
+        assertExists(branchNameField, "Publishing a generated name should ask for the real one.")
+        assertExists(branchNameUseSuggestion, "The suggested name should be offered.")
+        // Contains, because the branch prefix setting goes in front of the name.
+        XCTAssertTrue(branchNameUseSuggestion.label.hasPrefix("Use ") && branchNameUseSuggestion.label.hasSuffix("fix-login-crash"))
+        XCTAssertEqual(branchNameField.value as? String ?? "", "", "The suggestion must not be typed in unasked.")
+        XCTAssertFalse(branchNameConfirm.isEnabled, "Publish still needs a name the user chose.")
+
+        branchNameUseSuggestion.click()
+
+        waitUntil("the field holds the suggestion") { (self.branchNameField.value as? String) == "fix-login-crash" }
+        waitUntil("the name is accepted") { self.branchNameConfirm.isEnabled }
+        assertGone(branchNameUseSuggestion, "The link is spent once the field holds the name.")
+    }
+
     func testPublishStopsAskingOnceTheBranchIsRenamedOutsideTheApp() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         try sandbox.makeRemote(for: repository)

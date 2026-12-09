@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "InspectorUI", targets: ["InspectorUI"]),
         .library(name: "EditorUI", targets: ["EditorUI"]),
         .library(name: "ChatUI", targets: ["ChatUI"]),
+        .library(name: "SuggestionKit", targets: ["SuggestionKit"]),
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
     ],
     dependencies: [
@@ -27,6 +28,9 @@ let package = Package(
         // The Agent Client Protocol client: wire types, the connection to an agent process, and
         // the registry its adapter programs are installed from. No UI and no other target.
         .target(name: "ACPKit"),
+        // Short text suggestions (branch names, commit messages, titles) from a small language model.
+        // No other target, so the app, the inspector and the tests can all reach it.
+        .target(name: "SuggestionKit"),
         // SwiftUI helpers shared by the inspector and the editor; not a product of its own.
         .target(name: "UISupport"),
         .target(name: "InspectorUI", dependencies: ["GitKit", "UISupport"]),
@@ -53,6 +57,7 @@ let package = Package(
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "TestSupport"]),
         .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "TestSupport"]),
+        .testTarget(name: "SuggestionKitTests", dependencies: ["SuggestionKit"]),
     ],
     swiftLanguageModes: [.v6]
 )

@@ -665,6 +665,54 @@ public struct GitClient: Sendable {
         return try await run(base + ["--no-index", "--", "/dev/null", path], in: top, acceptedExitCodes: [0, 1])
     }
 
+    /// The diff of the whole repository as text, cut to at most `maxBytes` bytes at a line boundary.
+    /// Staged is the index against HEAD; otherwise it is the working tree against HEAD, which is
+    /// everything a commit of all changes would take, except untracked files: git leaves those out,
+    /// so a caller lists them separately. Binary files appear as git's one-line "Binary files differ".
+    /// A repository without commits has no HEAD to compare with, so unstaged is empty there, while
+    /// staged still shows every addition.
+    ///
+    /// `GitProcess` reads all of stdout, so the cap is applied afterwards. That is acceptable for
+    /// a diff of the changes a person is about to commit, and the cap exists for what a model can
+    /// take in, not to protect memory.
+    public func diffText(staged: Bool, contextLines: Int = 1, maxBytes: Int, in root: URL) async throws -> String {
+        guard maxBytes > 0 else { return "" }
+        var arguments = ["diff", "--no-color", "--no-ext-diff", "-U\(max(0, contextLines))"]
+        if staged {
+            arguments.append("--cached")
+        } else {
+            guard await refExists("HEAD", in: root) else { return "" }
+            arguments.append("HEAD")
+        }
+        let text = try await run(arguments + ["--"], in: root)
+        return Self.truncatedAtLine(text, maxBytes: maxBytes)
+    }
+
+    /// The subjects of the last `count` commits on HEAD, newest first. Empty on a branch without commits.
+    public func recentSubjects(count: Int, in root: URL) async throws -> [String] {
+        guard count > 0, await refExists("HEAD", in: root) else { return [] }
+        let output = try await run(["log", "-n", String(count), "--format=%s"], in: root)
+        return output.split(separator: "\n").map(String.init)
+    }
+
+    /// The subjects of the commits on HEAD that `base` does not have, newest first, at most `count`.
+    /// Throws when `base` is not a ref here.
+    public func subjectsAhead(of base: String, count: Int, in root: URL) async throws -> [String] {
+        guard count > 0, await refExists("HEAD", in: root) else { return [] }
+        let output = try await run(["log", "-n", String(count), "--format=%s", "\(base)..HEAD", "--"], in: root)
+        return output.split(separator: "\n").map(String.init)
+    }
+
+    /// Cutting at a newline also cuts between characters: a newline byte never occurs inside a
+    /// multi-byte UTF-8 sequence, so the kept bytes always decode whole.
+    private static func truncatedAtLine(_ text: String, maxBytes: Int) -> String {
+        let bytes = text.utf8
+        guard bytes.count > maxBytes else { return text }
+        let head = Array(bytes.prefix(maxBytes))
+        guard let newline = head.lastIndex(of: 0x0A) else { return "" }
+        return String(decoding: head[...newline], as: UTF8.self)
+    }
+
     /// The diff of an untracked symlink, written the way git shows a tracked one: a new file whose
     /// only line is where the link points. `diff --no-index` cannot be asked, because it follows
     /// the link. For one that leads to a folder it then fails with exit code 1, the code it also

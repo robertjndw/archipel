@@ -41,6 +41,15 @@ struct CodexHookDecodingTests {
     @Test func userPromptSubmit() throws {
         let result = try decodeHooks(#"{\#(common), "hook_event_name": "UserPromptSubmit", "turn_id": "t1", "prompt": "hi"}"#)
         #expect(result.event == .promptSubmitted)
+        #expect(result.prompt == "hi")
+    }
+
+    @Test func promptTextIsTrimmedCutAndOnlyOnPromptSubmit() throws {
+        let long = String(repeating: "a", count: TitlePrompt.maxLength + 50)
+        let submitted = try decodeHooks(#"{\#(common), "hook_event_name": "UserPromptSubmit", "prompt": "  \#(long)\n"}"#)
+        #expect(submitted.prompt == String(repeating: "a", count: TitlePrompt.maxLength))
+        #expect(try decodeHooks(#"{\#(common), "hook_event_name": "UserPromptSubmit", "prompt": "  "}"#).prompt == nil)
+        #expect(try decodeHooks(#"{\#(common), "hook_event_name": "Stop", "prompt": "Fix it"}"#).prompt == nil)
     }
 
     @Test func toolUseIsActivity() throws {

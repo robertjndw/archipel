@@ -50,6 +50,14 @@ struct ClaudeHookDecodingTests {
         let result = try claude(json)
         #expect(result.event == expected)
         #expect(result.agentSessionID == Fixtures.claudeSessionID)
+        #expect(result.prompt == (expected == .promptSubmitted ? "Write a factorial function" : nil))
+    }
+
+    @Test func promptTextIsCutToTitleLength() throws {
+        let long = String(repeating: "b", count: TitlePrompt.maxLength * 2)
+        let result = try claude(#"{\#(Fixtures.common), "hook_event_name": "UserPromptSubmit", "prompt": "\#(long)"}"#)
+        #expect(result.prompt?.count == TitlePrompt.maxLength)
+        #expect(try claude(#"{\#(Fixtures.common), "hook_event_name": "UserPromptSubmit"}"#).prompt == nil)
     }
 
     @Test(arguments: [

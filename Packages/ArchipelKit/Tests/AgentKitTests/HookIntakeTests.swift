@@ -312,6 +312,15 @@ struct HookIntakeTests {
         }
     }
 
+    @Test func aSubmittedPromptComesAfterItsEventAndOnlyForAnAgentTab() {
+        var intake = HookIntake(registry: Self.registry)
+        let submitted = DecodedHook(event: .promptSubmitted, agentSessionID: nil, prompt: "Add a cache")
+        #expect(intake.receive(message("live", submitted), session: facts(Self.live))
+            == [.conversationEvent, .event(.promptSubmitted), .submittedPrompt("Add a cache")])
+        #expect(intake.receive(message("live", submitted), session: facts(.shell, isPlainShell: true)).isEmpty)
+        #expect(intake.receive(message("live", submitted), session: facts(Self.live, interface: .acp)).isEmpty)
+    }
+
     @Test func theConversationIDIsSavedOnlyWhenNewAndShapedLikeOne() {
         var intake = HookIntake(registry: Self.registry)
         let saved = intake.receive(hook("live", .activity, id: "conversation"), session: facts(Self.live, agentSessionID: "conversation"))

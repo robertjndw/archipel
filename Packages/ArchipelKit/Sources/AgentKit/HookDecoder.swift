@@ -20,6 +20,9 @@ public struct DecodedHook: Equatable, Sendable {
     /// The agent sends this message whenever its conversation changes, including in ways no hook
     /// reports, so the app should look at the conversation again.
     public var conversationMayHaveChanged: Bool
+    /// What the user typed, set only with the `.promptSubmitted` of the main conversation and cut to
+    /// `TitlePrompt.maxLength`. It goes to a one-time title request and is never kept.
+    public var prompt: String?
 
     public init(
         event: AgentEvent?,
@@ -30,7 +33,8 @@ public struct DecodedHook: Equatable, Sendable {
         transcriptPath: String? = nil,
         model: String? = nil,
         clearsContext: Bool = false,
-        conversationMayHaveChanged: Bool = false
+        conversationMayHaveChanged: Bool = false,
+        prompt: String? = nil
     ) {
         self.event = event
         self.agentSessionID = agentSessionID
@@ -41,6 +45,7 @@ public struct DecodedHook: Equatable, Sendable {
         self.model = model
         self.clearsContext = clearsContext
         self.conversationMayHaveChanged = conversationMayHaveChanged
+        self.prompt = prompt
     }
 }
 

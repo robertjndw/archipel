@@ -1,15 +1,18 @@
+import SuggestionKit
 import SwiftUI
 
 /// An optional part of Archipel, turned on in the Features pane. Every feature starts off, so the
 /// setting behind a new case must default to false.
 enum Feature: String, CaseIterable, Identifiable {
     case orchestrator
+    case suggestions
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .orchestrator: "Orchestrator"
+        case .suggestions: "Smart Suggestions"
         }
     }
 
@@ -17,18 +20,22 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator:
             "Give a goal and a planner splits it into tasks, agents work through them and a reviewer checks their work. Experimental, expect bugs."
+        case .suggestions:
+            "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents."
         }
     }
 
     var symbolName: String {
         switch self {
         case .orchestrator: OrchestratorTab.symbolName
+        case .suggestions: SuggestionsFeaturePreview.symbolName
         }
     }
 
     var tint: Color {
         switch self {
         case .orchestrator: .indigo
+        case .suggestions: .purple
         }
     }
 
@@ -36,6 +43,7 @@ enum Feature: String, CaseIterable, Identifiable {
     var isOn: ReferenceWritableKeyPath<AppSettings, Bool> {
         switch self {
         case .orchestrator: \.orchestratorEnabled
+        case .suggestions: \.suggestionsEnabled
         }
     }
 
@@ -43,6 +51,7 @@ enum Feature: String, CaseIterable, Identifiable {
     var accessibilityIdentifier: String {
         switch self {
         case .orchestrator: "settings.orchestrator.enabled"
+        case .suggestions: "settings.suggestions.enabled"
         }
     }
 
@@ -50,18 +59,38 @@ enum Feature: String, CaseIterable, Identifiable {
     var hasOptions: Bool {
         switch self {
         case .orchestrator: true
+        case .suggestions: true
         }
     }
 
     @ViewBuilder func preview(isOn: Bool) -> some View {
         switch self {
         case .orchestrator: OrchestratorFeaturePreview(isOn: isOn)
+        case .suggestions: SuggestionsFeaturePreview(isOn: isOn)
         }
     }
 
     @ViewBuilder var options: some View {
         switch self {
         case .orchestrator: OrchestratorSettingsView()
+        case .suggestions: SuggestionsSettingsView()
+        }
+    }
+
+    /// What `unavailableReason(in:)` depends on, so the card asks again when it changes.
+    func availabilityKey(_ settings: AppSettings) -> AnyHashable {
+        switch self {
+        case .orchestrator: AnyHashable(settings.orchestratorEnabled)
+        case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
+        }
+    }
+
+    /// Why the feature, though on, cannot do its work right now. Shown under the card and nothing
+    /// more: the switch stays usable, since the cause is often outside Archipel and passes.
+    func unavailableReason(in model: AppModel) async -> String? {
+        switch self {
+        case .orchestrator: return nil
+        case .suggestions: return await model.suggestionsUnavailableReason()
         }
     }
 }
@@ -90,7 +119,9 @@ private struct FeatureCard: View {
     let feature: Feature
     @Bindable var settings: AppSettings
     let showOptions: () -> Void
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var unavailableReason: String?
 
     var body: some View {
         let isOn = settings[keyPath: feature.isOn]
@@ -111,6 +142,10 @@ private struct FeatureCard: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if isOn, let unavailableReason {
+                        FeatureUnavailableNote(reason: unavailableReason)
+                            .transition(.opacity)
+                    }
                     if isOn, feature.hasOptions {
                         Button("Options…", action: showOptions)
                             .buttonBorderShape(.capsule)
@@ -125,6 +160,10 @@ private struct FeatureCard: View {
         }
         .padding(.vertical, 6)
         .animation(reduceMotion ? nil : Motion.disclosure, value: isOn)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: unavailableReason)
+        .task(id: feature.availabilityKey(settings)) {
+            unavailableReason = await feature.unavailableReason(in: model)
+        }
     }
 }
 
@@ -272,6 +311,132 @@ private struct OrchestratorFeaturePreview: View {
     }
 }
 
+/// Why a feature that is on cannot do its work, as a footnote rather than an alert: the cause is
+/// usually outside Archipel, such as a system setting, and the feature picks up once it passes.
+struct FeatureUnavailableNote: View {
+    let reason: String
+
+    var body: some View {
+        Label {
+            Text(reason)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.multicolor)
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+    }
+}
+
+/// The blanks Archipel fills in today, a generated branch, an empty commit message, a numbered
+/// session and a raw notification, rewritten one after another. It plays when the feature is turned
+/// on and again on hover. Off, it waits in gray.
+struct SuggestionsFeaturePreview: View {
+    static let symbolName = "sparkles"
+
+    let isOn: Bool
+    @State private var step: Int
+    @State private var playback = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(isOn: Bool) {
+        self.isOn = isOn
+        // Opened with the feature on, everything shows as written instead of playing every time.
+        _step = State(initialValue: isOn ? Self.lastStep : 0)
+    }
+
+    private struct Row {
+        var symbol: String
+        /// What shows before the suggestion. Nil is a blank, drawn as a gray line.
+        var before: String?
+        var blankWidth: CGFloat = 0
+        var after: String
+        var isCode = false
+    }
+
+    private static let rows = [
+        Row(symbol: "arrow.triangle.branch", before: "quiet-harbor", after: "fix-login-crash", isCode: true),
+        Row(symbol: "checkmark", before: nil, blankWidth: 30, after: "Fix the login crash"),
+        Row(symbol: "text.bubble", before: "Claude 2", after: "Login crash"),
+        Row(symbol: "bell", before: nil, blankWidth: 100, after: "Crash fixed and tested"),
+    ]
+    private static let lastStep = rows.count
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(Self.rows.indices, id: \.self) { index in
+                row(Self.rows[index], isWritten: step > index)
+            }
+        }
+        .padding(12)
+        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
+        .saturation(isOn ? 1 : 0)
+        .opacity(isOn ? 1 : 0.6)
+        .animation(reduceMotion ? nil : .smooth, value: isOn)
+        .onChange(of: isOn) {
+            if isOn {
+                playback += 1
+            } else {
+                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
+            }
+        }
+        .onHover { inside in
+            if inside, isOn, step == Self.lastStep { playback += 1 }
+        }
+        .task(id: playback) { await play() }
+    }
+
+    private func row(_ row: Row, isWritten: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: row.symbol)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(isWritten ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                .symbolEffect(.bounce, value: isWritten)
+                .frame(width: 12)
+            ZStack(alignment: .leading) {
+                if isWritten {
+                    text(row.after, isCode: row.isCode)
+                        .foregroundStyle(.primary)
+                        .transition(.blurReplace)
+                } else if let before = row.before {
+                    text(before, isCode: row.isCode)
+                        .foregroundStyle(.tertiary)
+                        .transition(.blurReplace)
+                } else {
+                    Capsule()
+                        .fill(.quaternary)
+                        .frame(width: row.blankWidth, height: 4)
+                        .transition(.blurReplace)
+                }
+            }
+            .frame(height: 12)
+        }
+    }
+
+    private func text(_ string: String, isCode: Bool) -> some View {
+        Text(verbatim: string)
+            .font(.system(size: 9, weight: .medium, design: isCode ? .monospaced : .default))
+            .lineLimit(1)
+    }
+
+    private func play() async {
+        guard playback > 0, isOn else { return }
+        if reduceMotion {
+            step = Self.lastStep
+            return
+        }
+        withAnimation(.smooth(duration: 0.2)) { step = 0 }
+        for next in 1...Self.lastStep {
+            do { try await Task.sleep(for: .milliseconds(next == 1 ? 400 : 550)) } catch { return }
+            withAnimation(Motion.selection) { step = next }
+        }
+    }
+}
+
 #if DEBUG
 #Preview("Features") {
     FeatureSettingsView()
@@ -288,5 +453,36 @@ private struct OrchestratorFeaturePreview: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: 640)
         .preferredColorScheme(.dark)
+}
+
+#Preview("Smart Suggestions card: off, on, unavailable") {
+    let off = AppModel.preview()
+    let on = AppModel.preview()
+    on.settings.suggestionsEnabled = true
+    let unavailable = AppModel.preview()
+    unavailable.settings.suggestionsEnabled = true
+    unavailable.makeSuggestionGenerator = { _ in
+        FakeGenerator(reply: "", availability: .unavailable(reason: "Apple Intelligence is turned off in System Settings."))
+    }
+    return Form {
+        ForEach([off, on, unavailable].indices, id: \.self) { index in
+            let model = [off, on, unavailable][index]
+            Section {
+                FeatureCard(feature: .suggestions, settings: model.settings) {}
+                    .environment(model)
+            }
+        }
+    }
+    .formStyle(.grouped)
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(width: 640)
+}
+
+#Preview("Smart Suggestions animation") {
+    HStack(spacing: 16) {
+        SuggestionsFeaturePreview(isOn: false)
+        SuggestionsFeaturePreview(isOn: true)
+    }
+    .padding()
 }
 #endif

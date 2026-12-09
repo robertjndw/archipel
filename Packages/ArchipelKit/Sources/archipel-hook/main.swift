@@ -142,6 +142,10 @@ func slimmed(_ payload: Any, rawSize: Int) -> Any {
         if !slimInput.isEmpty { slim["tool_input"] = slimInput }
     }
     if let running = object["running"] as? Bool { slim["running"] = running }
+    // The app only titles a session from its start, so this keeps no more than it reads
+    // (`TitlePrompt.maxLength` in ArchipelCore). A prompt with a large paste is what makes a
+    // UserPromptSubmit big enough to get here.
+    if let prompt = object["prompt"] as? String { slim["prompt"] = String(prompt.prefix(600)) }
     // OpenCode's permission request lists what it wants to touch, which is what makes the
     // payload big here. A few entries are plenty for a notification.
     if let resources = object["resources"] as? [String] {
