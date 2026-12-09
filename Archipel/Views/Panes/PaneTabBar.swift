@@ -985,6 +985,8 @@ private func previewTabBars() -> some View {
 }
 #endif
 
+/// Clicking starts a session with the default agent, like ⌘T. Right-click for the other options.
+///
 /// Pops an AppKit menu instead of using a SwiftUI `Menu`. SwiftUI rewrites the items of an open
 /// `Menu` on every render of the window, and rewriting the presets item closes its submenu. With a
 /// session printing output that happens all the time, so the presets were nearly impossible to reach.
@@ -999,16 +1001,29 @@ private struct NewSessionMenu: View {
     @State private var anchor = MenuAnchor()
 
     var body: some View {
-        Button("New Session", systemImage: "plus", action: showMenu)
+        Button("New Session", systemImage: "plus", action: newDefaultSession)
             .background(MenuAnchorView(anchor: anchor))
+            .overlay(ContextMenuCatcher(menu: makeMenu))
             .help("New Session")
             .accessibilityIdentifier("pane.newSession")
             .popoverTip(showsTip ? SidebarTips.group.currentTip as? ChatTip : nil, arrowEdge: .top)
             .tipViewStyle(CompactTipStyle())
     }
 
-    private func showMenu() {
-        let actions = MenuActions()
+    private func newDefaultSession() {
+        let agent = model.defaultAgent
+        guard model.canStartSession(with: agent) else {
+            // Show the menu instead of doing nothing. The disabled item explains what is missing,
+            // and another agent might still work.
+            let actions = MenuActions()
+            // popUp blocks until the menu closes, so `actions` lives long enough.
+            anchor.popUp(makeMenu(actions))
+            return
+        }
+        model.newSession(in: worktree, agent: agent, pane: pane)
+    }
+
+    private func makeMenu(_ actions: MenuActions) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         for agent in model.enabledAgents {
@@ -1061,7 +1076,6 @@ private struct NewSessionMenu: View {
             if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
             menu.addItem(run)
         }
-        // popUp blocks until the menu closes, so `actions` lives long enough.
-        anchor.popUp(menu)
+        return menu
     }
 }

@@ -66,3 +66,54 @@ struct MenuAnchorView: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
+
+/// Put over a control to give it a context menu. Right-clicks and Control-clicks open the menu, all
+/// other clicks reach the control. Not `.contextMenu`, since that is a SwiftUI `Menu` underneath.
+struct ContextMenuCatcher: NSViewRepresentable {
+    /// Builds the menu each time it opens. The actions passed in live until the menu closes.
+    let menu: (MenuActions) -> NSMenu
+
+    func makeNSView(context: Context) -> NSView {
+        let view = CatcherView()
+        view.makeMenu = menu
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        (view as? CatcherView)?.makeMenu = menu
+    }
+
+    private final class CatcherView: NSView {
+        var makeMenu: ((MenuActions) -> NSMenu)?
+
+        /// Plain clicks, hovers and drags have to reach the control underneath, so only claim
+        /// the clicks meant for the menu.
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent, Self.asksForMenu(event) else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            popUp(with: event)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            popUp(with: event)
+        }
+
+        private func popUp(with event: NSEvent) {
+            guard let makeMenu else { return }
+            let actions = MenuActions()
+            // Blocks until the menu closes, so `actions` lives long enough.
+            NSMenu.popUpContextMenu(makeMenu(actions), with: event, for: self)
+        }
+
+        private static func asksForMenu(_ event: NSEvent) -> Bool {
+            switch event.type {
+            case .rightMouseDown: true
+            case .leftMouseDown: event.modifierFlags.contains(.control)
+            default: false
+            }
+        }
+    }
+}

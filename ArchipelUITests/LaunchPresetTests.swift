@@ -159,7 +159,7 @@ final class LaunchPresetTests: ArchipelUITestCase {
 
     // MARK: Helpers
 
-    /// Picks a preset from a pane's plus menu, under its New Session with Preset submenu.
+    /// Picks a preset from a pane's plus menu (right-click), under its New Session with Preset submenu.
     ///
     /// Hovered and then confirmed with Return: a click on an item of this pop-up menu is
     /// synthesized but never reaches its action, and the submenu's items have no frame until
@@ -167,7 +167,7 @@ final class LaunchPresetTests: ArchipelUITestCase {
     /// menu has items with the same titles.
     private func startSession(from preset: String, using plus: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         assertExists(plus, "The pane should have a plus button.", file: file, line: line)
-        plus.click()
+        plus.rightClick()
         let submenu = app.menuItems["pane.newSession.presets"]
         assertExists(submenu, "The plus menu should offer New Session with Preset.", file: file, line: line)
         submenu.hover()
