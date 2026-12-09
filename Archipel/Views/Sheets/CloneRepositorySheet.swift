@@ -45,7 +45,7 @@ struct CloneRepositorySheet: View {
                 searchField(rows: rows)
                 list(rows: rows, selected: selected)
             }
-            // Name, then Where: the pair a save panel asks for, since that is what this is.
+            // Name, then Where, in the order a save panel asks for them.
             Section {
                 TextField("Name", text: $name)
                     .disabled(isCloning)
@@ -275,7 +275,7 @@ struct CloneRepositorySheet: View {
         }
     }
 
-    /// When no island is selected, which a workspace always has; only here so the type is not optional.
+    /// A workspace always has a selected island, so this only keeps the type from being optional.
     private static var fallbackParent: URL {
         FileManager.default.homeDirectoryForCurrentUser.appending(path: "Developer", directoryHint: .isDirectory)
     }

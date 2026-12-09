@@ -3,7 +3,7 @@ import Foundation
 public enum CloneLocation {
     /// The folder to suggest as the parent of a new clone into `island`.
     ///
-    /// Pure on purpose: it only compares paths, so it never touches the file system.
+    /// Only compares paths and never touches the disk, so tests can pass any folders they like.
     public static func suggestedParent(
         for island: Island,
         in workspace: Workspace,
