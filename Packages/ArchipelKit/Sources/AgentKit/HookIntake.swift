@@ -63,6 +63,8 @@ public struct HookIntake: Sendable {
     public private(set) var hookedSessions = HookedSessions()
     /// Keyed by adapter id. Trust is the agent's, not a session's.
     private var trust: [String: HookTrust] = [:]
+    /// The limits each session's agent last reported, to tell its new readings from repeats.
+    private var lastReadings: [UUID: ProviderUsage] = [:]
 
     public init(registry: AgentRegistry = .builtIn) {
         self.registry = registry
@@ -72,6 +74,8 @@ public struct HookIntake: Sendable {
     /// may be trusted differently this time, so it has to prove its hooks again.
     public mutating func forgetHooks(of id: UUID) {
         hookedSessions.reset(id)
+        // A new process has asked the provider nothing yet, so its first reading is news.
+        lastReadings[id] = nil
     }
 
     /// What `message` changes, in the order the app has to apply it. `session` is nil when the
@@ -84,7 +88,10 @@ public struct HookIntake: Sendable {
         var effects: [Effect] = []
         let decoded = message.decoded
         // Limits belong to the account, so a reading counts even if its session was closed meanwhile.
-        if let reading = decoded.usage { effects.append(.recordUsage(reading)) }
+        if let reading = decoded.usage {
+            let previous = lastReadings.updateValue(reading, forKey: message.sessionID)
+            if Self.isNews(reading, after: previous) { effects.append(.recordUsage(reading)) }
+        }
         guard let session else { return effects }
         // A chat's agent never gets the hook environment, so a hook naming a chat comes from the
         // terminal it replaced, which is on its way out and would only muddle the chat's status.
@@ -139,5 +146,14 @@ public struct HookIntake: Sendable {
             effects.append(.usageMayHaveChanged(agent: session.agent))
         }
         return effects
+    }
+
+    /// Whether `reading` holds numbers its agent learned since `previous`. An agent keeps the limits
+    /// of its last reply and repeats them whenever it redraws, so an idle session would keep
+    /// overwriting the account's limits with what they were when it last ran, even across a reset.
+    /// A window that went missing is no news either: the agent drops one on its own once it resets.
+    static func isNews(_ reading: ProviderUsage, after previous: ProviderUsage?) -> Bool {
+        guard let previous, previous.provider == reading.provider else { return true }
+        return reading.windows.contains { !previous.windows.contains($0) }
     }
 }
