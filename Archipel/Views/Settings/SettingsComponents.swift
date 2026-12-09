@@ -136,6 +136,94 @@ struct AppearancePreview: View {
     }
 }
 
+/// A sideways scrolling row with no scroller, like the shelves in the App Store and Music. The
+/// edges fade where more is cut off, and on hover a chevron at each such edge pages along.
+struct SettingsShelf<Content: View>: View {
+    /// Where the chevrons' centers sit from the top, so they line up with the pictures rather than
+    /// the middle of picture plus caption.
+    var arrowCenterY: CGFloat
+    @ViewBuilder let content: Content
+
+    @State private var position = ScrollPosition()
+    @State private var scroll = Scroll()
+    @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static var fadeWidth: CGFloat { 28 }
+    private static var arrowSize: CGFloat { 24 }
+
+    private struct Scroll: Equatable {
+        var offset: CGFloat = 0
+        var maxOffset: CGFloat = 0
+        var width: CGFloat = 0
+        // Half a point of slack so rubber-banding and rounding do not flicker the fades.
+        var leading: Bool { offset > 0.5 }
+        var trailing: Bool { offset < maxOffset - 0.5 }
+    }
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            content
+        }
+        // .hidden still shows a scroller when the system is set to always show them.
+        .scrollIndicators(.never)
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Scroll.self) { geometry in
+            Scroll(
+                offset: geometry.contentOffset.x,
+                maxOffset: max(0, geometry.contentSize.width - geometry.containerSize.width),
+                width: geometry.containerSize.width
+            )
+        } action: { _, new in
+            withAnimation(reduceMotion ? nil : Motion.hover) { scroll = new }
+        }
+        // Masked instead of painted over: the form's row color changes with light, dark and
+        // window tinting, so a gradient in a fixed color would show.
+        .mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: scroll.leading ? Self.fadeWidth : 0)
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: scroll.trailing ? Self.fadeWidth : 0)
+            }
+        }
+        .overlay(alignment: .topLeading) { arrow(.leading) }
+        .overlay(alignment: .topTrailing) { arrow(.trailing) }
+        .onHover { hovering in
+            withAnimation(reduceMotion ? nil : Motion.hover) { isHovering = hovering }
+        }
+    }
+
+    private func arrow(_ edge: HorizontalEdge) -> some View {
+        let isShown = isHovering && (edge == .leading ? scroll.leading : scroll.trailing)
+        return Button {
+            page(edge)
+        } label: {
+            Image(systemName: edge == .leading ? "chevron.left" : "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: Self.arrowSize, height: Self.arrowSize)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .padding(.top, arrowCenterY - Self.arrowSize / 2)
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
+        // VoiceOver reaches every tile on its own, so the arrows would only be noise.
+        .accessibilityHidden(true)
+    }
+
+    /// Pages by almost the full width, so a sliver of the last icons stays in view.
+    private func page(_ edge: HorizontalEdge) {
+        let step = max(scroll.width - Self.fadeWidth * 2, 1)
+        let target = edge == .leading ? scroll.offset - step : scroll.offset + step
+        withAnimation(reduceMotion ? nil : Motion.selection) {
+            position.scrollTo(x: min(max(target, 0), scroll.maxOffset))
+        }
+    }
+}
+
 /// An app icon as the Dock shows it, cut to the icon's own shape. The renders carry the margin
 /// macOS leaves around every icon, so the image is drawn larger and the margin clipped off.
 /// Auto shows the light and dark render side by side, like the Auto appearance tile.
