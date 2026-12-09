@@ -39,7 +39,7 @@ struct PermissionCard: View {
             PermissionButtons(choices: choices, respond: respond)
         }
         .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
+        .dockGlass(.ask, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(agentName) \(call.kind.permissionPhrase)")
         .accessibilityIdentifier("chat.permission")

@@ -87,7 +87,7 @@ struct PlanView: View {
         // The panel radius rather than a capsule: closed, it is more than half the pill's height,
         // so the pill is round at the ends anyway; open, a capsule would keep rounding the whole
         // side as the checklist grows.
-        .glassEffect(.regular, in: .rect(cornerRadius: CornerRadius.panel))
+        .dockGlass(.plan, in: .rect(cornerRadius: CornerRadius.panel))
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : Motion.selection, value: plan.id)
         .onChange(of: plans.map(\.id)) { old, new in

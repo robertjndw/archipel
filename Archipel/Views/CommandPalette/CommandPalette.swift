@@ -7,21 +7,34 @@ struct CommandPalette: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack(alignment: .top) {
-            if palette.isPresented {
-                // Swallows clicks so they never reach the terminal underneath.
-                // Clear, like Spotlight: the panel's glass carries the focus.
-                Color.clear
-                    .contentShape(.rect)
-                    .onTapGesture { palette.dismiss() }
-                    .ignoresSafeArea()
-                PalettePanel()
-                    .frame(width: 600)
-                    .padding(.top, 80)
-                    .transition(transition)
+        GeometryReader { geometry in
+            ZStack(alignment: .top) {
+                if palette.isPresented {
+                    // Swallows clicks so they never reach the terminal underneath.
+                    // Clear, like Spotlight: the panel's glass carries the focus.
+                    Color.clear
+                        .contentShape(.rect)
+                        .onTapGesture { palette.dismiss() }
+                        .ignoresSafeArea()
+                    PalettePanel()
+                        .frame(width: 600)
+                        .padding(.top, Self.topInset(in: geometry.size.height, safeAreaTop: geometry.safeAreaInsets.top))
+                        .transition(transition)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22), value: palette.isPresented)
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22), value: palette.isPresented)
+    }
+
+    /// Where the panel's top edge goes: the place that centers it at its tallest. Centering the
+    /// panel itself would move the field with every keystroke as the result count changes, so the
+    /// field stays put and the list grows down from it, like Spotlight.
+    ///
+    /// The overlay starts below the title bar's safe area, and the middle meant here is the
+    /// window's, so half of that inset comes off again.
+    static func topInset(in height: CGFloat, safeAreaTop: CGFloat) -> CGFloat {
+        max(40, (height - safeAreaTop - PalettePanel.tallestHeight) / 2)
     }
 
     private var transition: AnyTransition {
@@ -52,10 +65,18 @@ private struct PalettePanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pointer = PointerMovement()
 
-    private let rowHeight: CGFloat = 36
-    private let maxVisibleRows = 10
+    private static let rowHeight: CGFloat = 36
+    private static let maxVisibleRows = 10
     /// Rows are inset by this much from the panel edge; their radius follows.
-    private let rowInset: CGFloat = 8
+    private static let rowInset: CGFloat = 8
+    private var rowHeight: CGFloat { Self.rowHeight }
+    private var maxVisibleRows: Int { Self.maxVisibleRows }
+    private var rowInset: CGFloat { Self.rowInset }
+
+    /// The panel with a full list: the field's row (28pt field in 14pt padding), the divider, ten
+    /// rows in their inset, and the footer line. Only used to place the panel, so the footer's
+    /// text height is an estimate.
+    static let tallestHeight: CGFloat = 56 + 1 + CGFloat(maxVisibleRows) * rowHeight + rowInset * 2 + 26
 
     var body: some View {
         VStack(spacing: 0) {

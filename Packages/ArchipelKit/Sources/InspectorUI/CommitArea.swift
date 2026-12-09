@@ -174,6 +174,19 @@ private struct PrimaryActionStyle: ViewModifier {
     }
 }
 
+/// How far a suggested message has come into focus in the field.
+private struct SuggestionReveal {
+    var blur: CGFloat
+    var opacity: Double
+
+    static let settled = SuggestionReveal(blur: 0, opacity: 1)
+}
+
+private struct SuggestionArrival: Equatable {
+    var model: ObjectIdentifier
+    var count: Int
+}
+
 /// Pinned under the file list: message, the primary action and the pull request control.
 struct CommitArea: View {
     @Bindable var model: ChangesModel
@@ -187,6 +200,7 @@ struct CommitArea: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Push and pull get their flying arrow; a commit gets a brief checkmark in place of the spinner.
     @State private var showsCommitDone = false
+    @State private var suggestionReveals = 0
 
     var body: some View {
         let action = model.primaryAction
@@ -198,6 +212,21 @@ struct CommitArea: View {
                     .lineLimit(1...5)
                     .focused($messageFocused)
                     .accessibilityIdentifier("changes.commitMessage")
+                    // Only visual modifiers inside, so the field keeps its identity, focus and caret.
+                    .keyframeAnimator(initialValue: SuggestionReveal.settled, trigger: suggestionReveals) { field, reveal in
+                        field
+                            .blur(radius: reveal.blur)
+                            .opacity(reveal.opacity)
+                    } keyframes: { _ in
+                        KeyframeTrack(\.blur) {
+                            LinearKeyframe(reduceMotion ? 0 : 3.5, duration: 0.01)
+                            CubicKeyframe(0, duration: 0.35)
+                        }
+                        KeyframeTrack(\.opacity) {
+                            LinearKeyframe(0.3, duration: 0.01)
+                            CubicKeyframe(1, duration: reduceMotion ? 0.2 : 0.35)
+                        }
+                    }
                 if let suggestMessage, model.commitControl.hasChanges {
                     suggestButton(suggestMessage)
                 }
@@ -218,6 +247,11 @@ struct CommitArea: View {
             // Typing is the answer to the question the suggestion was asked for.
             .onChange(of: model.message) {
                 if model.isSuggestingMessage { model.cancelSuggestion() }
+            }
+            // The view outlives its model: switching worktrees hands it a new one whose count starts
+            // over, which would set off the reveal on a restored draft if the count were the trigger.
+            .onChange(of: SuggestionArrival(model: ObjectIdentifier(model), count: model.suggestionArrivals)) { old, new in
+                if old.model == new.model, new.count > old.count { suggestionReveals += 1 }
             }
 
             // Same row and control size, otherwise the PR button ends up with a smaller radius.
@@ -241,10 +275,13 @@ struct CommitArea: View {
             model.suggestMessage(using: suggest)
         } label: {
             ZStack {
-                if model.isSuggestingMessage {
+                // Under Reduce Motion the sparkles would only sit there, which reads as idle; the
+                // system spinner is the one sign of work that stays.
+                if model.isSuggestingMessage && reduceMotion {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: "sparkles")
+                        .symbolEffect(.variableColor.iterative, options: .repeat(.continuous), isActive: model.isSuggestingMessage)
                         .symbolEffect(.wiggle, value: reduceMotion ? 0 : model.suggestionMisses)
                 }
             }

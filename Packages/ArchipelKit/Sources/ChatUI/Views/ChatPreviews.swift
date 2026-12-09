@@ -387,6 +387,37 @@ private struct LiveStreamingPreview: View {
     }
 }
 
+#Preview("Dock Glass Morph, Live") {
+    DockGlassMorphPreview()
+}
+
+#Preview("Dock Glass Morph, Live, Dark") {
+    DockGlassMorphPreview()
+        .preferredColorScheme(.dark)
+}
+
+/// The dock with its glass morphing whatever the defaults say, and buttons to send a permission
+/// or a question into it and take it away again, to judge the morph in the canvas.
+private struct DockGlassMorphPreview: View {
+    @State private var session = ChatSession.preview(.finished)
+
+    var body: some View {
+        chatPreview(session)
+            .environment(\.chatDockGlassMorph, true)
+            .overlay(alignment: .topTrailing) {
+                HStack {
+                    Button(session.permissionRequests.isEmpty ? "Ask Permission" : "Answer Permission") {
+                        session.permissionRequests = session.permissionRequests.isEmpty ? [ChatPreviewSamples.editPermissionRequest] : []
+                    }
+                    Button(session.elicitations.isEmpty ? "Ask Question" : "Answer Question") {
+                        session.elicitations = session.elicitations.isEmpty ? [ChatPreviewSamples.choiceQuestion] : []
+                    }
+                }
+                .padding(12)
+            }
+    }
+}
+
 /// Situations beyond `ChatSession.preview(_:)` that only the views need to see.
 @MainActor
 private enum ChatPreviewScenes {

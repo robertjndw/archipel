@@ -298,6 +298,9 @@ final class ChangesModel {
     private(set) var isSuggestingMessage = false
     /// Bumped when a press ends without a message to show, so the button can wiggle.
     private(set) var suggestionMisses = 0
+    /// Bumped when a suggestion is put into the field, so the field can reveal it. Typing and
+    /// restoring a draft set `message` too, and must not look like this.
+    private(set) var suggestionArrivals = 0
     /// Tells a running suggestion from one that was cancelled or replaced: cancelling the task does
     /// not stop a host closure that ignores it, so its late answer is dropped by this instead.
     @ObservationIgnored private var suggestionGeneration = 0
@@ -330,6 +333,7 @@ final class ChangesModel {
                 return
             }
             message = clean
+            suggestionArrivals += 1
         }
     }
 

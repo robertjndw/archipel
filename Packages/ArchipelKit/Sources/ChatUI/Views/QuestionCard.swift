@@ -168,7 +168,7 @@ struct QuestionCard: View {
             buttons(draft)
         }
         .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
+        .dockGlass(.ask, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(agentName) asks: \(message)")
         .accessibilityIdentifier("chat.question")

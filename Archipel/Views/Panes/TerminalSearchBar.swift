@@ -6,20 +6,25 @@ import TerminalKit
 /// to the terminal.
 struct TerminalSearchBar: View {
     @Bindable var search: TerminalSearch
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if search.isActive {
-            TerminalSearchField(
-                needle: $search.needle,
-                total: search.total,
-                selected: search.selected,
-                focusRequests: search.focusRequests,
-                takeFocusRequest: search.takeFocusRequest,
-                next: search.next,
-                previous: search.previous,
-                close: search.close
-            )
+        Group {
+            if search.isActive {
+                TerminalSearchField(
+                    needle: $search.needle,
+                    total: search.total,
+                    selected: search.selected,
+                    focusRequests: search.focusRequests,
+                    takeFocusRequest: search.takeFocusRequest,
+                    next: search.next,
+                    previous: search.previous,
+                    close: search.close
+                )
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+            }
         }
+        .animation(reduceMotion ? nil : Motion.disclosure, value: search.isActive)
     }
 }
 

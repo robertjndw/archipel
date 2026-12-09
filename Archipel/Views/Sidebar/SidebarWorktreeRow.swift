@@ -44,6 +44,8 @@ struct SidebarWorktreeRow: View {
                     .padding(.trailing, 8)
                 VStack(alignment: .leading, spacing: density.lineSpacing) {
                     Text(content.title)
+                        .contentTransition(reduceMotion ? .identity : .interpolate)
+                        .animation(reduceMotion ? nil : Motion.hover, value: content.title)
                         .fontWeight(content.isUnread ? .semibold : .regular)
                         .truncationMode(.middle)
                         .lineLimit(1)
@@ -337,6 +339,8 @@ struct SidebarSessionRow: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 16)
                 Text(content.title)
+                    .contentTransition(reduceMotion ? .identity : .interpolate)
+                    .animation(reduceMotion ? nil : Motion.hover, value: content.title)
                     .font(.callout)
                     .fontWeight(isCurrent ? .medium : .regular)
                     .foregroundStyle(isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))

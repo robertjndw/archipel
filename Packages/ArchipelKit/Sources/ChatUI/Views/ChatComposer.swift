@@ -14,6 +14,8 @@ struct ChatComposer: View {
     let rejectPermission: (@MainActor () -> Void)?
     /// The question showing above the composer, which the keys answer while the draft is empty.
     var question: QuestionController?
+    /// Files are being dragged over the chat, which would attach them here.
+    var isDropTargeted = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage private var recentModels: String
@@ -45,13 +47,14 @@ struct ChatComposer: View {
     init(
         session: ChatSession, actions: ChatViewActions,
         allowPermission: (@MainActor () -> Void)?, rejectPermission: (@MainActor () -> Void)?,
-        question: QuestionController? = nil
+        question: QuestionController? = nil, isDropTargeted: Bool = false
     ) {
         self.session = session
         self.actions = actions
         self.allowPermission = allowPermission
         self.rejectPermission = rejectPermission
         self.question = question
+        self.isDropTargeted = isDropTargeted
         _recentModels = AppStorage(wrappedValue: "", RecentModels.key(agentName: session.agentName))
         // Same key the model list stars under, so a narrow pane's shortlist shows the stars.
         _favoriteModels = AppStorage(wrappedValue: "", FavoriteModels.key(agentName: session.agentName))
@@ -163,7 +166,9 @@ struct ChatComposer: View {
         .padding(.trailing, 8)
         .padding(.top, 12)
         .padding(.bottom, 8)
-        .glassEffect(.regular, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
+        // Files dragged over the chat land here, so the composer is what lights up.
+        .dockGlass(.composer, .regular.tint(isDropTargeted ? Color.accentColor.opacity(0.2) : nil), in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
+        .animation(reduceMotion ? nil : Motion.hover, value: isDropTargeted)
         .composerTips(for: session)
         .overlay(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
