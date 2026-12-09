@@ -20,6 +20,9 @@ final class SidebarSplit {
     /// Whether the sidebar's item was found, and with it whether `onCollapse` is ever called.
     var isAttached: Bool { item != nil }
 
+    /// The sidebar column's view. Nil until the split view is in the window.
+    var sidebarView: NSView? { sidebarItem()?.viewController.view }
+
     /// False when the split view is not in the window yet, and nothing was done.
     func setCollapsed(_ isCollapsed: Bool, animated: Bool) -> Bool {
         guard let item = sidebarItem() else { return false }
