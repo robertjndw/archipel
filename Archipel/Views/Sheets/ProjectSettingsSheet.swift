@@ -71,7 +71,7 @@ struct ProjectSettingsSheet: View {
             }
             .formStyle(.grouped)
         }
-        .frame(width: 520, height: 600)
+        .frame(width: SheetLayout.wideWidth, height: 600)
         .navigationTitle("\(project.name) Settings")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -85,6 +85,7 @@ struct ProjectSettingsSheet: View {
                     .disabled(trimmedName.isEmpty)
             }
         }
+        .sheetButtons()
         .fileImporter(isPresented: $isPickingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { worktreesDirectory = url }
         }

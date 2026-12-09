@@ -46,9 +46,6 @@ struct WorktreeSheet: View {
     /// Off only for previews, which fill the sheet themselves and have no repository to ask.
     private var asksGit = true
 
-    private static let rowHeight: CGFloat = 30
-    private static let visibleRows = 6
-
     var body: some View {
         // Ranked once per evaluation; the rows, the selection and the toolbar all read the same list.
         let rows = suggestions
@@ -64,8 +61,7 @@ struct WorktreeSheet: View {
                 } footer: {
                     // Replaces the hint instead of adding a row, so the sheet height stays about the same.
                     if let failure = failure ?? loadFailure {
-                        Label(failure, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                        SheetFailureLabel(failure)
                     } else if showsPlaceholder {
                         Text("Press Return to start without a branch, or type to find a branch or name a new one.")
                     } else {
@@ -77,7 +73,7 @@ struct WorktreeSheet: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: SheetLayout.wideWidth)
         .navigationTitle("Add Worktree")
         .toolbar {
             if note != nil {
@@ -106,6 +102,7 @@ struct WorktreeSheet: View {
                 }
             }
         }
+        .sheetButtons()
         .task { if asksGit { await load() } }
         .onDisappear { addTask?.cancel() }
         .confirmationDialog(
@@ -126,22 +123,10 @@ struct WorktreeSheet: View {
     // MARK: Search field
 
     private func searchField(rows: [Suggestion]) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("Branch", text: $query, prompt: Text(filter.prompt))
-                .labelsHidden()
-                .focused($queryFocused)
-                .help("Type to find an existing branch or worktree. A name that does not exist yet becomes a new branch.")
-                .onKeyPress(.downArrow) { moveSelection(1, count: rows.count); return .handled }
-                .onKeyPress(.upArrow) { moveSelection(-1, count: rows.count); return .handled }
-                .onChange(of: query) {
-                    selection = Self.initialSelection(query: query, filter: filter)
-                    failure = nil
-                }
-                .task(id: createName) { if asksGit { await checkCreateName() } }
-                .onAppear { queryFocused = true }
+        SheetSearchField(
+            title: "Branch", prompt: filter.prompt, text: $query, isFocused: $queryFocused,
+            onMove: { moveSelection($0, count: rows.count) }
+        ) {
             if isWorking {
                 Text(workingLabel)
                     .font(.callout)
@@ -150,6 +135,11 @@ struct WorktreeSheet: View {
             }
             filterMenu
         }
+        .onChange(of: query) {
+            selection = Self.initialSelection(query: query, filter: filter)
+            failure = nil
+        }
+        .task(id: createName) { if asksGit { await checkCreateName() } }
     }
 
     /// Narrows the list to one kind of result. Most of the time you just type, so it stays out of the way.
@@ -186,38 +176,24 @@ struct WorktreeSheet: View {
     // MARK: Results
 
     private func results(rows: [Suggestion]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        SuggestionRow(
-                            suggestion: row,
-                            isSelected: index == selection,
-                            isInvalid: row.kind == .create && createNameInvalid
-                        )
-                        .frame(height: Self.rowHeight)
-                        .contentShape(.rect)
-                        .onTapGesture(count: 2) {
-                            selection = index
-                            startAdd()
-                        }
-                        .onTapGesture { selection = index }
-                        .accessibilityAddTraits(index == selection ? [.isButton, .isSelected] : .isButton)
-                        .accessibilityIdentifier(row.kind == .placeholder ? "addWorktree.startWithoutBranch" : "")
-                        .help(row.help ?? "")
-                    }
-                }
+        SheetSearchList(
+            items: rows,
+            selectedID: rows.indices.contains(selection) ? rows[selection].id : nil,
+            onSelect: { row in selection = rows.firstIndex { $0.id == row.id } ?? selection },
+            onConfirm: { row in
+                selection = rows.firstIndex { $0.id == row.id } ?? selection
+                startAdd()
             }
-            // Fixed so the sheet never changes height while typing or filtering; macOS keeps sheets
-            // vertically centred, so any resize would move the field away from the pointer.
-            .frame(height: Self.rowHeight * CGFloat(Self.visibleRows))
-            .overlay {
-                if rows.isEmpty { emptyState }
-            }
-            .onChange(of: selection) { _, selection in
-                guard rows.indices.contains(selection) else { return }
-                proxy.scrollTo(rows[selection].id)
-            }
+        ) { row, isSelected in
+            SuggestionRow(
+                suggestion: row,
+                isSelected: isSelected,
+                isInvalid: row.kind == .create && createNameInvalid
+            )
+            .accessibilityIdentifier(row.kind == .placeholder ? "addWorktree.startWithoutBranch" : "")
+            .help(row.help ?? "")
+        } empty: {
+            emptyState
         }
     }
 
@@ -227,7 +203,6 @@ struct WorktreeSheet: View {
             ProgressView().controlSize(.small)
         } else {
             Text(query.isEmpty ? filter.emptyMessage : "No \(filter.noun) match “\(query)”.")
-                .foregroundStyle(.secondary)
         }
     }
 

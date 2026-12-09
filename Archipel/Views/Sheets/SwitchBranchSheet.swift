@@ -33,9 +33,6 @@ struct SwitchBranchSheet: View {
     /// Off only for previews, which fill the sheet themselves and have no repository to ask.
     private var asksGit = true
 
-    private static let rowHeight: CGFloat = 30
-    private static let visibleRows = 6
-
     var body: some View {
         // Ranked once per evaluation; the rows, the selection and the toolbar all read the same list.
         let rows = suggestions
@@ -45,13 +42,12 @@ struct SwitchBranchSheet: View {
                 Section {
                     searchField(rows: rows)
                     results(rows: rows)
-                } header: {
-                    currentBranchLabel
                 } footer: {
                     if let failure {
-                        Label(failure, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                            .textSelection(.enabled)
+                        SheetFailureLabel(failure)
+                    } else if isLoaded, current == nil {
+                        // On a detached HEAD the list has no current row, so the hint says it.
+                        Text("No branch is checked out. Find one, or type a name to create one. Use ↑ and ↓ to choose.")
                     } else {
                         Text("Find a branch, or type a name to create one. Use ↑ and ↓ to choose.")
                     }
@@ -69,7 +65,7 @@ struct SwitchBranchSheet: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: SheetLayout.wideWidth)
         .navigationTitle("Switch Branch")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -81,6 +77,7 @@ struct SwitchBranchSheet: View {
                     .disabled(!canPerform(selected) || isWorking)
             }
         }
+        .sheetButtons()
         .task { if asksGit { await load() } }
         .confirmationDialog(
             "Release \(leftover?.error.branch ?? "the branch")?",
@@ -91,21 +88,6 @@ struct SwitchBranchSheet: View {
         } message: { leftover in
             Text(leftover.error.question)
         }
-    }
-
-    private var currentBranchLabel: some View {
-        HStack(spacing: 4) {
-            Text("Current:")
-            if let current {
-                Label(current, systemImage: "arrow.triangle.branch")
-                    .labelStyle(.titleAndIcon)
-                    .fontWeight(.medium)
-            } else if isLoaded {
-                Text("Detached HEAD").fontWeight(.medium)
-            }
-        }
-        .lineLimit(1)
-        .truncationMode(.middle)
     }
 
     /// Shown up front so a running agent or uncommitted work doesn't come as a surprise.
@@ -129,64 +111,44 @@ struct SwitchBranchSheet: View {
     // MARK: Search field
 
     private func searchField(rows: [Suggestion]) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("Branch", text: $query, prompt: Text("Search branches or name a new one"))
-                .labelsHidden()
-                .focused($queryFocused)
-                .onKeyPress(.downArrow) { moveSelection(1, count: rows.count); return .handled }
-                .onKeyPress(.upArrow) { moveSelection(-1, count: rows.count); return .handled }
-                .onChange(of: query) {
-                    selection = query.isEmpty ? -1 : 0
-                    failure = nil
-                }
-                .task(id: createName) { if asksGit { await checkCreateName() } }
-                .onAppear { queryFocused = true }
+        SheetSearchField(
+            title: "Branch", prompt: "Search branches or name a new one", text: $query, isFocused: $queryFocused,
+            onMove: { moveSelection($0, count: rows.count) }
+        ) {
             if isWorking {
                 ProgressView().controlSize(.small)
             }
         }
+        .onChange(of: query) {
+            selection = query.isEmpty ? -1 : 0
+            failure = nil
+        }
+        .task(id: createName) { if asksGit { await checkCreateName() } }
     }
 
     // MARK: Results
 
     private func results(rows: [Suggestion]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        SearchResultRow(
-                            symbol: row.symbol,
-                            title: title(of: row),
-                            detail: row.kind == .create && createNameInvalid ? "Not a valid branch name" : row.detail,
-                            detailIsWarning: row.kind == .create && createNameInvalid,
-                            isSelected: index == selection
-                        )
-                        .opacity(row.isActionable ? 1 : 0.5)
-                        .frame(height: Self.rowHeight)
-                        .contentShape(.rect)
-                        .onTapGesture(count: 2) {
-                            selection = index
-                            Task { await perform() }
-                        }
-                        .onTapGesture { selection = index }
-                        .accessibilityAddTraits(index == selection ? [.isButton, .isSelected] : .isButton)
-                        .help(row.help ?? "")
-                    }
-                }
+        SheetSearchList(
+            items: rows,
+            selectedID: rows.indices.contains(selection) ? rows[selection].id : nil,
+            onSelect: { row in selection = rows.firstIndex { $0.id == row.id } ?? selection },
+            onConfirm: { row in
+                selection = rows.firstIndex { $0.id == row.id } ?? selection
+                Task { await perform() }
             }
-            // Fixed for the same reason as in the Add Worktree sheet: a sheet that resizes while you
-            // type moves the field away from the pointer.
-            .frame(height: Self.rowHeight * CGFloat(Self.visibleRows))
-            .overlay {
-                if rows.isEmpty { emptyState }
-            }
-            .onChange(of: selection) { _, selection in
-                guard rows.indices.contains(selection) else { return }
-                proxy.scrollTo(rows[selection].id)
-            }
+        ) { row, isSelected in
+            SearchResultRow(
+                symbol: row.symbol,
+                title: title(of: row),
+                detail: row.kind == .create && createNameInvalid ? "Not a valid branch name" : row.detail,
+                detailIsWarning: row.kind == .create && createNameInvalid,
+                isSelected: isSelected
+            )
+            .opacity(row.isActionable ? 1 : 0.5)
+            .help(row.help ?? "")
+        } empty: {
+            emptyState
         }
     }
 
@@ -203,7 +165,6 @@ struct SwitchBranchSheet: View {
             ProgressView().controlSize(.small)
         } else {
             Text(query.isEmpty ? "This repository has no other branches." : "No branches match “\(query)”.")
-                .foregroundStyle(.secondary)
         }
     }
 

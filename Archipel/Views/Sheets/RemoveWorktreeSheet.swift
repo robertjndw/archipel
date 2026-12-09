@@ -97,12 +97,11 @@ struct RemoveWorktreeSheet: View {
                 }
             }
             if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
+                SheetFailureLabel(failure)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: SheetLayout.width)
         .navigationTitle("Remove \(worktree.displayName)")
         .toolbar {
             if note != nil {
@@ -129,6 +128,7 @@ struct RemoveWorktreeSheet: View {
                 }
             }
         }
+        .sheetButtons()
         // Closing mid-removal would lose the outcome, such as a branch that was kept.
         .interactiveDismissDisabled(isWorking)
         .task { await loadStatus() }

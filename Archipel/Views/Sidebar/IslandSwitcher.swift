@@ -570,7 +570,7 @@ struct IslandEditor: View {
             .formStyle(.grouped)
             .scrollDisabled(true)
         }
-        .frame(width: 380)
+        .frame(width: SheetLayout.width)
         .fixedSize(horizontal: false, vertical: true)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -584,6 +584,7 @@ struct IslandEditor: View {
                     .tint(tint.color)
             }
         }
+        .sheetButtons()
         .onAppear {
             if case .edit(let island) = mode {
                 name = island.name

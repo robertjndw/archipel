@@ -97,12 +97,12 @@ struct MCPServerSheet: View {
 
             if let saveError {
                 Section {
-                    Text(saveError).foregroundStyle(.red)
+                    SheetFailureLabel(saveError)
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
+        .frame(width: SheetLayout.width)
         .fixedSize(horizontal: false, vertical: true)
         .navigationTitle(isNew ? "Add Server" : "Edit Server")
         .toolbar {
@@ -126,6 +126,7 @@ struct MCPServerSheet: View {
                     .accessibilityIdentifier("settings.mcp.sheet.save")
             }
         }
+        .sheetButtons()
     }
 
     private func variableRow(

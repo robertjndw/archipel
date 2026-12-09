@@ -122,7 +122,7 @@ struct RemoveWorktreesSheet: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: SheetLayout.width)
         .frame(maxHeight: 600)
         .navigationTitle(title)
         .toolbar {
@@ -156,6 +156,7 @@ struct RemoveWorktreesSheet: View {
                 }
             }
         }
+        .sheetButtons()
         .interactiveDismissDisabled(isWorking)
         .task { await loadStatus() }
     }

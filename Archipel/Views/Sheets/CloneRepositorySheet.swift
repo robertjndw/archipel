@@ -27,9 +27,6 @@ struct CloneRepositorySheet: View {
     /// Off only for previews, which must not ask gh, git or GitHub's avatar server.
     private var asksGit = true
 
-    private static let rowHeight: CGFloat = 40
-    private static let listHeight: CGFloat = 260
-
     init(prefill: String? = nil) {
         _query = State(initialValue: prefill ?? "")
     }
@@ -57,7 +54,7 @@ struct CloneRepositorySheet: View {
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
-        .frame(width: 520)
+        .frame(width: SheetLayout.wideWidth)
         .fixedSize(horizontal: false, vertical: true)
         .navigationTitle("Clone Repository")
         .toolbar {
@@ -75,6 +72,7 @@ struct CloneRepositorySheet: View {
                     .accessibilityIdentifier("clone.confirm")
             }
         }
+        .sheetButtons()
         .interactiveDismissDisabled(isCloning)
         .onAppear {
             let island = model.selectedIsland
@@ -98,58 +96,36 @@ struct CloneRepositorySheet: View {
     // MARK: Search
 
     private func searchField(rows: [Row]) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("Repository", text: $query, prompt: Text("Search or enter repository URL"))
-                .labelsHidden()
-                .focused($queryFocused)
-                .disabled(isCloning)
-                // Like Spotlight: the arrows move through the list while the field keeps the keyboard.
-                .onKeyPress(.downArrow) { moveSelection(1, in: rows); return .handled }
-                .onKeyPress(.upArrow) { moveSelection(-1, in: rows); return .handled }
-                .onChange(of: query) {
-                    selectionID = nil
-                    failure = nil
-                }
-                .onAppear { queryFocused = true }
-                .accessibilityIdentifier("clone.field")
+        SheetSearchField(
+            title: "Repository", prompt: "Search or enter repository URL", text: $query, isFocused: $queryFocused,
+            identifier: "clone.field",
+            onMove: { moveSelection($0, in: rows) }
+        )
+        .disabled(isCloning)
+        .onChange(of: query) {
+            selectionID = nil
+            failure = nil
         }
     }
 
     private func list(rows: [Row], selected: Row?) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(rows) { row in
-                        rowView(row, isSelected: row.id == selected?.id)
-                            .frame(height: Self.rowHeight)
-                            .contentShape(.rect)
-                            .onTapGesture(count: 2) { cloneOnDoubleClick(row, selected: selected) }
-                            .onTapGesture {
-                                selectionID = row.id
-                                queryFocused = true
-                            }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(row.id == selected?.id ? [.isButton, .isSelected] : .isButton)
-                    }
-                }
-            }
-            // The form's scrollDisabled reaches nested scroll views through the environment.
-            .scrollDisabled(false)
-            // Fixed so the sheet never changes height while typing; macOS keeps sheets vertically
-            // centred, so any resize would move the field away from the pointer.
-            .frame(height: Self.listHeight)
-            .overlay {
-                if rows.isEmpty { emptyState }
-            }
-            .disabled(isCloning)
-            .onChange(of: selected?.id) { _, id in
-                if let id { proxy.scrollTo(id) }
-            }
-            .accessibilityIdentifier("clone.list")
+        SheetSearchList(
+            items: rows,
+            selectedID: selected?.id,
+            rowHeight: SheetLayout.tallSearchRowHeight,
+            onSelect: { row in
+                selectionID = row.id
+                queryFocused = true
+            },
+            onConfirm: { row in cloneOnDoubleClick(row, selected: selected) }
+        ) { row, isSelected in
+            rowView(row, isSelected: isSelected)
+                .accessibilityElement(children: .combine)
+        } empty: {
+            emptyState
         }
+        .disabled(isCloning)
+        .accessibilityIdentifier("clone.list")
     }
 
     private func rowView(_ row: Row, isSelected: Bool) -> some View {
@@ -182,30 +158,24 @@ struct CloneRepositorySheet: View {
     @ViewBuilder
     private var emptyState: some View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        Group {
-            if !trimmed.isEmpty, model.gitHubRepositories != nil {
-                Text("No repositories match “\(trimmed)”.")
-            } else {
-                switch model.gitHubAccess {
-                case .unknown:
-                    ProgressView().controlSize(.small)
-                case .turnedOff:
-                    Text("Enter a repository URL. Turn on pull requests in Settings to list your GitHub repositories here.")
-                case .notInstalled:
-                    Text("Enter a repository URL. Install the GitHub CLI (gh) to list your GitHub repositories here.")
-                case .signedOut:
-                    Text("Enter a repository URL, or run gh auth login in Terminal to list your GitHub repositories here.")
-                case .failed(let message):
-                    Text("Your GitHub repositories could not be listed. \(message)")
-                case .signedIn:
-                    Text("Enter a repository URL. Your GitHub account has no repositories yet.")
-                }
+        if !trimmed.isEmpty, model.gitHubRepositories != nil {
+            Text("No repositories match “\(trimmed)”.")
+        } else {
+            switch model.gitHubAccess {
+            case .unknown:
+                ProgressView().controlSize(.small)
+            case .turnedOff:
+                Text("Enter a repository URL. Turn on pull requests in Settings to list your GitHub repositories here.")
+            case .notInstalled:
+                Text("Enter a repository URL. Install the GitHub CLI (gh) to list your GitHub repositories here.")
+            case .signedOut:
+                Text("Enter a repository URL, or run gh auth login in Terminal to list your GitHub repositories here.")
+            case .failed(let message):
+                Text("Your GitHub repositories could not be listed. \(message)")
+            case .signedIn:
+                Text("Enter a repository URL. Your GitHub account has no repositories yet.")
             }
         }
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 24)
     }
 
     // MARK: Location
@@ -287,9 +257,7 @@ struct CloneRepositorySheet: View {
         if isCloning, let progress {
             progressView(progress)
         } else if let message = failure ?? (model.isGitAvailable ? nil : AppModel.gitMissingMessage) {
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-                .textSelection(.enabled)
+            SheetFailureLabel(message)
                 .accessibilityIdentifier("clone.failure")
         } else if let source {
             sourceFooter(source)
@@ -308,14 +276,9 @@ struct CloneRepositorySheet: View {
             Text("\(folder?.abbreviatedPath ?? name) is already a clone of this repository.")
         case .clone:
             if let problem = nameProblem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                SheetFailureLabel(problem)
             } else if destination == .occupied, let folder {
-                Label(
-                    "A folder named \(folder.lastPathComponent) already exists in \(folder.deletingLastPathComponent().abbreviatedPath).",
-                    systemImage: "exclamationmark.triangle.fill"
-                )
-                .foregroundStyle(.red)
+                SheetFailureLabel("A folder named \(folder.lastPathComponent) already exists in \(folder.deletingLastPathComponent().abbreviatedPath).")
             } else {
                 Text("Clones into \(folder?.abbreviatedPath ?? "")")
             }
@@ -662,14 +625,7 @@ private struct RepositoryRow: View {
             .foregroundStyle(.secondary)
             .fixedSize()
         }
-        .padding(.horizontal, 8)
-        .frame(maxHeight: .infinity)
-        .background {
-            if isSelected {
-                // The same soft accent as the other search sheets and the command palette.
-                RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous).fill(.tint.opacity(0.22))
-            }
-        }
+        .searchRowSelection(isSelected)
     }
 
     @ViewBuilder
