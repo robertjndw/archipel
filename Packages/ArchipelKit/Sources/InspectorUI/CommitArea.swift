@@ -179,6 +179,8 @@ struct CommitArea: View {
     @Binding var focusRequest: Bool
     /// Called instead of publishing when the host wants the branch named first.
     var publishBranch: (() -> Void)? = nil
+    /// Nil leaves the message field without its suggest button.
+    var suggestMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil
     @FocusState private var messageFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Push and pull get their flying arrow; a commit gets a brief checkmark in place of the spinner.
@@ -188,24 +190,33 @@ struct CommitArea: View {
         let action = model.primaryAction
 
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Commit message", text: $model.message, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...5)
-                .focused($messageFocused)
-                .accessibilityIdentifier("changes.commitMessage")
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                // Half the one-line height (a 16pt line plus 7pt above and below), so a single
-                // line is a capsule. Fixed rather than .capsule, which would keep rounding the
-                // whole side as a longer message grows the field.
-                .glassEffect(.regular, in: .rect(cornerRadius: 15))
-                .disabled(model.activity == .commit)
-                // `initial` too: the request usually arrives while the Changes tab is still being built.
-                .onChange(of: focusRequest, initial: true) {
-                    guard focusRequest else { return }
-                    messageFocused = true
-                    focusRequest = false
+            HStack(alignment: .top, spacing: 6) {
+                TextField("Commit message", text: $model.message, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...5)
+                    .focused($messageFocused)
+                    .accessibilityIdentifier("changes.commitMessage")
+                if let suggestMessage, model.commitControl.hasChanges {
+                    suggestButton(suggestMessage)
                 }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            // Half the one-line height (a 16pt line plus 7pt above and below), so a single
+            // line is a capsule. Fixed rather than .capsule, which would keep rounding the
+            // whole side as a longer message grows the field.
+            .glassEffect(.regular, in: .rect(cornerRadius: 15))
+            .disabled(model.activity == .commit)
+            // `initial` too: the request usually arrives while the Changes tab is still being built.
+            .onChange(of: focusRequest, initial: true) {
+                guard focusRequest else { return }
+                messageFocused = true
+                focusRequest = false
+            }
+            // Typing is the answer to the question the suggestion was asked for.
+            .onChange(of: model.message) {
+                if model.isSuggestingMessage { model.cancelSuggestion() }
+            }
 
             // Same row and control size, otherwise the PR button ends up with a smaller radius.
             GlassEffectContainer(spacing: 8) {
@@ -221,6 +232,28 @@ struct CommitArea: View {
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 12)
+    }
+
+    private func suggestButton(_ suggest: @escaping (_ root: URL, _ staged: Bool) async -> String?) -> some View {
+        Button {
+            model.suggestMessage(using: suggest)
+        } label: {
+            ZStack {
+                if model.isSuggestingMessage {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "sparkles")
+                        .symbolEffect(.wiggle, value: reduceMotion ? 0 : model.suggestionMisses)
+                }
+            }
+            // The size of the line beside it, so the spinner does not make the field taller.
+            .frame(width: 16, height: 16)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help(model.isSuggestingMessage ? "Cancel the suggestion" : "Suggest a commit message")
+        .accessibilityLabel("Suggest a commit message")
+        .accessibilityIdentifier("changes.suggestMessage")
     }
 
     private func primaryButton(_ action: PrimaryAction) -> some View {
@@ -583,6 +616,12 @@ private func previewCommitArea(_ title: String, _ model: ChangesModel) -> some V
                 PreviewSamples.stagedOnly,
                 message: "Fix the session switcher\n\nThe list kept sessions that had already closed, so picking one opened an empty pane. Forget a session as soon as its process exits."
             ))
+            PreviewVariant("Suggest button") {
+                CommitArea(model: .previewSample(PreviewSamples.stagedOnly), focusRequest: .constant(false), suggestMessage: { _, _ in nil })
+            }
+            PreviewVariant("Suggesting") {
+                CommitArea(model: .previewSuggesting(PreviewSamples.stagedOnly), focusRequest: .constant(false), suggestMessage: { _, _ in nil })
+            }
             previewCommitArea("Committing", .previewSample(PreviewSamples.stagedOnly, message: "Fix the session switcher", activity: .commit))
         }
         .padding(.vertical)

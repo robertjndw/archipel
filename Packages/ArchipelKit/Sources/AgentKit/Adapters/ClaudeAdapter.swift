@@ -47,6 +47,8 @@ public struct ClaudeAdapter: AgentAdapter {
 
     public var installURL: URL? { URL(string: "https://docs.anthropic.com/en/docs/claude-code")! }
 
+    public let namesConversations = true
+
     public var effortTiers: [RunEffort: RunEffortProfile.Tier] {
         [
             .economy: .init(model: "sonnet", thoughtLevel: "low"),
@@ -160,12 +162,14 @@ public struct ClaudeAdapter: AgentAdapter {
                 conversationMayHaveChanged: true
             )
         }
+        let event = Self.event(payload)
         return DecodedHook(
-            event: Self.event(payload),
+            event: event,
             agentSessionID: sessionID(payload["session_id"]),
             lifecycle: Self.lifecycle(payload),
             // Only the main agent's word is taken for it: a subagent has a transcript of its own.
-            transcriptPath: HookDecoder.nonEmptyString(payload["agent_id"]) == nil ? UsageDecoder.claudeTranscriptPath(payload) : nil
+            transcriptPath: HookDecoder.nonEmptyString(payload["agent_id"]) == nil ? UsageDecoder.claudeTranscriptPath(payload) : nil,
+            prompt: event == .promptSubmitted ? TitlePrompt.excerpt(payload["prompt"]) : nil
         )
     }
 

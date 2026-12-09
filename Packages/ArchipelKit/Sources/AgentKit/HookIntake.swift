@@ -54,6 +54,9 @@ public struct HookIntake: Sendable {
         /// The agent's hooks reported a moment of the conversation.
         case conversationEvent
         case event(AgentEvent)
+        /// The text of the prompt the user just submitted, for a title for the session. Not to be
+        /// kept beyond that one request.
+        case submittedPrompt(String)
         /// A turn of `agent` finished, and its limits are read from somewhere that has changed with it.
         case usageMayHaveChanged(agent: AgentKind)
     }
@@ -133,6 +136,7 @@ public struct HookIntake: Sendable {
         }
         if hasConversation { effects.append(.conversationEvent) }
         if let event = decoded.event { effects.append(.event(event)) }
+        if decoded.event == .promptSubmitted, let prompt = decoded.prompt { effects.append(.submittedPrompt(prompt)) }
         // The agent has just written the turn's token counts, and its limits with them, to wherever
         // the app reads them from.
         if adapter.capabilities.usage?.refresh != nil, case .turnFinished? = decoded.event {

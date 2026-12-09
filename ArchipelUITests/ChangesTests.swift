@@ -38,6 +38,31 @@ final class ChangesTests: ArchipelUITestCase {
         XCTAssertEqual(try repository.git("status", "--porcelain"), "M notes.txt")
     }
 
+    func testSuggestingACommitMessageFillsTheField() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.write("notes.txt", "first line\nsecond line\n")
+        try launch(with: repository.workspace(), arguments: ["-settings.suggestions.enabled", "YES"])
+        showChanges()
+        assertExists(unstagedChange("notes.txt"), "The modified file should be listed.")
+        assertExists(suggestCommitMessageButton, "A change to commit with Smart Suggestions on should offer a suggestion.")
+
+        suggestCommitMessageButton.click()
+
+        // The UI test build answers every suggestion with the same canned reply.
+        waitUntil("the field holds the suggestion") { self.commitMessageField.value as? String == "fix login crash" }
+        XCTAssertEqual(try repository.git("rev-list", "--count", "HEAD"), "1", "A suggestion must not commit anything.")
+    }
+
+    func testTheSuggestButtonIsAbsentWhileSuggestionsAreOff() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.write("notes.txt", "first line\nsecond line\n")
+        try launch(with: repository.workspace())
+        showChanges()
+        assertExists(unstagedChange("notes.txt"), "The modified file should be listed.")
+        assertExists(commitMessageField, "The Changes panel should show the message field.")
+        assertGone(suggestCommitMessageButton, "Without Smart Suggestions the field has no suggest button.")
+    }
+
     func testDiscardingAModifiedFileRestoresItsCommittedContent() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         try repository.write("notes.txt", "first line\nsecond line\n")

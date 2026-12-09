@@ -91,6 +91,46 @@ struct WorkspaceTests {
         #expect(s.displayTitle == "Mine")
     }
 
+    @Test func suggestedTitleRanksBelowRenameAndAgentTitle() {
+        var s = Session(title: "Codex 2", agent: .codex)
+        #expect(!s.hasOwnTitle)
+        s.suggestedTitle = ""
+        #expect(s.displayTitle == "Codex 2")
+        #expect(!s.hasOwnTitle)
+        s.suggestedTitle = "Cache API responses"
+        #expect(s.displayTitle == "Cache API responses")
+        #expect(s.hasOwnTitle)
+        s.agentTitle = ""
+        #expect(s.displayTitle == "Cache API responses")
+        s.agentTitle = "Agent's own"
+        #expect(s.displayTitle == "Agent's own")
+        s.title = "Mine"
+        s.hasCustomTitle = true
+        #expect(s.displayTitle == "Mine")
+        // Undoing the rename falls back through the same order.
+        s.title = "Codex 2"
+        s.hasCustomTitle = false
+        s.agentTitle = nil
+        #expect(s.displayTitle == "Cache API responses")
+    }
+
+    @Test func suggestedTitleRoundTripsAndOlderFilesDecodeWithoutIt() throws {
+        let s = Session(title: "Codex", suggestedTitle: "Cache API responses", agent: .codex)
+        let decoded = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(s))
+        #expect(decoded == s)
+        #expect(decoded.suggestedTitle == "Cache API responses")
+
+        let json = #"{"id": "\#(UUID().uuidString)", "title": "Codex", "agentTitle": "Fix", "agent": "codex", "createdAt": 0}"#
+        let old = try JSONDecoder().decode(Session.self, from: Data(json.utf8))
+        #expect(old.suggestedTitle == nil)
+        #expect(old.displayTitle == "Fix")
+    }
+
+    @Test func numberedTitlesIgnoreSuggestedTitles() {
+        let titled = Session(title: "Codex", suggestedTitle: "Cache API responses", agent: .codex)
+        #expect(Session.numberedTitle("Codex", among: [titled]) == "Codex 2")
+    }
+
     @Test func newSessionTitlesTakeTheFirstFreeNumber() {
         func session(_ title: String, custom: Bool = false) -> Session {
             Session(title: title, hasCustomTitle: custom, agent: .claude)

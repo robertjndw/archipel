@@ -18,6 +18,11 @@ struct BranchNameSheet: View {
     @State private var problem: NameProblem?
     @State private var isWorking = false
     @State private var failure: String?
+    /// A name a model wrote for the work in the worktree, offered in the footer. Never typed in by
+    /// itself: the field stays what the user made it, so Return cannot accept a name unseen.
+    @State private var suggestion: String?
+    /// Previews have no model to ask, so they set it up front.
+    private var asksForSuggestion = true
     /// Off only for previews, which have no repository to ask.
     private var asksGit = true
 
@@ -46,6 +51,7 @@ struct BranchNameSheet: View {
                 footer
             }
         }
+        .animation(.smooth(duration: 0.2), value: suggestion)
         .formStyle(.grouped)
         .scrollDisabled(true)
         .frame(width: 460)
@@ -68,6 +74,10 @@ struct BranchNameSheet: View {
             }
         }
         .interactiveDismissDisabled(isWorking)
+        .task {
+            guard asksForSuggestion, worktree.isOnPlaceholderBranch, model.suggester(for: .branchNames) != nil else { return }
+            suggestion = await model.suggestBranchName(for: worktree.id)
+        }
     }
 
     @ViewBuilder
@@ -85,8 +95,19 @@ struct BranchNameSheet: View {
             } else {
                 Text("The branch has not been published, so only the name here changes.")
             }
-            if purpose == .publish {
+            if purpose == .publish || offeredSuggestion != nil {
                 Spacer(minLength: 0)
+            }
+            if let name = offeredSuggestion, let suggestion {
+                Button("Use \(name)") { typed = suggestion }
+                    .buttonStyle(.link)
+                    .disabled(isWorking)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("branchName.useSuggestion")
+            }
+            if purpose == .publish {
                 // Its own button, with no key, so keeping the generated name is always a choice.
                 Button("Use \(currentBranch)") { Task { await keepGeneratedName() } }
                     .buttonStyle(.link)
@@ -99,6 +120,15 @@ struct BranchNameSheet: View {
     }
 
     // MARK: State
+
+    /// The branch the suggestion would make, unless that is the name the worktree has or the field
+    /// already leads to it.
+    private var offeredSuggestion: String? {
+        guard let suggestion, let name = model.newBranchName(fromTyped: suggestion),
+              name != currentBranch, name != resolvedName
+        else { return nil }
+        return name
+    }
 
     /// What the worktree is on now, which a terminal can have changed since the sheet opened.
     private var currentBranch: String {
@@ -181,9 +211,11 @@ struct BranchNameSheet: View {
 
 #if DEBUG
 extension BranchNameSheet {
-    fileprivate init(previewing worktree: Worktree, purpose: BranchNameRequest.Purpose, typed: String? = nil) {
+    fileprivate init(previewing worktree: Worktree, purpose: BranchNameRequest.Purpose, typed: String? = nil, suggestion: String? = nil) {
         self.init(worktree: worktree, purpose: purpose)
         asksGit = false
+        asksForSuggestion = false
+        _suggestion = State(initialValue: suggestion)
         if let typed { _typed = State(initialValue: typed) }
     }
 }
@@ -196,6 +228,16 @@ private let previewPlaceholder = Worktree(
 
 #Preview("Publish") {
     BranchNameSheet(previewing: previewPlaceholder, purpose: .publish)
+        .environment(AppModel.preview())
+}
+
+#Preview("Publish, suggestion") {
+    BranchNameSheet(previewing: previewPlaceholder, purpose: .publish, suggestion: "fix-login-crash")
+        .environment(AppModel.preview())
+}
+
+#Preview("Rename, suggestion") {
+    BranchNameSheet(previewing: previewPlaceholder, purpose: .rename, suggestion: "fix-login-crash")
         .environment(AppModel.preview())
 }
 

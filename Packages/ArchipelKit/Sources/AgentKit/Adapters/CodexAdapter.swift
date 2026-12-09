@@ -127,9 +127,11 @@ public struct CodexAdapter: AgentAdapter {
 
     public func decodeHook(source: String, payload: [String: Any], receivedAt date: Date) -> DecodedHook? {
         if source == Self.hooksSource {
+            let event = Self.hookEvent(payload)
             return DecodedHook(
-                event: Self.hookEvent(payload),
-                agentSessionID: sessionID(payload["session_id"])
+                event: event,
+                agentSessionID: sessionID(payload["session_id"]),
+                prompt: event == .promptSubmitted ? TitlePrompt.excerpt(payload["prompt"]) : nil
             )
         }
         // Field names follow the Codex `notify` documentation.

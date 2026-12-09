@@ -38,6 +38,10 @@ public protocol AgentAdapter: Sendable {
     /// The conversation's name inside the title the agent sets on its terminal, or nil when the
     /// title says nothing about it. The title is shown as is, minus leading status glyphs.
     func conversationTitle(fromTerminalTitle title: String) -> String?
+    /// The agent names each conversation by itself within moments of the first prompt, through its
+    /// terminal title and its chat alike. The app then writes no title of its own, which with an
+    /// agent model would cost a model call per session only to be outranked. Defaults to false.
+    var namesConversations: Bool { get }
     /// How the agent runs as a chat over the Agent Client Protocol. Nil when it only has a terminal.
     var acp: ACPSupport? { get }
     /// Reads what the agent writes to its transcript that no hook reports. Nil when the app has no
@@ -87,6 +91,7 @@ extension AgentAdapter {
     public var installURL: URL? { nil }
     public var defaultPresets: [LaunchPreset] { [] }
     public var effortTiers: [RunEffort: RunEffortProfile.Tier] { [:] }
+    public var namesConversations: Bool { false }
 
     public func prepare(_ context: PreparationContext) {}
 

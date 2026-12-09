@@ -5,6 +5,7 @@ import ChatUI
 import EditorUI
 import GitKit
 import Observation
+import SuggestionKit
 import TerminalKit
 
 @Observable
@@ -111,6 +112,13 @@ final class AppModel {
     let mcpServers: MCPServerStore
     /// What each agent's chats reported they can do.
     let chatFacts: AgentChatFacts
+    /// Builds the generator behind Smart Suggestions. See AppModel+Suggestions. A variable so a preview
+    /// can stand in an unavailable one.
+    @ObservationIgnored var makeSuggestionGenerator: @MainActor (AppModel) -> any TextGenerator
+    /// The hidden sessions an agent model writes suggestions in. See AgentModelGenerator.
+    @ObservationIgnored let agentSuggestions = AgentSuggestionSessions()
+    /// Short lines for the sessions' last messages. See AppModel+AttentionLine.
+    let attentionLineState = AttentionLineState()
     /// A run the user asked to close while it was still at work.
     var runAwaitingStopDecision: RunStopRequest?
     /// Set while a tab is being dragged, in any pane.
@@ -265,6 +273,8 @@ final class AppModel {
     /// redraw, and views that read this would otherwise re-render with each one.
     private(set) var hookedSessions = HookedSessions()
     @ObservationIgnored private var hookIntake = HookIntake()
+    /// One title request per session and conversation; see `suggestTitle(for:fromPrompt:)`.
+    @ObservationIgnored var titleSuggestionRequests: [Session.ID: UUID] = [:]
     private(set) var loginPATH: Task<String, Never>
     private var eventTasks: [Session.ID: Task<Void, Never>] = [:]
     private var saveTask: Task<Void, Never>?
@@ -313,6 +323,7 @@ final class AppModel {
         modelCatalogs = AgentModelCatalogStore(defaults: .standard)
         chatFacts = AgentChatFacts(defaults: .standard)
         mcpServers = MCPServerStore(defaults: .standard, secrets: SecretStoreFactory.live(supportDirectory: support))
+        makeSuggestionGenerator = SuggestionGeneratorFactory.live(for:)
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
         // comments file must never be a reason to quarantine the workspace.
@@ -459,6 +470,7 @@ final class AppModel {
         modelCatalogs = AgentModelCatalogStore(defaults: nil, catalogs: AgentModelCatalog.previews)
         chatFacts = AgentChatFacts(defaults: nil)
         mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
+        makeSuggestionGenerator = { _ in FakeGenerator(reply: SuggestionGeneratorFactory.fakeReply) }
         stableHookURL = nil
         userSettingsHooks = Self.makeUserSettingsHooks(
             helperLink: HelperLink(supportDirectory: scratch, bundledHelper: hookExecutableURL),
@@ -1741,8 +1753,10 @@ final class AppModel {
                 $0.updateSession(id: id) {
                     $0.agentSessionID = nil
                     $0.agentTitle = nil
+                    $0.suggestedTitle = nil
                 }
             }
+            forgetTitleSuggestion(of: id)
         }
         ensureRunning(id)
     }
@@ -1999,6 +2013,7 @@ final class AppModel {
         terminalStartTimes[id] = nil
         forgetInterruptions(of: id)
         activities[id] = nil
+        forgetAttentionLine(of: id)
         launchFailures[id] = nil
         // Whatever Claude reported belongs to the process that is gone, and a restart as a chat or
         // another interface must not show it. The status line names the model again within moments.
@@ -2058,6 +2073,8 @@ final class AppModel {
                 apply(event, to: id)
                 // The turn's last request has made it into the transcript by now.
                 if case .turnFinished = event { refreshPromptCache(for: id) }
+            case .submittedPrompt(let prompt):
+                suggestTitle(for: id, fromPrompt: prompt)
             case .usageMayHaveChanged(let agent):
                 refreshUsage(of: agent.adapter)
             }
@@ -2102,6 +2119,8 @@ final class AppModel {
         // re-render every view that reads `activities`.
         guard activity != before, let subject = attentionSubject(id) else { return }
         activities[id] = activity
+        // Before `notify`, which looks for the line this starts.
+        if activity.lastMessage != before.lastMessage { attentionMessageChanged(of: id, to: activity) }
         scheduleSubagentExpiry()
         let statusChanged = activity.status != before.status
         let worktree = worktree(of: subject)
@@ -2347,6 +2366,7 @@ final class AppModel {
         for run in orchestrator.retain(only: workspace.allOrchestratorRunIDs) {
             activities[run.id] = nil
             notifier.clear(sessionID: run.id)
+            forgetAttentionLine(of: run.id)
             removeSnapshots(of: run)
         }
         // A run tab that came back, by undoing its close, finds its run again.
@@ -2414,5 +2434,6 @@ final class AppModel {
         for chat in chats.values { chat.terminateNow() }
         orchestrator.terminateAll()
         modelCatalogs.terminateAll()
+        agentSuggestions.oneShots.terminateAll()
     }
 }

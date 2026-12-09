@@ -8,14 +8,15 @@ import Foundation
 /// launcher's business. Everything else an agent's `ACPSupport` decides about a chat, and every
 /// way the purposes differ, is decided here, so callers cannot drift apart:
 ///
-/// - Only a conversation or a run installs the agent's adapter. Side work (`modelProbe`, `history`,
-///   `account`) never downloads one: nothing the user asked a chat for would justify it.
+/// - Only a conversation or a run installs the agent's adapter. Side work (`modelProbe`, `suggestion`,
+///   `history`, `account`) never downloads one: nothing the user asked a chat for would justify it.
 /// - Side work runs in a folder of its own under `scratchRoot`, never in a user's project: an
 ///   agent reads the instructions and settings of where it starts, and none of the user's
 ///   projects should be opened for a question about models or a sign-out.
 /// - Subagents are advertised only to a conversation, and only when the agent's adapter is known
 ///   to expose them (`ACPSupport.exposesSubagents`).
-/// - A session nobody looks at (`modelProbe`) and a service advertise no optional features.
+/// - A session nobody looks at (`modelProbe`, `suggestion`) and a service advertise no optional
+///   features.
 public struct ChatOpener: Sendable {
     /// What a chat session is opened for.
     public enum Purpose: Sendable {
@@ -92,6 +93,32 @@ public struct ChatOpener: Sendable {
         // Installing stays on past this check: an installed adapter the launcher cannot reuse is
         // installed afresh, as for a chat, where side work would fail instead.
         return sessionConfiguration(launcher: launcher, folder: folder, resuming: nil, installsAdapter: true)
+    }
+
+    /// A session nobody sees that is asked one question and closed, for a suggestion
+    /// (`ChatOneShots`). Nil when the agent cannot start without installing something first, or
+    /// no scratch folder could be made.
+    ///
+    /// Its folder is shared by every suggestion and belongs to no project, so the agent loads no
+    /// project's instructions or settings, and the session shows up in none of Archipel's
+    /// per-project history lists. It advertises no optional features: there is nobody to answer
+    /// a question, and a suggestion has no use for subagents.
+    public func suggestion(launcher: ChatLauncher) async -> ChatSession.Configuration? {
+        guard await Self.missingPart(of: launcher) == nil, let folder = try? scratchFolder("suggestions") else { return nil }
+        // A suggestion has seconds to arrive, which no download fits in. Never installing also
+        // means a suggestion cannot be the reason an adapter lands on the Mac.
+        return sessionConfiguration(launcher: launcher, folder: folder, resuming: nil, installsAdapter: false)
+    }
+
+    /// What keeps the agent from starting without an install first, nil when nothing does. Reads
+    /// only what is on disk, so it is cheap enough to ask whenever Settings appears.
+    public static func missingPart(of launcher: ChatLauncher) async -> ChatLaunchError? {
+        switch launcher.support.launch {
+        case .cli:
+            launcher.cliPath == nil ? .cliNotInstalled(agentName: launcher.agentName) : nil
+        case .registry:
+            await launcher.installedVersion() == nil ? .adapterNotInstalled(agentName: launcher.agentName) : nil
+        }
     }
 
     /// Starts the agent for `errand` only. Throws when its scratch folder could not be made.

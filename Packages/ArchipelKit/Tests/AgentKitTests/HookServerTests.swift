@@ -350,6 +350,28 @@ struct HookServerTests {
         #expect(backgroundTasks == 1)
     }
 
+    @Test func oversizedPromptKeepsItsStartForATitle() async throws {
+        let socket = shortSocketURL()
+        let server = HookServer(socketURL: socket)
+        try server.start()
+        defer { server.stop() }
+
+        // A large paste is what makes a prompt this big, and it would otherwise lose the text.
+        let payload: [String: Any] = [
+            "session_id": Fixtures.claudeSessionID, "hook_event_name": "UserPromptSubmit",
+            "prompt": "Explain this log " + String(repeating: "x", count: 1 << 20),
+        ]
+        _ = try await runHook(
+            environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": socket.path],
+            stdin: String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        )
+        let message = try #require(await collect(1, from: server).first)
+        #expect(message.event == .promptSubmitted)
+        let prompt = try #require(message.decoded.prompt)
+        #expect(prompt.hasPrefix("Explain this log x"))
+        #expect(prompt.count == TitlePrompt.maxLength)
+    }
+
     @Test func rejectsOverlongPath() {
         let path = "/tmp/" + String(repeating: "x", count: 120) + ".sock"
         let server = HookServer(socketURL: URL(fileURLWithPath: path))

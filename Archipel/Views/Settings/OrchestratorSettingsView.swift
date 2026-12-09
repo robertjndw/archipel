@@ -139,30 +139,10 @@ struct OrchestratorSettingsView: View {
         }
     }
 
-    /// The models the agent offers, or a field to type one into while it has not said what it offers:
-    /// it is not signed in, or its chat was never installed.
-    @ViewBuilder
     private func modelControl(_ adapter: any AgentAdapter, _ effort: RunEffort, catalog: AgentModelCatalog?) -> some View {
-        let agent = adapter.id
-        if let catalog {
-            let selection = tier(agent, effort, \.model)
-            let current = selection.wrappedValue.flatMap(catalog.model(matching:))?.value
-            let shortlist = catalog.modelShortlist(current: current, agentName: adapter.displayName)
-            CatalogPicker(
-                title: "\(effort.title) Model", defaultTitle: "Agent Default", shown: shortlist.shown, others: shortlist.others,
-                selection: selection, resolve: catalog.model(matching:)
-            )
-            .labelsHidden()
-            .fixedSize()
-            .frame(width: Self.modelWidth, alignment: .trailing)
-            .accessibilityIdentifier("settings.orchestrator.\(agent).\(effort.rawValue).model")
-        } else {
-            TextField("Model", text: text(tier(agent, effort, \.model)), prompt: Text("Agent Default"))
-                .labelsHidden()
-                .autocorrectionDisabled()
-                .frame(width: Self.modelWidth)
-                .accessibilityIdentifier("settings.orchestrator.\(agent).\(effort.rawValue).model")
-        }
+        AgentModelControl(agent: adapter, catalog: catalog, title: "\(effort.title) Model", width: Self.modelWidth,
+                          selection: tier(adapter.id, effort, \.model))
+            .accessibilityIdentifier("settings.orchestrator.\(adapter.id).\(effort.rawValue).model")
     }
 
     @ViewBuilder

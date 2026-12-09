@@ -145,6 +145,7 @@ extension AppModel {
             }
             // The chat's agent writes the same logs as the CLI.
             if case .turnFinished = event { refreshUsage(of: session.agent.adapter) }
+            if event == .promptSubmitted, let chat = chats[id] { suggestTitle(for: id, from: chat) }
 
         case .agentSessionIDConfirmed(let agentSessionID):
             guard session.agentSessionID != agentSessionID else { return }

@@ -15,6 +15,14 @@ extension AppModel {
     // MARK: Posting
 
     func deliverNotification(subject: AttentionSubject, activity: SessionActivity, title: String, subtitle: String) {
+        // With condensed lines off nothing ever waits, and this is a plain synchronous post.
+        if deferBanner(subject: subject, activity: activity, title: title, subtitle: subtitle) { return }
+        postBanner(subject: subject, activity: activity, title: title, subtitle: subtitle)
+    }
+
+    /// Also where a banner that waited for its line goes out, so one held back that long is still
+    /// held while the screen is shared.
+    func postBanner(subject: AttentionSubject, activity: SessionActivity, title: String, subtitle: String) {
         if settings.holdsNotificationsWhileSharingScreen, ScreenSharingDetector.isSharing() {
             // What the session's older notification said is out of date, and the summary will cover it.
             notifier.clear(sessionID: subject.id)
@@ -32,7 +40,7 @@ extension AppModel {
             title: title,
             subtitle: subtitle,
             // A request without a summary must not borrow the text of whatever came before it.
-            body: activity.pendingRequest.map(\.summary) ?? activity.lastMessage,
+            body: activity.pendingRequest.map(\.summary) ?? attentionLine(for: subject.id, activity: activity) ?? activity.lastMessage,
             playsSound: settings.playsNotificationSound,
             status: activity.status,
             request: activity.pendingRequest,

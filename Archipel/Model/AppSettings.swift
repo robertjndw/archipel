@@ -115,6 +115,40 @@ final class AppSettings {
         var other: Self { self == .archipel ? .defaultApp : .archipel }
     }
 
+    /// Who writes Smart Suggestions.
+    enum SuggestionProvider: String, CaseIterable, Identifiable {
+        case appleIntelligence, agentModel
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .appleIntelligence: "Apple Intelligence"
+            case .agentModel: "Agent Model"
+            }
+        }
+    }
+
+    /// The places Smart Suggestions can fill in, each with a switch of its own.
+    enum SuggestionKind: String, CaseIterable, Identifiable {
+        case branchNames, commitMessages, sessionTitles, notificationText
+        var id: Self { self }
+
+        var isOn: ReferenceWritableKeyPath<AppSettings, Bool> {
+            switch self {
+            case .branchNames: \.suggestsBranchNames
+            case .commitMessages: \.suggestsCommitMessages
+            case .sessionTitles: \.suggestsSessionTitles
+            case .notificationText: \.suggestsNotificationText
+            }
+        }
+
+        /// A banner goes out when the agent stops and cannot wait the seconds an agent model takes to
+        /// start, so this kind is only written on the Mac.
+        func isSupported(by provider: SuggestionProvider) -> Bool {
+            self != .notificationText || provider == .appleIntelligence
+        }
+    }
+
     // MARK: General
 
     /// What ⌘T and the plain "new session" buttons start.
@@ -283,6 +317,63 @@ final class AppSettings {
         didSet { defaults.set(try? JSONEncoder().encode(orchestratorEffortProfile), forKey: Key.orchestratorEffortProfile) }
     }
 
+    // MARK: Smart Suggestions
+
+    var suggestionsEnabled: Bool {
+        didSet { defaults.set(suggestionsEnabled, forKey: Key.suggestionsEnabled) }
+    }
+
+    var suggestionsProvider: SuggestionProvider {
+        didSet { defaults.set(suggestionsProvider.rawValue, forKey: Key.suggestionsProvider) }
+    }
+
+    /// The agent whose model writes suggestions with `.agentModel`. Nil, or an agent no longer
+    /// available, means the default agent.
+    var suggestionsAgentID: String? {
+        didSet { defaults.set(suggestionsAgentID, forKey: Key.suggestionsAgentID) }
+    }
+
+    /// The model of that agent, as `CatalogPicker` stores it. Nil is the agent's own default.
+    var suggestionsModel: String? {
+        didSet { defaults.set(suggestionsModel, forKey: Key.suggestionsModel) }
+    }
+
+    var suggestsBranchNames: Bool {
+        didSet { defaults.set(suggestsBranchNames, forKey: Key.suggestsBranchNames) }
+    }
+
+    var suggestsCommitMessages: Bool {
+        didSet { defaults.set(suggestsCommitMessages, forKey: Key.suggestsCommitMessages) }
+    }
+
+    var suggestsSessionTitles: Bool {
+        didSet { defaults.set(suggestsSessionTitles, forKey: Key.suggestsSessionTitles) }
+    }
+
+    var suggestsNotificationText: Bool {
+        didSet { defaults.set(suggestsNotificationText, forKey: Key.suggestsNotificationText) }
+    }
+
+    /// Everything that decides whether suggestions can come, so a view showing why they cannot knows
+    /// when to ask again.
+    struct SuggestionsAvailabilityKey: Hashable {
+        var isEnabled: Bool
+        var provider: SuggestionProvider
+        var agentID: String?
+        var model: String?
+    }
+
+    var suggestionsAvailabilityKey: SuggestionsAvailabilityKey {
+        SuggestionsAvailabilityKey(isEnabled: suggestionsEnabled, provider: suggestionsProvider,
+                                   agentID: suggestionsAgentID, model: suggestionsModel)
+    }
+
+    /// Whether `kind` is to be suggested: the feature is on, so is the kind's own switch, and the
+    /// chosen provider can write it.
+    func suggests(_ kind: SuggestionKind) -> Bool {
+        suggestionsEnabled && self[keyPath: kind.isOn] && kind.isSupported(by: suggestionsProvider)
+    }
+
     // MARK: Agents
 
     /// Named argument sets for File > New Session with Preset, in the user's order.
@@ -426,6 +517,14 @@ final class AppSettings {
         orchestratorRoleAgents = defaults.dictionary(forKey: Key.orchestratorRoleAgents) as? [String: String] ?? [:]
         orchestratorEffortProfile = defaults.data(forKey: Key.orchestratorEffortProfile)
             .flatMap { try? JSONDecoder().decode(RunEffortProfile.self, from: $0) } ?? .builtIn
+        suggestionsEnabled = bool(Key.suggestionsEnabled, false)
+        suggestionsProvider = defaults.string(forKey: Key.suggestionsProvider).flatMap(SuggestionProvider.init) ?? .appleIntelligence
+        suggestionsAgentID = defaults.string(forKey: Key.suggestionsAgentID)
+        suggestionsModel = defaults.string(forKey: Key.suggestionsModel)
+        suggestsBranchNames = bool(Key.suggestsBranchNames, true)
+        suggestsCommitMessages = bool(Key.suggestsCommitMessages, true)
+        suggestsSessionTitles = bool(Key.suggestsSessionTitles, true)
+        suggestsNotificationText = bool(Key.suggestsNotificationText, true)
         let presets = defaults.data(forKey: Key.launchPresets)
             .flatMap { try? JSONDecoder().decode([LaunchPreset].self, from: $0) } ?? LaunchPreset.defaults
         if let stored = defaults.dictionary(forKey: Key.defaultPresetIDs) as? [String: String] {
@@ -492,6 +591,14 @@ final class AppSettings {
         static let orchestratorUsesMCPServers = "settings.orchestrator.usesMCPServers"
         static let orchestratorRoleAgents = "settings.orchestrator.roleAgents"
         static let orchestratorEffortProfile = "settings.orchestrator.effortProfile"
+        static let suggestionsEnabled = "settings.suggestions.enabled"
+        static let suggestionsProvider = "settings.suggestions.provider"
+        static let suggestionsAgentID = "settings.suggestions.agent"
+        static let suggestionsModel = "settings.suggestions.model"
+        static let suggestsBranchNames = "settings.suggestions.branchNames"
+        static let suggestsCommitMessages = "settings.suggestions.commitMessages"
+        static let suggestsSessionTitles = "settings.suggestions.sessionTitles"
+        static let suggestsNotificationText = "settings.suggestions.notificationText"
     }
 }
 

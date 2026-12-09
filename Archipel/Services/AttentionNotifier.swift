@@ -43,6 +43,10 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// described. Anything else, or anything posted before the session's state or request last
     /// changed, is stale and must not be answered on the agent's behalf.
     private var tokens: [Session.ID: (token: String, request: SessionActivity.PendingRequest?)] = [:]
+    /// Moves on with every post, clear and invalidation of a session. A banner that waited for its
+    /// text checks it to know that nothing has spoken for the session since; `tokens` cannot tell,
+    /// as a session that never had a banner has no token either way.
+    private var revisions: [Session.ID: Int] = [:]
     /// Sessions that may still have a banner in Notification Center. `clear` runs on every selection
     /// change, and without this each of those would be a round trip to the notification daemon.
     private var delivered: Set<Session.ID> = []
@@ -129,6 +133,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
         requestAuthorizationIfNeeded()
         let token = UUID().uuidString
         tokens[sessionID] = (token, request)
+        revisions[sessionID, default: 0] += 1
         delivered.insert(sessionID)
         let content = UNMutableNotificationContent()
         content.title = title
@@ -162,6 +167,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     func clear(sessionID: Session.ID) {
         tokens[sessionID] = nil
+        revisions[sessionID, default: 0] += 1
         // The summary counts several sessions, so it is only out of date once the user has dealt
         // with the last of them.
         if summaryCoverage.clear(sessionID) {
@@ -174,6 +180,16 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Keeps the notification on screen but stops its buttons from acting: what it asked about is over.
     func invalidate(sessionID: Session.ID) {
         tokens[sessionID] = nil
+        revisions[sessionID, default: 0] += 1
+    }
+
+    func revision(of sessionID: Session.ID) -> Int {
+        revisions[sessionID, default: 0]
+    }
+
+    /// For a session that is gone for good.
+    func forgetRevision(of sessionID: Session.ID) {
+        revisions[sessionID] = nil
     }
 
     func isCurrent(_ response: Response) -> Bool {

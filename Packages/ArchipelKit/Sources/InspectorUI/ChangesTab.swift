@@ -288,6 +288,54 @@ final class ChangesModel {
         }
     }
 
+    /// True from the press of the suggest button until its answer is in or it is cancelled.
+    private(set) var isSuggestingMessage = false
+    /// Bumped when a press ends without a message to show, so the button can wiggle.
+    private(set) var suggestionMisses = 0
+    /// Tells a running suggestion from one that was cancelled or replaced: cancelling the task does
+    /// not stop a host closure that ignores it, so its late answer is dropped by this instead.
+    @ObservationIgnored private var suggestionGeneration = 0
+    @ObservationIgnored private var suggestionTask: Task<Void, Never>?
+
+    /// Starts a suggestion, or cancels the running one. It replaces the field only if the field
+    /// still holds what it held now, and the root is taken now: this model can already have been
+    /// replaced when the answer arrives, and the draft it lands in is still the right worktree's.
+    func suggestMessage(using suggest: @escaping (_ root: URL, _ staged: Bool) async -> String?) {
+        if isSuggestingMessage {
+            cancelSuggestion()
+            return
+        }
+        let control = commitControl
+        guard control.hasChanges, activity != .commit else { return }
+        let text = message
+        let root = root
+        let staged = control.mode == .commit
+        suggestionGeneration += 1
+        let generation = suggestionGeneration
+        isSuggestingMessage = true
+        suggestionTask = Task { [weak self] in
+            let suggestion = await suggest(root, staged)
+            guard let self, generation == suggestionGeneration else { return }
+            isSuggestingMessage = false
+            suggestionTask = nil
+            let clean = suggestion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !clean.isEmpty, !Task.isCancelled, message == text, activity != .commit else {
+                suggestionMisses += 1
+                return
+            }
+            message = clean
+        }
+    }
+
+    /// For typing in the field: a suggestion that lands after the user has started on their own
+    /// message is no longer wanted, and unlike a late answer it should not wiggle the button.
+    func cancelSuggestion() {
+        suggestionGeneration += 1
+        suggestionTask?.cancel()
+        suggestionTask = nil
+        isSuggestingMessage = false
+    }
+
     func performPrimaryAction() {
         switch primaryAction {
         case .commit: commit()
@@ -589,7 +637,10 @@ struct ChangesTab: View {
             content
                 .frame(maxHeight: .infinity)
             if model.phase == .ready {
-                CommitArea(model: model, focusRequest: $focusCommitMessage, publishBranch: actions.publishBranch)
+                CommitArea(
+                    model: model, focusRequest: $focusCommitMessage, publishBranch: actions.publishBranch,
+                    suggestMessage: actions.suggestCommitMessage
+                )
             }
         }
         // The banner pushes the list down, so its arrival only animates without Reduce Motion.
@@ -1003,6 +1054,7 @@ extension ChangesModel {
     static func previewSample(
         _ status: GitStatus = PreviewSamples.mixed,
         phase: Phase = .ready,
+        root: URL = PreviewSamples.root,
         message: String = "",
         activity: Activity? = nil,
         hasRemote: Bool = true,
@@ -1011,7 +1063,7 @@ extension ChangesModel {
         actionError: String? = nil
     ) -> ChangesModel {
         let state = GitWorktreeState.preview(
-            root: PreviewSamples.root,
+            root: root,
             status: phase == .ready ? status : nil,
             isRepository: phase == .notRepository ? false : phase == .ready ? true : nil,
             refreshError: refreshError,
@@ -1025,6 +1077,18 @@ extension ChangesModel {
         model.isPreviewSample = true
         model.message = message
         model.actionError = actionError
+        return model
+    }
+}
+
+extension ChangesModel {
+    /// A sample whose suggestion never answers.
+    static func previewSuggesting(_ status: GitStatus) -> ChangesModel {
+        let model = previewSample(status)
+        model.suggestMessage { _, _ in
+            try? await Task.sleep(for: .seconds(3600))
+            return nil
+        }
         return model
     }
 }

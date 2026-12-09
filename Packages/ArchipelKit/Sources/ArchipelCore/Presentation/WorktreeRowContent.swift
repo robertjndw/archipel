@@ -151,13 +151,15 @@ public struct WorktreeRowContent: Equatable, Sendable {
     private var metadataBehindMessage: [[MetadataItem]] = []
 
     /// `agentOverrides` names the agent a session acts as right now where that differs from the one
-    /// it was created with, such as Claude started by hand in a shell tab.
+    /// it was created with, such as Claude started by hand in a shell tab. `attentionLine` says how to
+    /// show the last message of `activity`.
     public init(
         worktree: Worktree,
         activity: SessionActivity?,
         git: WorktreeGitState?,
         options: Options = .all,
-        agentOverrides: [Session.ID: AgentKind] = [:]
+        agentOverrides: [Session.ID: AgentKind] = [:],
+        attentionLine: AttentionLines.Display = .raw
     ) {
         title = worktree.displayName
         agent = worktree.sessions.count == 1
@@ -167,7 +169,7 @@ public struct WorktreeRowContent: Equatable, Sendable {
         trailing = activity.map(Trailing.status) ?? .none
 
         let items = Self.metadataItems(worktree: worktree, git: git, options: options)
-        if options.showsMessages, let activity, let message = Self.messageWorthShowing(activity) {
+        if options.showsMessages, let activity, let message = Self.messageWorthShowing(activity, line: attentionLine) {
             detail = .message(message, needsUser: activity.needsUser)
             metadataBehindMessage = items.isEmpty ? [] : Self.variants(of: items)
             return
@@ -198,11 +200,19 @@ public struct WorktreeRowContent: Equatable, Sendable {
     /// A message is shown while the agent waits for the user, and after a finished turn until the user
     /// has looked at it. Once read, the row falls back to the quieter metadata line. An unread exit
     /// needs the user too, but what the agent last said is not what there is to see.
-    static func messageWorthShowing(_ activity: SessionActivity) -> String? {
+    ///
+    /// While a condensed line is being written the row keeps its metadata a moment longer: showing
+    /// the raw message first would make the line change twice, and possibly its height with it.
+    static func messageWorthShowing(_ activity: SessionActivity, line: AttentionLines.Display = .raw) -> String? {
         if case .exited = activity.status { return nil }
         guard activity.needsMe,
               let message = activity.lastMessage
         else { return nil }
+        switch line {
+        case .raw: break
+        case .line(let line): return line
+        case .pending: return nil
+        }
         // Agents send multi-line messages; the row has one line, and a leading blank line would show nothing.
         let flattened = message.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return flattened.isEmpty ? nil : flattened

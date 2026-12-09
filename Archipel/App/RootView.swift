@@ -226,6 +226,10 @@ struct RootView: View {
                 onPublishBranch: model.selectedWorktree?.isOnPlaceholderBranch == true ? {
                     if let worktree = model.selectedWorktree { model.requestBranchName(for: worktree.id, purpose: .publish) }
                 } : nil,
+                // Read here, so the button comes and goes with the setting.
+                onSuggestCommitMessage: model.settings.suggests(.commitMessages) ? { root, staged in
+                    await model.suggestCommitMessage(root: root, staged: staged)
+                } : nil,
                 onTrash: { urls in model.closeFileTabs(under: urls) },
                 onProblem: { message in model.problem = message }
             )

@@ -110,6 +110,29 @@ struct ChatOpenerTests {
         #expect(!FileManager.default.fileExists(atPath: box.scratchRoot.path))
     }
 
+    @Test func aSuggestionAsksForNothingAndRunsInAFolderOfItsOwn() async throws {
+        let box = Sandbox()
+        let configuration = try #require(await box.opener().suggestion(launcher: box.launcher(Self.cli(exposesSubagents: true))))
+        #expect(configuration.features.isEmpty)
+        #expect(configuration.existingAgentSessionID == nil)
+        let folder = box.scratchRoot.appendingPathComponent("suggestions")
+        #expect(URL(fileURLWithPath: configuration.workingDirectory).standardizedFileURL == folder.standardizedFileURL)
+        #expect(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    @Test func aSuggestionNeedsNothingInstalledFirst() async {
+        let box = Sandbox()
+        #expect(await box.opener().suggestion(launcher: box.launcher(Self.registry)) == nil)
+        #expect(await ChatOpener.missingPart(of: box.launcher(Self.registry)) == .adapterNotInstalled(agentName: "Demo Agent"))
+        var withoutCLI = box.launcher(Self.cli())
+        withoutCLI.cliPath = nil
+        #expect(await box.opener().suggestion(launcher: withoutCLI) == nil)
+        #expect(await ChatOpener.missingPart(of: withoutCLI) == .cliNotInstalled(agentName: "Demo Agent"))
+        #expect(await ChatOpener.missingPart(of: box.launcher(Self.cli())) == nil)
+        #expect(!FileManager.default.fileExists(atPath: box.scratchRoot.path))
+        #expect(box.connections.withLock { $0 } == 0)
+    }
+
     // MARK: Side work
 
     @Test func sideWorkRunsInFoldersOfItsOwn() throws {

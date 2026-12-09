@@ -270,8 +270,10 @@ extension AppModel {
                 $0.updateSession(id: sessionID) {
                     $0.agentSessionID = entry.id
                     $0.agentTitle = title
+                    $0.suggestedTitle = nil
                 }
             }
+            forgetTitleSuggestion(of: sessionID)
             // The chat starts again and loads the conversation, showing "Restoring Conversation"
             // meanwhile.
             restartSessionNow(sessionID)
