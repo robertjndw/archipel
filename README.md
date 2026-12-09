@@ -41,21 +41,43 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
   from its context menu or by clicking the branch name in the Changes panel. Pick a
   local or remote branch, or type a name to create one. Uncommitted changes come
   along, and you get a warning when an agent is still working in that worktree.
-- Islands and projects get an SF Symbol and a color. A project can also use an
+- Add a project from a folder or clone a repository
+  (<kbd>⌥</kbd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd>). Drag project headers to reorder them.
+- Islands and projects get an SF Symbol and any color. A project can also use an
   icon found in its repository (app icon, favicon or logo) or its owner's GitHub
-  avatar.
+  avatar. Archipel's own icon can be swapped under Settings > Appearance.
+- When you remove a worktree whose pull request was merged, its folder and branch
+  are ticked for deletion.
 - Each project can have a setup script that runs in new worktrees (installing
   dependencies, copying `.env`) and a run script for <kbd>⌘</kbd><kbd>R</kbd>.
 
 ### Sessions
 
 - Agents run in [Ghostty](https://ghostty.org) terminals that use your Ghostty
-  config and your login shell environment.
-- After a relaunch, agents resume the conversation they were in.
+  config and your login shell environment. Relative and `path:line` links in the
+  terminal open the file at that line.
+- Presets start an agent with extra arguments. They are in File > New Session with
+  Preset, and the first nine are on <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>1</kbd> to <kbd>9</kbd>.
+- After a relaunch, agents resume the conversation they were in. Conversation History
+  (<kbd>⌘</kbd><kbd>Y</kbd>) reopens an older one.
 - Press <kbd>Space</kbd> in the sidebar to peek at the session under the pointer
   without switching to it.
 - Drop files onto a session to paste their paths.
 - When an agent starts a dev server, its URL shows up as a link on the tab.
+
+### Chat
+
+- Claude Code, Codex and OpenCode can also run as a chat instead of a terminal,
+  using the [Agent Client Protocol](https://agentclientprotocol.com). Settings > Agents
+  decides which one new sessions get, and <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>C</kbd> switches
+  a running session.
+- Type `@` to mention a file. <kbd>⌘</kbd><kbd>F</kbd> searches the conversation, and
+  prompts you send while the agent is busy wait in a queue.
+- Questions and permission requests are answered right in the chat. Finished steps
+  fold away, subagents and background work stay visible, and file paths in replies
+  are links.
+- MCP servers you add under Settings > MCP Servers are available in every agent's chats.
+- <kbd>⌘</kbd><kbd>+</kbd> and <kbd>⌘</kbd><kbd>-</kbd> zoom the chat.
 
 ### Notifications
 
@@ -80,13 +102,26 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
   fast-forwards. With `gh` installed, the branch's pull request shows up there
   and in the sidebar.
 - Open a worktree or file in VS Code, Cursor, Zed, Xcode or another editor.
+- Move files and folders to the trash from the Files tab.
 
 ### Status bar
 
+- The focused session's model and how full its context is.
 - Your Claude and Codex usage limits.
 - Stay Awake, which keeps the Mac (and optionally the display) from sleeping while agents work.
 - CPU and memory per terminal, including processes that kept running after
   their tab was closed.
+
+### Optional features
+
+Both are off until you turn them on under Settings > Features.
+
+- **Smart Suggestions.** Branches get real names, commits a message, sessions a
+  title and notifications a plain sentence, written on your Mac by Apple
+  Intelligence or by a model of one of your agents.
+- **Orchestrator** (experimental). Give it a goal and a planner splits it into
+  tasks, agents work through them and a reviewer checks their work. Start a run
+  with <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd>.
 
 ## Keyboard shortcuts
 
@@ -98,6 +133,10 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
 | New session with your default agent | <kbd>⌘</kbd><kbd>T</kbd> |
 | New session with the other agents | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>T</kbd>, <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> |
 | Switch to recent tab | <kbd>Ctrl</kbd><kbd>Tab</kbd> |
+| New session with a preset | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>1</kbd>...<kbd>9</kbd> |
+| New orchestrator run | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd> |
+| Switch session between chat and terminal | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>C</kbd> |
+| Conversation history | <kbd>⌘</kbd><kbd>Y</kbd> |
 | Next / previous tab | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>]</kbd> / <kbd>⇧</kbd><kbd>⌘</kbd><kbd>[</kbd> |
 | Split right | <kbd>⌘</kbd><kbd>\\</kbd> |
 | Focus next / previous pane | <kbd>⌘</kbd><kbd>]</kbd> / <kbd>⌘</kbd><kbd>[</kbd> |
@@ -108,6 +147,7 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
 | Add worktree | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>N</kbd> |
 | Switch branch | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd> |
 | Add project | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd> |
+| Clone repository | <kbd>⌥</kbd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd> |
 | Run project | <kbd>⌘</kbd><kbd>R</kbd> |
 | Commit | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>C</kbd> |
 | Save all files | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd> |
@@ -136,7 +176,9 @@ Archipel updates itself, so `brew upgrade` leaves it alone unless you pass `--gr
 **Requirements:** macOS 27, Xcode 27 and Zig 0.17 (`brew install zig`). You only need
 the agents you want to use: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and/or
 [Codex](https://github.com/openai/codex) and/or [OpenCode](https://opencode.ai), plus the [GitHub CLI](https://cli.github.com)
-to see pull requests.
+to see pull requests. Chats with Claude Code and Codex need an adapter from the ACP
+registry. Archipel downloads it when you start the first chat, or earlier from
+Settings > Agents. Adapters that come from npm need Node.js on your login `PATH`.
 
 ```sh
 git clone https://github.com/robertjndw/archipel.git
@@ -185,6 +227,9 @@ requests in OpenCode are answered in the terminal, so their notifications only b
 session forward. Sessions start with `opencode --session=<id>`, which makes resuming work after a
 relaunch.
 
+Chat sessions don't use hooks. Archipel talks to the agent over ACP, and turns,
+questions and permission requests come in through that connection.
+
 ## Development
 
 ```sh
@@ -220,13 +265,16 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
 
 ### Project layout
 
-- `Archipel/` - the SwiftUI app. `Model/` is `AppModel` and `AppSettings`,
-  `Services/` wraps system APIs (notifications, sleep, process stats), and
-  `Views/` has a folder per feature. The Xcode groups follow the folders on
-  disk, so new files are picked up without touching the project.
+- `Archipel/` - the SwiftUI app. `App/` is the entry point and the menu
+  commands, `Model/` is `AppModel` and `AppSettings`, `Services/` wraps system
+  APIs (notifications, sleep, process stats), and `Views/` has a folder per
+  feature. The Xcode groups follow the folders on disk, so new files are picked
+  up without touching the project.
 - `Packages/ArchipelKit` - `ArchipelCore` (model, status logic, persistence),
   `AgentKit` (agent launch commands, hook decoding, hook socket server),
   `GitKit` (async wrapper over git: status, staging, diffs, branches, worktrees),
+  `ACPKit` (the Agent Client Protocol client and the adapter registry),
+  `ChatUI` (the chat view), `SuggestionKit` (the text Smart Suggestions writes),
   `InspectorUI` (the Files and Changes sidebar), `EditorUI` (the file editor
   and the side-by-side diff view; syntax highlighting comes from highlight.js
   through the HighlighterSwift package), `UISupport` (view helpers those two
@@ -238,7 +286,8 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
   `./scripts/ui-tests.sh`; see [CONTRIBUTING.md](CONTRIBUTING.md#ui-tests).
 - `Packages/TerminalKit` - the only code that talks to Ghostty. Includes
   `terminal-demo`, a one-window harness for testing a surface in isolation.
-- `scripts/` - `build-ghostty.sh`, `install.sh`, `ui-tests.sh`, and `build-dmg.sh`,
+- `scripts/` - `build-ghostty.sh`, `install.sh`, `ui-tests.sh`,
+  `render-app-icons.sh` for the alternate app icons, and `build-dmg.sh`,
   `notarize.sh` and `build-appcast.py`, which the release workflows use.
   Releases and in-app updates (beta and stable channels) are described in
   [docs/releasing.md](docs/releasing.md).
