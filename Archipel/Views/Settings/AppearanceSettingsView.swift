@@ -33,7 +33,8 @@ struct AppearanceSettingsView: View {
             }
 
             Section {
-                ScrollView(.horizontal) {
+                // 4 of padding, then the 3 the tile leaves around its picture, then half the icon.
+                SettingsShelf(arrowCenterY: 4 + 3 + AppIconPreview.side / 2) {
                     TilePicker(
                         selection: $settings.appIcon,
                         options: AppSettings.AppIcon.allCases,
@@ -44,8 +45,6 @@ struct AppearanceSettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
-                .scrollIndicators(.hidden)
-                .defaultScrollAnchor(.leading)
                 .accessibilityIdentifier("settings.appIconPicker")
             } header: {
                 Text("App Icon")
