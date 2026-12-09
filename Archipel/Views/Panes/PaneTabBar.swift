@@ -25,7 +25,6 @@ struct PaneTabBar: View {
     /// buttons then sit over this bar and need room.
     /// The first pane, which is the one that can end up under the window buttons.
     let isLeading: Bool
-    let toggleSidebar: () -> Void
     /// The color of what the pane shows, which the row is filled with.
     let background: Color
     @State private var renaming: RenameTarget?
@@ -58,23 +57,19 @@ struct PaneTabBar: View {
     /// With one pane there is nothing to tell apart, so it always reads as active.
     private var isActive: Bool { isFocused || worktree.panes.count == 1 }
 
-    private static let sidebarToggleWidth = Chrome.controlHeight + 4
     private static let controlSpacing: CGFloat = 6
 
     /// How much of the row's start the tabs leave free: nothing while the sidebar is next to the
-    /// pane, and room for the window buttons and the button that brings the sidebar back once the
-    /// pane reaches them.
+    /// pane, and room for the window buttons and for `SidebarToggle`, which is drawn over this
+    /// row, once the pane reaches them.
     ///
     /// It follows where the pane is, not whether the sidebar is shown, so it grows point by point
     /// as the pane slides under the buttons and the tabs stay where they are on screen. As an
     /// animation of its own it ran out of step with the slide, and the tabs wobbled.
     private var leadingRoom: CGFloat {
         guard isLeading else { return 0 }
-        let style = model.settings.paneStyle
-        // Where the sidebar button starts: after the window buttons, or just inside the card in
-        // full screen, where there are none.
-        let start = showsWindowButtons ? WindowButtons.trailingEdge(for: style) : WindowButtons.topInset(for: style) + 4
-        let end = start + Self.sidebarToggleWidth + Self.controlSpacing
+        let start = SidebarToggle.restingMinX(for: model.settings.paneStyle, showsWindowButtons: showsWindowButtons)
+        let end = start + SidebarToggle.width + Self.controlSpacing
         return max(0, end - leadingEdge)
     }
 
@@ -125,16 +120,6 @@ struct PaneTabBar: View {
                 // the top gap also keeps from the window's edge.
                 Color.clear
                     .frame(width: leadingRoom)
-                    .overlay(alignment: .trailing) {
-                        TabRowControls {
-                            Button("Show Sidebar", systemImage: "sidebar.left", action: toggleSidebar)
-                                .help("Show Sidebar")
-                        }
-                        .padding(.trailing, Self.controlSpacing)
-                        // Comes in once the pane has uncovered the place it sits in. Any earlier
-                        // and the card's edge would cut through it.
-                        .opacity(min(1, max(0, (leadingRoom - Self.sidebarToggleWidth - Self.controlSpacing) / 20)))
-                    }
                     // The stack's own spacing follows, and is already part of the room.
                     .padding(.trailing, -Self.controlSpacing)
             }
@@ -922,7 +907,6 @@ private struct PaneTabBarPreview: View {
                 pane: pane,
                 isFocused: pane.id == worktree.focusedPane?.id,
                 isLeading: isLeading,
-                toggleSidebar: {},
                 background: background
             )
             .environment(model)
