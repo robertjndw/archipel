@@ -8,7 +8,6 @@ import TipKit
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Binding var isAddingProject: Bool
-    let toggleSidebar: () -> Void
     @State private var renaming: RenameTarget?
     @State private var removing: Worktree?
     @State private var islandEditor: IslandEditor.Mode?
@@ -41,7 +40,7 @@ struct SidebarView: View {
         // Insets, not bars: as a bar the system draws a hairline across the sidebar next to the
         // header or the switcher whenever the pointer is over it.
         .safeAreaInset(edge: .top, spacing: 0) {
-            SidebarHeader(isAddingProject: $isAddingProject, toggleSidebar: toggleSidebar)
+            SidebarHeader(isAddingProject: $isAddingProject)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Hidden rather than disabled: while the list spans every island there is no current one to move from.
@@ -291,7 +290,6 @@ private struct SidebarHeader: View {
     @Environment(AppModel.self) private var model
     @Environment(\.showsWindowButtons) private var showsWindowButtons
     @Binding var isAddingProject: Bool
-    let toggleSidebar: () -> Void
 
     /// Fixed slots, like toolbar items. Sized to their glyphs, the narrow collapse arrows and the
     /// wide badged folder end up with visibly uneven gaps.
@@ -336,8 +334,9 @@ private struct SidebarHeader: View {
                 .offset(x: -1.5, y: -0.5)
                 .disabled(model.showsOnlyNeedsMe)
                 .frame(width: Self.slotWidth)
-            Button("Hide Sidebar", systemImage: "sidebar.left", action: toggleSidebar)
-                .help("Hide Sidebar")
+            // Room for `SidebarToggle`. The window draws it, not this row, so it can stay when
+            // the sidebar slides away.
+            Color.clear
                 .frame(width: Self.slotWidth)
         }
         .labelStyle(.iconOnly)
@@ -353,6 +352,7 @@ private struct SidebarHeader: View {
         // Leaves the window buttons their corner.
         .padding(.leading, showsWindowButtons ? WindowButtons.trailingEdge(for: model.settings.paneStyle) : 0)
         // Keeps the sidebar glyph 10pt from the edge; its slot is wider than the glyph.
+        // `SidebarToggle.trailingInset` has to match.
         .padding(.trailing, 6.5)
         .frame(height: PaneTabBar.height)
     }
@@ -452,7 +452,7 @@ private struct SidebarPreview: View {
     @State private var isAddingProject = false
 
     var body: some View {
-        SidebarView(isAddingProject: $isAddingProject, toggleSidebar: {})
+        SidebarView(isAddingProject: $isAddingProject)
             .listStyle(.sidebar)
             .environment(model)
             .frame(width: 260, height: 640)

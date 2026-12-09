@@ -11,7 +11,6 @@ private let minimumPaneWidth: CGFloat = 260
 struct WorktreeContentView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(LayoutDefaults.showsInspector) private var showsInspector = true
-    let toggleSidebar: () -> Void
     var addProject: () -> Void = {}
     var cloneRepository: () -> Void = {}
 
@@ -74,8 +73,7 @@ extension WorktreeContentView {
             worktree: worktree,
             pane: pane,
             isFocused: pane.id == worktree.focusedPane?.id,
-            isLeading: pane.id == worktree.panes.first?.id,
-            toggleSidebar: toggleSidebar
+            isLeading: pane.id == worktree.panes.first?.id
         )
         .modifier(PaneCard(
             style: style,
@@ -265,7 +263,6 @@ private struct PaneView: View {
     let isFocused: Bool
     /// The first pane, which is the one that can end up under the window buttons.
     let isLeading: Bool
-    let toggleSidebar: () -> Void
 
     /// A single pane has nothing to stand out from.
     private var isDimmed: Bool { !isFocused && worktree.panes.count > 1 }
@@ -293,7 +290,6 @@ private struct PaneView: View {
                 pane: pane,
                 isFocused: isFocused,
                 isLeading: isLeading,
-                toggleSidebar: toggleSidebar,
                 background: surface.color
             )
             content
@@ -571,32 +567,32 @@ private struct ExitedBar: View {
 // Previews have no terminal engine, so a session tab shows the spinner it shows while starting.
 
 #Preview("Session Starting") {
-    WorktreeContentView(toggleSidebar: {})
+    WorktreeContentView()
         .environment(AppModel.preview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Chat") {
-    WorktreeContentView(toggleSidebar: {})
+    WorktreeContentView()
         .environment(AppModel.chatPreview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Chat, Dark") {
-    WorktreeContentView(toggleSidebar: {})
+    WorktreeContentView()
         .environment(AppModel.chatPreview(.awaitingPermission))
         .frame(width: 900, height: 500)
         .preferredColorScheme(.dark)
 }
 
 #Preview("Could Not Start") {
-    WorktreeContentView(toggleSidebar: {})
+    WorktreeContentView()
         .environment(AppModel.launchFailurePreview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Split Panes") {
-    WorktreeContentView(toggleSidebar: {})
+    WorktreeContentView()
         .environment(PanePreviews.model(selecting: PanePreviews.split()))
         .frame(width: 1000, height: 500)
 }
@@ -604,19 +600,19 @@ private struct ExitedBar: View {
 #Preview("Split Panes, Compact") {
     let model = PanePreviews.model(selecting: PanePreviews.split())
     model.settings.paneStyle = .compact
-    return WorktreeContentView(toggleSidebar: {})
+    return WorktreeContentView()
         .environment(model)
         .frame(width: 1000, height: 500)
 }
 
 #Preview("No Tabs") {
-    WorktreeContentView(toggleSidebar: {})
+    WorktreeContentView()
         .environment(PanePreviews.model(selecting: PreviewFixtures.blogWorktree))
         .frame(width: 900, height: 500)
 }
 
 #Preview("Nothing Selected") {
-    WorktreeContentView(toggleSidebar: {})
+    WorktreeContentView()
         .environment(AppModel.emptyPreview())
         .frame(width: 700, height: 400)
 }

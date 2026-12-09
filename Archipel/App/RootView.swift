@@ -175,7 +175,7 @@ struct RootView: View {
 
     private var columns: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(isAddingProject: $isAddingProject, toggleSidebar: toggleSidebar)
+            SidebarView(isAddingProject: $isAddingProject)
                 // Same background as the inspector and the space around the panes instead of the
                 // system's sidebar material. The divider is hidden for the same reason and can
                 // still be dragged.
@@ -193,7 +193,7 @@ struct RootView: View {
             // Not a bottom safeAreaInset: the panes sit in an NSSplitView that ignores it,
             // so the terminal would extend under the status bar and hide its last row.
             VStack(spacing: 0) {
-                WorktreeContentView(toggleSidebar: toggleSidebar, addProject: { isAddingProject = true }, cloneRepository: { model.cloneRepository() })
+                WorktreeContentView(addProject: { isAddingProject = true }, cloneRepository: { model.cloneRepository() })
                     // The tab row replaces the title bar, so the content has to
                     // reach the top edge of the window.
                     .ignoresSafeArea(edges: .top)
@@ -202,6 +202,9 @@ struct RootView: View {
         }
         .sidebarSplit(sidebarSplit) { isCollapsed in
             if isSidebarCollapsed != isCollapsed { isSidebarCollapsed = isCollapsed }
+        }
+        .overlay {
+            SidebarToggle(split: sidebarSplit, isCollapsed: isSidebarCollapsed, action: toggleSidebar)
         }
         // Every way to toggle the sidebar ends up here: the buttons, the palette and the menu bar
         // all write the flag.

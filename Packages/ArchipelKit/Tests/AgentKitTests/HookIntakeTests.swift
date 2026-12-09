@@ -97,8 +97,53 @@ struct HookIntakeTests {
         let fromSettings = message("live", decoded, origin: .userSettings)
         #expect(intake.receive(fromSettings, session: facts(.shell, isPlainShell: true)) == [.recordUsage(reading), .userSettingsHook(agent: Self.live)])
         // A hand-started agent in another agent's tab, or in a script tab.
-        #expect(intake.receive(fromSettings, session: facts(Self.gated)) == [.recordUsage(reading)])
-        #expect(intake.receive(fromSettings, session: facts(.shell)) == [.recordUsage(reading)])
+        #expect(intake.receive(message("live", decoded, origin: .userSettings, session: UUID()), session: facts(Self.gated)) == [.recordUsage(reading)])
+        #expect(intake.receive(message("live", decoded, origin: .userSettings, session: UUID()), session: facts(.shell)) == [.recordUsage(reading)])
+    }
+
+    // MARK: Limits
+
+    private func limits(_ windows: UsageWindow...) -> ProviderUsage {
+        ProviderUsage(provider: UsageProvider(rawValue: "live"), windows: windows, updatedAt: .distantPast)
+    }
+
+    private func status(_ reading: ProviderUsage, from session: UUID) -> HookMessage {
+        message("live-status", DecodedHook(event: nil, agentSessionID: nil, usage: reading), session: session)
+    }
+
+    /// Every agent repeats the limits of its last reply whenever it redraws. An idle one must not put
+    /// back what they were before a busy one learned better.
+    @Test func anIdleSessionRepeatingOldLimitsIsIgnored() {
+        var intake = HookIntake(registry: Self.registry)
+        let idle = UUID(), busy = UUID()
+        let old = limits(UsageWindow(usedPercent: 77, windowMinutes: 10080, resetsAt: nil))
+        let current = limits(UsageWindow(usedPercent: 42, windowMinutes: 10080, resetsAt: nil))
+        #expect(intake.receive(status(old, from: idle), session: nil) == [.recordUsage(old)])
+        #expect(intake.receive(status(current, from: busy), session: nil) == [.recordUsage(current)])
+        #expect(intake.receive(status(old, from: idle), session: nil).isEmpty)
+        #expect(intake.receive(status(current, from: busy), session: nil).isEmpty)
+    }
+
+    @Test func aChangedWindowIsNewsAndADroppedOneIsNot() {
+        var intake = HookIntake(registry: Self.registry)
+        let session = UUID()
+        let week = UsageWindow(usedPercent: 40, windowMinutes: 10080, resetsAt: nil)
+        let both = limits(UsageWindow(usedPercent: 10, windowMinutes: 300, resetsAt: nil), week)
+        let later = limits(UsageWindow(usedPercent: 11, windowMinutes: 300, resetsAt: nil), week)
+        #expect(intake.receive(status(both, from: session), session: nil) == [.recordUsage(both)])
+        #expect(intake.receive(status(later, from: session), session: nil) == [.recordUsage(later)])
+        // The agent drops the 5-hour window by itself once it resets, without asking anyone.
+        #expect(intake.receive(status(limits(week), from: session), session: nil).isEmpty)
+        let reset = limits(UsageWindow(usedPercent: 1, windowMinutes: 300, resetsAt: nil), week)
+        #expect(intake.receive(status(reset, from: session), session: nil) == [.recordUsage(reset)])
+    }
+
+    @Test func aRestartedAgentsFirstLimitsAreNews() {
+        var intake = HookIntake(registry: Self.registry)
+        #expect(intake.receive(status(reading, from: id), session: nil) == [.recordUsage(reading)])
+        #expect(intake.receive(status(reading, from: id), session: nil).isEmpty)
+        intake.forgetHooks(of: id)
+        #expect(intake.receive(status(reading, from: id), session: nil) == [.recordUsage(reading)])
     }
 
     /// The shell session says nothing about what runs in it, so the agent is whoever the source
