@@ -151,7 +151,7 @@ final class OrchestratorTests: ArchipelUITestCase {
 
         let plus = panes.element(boundBy: 0)
         assertExists(plus, "The pane should have a plus button.")
-        plus.click()
+        plus.rightClick()
         let item = app.menuItems["pane.newSession.orchestrator"]
         assertExists(item, "The plus menu should offer a new run.")
         XCTAssertTrue(item.isEnabled, "A run is possible: OpenCode is installed and chats.")
