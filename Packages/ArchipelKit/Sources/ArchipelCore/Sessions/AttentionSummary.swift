@@ -71,9 +71,9 @@ public struct AttentionSummary: Equatable, Sendable {
     /// For VoiceOver; empty when there is nothing to report.
     public var accessibilityDescription: String {
         var parts: [String] = []
-        if needsAttention > 0 { parts.append("\(needsAttention) waiting for you") }
-        if unread > 0 { parts.append("\(unread) unread") }
-        if working > 0 { parts.append(working == 1 ? "1 agent working" : "\(working) agents working") }
+        if needsAttention > 0 { parts.append(String(localized: "\(needsAttention) waiting for you")) }
+        if unread > 0 { parts.append(String(localized: "\(unread) unread")) }
+        if working > 0 { parts.append(working == 1 ? String(localized: "1 agent working") : String(localized: "\(working) agents working")) }
         return parts.joined(separator: ", ")
     }
 }

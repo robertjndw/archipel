@@ -27,7 +27,7 @@ struct StayAwakeButton: View {
         let stayAwake = model.stayAwake
         let target = ModeMenuTarget { stayAwake.mode = $0 }
         let menu = NSMenu()
-        menu.addItem(withTitle: "Keep Mac Awake", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: String(localized: "Keep Mac Awake"), action: nil, keyEquivalent: "").isEnabled = false
         for mode in StayAwake.Mode.allCases {
             let item = NSMenuItem(title: mode.title, action: #selector(ModeMenuTarget.choose(_:)), keyEquivalent: "")
             item.target = target
@@ -42,19 +42,19 @@ struct StayAwakeButton: View {
     }
 
     private var title: String {
-        model.stayAwake.isHolding ? "Keeping Mac Awake" : "Mac Can Sleep"
+        model.stayAwake.isHolding ? String(localized: "Keeping Mac Awake") : String(localized: "Mac Can Sleep")
     }
 
     private var help: String {
         let state = switch model.stayAwake.mode {
-        case .off: "Stay awake is off. The Mac sleeps as usual."
-        case .whileWorking where model.stayAwake.isHolding: "Keeping the Mac awake while agents are working."
-        case .whileWorking: "The Mac will stay awake while agents are working."
-        case .always: "Keeping the Mac awake while Archipel is open."
+        case .off: String(localized: "Stay awake is off. The Mac sleeps as usual.")
+        case .whileWorking where model.stayAwake.isHolding: String(localized: "Keeping the Mac awake while agents are working.")
+        case .whileWorking: String(localized: "The Mac will stay awake while agents are working.")
+        case .always: String(localized: "Keeping the Mac awake while Archipel is open.")
         }
         // Idle sleep is the only kind an app can prevent; closing the lid still sleeps the Mac.
-        let display = model.stayAwake.keepsDisplayAwake ? "The display stays on too" : "The display can still turn off"
-        return state + " " + display + ", and closing the lid still puts the Mac to sleep."
+        let display = model.stayAwake.keepsDisplayAwake ? String(localized: "The display stays on too") : String(localized: "The display can still turn off")
+        return state + " " + display + String(localized: ", and closing the lid still puts the Mac to sleep.")
     }
 }
 
@@ -86,7 +86,7 @@ private func previewStayAwakeVariants() -> some View {
         GridRow { previewStayAwake(.whileWorking, holding: true); Text("While working, holding") }
         GridRow { previewStayAwake(.always, holding: true); Text("Always") }
     }
-    .font(.system(size: 11))
+    .font(StatusBarMetrics.font)
     .padding()
     .background(.bar)
 }

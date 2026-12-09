@@ -136,7 +136,8 @@ public enum StructuredReply {
             summary: wire.summary?.trimmed ?? "",
             deviations: (wire.deviations ?? []).map(\.trimmed).filter { !$0.isEmpty },
             concerns: (wire.concerns ?? []).map(\.trimmed).filter { !$0.isEmpty },
-            filesTouched: (wire.filesTouched ?? []).map(\.trimmed).filter { !$0.isEmpty },
+            // Agents repeat a path they touched twice, and the paths identify the handoff's file rows.
+            filesTouched: (wire.filesTouched ?? []).map(\.trimmed).filter { !$0.isEmpty }.withoutRepeats,
             checks: checks,
             blocker: wire.blocker?.value?.trimmed.nilIfEmpty
         )
@@ -500,4 +501,12 @@ private struct FindingWire: Decodable {
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+private extension Array where Element: Hashable {
+    /// Each element once, where it first appears.
+    var withoutRepeats: [Element] {
+        var seen = Set<Element>()
+        return filter { seen.insert($0).inserted }
+    }
 }

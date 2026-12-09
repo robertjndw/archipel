@@ -17,35 +17,35 @@ struct HandoffView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let blocker = handoff.blocker, !blocker.isEmpty {
-                    part("Question") {
+                    part(String(localized: "Question")) {
                         Label(blocker, systemImage: "questionmark.bubble")
                             .symbolRenderingMode(.hierarchical)
                             .textSelection(.enabled)
                     }
                 }
                 if !handoff.deviations.isEmpty {
-                    part("Deviations from the Plan") {
+                    part(String(localized: "Deviations from the Plan")) {
                         ForEach(Array(handoff.deviations.enumerated()), id: \.offset) { _, text in
                             bullet(text, systemImage: "arrow.turn.down.right", style: .secondary)
                         }
                     }
                 }
                 if !handoff.concerns.isEmpty {
-                    part("Concerns") {
+                    part(String(localized: "Concerns")) {
                         ForEach(Array(handoff.concerns.enumerated()), id: \.offset) { _, text in
                             bullet(text, systemImage: "exclamationmark.triangle.fill", style: .orange)
                         }
                     }
                 }
                 if !handoff.filesTouched.isEmpty {
-                    part("Files Changed") {
+                    part(String(localized: "Files Changed")) {
                         ForEach(handoff.filesTouched, id: \.self) { path in
                             FileLink(path: path) { openFile(path) }
                         }
                     }
                 }
                 if !handoff.checks.isEmpty {
-                    part("Checks") {
+                    part(String(localized: "Checks")) {
                         ForEach(Array(handoff.checks.enumerated()), id: \.offset) { _, check in
                             CheckResultRow(check: check)
                         }
@@ -175,9 +175,9 @@ struct CheckResultRow: View {
 
     private var outcome: String {
         switch check.outcome {
-        case .pass: "Passed"
-        case .fail: "Failed"
-        case .notRun: "Not run"
+        case .pass: String(localized: "Passed")
+        case .fail: String(localized: "Failed")
+        case .notRun: String(localized: "Not run")
         }
     }
 }

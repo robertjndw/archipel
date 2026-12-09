@@ -63,7 +63,7 @@ struct ChatMCPServerTests {
         let new = try #require(harness.agent().requests(ACPMethod.sessionNew).first)
         #expect(new.params["mcpServers"] == (try Self.wire([Self.stdio])))
         #expect(harness.session.skippedMCPServers == ["Docs", "Linear"])
-        #expect(harness.session.notice == "Docs and Linear were not connected: Fake Agent does not support their server type.")
+        #expect(harness.session.notice == "Docs and Linear weren't connected: Fake Agent doesn't support their server type.")
         await harness.session.shutDown()
     }
 
@@ -73,7 +73,7 @@ struct ChatMCPServerTests {
         let harness = ChatHarness(script: script, mcpServers: { [Self.http, Self.sse] })
         try await harness.start()
         #expect(harness.session.skippedMCPServers == ["Linear"])
-        #expect(harness.session.notice == "Linear was not connected: Fake Agent does not support SSE servers.")
+        #expect(harness.session.notice == "Linear wasn't connected: Fake Agent doesn't support SSE servers.")
         await harness.session.shutDown()
     }
 

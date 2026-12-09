@@ -15,13 +15,14 @@ struct SignInTerminalBar: View {
         Group {
             if let exitCode {
                 BottomActionBar(
-                    "Sign-in ended with code \(exitCode).",
+                    String(localized: "Sign-in ended with code \(exitCode)."),
                     systemImage: "exclamationmark.triangle",
                     detail: command,
                     detailHelp: commandHelp
                 ) {
                     Button("Close", systemImage: "xmark", action: cancel)
                         .buttonStyle(.glass)
+                        .untinted()
                         .accessibilityIdentifier("chat.signInTerminal.close")
                     Button("Try Again", systemImage: "arrow.clockwise", action: retry)
                         .buttonStyle(.glassProminent)
@@ -29,13 +30,14 @@ struct SignInTerminalBar: View {
                 }
             } else {
                 BottomActionBar(
-                    "Signing in to \(agentName). The chat continues when you are done.",
+                    String(localized: "Signing in to \(agentName). The chat continues when you are done."),
                     systemImage: "person.crop.circle",
                     detail: command,
                     detailHelp: commandHelp
                 ) {
                     Button("Cancel", systemImage: "xmark", action: cancel)
                         .buttonStyle(.glass)
+                        .untinted()
                         .accessibilityIdentifier("chat.signInTerminal.cancel")
                 }
             }
@@ -45,7 +47,7 @@ struct SignInTerminalBar: View {
     }
 
     private var commandHelp: String {
-        "\(agentName) runs with these arguments added and these variables set, as it asked for this sign-in. The values of variables are not shown."
+        String(localized: "\(agentName) runs with these arguments added and these variables set, as it asked for this sign-in. The values of variables aren't shown.")
     }
 }
 

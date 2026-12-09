@@ -11,17 +11,17 @@ enum Feature: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .orchestrator: "Orchestrator"
-        case .suggestions: "Smart Suggestions"
+        case .orchestrator: String(localized: "Orchestrator")
+        case .suggestions: String(localized: "Smart Suggestions")
         }
     }
 
     var summary: String {
         switch self {
         case .orchestrator:
-            "Give a goal and a planner splits it into tasks, agents work through them and a reviewer checks their work. Experimental, expect bugs."
+            String(localized: "Give a goal and a planner splits it into tasks, agents work through them and a reviewer checks their work. Experimental, expect bugs.")
         case .suggestions:
-            "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents."
+            String(localized: "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents.")
         }
     }
 
@@ -187,12 +187,20 @@ private struct FeatureOptionsSheet: View {
 
     var body: some View {
         feature.options
-            .frame(width: 560, height: 480)
+            .frame(width: SheetLayout.wideWidth, height: 480)
             .navigationTitle("\(feature.title) Options")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .accessibilityIdentifier("settings.\(feature.rawValue).options.done")
+                }
+                // Done is the only button and takes Return. Escape needs one of its own, which
+                // does not have to be seen to work.
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .opacity(0)
+                        .accessibilityHidden(true)
                 }
             }
             .sheetButtons()
@@ -280,6 +288,8 @@ private struct OrchestratorFeaturePreview: View {
             // Working is held a little longer than the tick that follows, as real tasks take a while.
             let pause: Duration = next.isMultiple(of: 2) ? .milliseconds(650) : .milliseconds(300)
             do { try await Task.sleep(for: pause) } catch { return }
+            // Turning the feature off does not cancel this task, only the switch's own change does.
+            guard isOn else { return }
             withAnimation(Motion.selection) { step = next }
         }
         finishes += 1
@@ -433,6 +443,7 @@ struct SuggestionsFeaturePreview: View {
         withAnimation(.smooth(duration: 0.2)) { step = 0 }
         for next in 1...Self.lastStep {
             do { try await Task.sleep(for: .milliseconds(next == 1 ? 400 : 550)) } catch { return }
+            guard isOn else { return }
             withAnimation(Motion.selection) { step = next }
         }
     }

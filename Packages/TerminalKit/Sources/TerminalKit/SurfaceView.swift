@@ -331,11 +331,11 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
             item.target = self
             item.isEnabled = enabled
         }
-        add("Copy", #selector(copy(_:)), enabled: ghostty_surface_has_selection(surface))
-        add("Paste", #selector(paste(_:) as (Any?) -> Void))
-        add("Select All", #selector(selectAll(_:)))
+        add(String(localized: "Copy"), #selector(copy(_:)), enabled: ghostty_surface_has_selection(surface))
+        add(String(localized: "Paste"), #selector(paste(_:) as (Any?) -> Void))
+        add(String(localized: "Select All"), #selector(selectAll(_:)))
         menu.addItem(.separator())
-        add("Clear", #selector(clearScreen(_:)))
+        add(String(localized: "Clear"), #selector(clearScreen(_:)))
         return menu
     }
 

@@ -14,9 +14,9 @@ struct RenameTarget: Identifiable {
 
     var title: String {
         switch kind {
-        case .project: "Rename Project"
-        case .session: "Rename Session"
-        case .run: "Rename Run"
+        case .project: String(localized: "Rename Project")
+        case .session: String(localized: "Rename Session")
+        case .run: String(localized: "Rename Run")
         }
     }
 }
@@ -32,7 +32,7 @@ private struct RenameAlert: ViewModifier {
     @Binding var target: RenameTarget?
 
     func body(content: Content) -> some View {
-        content.alert(target?.title ?? "Rename", item: $target) { target in
+        content.alert(target?.title ?? String(localized: "Rename"), item: $target) { target in
             RenameFields(target: target) { name in
                 switch target.kind {
                 case .project(let id): model.renameProject(id, to: name)

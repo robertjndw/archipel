@@ -21,7 +21,7 @@ struct CommandPalette: View {
                     .transition(transition)
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .bouncy(duration: 0.3, extraBounce: 0.05), value: palette.isPresented)
+        .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22), value: palette.isPresented)
     }
 
     private var transition: AnyTransition {
@@ -65,7 +65,7 @@ private struct PalettePanel: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 PaletteField(
-                    placeholder: palette.mode == .goTo ? "Go to…" : "Open file…",
+                    placeholder: palette.mode == .goTo ? String(localized: "Go to…") : String(localized: "Open file…"),
                     text: palette.query,
                     onChange: { palette.setQuery($0) },
                     onMove: { palette.move($0) },
@@ -153,9 +153,9 @@ private struct PalettePanel: View {
     }
 
     private var emptyMessage: String {
-        if palette.isLoadingFiles { return "Loading files…" }
-        if palette.mode == .openFile, palette.query.isEmpty { return "No files in this worktree" }
-        return "No results"
+        if palette.isLoadingFiles { return String(localized: "Loading files…") }
+        if palette.mode == .openFile, palette.query.isEmpty { return String(localized: "No files in this worktree") }
+        return String(localized: "No results")
     }
 }
 

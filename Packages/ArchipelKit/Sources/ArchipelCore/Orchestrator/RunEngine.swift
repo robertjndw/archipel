@@ -224,6 +224,19 @@ public final class RunEngine {
             forget(session.id)
         }
         if next.pendingCheckpoint?.isRequested != true { dropCheckpointRequest() }
+        // A prompt held back while paused is not time the task spends working; sending it arms
+        // the timer again.
+        for session in next.agentSessions where session.endedAt == nil && session.heldPrompt != nil {
+            pauseHardTimer(session.id)
+        }
+        // A stall timer fires once. When the run is free to go on (Keep Waiting, say), a session it
+        // reported that is still at its turn gets a fresh interval, so going quiet again is noticed.
+        if before.hold != nil, next.hold == nil {
+            for id in stalled {
+                stalled.remove(id)
+                rearmStallTimer(id)
+            }
+        }
         var mayStartWork = persistenceError == nil
         if commands.first == .persist, !save(next) {
             mayStartWork = false
@@ -332,7 +345,7 @@ public final class RunEngine {
         checkpointTimer = timer(.seconds(run.settings.limits.checkpointSeconds)) { engine in
             guard engine.checkpointToken == token else { return }
             engine.checkpointToken = nil
-            engine.send(.checkpointFailed(taskID: taskID, message: "Recording the checkpoint took too long."))
+            engine.send(.checkpointFailed(taskID: taskID, message: String(localized: "Recording the checkpoint took too long.")))
         }
         Task { [weak self] in
             let event: RunEvent
@@ -362,8 +375,9 @@ public final class RunEngine {
         let limits = run.settings.limits
         stalled.remove(id)
         armStallTimer(id, seconds: limits.stallSeconds)
-        if session.role == .worker, hardBudgets[id] == nil {
-            hardBudgets[id] = (.seconds(limits.taskSeconds), nil)
+        if session.role == .worker {
+            if hardBudgets[id] == nil { hardBudgets[id] = (.seconds(limits.taskSeconds), nil) }
+            // Also picks up a budget paused while the prompt was held back.
             armHardTimer(id)
         }
         turns[id] = Task { [weak self] in
@@ -399,7 +413,7 @@ public final class RunEngine {
         case .replanner(let trigger):
             return (
                 RolePrompts.replanner(run: run, trigger: trigger, worktreePath: path, headCheckpoint: run.headCheckpoint),
-                "Revising the plan"
+                String(localized: "Revising the plan")
             )
         case .worker(let taskID):
             let task = run.plan.task(id: taskID) ?? PlanTask(id: taskID)
@@ -411,7 +425,7 @@ public final class RunEngine {
             let task = run.plan.task(id: taskID) ?? PlanTask(id: taskID)
             return (
                 RolePrompts.resume(task: task, run: run, sameSession: sameSession, startCheckpoint: startCheckpoint),
-                "Resuming " + RolePrompts.displayLine(for: .worker, task: task, milestone: nil)
+                String(localized: "Resuming ") + RolePrompts.displayLine(for: .worker, task: task, milestone: nil)
             )
         case .reviewer(let milestoneID, let from, let to):
             let milestone = milestoneID.flatMap { id in run.plan.milestones.first { $0.id == id } }
@@ -420,7 +434,7 @@ public final class RunEngine {
                 RolePrompts.displayLine(for: .reviewer, task: nil, milestone: milestone)
             )
         case .repair(let kind, let problems):
-            return (RolePrompts.repair(kind: kind, problems: problems), "Asked to fix the reply's format")
+            return (RolePrompts.repair(kind: kind, problems: problems), String(localized: "Asked to fix the reply's format"))
         }
     }
 

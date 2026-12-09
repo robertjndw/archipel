@@ -76,7 +76,7 @@ struct StatusBarStrip<Item: View>: View {
                     .transition(Self.transition)
             }
         }
-        .font(.system(size: 11))
+        .font(StatusBarMetrics.font)
         .monospacedDigit()
         // Extra room at the edges because the window's bottom corners are rounded.
         .padding(.horizontal, 14)
@@ -164,7 +164,7 @@ struct UsageItem: View {
         .accessibilityElement(children: .ignore)
         .help("\(subscription.name) usage")
         .accessibilityLabel("\(subscription.name) usage")
-        .accessibilityValue(reading.windows.map { "\($0.longLabel) \(Int($0.usedPercent(at: now).rounded())) percent" }.joined(separator: ", "))
+        .accessibilityValue(reading.windows.map { String(localized: "\($0.longLabel) \(Int($0.usedPercent(at: now).rounded())) percent") }.joined(separator: ", "))
     }
 }
 
@@ -189,6 +189,11 @@ private struct UsageSubscription {
     }
 }
 
+enum StatusBarMetrics {
+    /// Every item in the strip, and the previews that stand in for it, reads at this one size.
+    static let font = Font.system(size: 11)
+}
+
 /// A capsule filled to what is used, or to what is left. The color always follows what is used, so a
 /// nearly empty "remaining" bar turns red just like a nearly full "used" one.
 struct UsageBar: View {
@@ -197,6 +202,7 @@ struct UsageBar: View {
     let height: CGFloat
     /// The fill below 75%. Subscription limits use the tint; the context stays neutral.
     var calm: AnyShapeStyle = AnyShapeStyle(.tint)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let used = min(max(usedPercent, 0), 100)
@@ -212,7 +218,7 @@ struct UsageBar: View {
                 }
             }
             .frame(height: height)
-            .animation(.smooth, value: filled)
+            .animation(reduceMotion ? nil : .smooth, value: filled)
     }
 }
 
@@ -240,7 +246,7 @@ private struct UsageDetails: View {
                 if readings.isEmpty {
                     Text("No usage yet")
                         .font(.headline)
-                    Text(Self.whenLimitsShowUp(reporters) + " Accounts that pay per token have no limits to show.")
+                    Text(Self.whenLimitsShowUp(reporters) + String(localized: " Accounts that pay per token have no limits to show."))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     // Limits written to disk can be looked for without a running session.
@@ -266,7 +272,7 @@ extension UsageDetails {
     /// "Claude reports its limits once a session has answered, Codex after its first turn."
     static func whenLimitsShowUp(_ reporters: [any AgentAdapter]) -> String {
         let parts = reporters.compactMap(\.capabilities.usage).enumerated().map { index, usage in
-            index == 0 ? "\(usage.name) reports its limits \(usage.firstReading)" : "\(usage.name) \(usage.firstReading)"
+            index == 0 ? String(localized: "\(usage.name) reports its limits \(usage.firstReading)") : String(localized: "\(usage.name) \(usage.firstReading)")
         }
         return parts.isEmpty ? "" : parts.joined(separator: ", ") + "."
     }
@@ -362,18 +368,18 @@ private struct WindowDetails: View {
         let time = resetsAt.timeIntervalSince(now) < 20 * 60 * 60
             ? resetsAt.formatted(date: .omitted, time: .shortened)
             : resetsAt.formatted(.dateTime.weekday(.wide).hour().minute())
-        return "Resets \(time), \(relative)"
+        return String(localized: "Resets \(time), \(relative)")
     }
 
     private var pace: (text: String, runsOut: Bool)? {
         // Projecting from a full window would say it ran out "0 seconds ago". The reset line above says when it is back.
-        if window.usedPercent(at: now) >= 100 { return ("The limit is reached until it resets", true) }
+        if window.usedPercent(at: now) >= 100 { return (String(localized: "The limit is reached until it resets"), true) }
         if let exhaustion = window.projectedExhaustion(at: now) {
             let relative = exhaustion.formatted(.relative(presentation: .numeric, unitsStyle: .wide))
-            return ("At this pace it runs out \(relative), before the reset", true)
+            return (String(localized: "At this pace it runs out \(relative), before the reset"), true)
         }
         guard window.elapsedFraction(at: now) != nil, window.usedPercent(at: now) > 0 else { return nil }
-        return ("At this pace it lasts until the reset", false)
+        return (String(localized: "At this pace it lasts until the reset"), false)
     }
 }
 
@@ -394,7 +400,7 @@ private struct AgentsItem: View {
         // Not disabled when nothing is waiting: that would dim the working count as well.
         .help(summary.needsAttention > 0 ? "Go to the next session waiting for you (⇧⌘U)" : "Agents in all islands")
         .accessibilityLabel("Agents")
-        .accessibilityValue(summary.accessibilityDescription.isEmpty ? "None working" : summary.accessibilityDescription)
+        .accessibilityValue(summary.accessibilityDescription.isEmpty ? String(localized: "None working") : summary.accessibilityDescription)
         .accessibilityIdentifier("statusBar.agents")
     }
 }
@@ -415,7 +421,7 @@ struct AgentsLabel: View {
                     Image(systemName: "circle.fill")
                         .font(.system(size: 6))
                         .foregroundStyle(.tint)
-                        .symbolEffect(.pulse, options: .repeating, isActive: appearsActive)
+                        .symbolEffect(.pulse, options: .repeating, isActive: appearsActive && !reduceMotion)
                     Text("\(summary.working) working")
                         .contentTransition(.numericText(value: Double(summary.working)))
                         .animation(reduceMotion ? nil : Motion.disclosure, value: summary.working)
@@ -508,7 +514,7 @@ private func previewStatusBars() -> some View {
             UsageItem(reading: high, now: .now, display: .bars, fill: .remaining)
         }
     }
-    .font(.system(size: 11))
+    .font(StatusBarMetrics.font)
     .padding()
     .environment(AppModel.preview())
 }

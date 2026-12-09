@@ -94,9 +94,11 @@ struct HookServerTests {
         defer { server.stop() }
 
         let sessionID = UUID()
+        // An empty Codex home, so the user's own notify program is never looked up, let alone run.
+        let codexHome = FileManager.default.temporaryDirectory.appending(path: "codex-home-\(UUID().uuidString)")
         let run = try await runHook(
             arguments: ["codex-notify", Fixtures.codexTurnComplete],
-            environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path]
+            environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path, "CODEX_HOME": codexHome.path]
         )
         #expect(run.status == 0)
         #expect(run.stdout.isEmpty)

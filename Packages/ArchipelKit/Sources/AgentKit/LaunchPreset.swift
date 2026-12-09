@@ -21,7 +21,7 @@ public struct LaunchPreset: Codable, Equatable, Identifiable, Sendable {
     /// item would be impossible to tell apart.
     public var title: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Untitled Preset" : trimmed
+        return trimmed.isEmpty ? String(localized: "Untitled Preset") : trimmed
     }
 
     /// Seeded on a fresh install: what each built-in agent declares, in menu order. Each adapter

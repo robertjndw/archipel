@@ -5,13 +5,13 @@ extension SessionStatus {
     /// How a session's state is worded wherever it is spelled out: tooltips, the peek, notifications.
     var label: String {
         switch self {
-        case .notStarted: "Not running"
-        case .starting: "Starting"
-        case .working: "Working"
-        case .needsAttention(.permission): "Needs your approval"
-        case .needsAttention: "Waiting for you"
-        case .finished: "Finished"
-        case .exited(let code): code == 0 ? "Ended" : "Exited with code \(code)"
+        case .notStarted: String(localized: "Not running")
+        case .starting: String(localized: "Starting")
+        case .working: String(localized: "Working")
+        case .needsAttention(.permission): String(localized: "Needs your approval")
+        case .needsAttention: String(localized: "Waiting for you")
+        case .finished: String(localized: "Finished")
+        case .exited(let code): code == 0 ? String(localized: "Ended") : String(localized: "Exited with code \(code)")
         }
     }
 }
@@ -32,7 +32,7 @@ struct StatusGlyph: View {
                 // Past `.starting` and `.working` this is a main turn that ended with background
                 // subagents still running. The result isn't final until they stop, and a checkmark
                 // would look done too early.
-                let label = activity.status == .starting || activity.status == .working ? "Working" : "Subagents running"
+                let label = activity.status == .starting || activity.status == .working ? String(localized: "Working") : String(localized: "Subagents running")
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel(label)

@@ -265,7 +265,7 @@ extension ChatSession {
         transcript.endBackgroundWork()
         endTurnState()
         dropAllRequests(transcript: &transcript)
-        phase = .ended(ChatEnding(exitCode: nil, isClean: true, message: "\(agentName) was stopped."))
+        phase = .ended(ChatEnding(exitCode: nil, isClean: true, message: String(localized: "\(agentName) was stopped.")))
         emit(.agent(.processExited(code: Self.exitCode(reportedFor: .closedByClient))))
         connection?.terminateNow()
         if let client {
@@ -310,7 +310,7 @@ extension ChatSession {
             guard !transcript.availableModes.isEmpty else { return [] }
             let choices = transcript.availableModes.map { ConfigOptionValue(value: $0.id, name: $0.name, description: $0.description) }
             return [ChatControl(
-                id: ChatControl.modeFallbackID, name: "Mode", category: .mode,
+                id: ChatControl.modeFallbackID, name: String(localized: "Mode"), category: .mode,
                 value: .select(current: transcript.currentModeId, groups: [ChatControl.ChoiceGroup(name: nil, choices: choices)])
             )]
         }
@@ -362,7 +362,7 @@ extension ChatSession {
     private func changeSetting(_ controlID: String, value: JSONValue) async -> Bool {
         guard let client, let agentSessionID else { return false }
         notice = nil
-        let name = controls.first { $0.id == controlID }?.name ?? "this setting"
+        let name = controls.first { $0.id == controlID }?.name ?? String(localized: "this setting")
         let launchID = generation
         // An answer from an agent replaced meanwhile, by a retry or a restart, is about a session
         // that is gone.
@@ -392,9 +392,9 @@ extension ChatSession {
         } catch {
             guard isStillCurrent() else { return false }
             if (error as? ACPError)?.code == JSONRPCError.methodNotFound {
-                notice = "\(agentName) can't change \(name.lowercased()) from here."
+                notice = String(localized: "\(agentName) can't change \(name.lowercased()) from here.")
             } else {
-                notice = "Couldn't change \(name.lowercased()). \(Self.readableMessage(error))"
+                notice = String(localized: "Couldn't change \(name.lowercased()). \(Self.readableMessage(error))")
             }
             return false
         }

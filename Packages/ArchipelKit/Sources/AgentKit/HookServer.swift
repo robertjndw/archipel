@@ -93,15 +93,15 @@ public enum HookServerError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case let .pathTooLong(path, limit):
-            "Socket path is \(path.utf8.count) bytes, the limit is \(limit): \(path)"
+            String(localized: "Socket path is \(path.utf8.count) bytes, the limit is \(limit): \(path)")
         case .alreadyStarted:
-            "Hook server is already running"
+            String(localized: "Hook server is already running")
         case .stopped:
-            "Hook server was stopped and cannot be restarted"
+            String(localized: "Hook server was stopped and can't be restarted")
         case let .socketInUse(path):
-            "Another Archipel is already listening on \(path)"
+            String(localized: "Another Archipel is already listening on \(path)")
         case let .system(call, code):
-            "\(call) failed: \(String(cString: strerror(code)))"
+            String(localized: "\(call) failed: \(String(cString: strerror(code)))")
         }
     }
 }

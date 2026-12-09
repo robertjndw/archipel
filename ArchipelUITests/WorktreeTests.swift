@@ -322,7 +322,7 @@ final class WorktreeTests: ArchipelUITestCase {
         waitUntil("the panel accepts the folder") { locate.isEnabled }
         locate.click()
 
-        let refusal = staticText(containing: "unrelated is not a linked git worktree")
+        let refusal = staticText(containing: "unrelated isn't a linked git worktree")
         assertExists(refusal, "A folder that is not the worktree should be refused with the reason.")
         // OK is the alert's default button.
         app.typeKey(.return, modifierFlags: [])

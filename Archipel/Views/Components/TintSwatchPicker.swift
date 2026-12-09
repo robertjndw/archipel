@@ -38,7 +38,7 @@ struct TintSwatchPicker: View {
 
     private var customSwatch: some View {
         let custom = selection?.isCustom == true ? selection : nil
-        return swatch(custom, label: "Custom Color…", ring: custom?.color ?? .secondary, isSelected: custom != nil) {
+        return swatch(custom, label: String(localized: "Custom Color…"), ring: custom?.color ?? .secondary, isSelected: custom != nil) {
             if let custom {
                 Circle().fill(custom.color.gradient)
             } else {

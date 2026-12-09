@@ -41,7 +41,7 @@ extension AppModel {
     }
 
     /// Title of the "Needs Me" toggle in the menu bar and the palette.
-    var needsMeFilterTitle: String { showsOnlyNeedsMe ? "Show All in Sidebar" : "Show Only What Needs Me" }
+    var needsMeFilterTitle: String { showsOnlyNeedsMe ? String(localized: "Show All in Sidebar") : String(localized: "Show Only What Needs Me") }
     /// Filled while the filter is on.
     var needsMeFilterSymbol: String { showsOnlyNeedsMe ? "bell.fill" : "bell" }
 
@@ -155,19 +155,19 @@ extension AppModel {
 extension AppModel {
     func deletionMessage(for island: Island) -> String {
         island.projects.count == 1
-            ? "Its project is removed from Archipel and its sessions are closed. Nothing is deleted from disk."
-            : "Its \(island.projects.count) projects are removed from Archipel and their sessions are closed. Nothing is deleted from disk."
+            ? String(localized: "Its project is removed from Archipel and its sessions are closed. Nothing is deleted from disk.")
+            : String(localized: "Its \(island.projects.count) projects are removed from Archipel and their sessions are closed. Nothing is deleted from disk.")
     }
 
     func removalMessage(for project: Project) -> String {
         let sessions = project.worktrees.flatMap(\.sessions)
         let working = project.worktrees.flatMap(\.attentionIDs).count { activity(for: $0).hasWorkInFlight }
         let closing = switch working {
-        case 0: sessions.isEmpty ? "" : " and its sessions are closed"
-        case 1: " and its sessions are closed, including an agent that is still running"
-        default: " and its sessions are closed, including \(working) agents that are still running"
+        case 0: sessions.isEmpty ? "" : String(localized: " and its sessions are closed")
+        case 1: String(localized: " and its sessions are closed, including an agent that is still running")
+        default: String(localized: " and its sessions are closed, including \(working) agents that are still running")
         }
-        return "The project is removed from Archipel\(closing). Nothing is deleted from disk."
+        return String(localized: "The project is removed from Archipel\(closing). Nothing is deleted from disk.")
     }
 
     /// An island with nothing in it goes without asking, as from its context menu.

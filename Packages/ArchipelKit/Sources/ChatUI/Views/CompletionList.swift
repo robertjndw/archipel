@@ -30,8 +30,8 @@ struct CompletionRow: Identifiable, Equatable {
         // A name keeps its extension, and a path the folders nearest the file, which say most.
         titleTruncation = .middle
         detailTruncation = .head
-        let kind = file.isDirectory ? "folder" : "file"
-        accessibilityLabel = file.folder.isEmpty ? "\(file.name), \(kind)" : "\(file.name), \(kind) in \(file.folder)"
+        let kind = file.isDirectory ? String(localized: "folder") : String(localized: "file")
+        accessibilityLabel = file.folder.isEmpty ? "\(file.name), \(kind)" : String(localized: "\(file.name), \(kind) in \(file.folder)")
     }
 }
 
@@ -45,8 +45,8 @@ struct CompletionList: View {
 
         var label: String {
             switch self {
-            case .commands: "Commands"
-            case .files: "Files"
+            case .commands: String(localized: "Commands")
+            case .files: String(localized: "Files")
             }
         }
 
@@ -80,7 +80,7 @@ struct CompletionList: View {
         /// "Files: ChatView.swift, file in Sources/ChatUI, 1 of 12". The kind is only said when
         /// the list opens; after that every move would repeat it.
         func text(isOpening: Bool) -> String {
-            let place = "\(row), \(index + 1) of \(count)"
+            let place = String(localized: "\(row), \(index + 1) of \(count)")
             return isOpening ? "\(kind.label): \(place)" : place
         }
     }
@@ -167,7 +167,7 @@ struct CompletionList: View {
                 if isSelected {
                     // Concentric with the panel: its radius less the inset.
                     RoundedRectangle(cornerRadius: CornerRadius.concentric(Self.radius, inset: Self.inset), style: .continuous)
-                        .fill(.quaternary)
+                        .fill(.tint.opacity(0.22))
                 }
             }
             .contentShape(.rect)

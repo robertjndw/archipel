@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AppearanceSettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -94,8 +95,8 @@ struct AppearanceSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .animation(Motion.disclosure, value: settings.usageDisplay)
-        .animation(Motion.disclosure, value: settings.hiddenStatusBarItems)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: settings.usageDisplay)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: settings.hiddenStatusBarItems)
     }
 
     /// Max width for a summary next to tiles. Any wider and the form moves the tiles to their own
@@ -143,9 +144,9 @@ struct AppearanceSettingsView: View {
 extension AppSettings.SidebarDensity {
     var summary: String {
         switch self {
-        case .compact: "One line per worktree. Messages on hover."
-        case .comfortable: "Branch, then what needs you or its changes."
-        case .spacious: "More room, and two lines for an agent's question."
+        case .compact: String(localized: "One line per worktree. Messages on hover.")
+        case .comfortable: String(localized: "Branch, then what needs you or its changes.")
+        case .spacious: String(localized: "More room, and two lines for an agent's question.")
         }
     }
 }
@@ -153,8 +154,8 @@ extension AppSettings.SidebarDensity {
 extension AppSettings.PaneStyle {
     var summary: String {
         switch self {
-        case .compact: "Split panes sit edge to edge with a thin line between them."
-        case .comfortable: "Split panes get rounded corners and a little room around them."
+        case .compact: String(localized: "Split panes sit edge to edge with a thin line between them.")
+        case .comfortable: String(localized: "Split panes get rounded corners and a little room around them.")
         }
     }
 }
@@ -162,9 +163,9 @@ extension AppSettings.PaneStyle {
 extension AppSettings.Appearance {
     var title: String {
         switch self {
-        case .system: "Auto"
-        case .light: "Light"
-        case .dark: "Dark"
+        case .system: String(localized: "Auto")
+        case .light: String(localized: "Light")
+        case .dark: String(localized: "Dark")
         }
     }
 }

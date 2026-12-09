@@ -24,7 +24,7 @@ struct WorktreeSettingsView: View {
                     Text("Branch prefix")
                     Text("Added in front of new branch names, unless the name you type already contains a slash.")
                     if !AppModel.isValidBranchPrefix(settings.branchPrefix) {
-                        Text("Not a valid branch prefix, so it is not used. Avoid spaces and ~ ^ : ? * [ \\, and don't start with a dash.")
+                        Text("Not a valid branch prefix, so it isn't used. Avoid spaces and ~ ^ : ? * [ \\, and don't start with a dash.")
                             .foregroundStyle(.red)
                     }
                 }
@@ -126,7 +126,7 @@ private struct WorktreesFolderPicker: View {
 
     private func folderLabel(_ url: URL, isStandard: Bool) -> some View {
         Label {
-            Text(isStandard ? "\(url.lastPathComponent) (Default)" : url.lastPathComponent)
+            Text(isStandard ? String(localized: "\(url.lastPathComponent) (Default)") : url.lastPathComponent)
         } icon: {
             Image(nsImage: .menuIcon(forFolder: url))
         }

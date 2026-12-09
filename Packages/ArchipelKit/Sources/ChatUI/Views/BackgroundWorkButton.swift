@@ -33,6 +33,7 @@ struct BackgroundWorkButton: View {
                 .contentTransition(reduceMotion ? .identity : .interpolate)
                 // The shimmer sets the color, waiting or not.
                 .shimmer(isActive: BackgroundWorkLabel.isWorking(needingAnswer: needingAnswer), base: needingAnswer > 0 ? .primary : .secondary)
+                .barItemLabel()
         }
         .buttonStyle(.plain)
         .barItem(isActive: isOpen)
@@ -59,15 +60,15 @@ struct BackgroundWorkButton: View {
         let subagents = work.count { $0.status != nil }
         let commands = work.count - subagents
         let parts = [
-            commands == 0 ? nil : commands == 1 ? "1 command" : "\(commands) commands",
-            subagents == 0 ? nil : subagents == 1 ? "1 subagent" : "\(subagents) subagents",
+            commands == 0 ? nil : commands == 1 ? String(localized: "1 command") : String(localized: "\(commands) commands"),
+            subagents == 0 ? nil : subagents == 1 ? String(localized: "1 subagent") : String(localized: "\(subagents) subagents"),
         ].compactMap(\.self)
         let waiting = work.count { $0.status?.phase == .needsAnswer }
-        let running = parts.joined(separator: " and ") + " running in the background"
+        let running = parts.joined(separator: String(localized: " and ")) + String(localized: " running in the background")
         return switch waiting {
         case 0: running
-        case 1: running + ", 1 needs your answer"
-        default: running + ", \(waiting) need your answer"
+        case 1: running + String(localized: ", 1 needs your answer")
+        default: running + String(localized: ", \(waiting) need your answer")
         }
     }
 }

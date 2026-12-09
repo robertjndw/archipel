@@ -33,7 +33,7 @@ extension ChatControl {
         let names = controls.filter { $0.isSwitchedOn == true }.map(\.name)
         guard !names.isEmpty else { return nil }
         // The sentence around the list is English, so the list is too, whatever the Mac's language.
-        return "\(names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))) on"
+        return String(localized: "\(names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))) on")
     }
 
     /// The choices of a setting that is a scale from little to much, in the agent's order.
@@ -118,11 +118,11 @@ extension ChatControl {
 
     /// What the control's menu in the settings popover says: the current choice, a model without
     /// its provider as the model list shows it, and anything longer than `limit` cut in its
-    /// middle, where a model's name says least. The popover is as wide as its widest value.
+    /// middle, where a model's name says least. The popover is as wide as its widest value. A
+    /// current value that is not among the choices falls back to the setting's name, as in the bar.
     func popoverLabel(limit: Int) -> String {
-        guard case let .select(current?, groups) = value,
-              let choice = groups.lazy.flatMap(\.choices).first(where: { $0.value == current })
-        else { return "" }
+        guard case let .select(current, groups) = value else { return "" }
+        guard let current, let choice = groups.lazy.flatMap(\.choices).first(where: { $0.value == current }) else { return name }
         let name = category == .model ? ModelSearch.title(of: choice, provider: Self.provider(of: choice.value)) : choice.name
         guard limit >= 3, name.count > limit else { return name }
         let kept = limit - 1
@@ -154,7 +154,7 @@ extension ChatControl {
     var barLabel: String {
         switch value {
         case let .toggle(isOn):
-            return "\(name): \(isOn ? "On" : "Off")"
+            return "\(name): \(isOn ? String(localized: "On") : String(localized: "Off"))"
         case .select:
             guard let choice = currentChoiceName else { return name }
             if category == .model, let model = defaultModelName { return model }
@@ -198,7 +198,7 @@ extension ChatControl.LevelScale {
     func stops(includingDefault: Bool) -> [Stop] {
         let levels = levels.map { Stop(name: $0.name, value: $0.value) }
         guard includingDefault || fallback != nil else { return levels }
-        return [Stop(name: fallback?.name ?? "Default", value: fallback?.value, isDefault: true)] + levels
+        return [Stop(name: fallback?.name ?? String(localized: "Default"), value: fallback?.value, isDefault: true)] + levels
     }
 
     /// The stop the control is at. Anything that is not a level is at the default's, the first.

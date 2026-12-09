@@ -13,9 +13,9 @@ final class StayAwake {
 
         var title: String {
             switch self {
-            case .off: "Off"
-            case .whileWorking: "While Agents Are Working"
-            case .always: "Always"
+            case .off: String(localized: "Off")
+            case .whileWorking: String(localized: "While Agents Are Working")
+            case .always: String(localized: "Always")
             }
         }
     }

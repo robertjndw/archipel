@@ -21,6 +21,9 @@ struct ChatTranscriptView: View {
     /// Open tool calls and thoughts, by item id. Kept here rather than in the rows, which a lazy
     /// stack throws away and rebuilds as they scroll out and in.
     @State private var expanded: Set<String>
+    /// Folds the reader closed that would otherwise open themselves, such as a group of subagents
+    /// one of which waits on an answer.
+    @State private var closedFolds: Set<String> = []
     /// The rows Find opened to show a hit. They close again when the search moves on, so a
     /// search does not leave the transcript longer than it found it.
     @State private var openedByFind: Set<String> = []
@@ -63,6 +66,7 @@ struct ChatTranscriptView: View {
                             mark: marks.mark(for: placed.row),
                             offersContinue: placed.id == continuableStopID,
                             toggle: toggle,
+                            toggleFold: toggleFold,
                             openFile: actions.openFile,
                             continueTurn: continueTurn,
                             cancelSubagent: cancelSubagent
@@ -103,7 +107,7 @@ struct ChatTranscriptView: View {
                 .coordinateSpace(.named(Self.contentSpace))
                 // Keyed on the number of rows, so a new row eases in but text streaming into the last
                 // row never animates: a layout animation per token would make the text swim.
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: rows.count)
+                .animation(reduceMotion ? nil : Motion.disclosure, value: rows.count)
                 .animation(reduceMotion ? nil : Motion.hover, value: showsWorking)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -148,9 +152,12 @@ struct ChatTranscriptView: View {
             // The initial anchor alone leaves a transcript that is only a little taller than the pane
             // at its top (seen on macOS 27.2), so the first position is set by hand as well.
             .onAppear { position.scrollTo(edge: .bottom) }
-            // Sending always brings the reader back to the conversation's end, wherever they were.
+            // Sending from the composer brings the reader back to the conversation's end, wherever
+            // they were. A prompt sent some other way, such as the queue's next one going out at a
+            // turn's end, only does while the reader follows: one who scrolled up stays put.
+            .onChange(of: session.viewState.composerSends) { jumpToLatest(animated: false) }
             .onChange(of: userMessageCount(items)) { old, new in
-                if new > old { jumpToLatest(animated: false) }
+                if new > old, isFollowing { jumpToLatest(animated: false) }
             }
             // Find reads the transcript here. With the bar closed the value never changes, so
             // nothing is compared or searched.
@@ -242,7 +249,10 @@ struct ChatTranscriptView: View {
 
     private func placedRows(openFolds: Set<String>) -> [PlacedRow] {
         PlacedRow.place(
-            ChatRow.rows(for: session.transcript, isTurnRunning: session.isTurnRunning, openFolds: openFolds, awaiting: session.subagentsAwaitingUser),
+            ChatRow.rows(
+                for: session.transcript, isTurnRunning: session.isTurnRunning, openFolds: openFolds, closedFolds: closedFolds,
+                awaiting: session.subagentsAwaitingUser
+            ),
             heights: scrolled.heights,
             zoom: zoom
         )
@@ -254,16 +264,25 @@ struct ChatTranscriptView: View {
         guard let match else { return }
         var rows = rows
         let fold = rows.lazy.compactMap(\.row.fold).first { $0.itemIDs.contains(match.itemID) }
-        // Rows the search opened and has moved out of close behind it. Without animation, like
-        // the opening below: the scroll aims at where the rows will be.
+        // Rows open and close here without animation: the scroll aims at where they will be.
+        // Disabled rather than merely left out, or the stack's animation keyed on the number of
+        // rows would ease a fold's steps in and out all the same.
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        // Rows the search opened and has moved out of close behind it.
         let left = openedByFind.subtracting([match.itemID, fold?.id].compactMap(\.self))
         var heightsChange = !left.isEmpty
-        expanded.subtract(left)
-        openedByFind.subtract(left)
+        withTransaction(instant) {
+            expanded.subtract(left)
+            openedByFind.subtract(left)
+        }
         if let fold, !fold.isOpen {
             isFollowing = false
-            expanded.insert(fold.id)
-            openedByFind.insert(fold.id)
+            withTransaction(instant) {
+                expanded.insert(fold.id)
+                closedFolds.remove(fold.id)
+                openedByFind.insert(fold.id)
+            }
             heightsChange = true
         }
         // Folds that opened or closed changed which rows there are.
@@ -274,8 +293,10 @@ struct ChatTranscriptView: View {
             // Following would pull the transcript back to its end the moment the row opens. If the
             // hit turns out to be at the end, the scroll view reports that and following resumes.
             isFollowing = false
-            expanded.insert(match.itemID)
-            openedByFind.insert(match.itemID)
+            withTransaction(instant) {
+                expanded.insert(match.itemID)
+                openedByFind.insert(match.itemID)
+            }
             heightsChange = true
         }
         let id = target.rowID
@@ -341,17 +362,22 @@ struct ChatTranscriptView: View {
     }
 
     private func toggle(_ id: String) {
+        toggle(id, isOpen: expanded.contains(id))
+    }
+
+    /// A fold can be open without being in `expanded`, so it is turned from what it shows.
+    private func toggleFold(_ fold: ActivityFold) {
+        toggle(fold.id, isOpen: fold.isOpen)
+    }
+
+    private func toggle(_ id: String, isOpen: Bool) {
         // The opened content grows down from the clicked row, which should stay under the pointer.
         // Following would scroll it away by the opened height, off screen for a long diff.
         // Following resumes below if the end is still within reach.
-        if !expanded.contains(id), isFollowing { isFollowing = false }
+        if !isOpen, isFollowing { isFollowing = false }
         scrolled.togglesInFlight += 1
         withAnimation(reduceMotion ? nil : Motion.disclosure) {
-            if expanded.contains(id) {
-                expanded.remove(id)
-            } else {
-                expanded.insert(id)
-            }
+            FoldToggle.toggle(id, isOpen: isOpen, expanded: &expanded, closedFolds: &closedFolds)
         }
         // From here on the row is open or closed because the reader said so.
         openedByFind.remove(id)
@@ -385,7 +411,7 @@ struct ChatTranscriptView: View {
 
     private func continueTurn() {
         actions.userInteracted()
-        session.continueTurn()
+        if session.continueTurn() { jumpToLatest(animated: false) }
     }
 
     private func cancelSubagent(_ id: String) {
@@ -623,6 +649,7 @@ private struct ChatRowView: View, Equatable {
     /// For a turn's end line: whether it offers to go on, which only the last one can.
     var offersContinue = false
     let toggle: (String) -> Void
+    let toggleFold: (ActivityFold) -> Void
     let openFile: (URL, Int?) -> Void
     var continueTurn: @MainActor () -> Void = {}
     var cancelSubagent: (String) -> Void = { _ in }
@@ -651,7 +678,7 @@ private struct ChatRowView: View, Equatable {
                 toggle: toggle, openFile: openFile, cancelSubagent: cancelSubagent
             )
         case let .fold(fold):
-            ActivityFoldRow(fold: fold, toggle: { toggle(fold.id) })
+            ActivityFoldRow(fold: fold, toggle: { toggleFold(fold) })
         case let .turnStop(stop):
             TurnEndNote(reason: stop.reason, continueTurn: offersContinue ? continueTurn : nil)
         case let .compaction(compaction):

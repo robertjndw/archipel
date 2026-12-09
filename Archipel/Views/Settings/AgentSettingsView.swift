@@ -47,8 +47,8 @@ private enum AgentGroup: CaseIterable {
 
     var title: String {
         switch self {
-        case .on: "On"
-        case .off: "Off"
+        case .on: String(localized: "On")
+        case .off: String(localized: "Off")
         }
     }
 }
@@ -148,7 +148,7 @@ private struct AgentListRow: View {
         .foregroundStyle(isEnabled ? .primary : .secondary)
         .accessibilityElement(children: .combine)
         // The dot is colour only, so VoiceOver hears the status in words.
-        .accessibilityValue(!isEnabled ? "Off" : model.isInstalled(agent) ? "On" : "On, not installed")
+        .accessibilityValue(!isEnabled ? String(localized: "Off") : model.isInstalled(agent) ? String(localized: "On") : String(localized: "On, not installed"))
         .accessibilityIdentifier("settings.agents.\(agent.id).row")
     }
 }
@@ -236,10 +236,10 @@ private struct AgentDetails: View {
     }
 
     private var statusLine: String {
-        guard isEnabled else { return "Off" }
-        var parts = ["On"]
-        if isDefault { parts.append("default agent") }
-        if !model.isInstalled(agent) { parts.append("not installed") }
+        guard isEnabled else { return String(localized: "Off") }
+        var parts = [String(localized: "On")]
+        if isDefault { parts.append(String(localized: "default agent")) }
+        if !model.isInstalled(agent) { parts.append(String(localized: "not installed")) }
         return parts.joined(separator: " · ")
     }
 
@@ -332,7 +332,7 @@ private struct ExecutableRow: View {
                 .foregroundStyle(.orange)
                 .help(path)
         case .chosenNotExecutable(let path):
-            Text("Chosen file is not executable")
+            Text("Chosen file isn't executable")
                 .foregroundStyle(.orange)
                 .help(path)
         case .notOnPATH:
@@ -353,8 +353,8 @@ private struct ExecutableRow: View {
         panel.resolvesAliases = false
         panel.showsHiddenFiles = true
         panel.treatsFilePackagesAsDirectories = true
-        panel.prompt = "Choose"
-        panel.message = "Choose the \(agent.displayName) executable."
+        panel.prompt = String(localized: "Choose")
+        panel.message = String(localized: "Choose the \(agent.displayName) executable.")
         let current = location?.path ?? chosenPath
         panel.directoryURL = current.map { URL(filePath: $0).deletingLastPathComponent() }
         panel.begin { response in
@@ -427,16 +427,16 @@ private struct UserSettingsHooksRows: View {
     /// Problems show even with the switch off, since turning it on is what just failed.
     private var statusMessage: String? {
         switch controller.state {
-        case .translocated: return "Move Archipel to the Applications folder, then turn this on."
+        case .translocated: return String(localized: "Move Archipel to the Applications folder, then turn this on.")
         case .failed(let message): return message
         default: break
         }
         guard controller.isEnabled else { return nil }
         switch controller.state {
-        case .unknown: return "Checking..."
-        case .notInstalled: return "Not installed"
-        case .installed: return "Installed"
-        case .outdated: return "Out of date. Updated the next time Archipel starts."
+        case .unknown: return String(localized: "Checking…")
+        case .notInstalled: return String(localized: "Not installed")
+        case .installed: return String(localized: "Installed")
+        case .outdated: return String(localized: "Out of date. Updated the next time Archipel starts.")
         case .translocated, .failed: return nil
         }
     }
@@ -503,9 +503,11 @@ private struct PresetsEditor: View {
                 Divider()
                 HStack(spacing: 0) {
                     Button("Add Preset", systemImage: "plus", action: add)
+                        .help("Add Preset")
                         .accessibilityIdentifier("settings.presets.\(agent.id).add")
                     Divider().frame(height: 16)
                     Button("Remove Preset", systemImage: "minus", action: removeSelection)
+                        .help("Remove Preset")
                         .disabled(selection.isEmpty)
                     Spacer()
                     // Text rather than an icon, the way Terminal labels its own "Default" button.
@@ -521,9 +523,9 @@ private struct PresetsEditor: View {
                 .frame(height: 22)
                 .padding(.horizontal, 4)
             }
-            .clipShape(.rect(cornerRadius: 6))
+            .clipShape(.rect(cornerRadius: Chrome.controlRadius))
             .overlay {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(.separator)
+                RoundedRectangle(cornerRadius: Chrome.controlRadius).strokeBorder(.separator)
             }
             if let unbalanced = presets.first(where: { !ArgumentSplitter.isWellFormed($0.arguments) }) {
                 Text("\"\(unbalanced.name)\" has an unclosed quote or a trailing backslash. It is passed as typed.")

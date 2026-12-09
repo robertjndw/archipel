@@ -27,7 +27,7 @@ struct GeneralSettingsView: View {
             } header: {
                 Text("Terminal Links")
             } footer: {
-                Text("⌘-click a link in a terminal to open it. ⌘⌥-click uses the other choice.")
+                Text("⌘-click a link in a terminal to open it. ⌥⌘-click uses the other choice.")
             }
 
             Section {

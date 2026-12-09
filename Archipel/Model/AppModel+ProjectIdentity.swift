@@ -55,8 +55,9 @@ extension AppModel {
         Task { [weak self] in
             let found = await ProjectIconFinder.find(icon, in: folder, remembered: remembered, usingGit: usesGit)
             if icon == .automatic, found.searched { ProjectIconCache.remember(found.file, for: id, folder: folder) }
-            // The repository scan is slow; by now the user may have chosen another icon.
-            guard let self, self.workspace.project(id: id)?.icon == icon else { return }
+            // The repository scan is slow; by now the user may have chosen another icon or
+            // located the folder elsewhere.
+            guard let self, let current = self.workspace.project(id: id), current.icon == icon, current.folderURL == folder else { return }
             self.projectIcons[id] = found.image
         }
     }

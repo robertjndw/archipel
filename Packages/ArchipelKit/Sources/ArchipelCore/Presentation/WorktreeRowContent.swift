@@ -44,12 +44,12 @@ public struct PullRequestBadge: Equatable, Sendable {
 
     public var accessibilityLabel: String {
         let state = switch state {
-        case .open: "open"
-        case .draft: "draft"
-        case .merged: "merged"
-        case .closed: "closed"
+        case .open: String(localized: "open", comment: "State of a pull request")
+        case .draft: String(localized: "draft", comment: "State of a pull request")
+        case .merged: String(localized: "merged", comment: "State of a pull request")
+        case .closed: String(localized: "closed", comment: "State of a pull request")
         }
-        return "Pull request \(number), \(state)"
+        return String(localized: "Pull request \(number), \(state)")
     }
 }
 
@@ -110,21 +110,21 @@ public struct WorktreeRowContent: Equatable, Sendable {
             case .pullRequest(let badge):
                 return badge.accessibilityLabel
             case .diff(let insertions, let deletions):
-                return "\(Self.count(insertions, "line")) added, \(Self.count(deletions, "line")) removed"
+                return String(localized: "\(Self.count(insertions, String(localized: "line"))) added, \(Self.count(deletions, String(localized: "line"))) removed")
             case .changedFiles(let count):
-                return count == 1 ? "1 changed file" : "\(count) changed files"
+                return count == 1 ? String(localized: "1 changed file") : String(localized: "\(count) changed files")
             case .aheadBehind(let ahead, let behind):
                 var parts: [String] = []
-                if ahead > 0 { parts.append("\(Self.count(ahead, "commit")) ahead") }
-                if behind > 0 { parts.append("\(Self.count(behind, "commit")) behind") }
+                if ahead > 0 { parts.append(String(localized: "\(Self.count(ahead, String(localized: "commit"))) ahead")) }
+                if behind > 0 { parts.append(String(localized: "\(Self.count(behind, String(localized: "commit"))) behind")) }
                 return parts.joined(separator: ", ")
             case .folder(let name):
-                return "Folder \(name)"
+                return String(localized: "Folder \(name)")
             }
         }
 
         private static func count(_ value: Int, _ noun: String) -> String {
-            value == 1 ? "1 \(noun)" : "\(value) \(noun)s"
+            value == 1 ? String(localized: "1 \(noun)") : String(localized: "\(value) \(noun)s")
         }
 
         /// Lower survives longer when the row is narrow. The pull request is what the user acts on

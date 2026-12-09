@@ -299,9 +299,16 @@ enum PreviewScheme {
 
     /// The file with its symlinks resolved, if it then still lies inside `root`. A link in the
     /// repository that points outside it is not part of the repository.
+    ///
+    /// The path comes from the document, so it is walked with `SafeFileLookup` before anything
+    /// resolves it: `realpath` on `/net/host/a.png`, or on a link in the repository that leads
+    /// there, would mount a share as soon as the preview loads.
     static func containedFile(_ fileURL: URL, in root: URL) -> URL? {
-        guard let file = realPath(fileURL), let root = realPath(root) else { return nil }
-        guard file == root || file.hasPrefix(root.hasSuffix("/") ? root : root + "/") else { return nil }
+        let allowing = SafeFileLookup.spellings(of: root.path(percentEncoded: false))
+        guard let found = SafeFileLookup.lookUp(fileURL.path(percentEncoded: false), refusing: MarkdownPathLinker.unsafePrefixes, allowing: allowing),
+              let file = realPath(URL(filePath: found.path)), let root = realPath(root)
+        else { return nil }
+        guard SafeFileLookup.isPath(file, inside: root) else { return nil }
         return URL(filePath: file)
     }
 
@@ -312,26 +319,44 @@ enum PreviewScheme {
     }
 
     /// Where `url` leads once symlinks are followed, also when the file itself does not exist:
-    /// then the nearest folder that does is resolved and the rest appended.
+    /// then the nearest folder that does is resolved and the rest appended. It follows links
+    /// freely, so it is only for paths the user or the system chose; links from the document
+    /// go through `destination(of:allowing:)`.
     static func resolvedPath(_ url: URL) -> String {
-        var existing = url.standardizedFileURL
+        let standardized = SafeFileLookup.lexicallyStandardized(url.path(percentEncoded: false))
+        var existing = URL(filePath: standardized)
         var missing: [String] = []
         while true {
             if let real = realPath(existing) {
                 return missing.reversed().reduce(URL(filePath: real)) { $0.appending(path: $1) }.path(percentEncoded: false)
             }
-            guard existing.pathComponents.count > 1 else { return url.standardizedFileURL.path(percentEncoded: false) }
+            guard existing.pathComponents.count > 1 else { return standardized }
             missing.append(existing.lastPathComponent)
             existing = existing.deletingLastPathComponent()
+        }
+    }
+
+    /// Where a link from the document leads, like `resolvedPath`, but walked by hand first so
+    /// that neither the path as written nor a symlink on the way reaches one of
+    /// `MarkdownPathLinker.unsafePrefixes` outside `allowing`. When one would, `isRefused` is
+    /// set and the path is where it was heading, worked out without looking there.
+    static func destination(of url: URL, allowing: [String] = []) -> (path: String, isRefused: Bool) {
+        switch SafeFileLookup.walk(url.path(percentEncoded: false), refusing: MarkdownPathLinker.unsafePrefixes, allowing: allowing) {
+        case .refused(let path):
+            return (path, true)
+        case .found(let path, _), .missing(let path):
+            // No links and no refused places are left on the way, so resolving it again only
+            // brings the spelling in line with `resolvedPath(root)`.
+            return (resolvedPath(URL(filePath: path)), false)
         }
     }
 
     /// Whether `url` leads into `root`, judged like `containedFile` but without needing the
     /// file to exist.
     static func isInside(_ url: URL, root: URL) -> Bool {
-        let file = resolvedPath(url)
-        let root = resolvedPath(root)
-        return file == root || file.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        let destination = destination(of: url, allowing: SafeFileLookup.spellings(of: root.path(percentEncoded: false)))
+        guard !destination.isRefused else { return false }
+        return SafeFileLookup.isPath(destination.path, inside: resolvedPath(root))
     }
 
     /// Screen recordings in a README run to tens of megabytes. Past this it is not an image

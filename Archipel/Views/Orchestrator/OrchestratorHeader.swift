@@ -154,11 +154,11 @@ struct OrchestratorHeader: View, Equatable {
     private var canStart: Bool { summary.isEditingPlan && summary.canApprove }
 
     private var startHelp: String {
-        if canStart { return "Approve the plan and start working through it" }
-        if summary.isEditingPlan { return "The plan has no tasks yet" }
+        if canStart { return String(localized: "Approve the plan and start working through it") }
+        if summary.isEditingPlan { return String(localized: "The plan has no tasks yet") }
         return summary.hasStarted
-            ? "Available once the planner has proposed a plan"
-            : "Describe the goal first. The planner then proposes a plan for you to start"
+            ? String(localized: "Available once the planner has proposed a plan")
+            : String(localized: "Describe the goal first. The planner then proposes a plan for you to start")
     }
 
     // MARK: Title and progress
@@ -240,7 +240,7 @@ struct OrchestratorHeader: View, Equatable {
             showItemMenu(picker)
         } label: {
             HStack(spacing: 4) {
-                Text(current?.title ?? "Planner")
+                Text(current?.title ?? String(localized: "Planner"))
                     .lineLimit(1)
                 RunBarChevron()
             }
@@ -251,7 +251,7 @@ struct OrchestratorHeader: View, Equatable {
         .background(MenuAnchorView(anchor: pickerAnchor))
         .help("Show another part of the run")
         .accessibilityLabel("Shown Item")
-        .accessibilityValue(current?.title ?? "Planner")
+        .accessibilityValue(current?.title ?? String(localized: "Planner"))
     }
 
     private func showItemMenu(_ picker: ItemPicker) {
@@ -300,22 +300,22 @@ struct OrchestratorHeader: View, Equatable {
         // Nothing to pause before the plan is approved.
         if summary.isPlanApproved {
             if summary.canResume {
-                menu.addItem(Self.identified(actions.item("Resume Run") { engine.resume() }, "orchestrator.resume"))
+                menu.addItem(Self.identified(actions.item(String(localized: "Resume Run")) { engine.resume() }, "orchestrator.resume"))
             } else {
-                let pause = actions.item("Pause Run", enabled: summary.canPause) { engine.pause(now: false) }
-                pause.toolTip = "Pause after the task at hand finishes. Hold Option to pause now."
+                let pause = actions.item(String(localized: "Pause Run"), enabled: summary.canPause) { engine.pause(now: false) }
+                pause.toolTip = String(localized: "Pause after the task at hand finishes. Hold Option to pause now.")
                 pause.keyEquivalentModifierMask = []
                 menu.addItem(Self.identified(pause, "orchestrator.pause"))
                 // Shown in place of Pause Run while Option is held: it cancels the turns at work
                 // instead of letting the task at hand finish.
-                let now = actions.item("Pause Now", enabled: summary.canPause) { engine.pause(now: true) }
+                let now = actions.item(String(localized: "Pause Now"), enabled: summary.canPause) { engine.pause(now: true) }
                 now.keyEquivalentModifierMask = .option
                 now.isAlternate = true
                 menu.addItem(Self.identified(now, "orchestrator.pauseNow"))
             }
             menu.addItem(.separator())
         }
-        menu.addItem(.sectionHeader(title: "Autonomy"))
+        menu.addItem(.sectionHeader(title: String(localized: "Autonomy")))
         for choice in RunAutonomy.Choice.allCases {
             // Starting without approval is about the approval, which is behind a running plan.
             if choice == .startWithoutApproval, summary.isPlanApproved { continue }
@@ -327,11 +327,11 @@ struct OrchestratorHeader: View, Equatable {
             menu.addItem(Self.identified(item, "orchestrator.autonomy.\(choice)"))
         }
         menu.addItem(.separator())
-        menu.addItem(Self.identified(actions.item("Run Settings…") { showsSettings = true }, "orchestrator.settings"))
+        menu.addItem(Self.identified(actions.item(String(localized: "Run Settings…")) { showsSettings = true }, "orchestrator.settings"))
         // A run without a goal has nothing to stop; closing the tab is how it goes away.
         if summary.hasStarted {
             menu.addItem(.separator())
-            menu.addItem(Self.identified(actions.item("Stop Run…") { confirmsStop = true }, "orchestrator.stop"))
+            menu.addItem(Self.identified(actions.item(String(localized: "Stop Run…")) { confirmsStop = true }, "orchestrator.stop"))
         }
         // popUp blocks until the menu closes, so `actions` lives long enough.
         optionsAnchor.popUp(menu)

@@ -30,7 +30,7 @@ public extension Workspace {
             entries.append(WorkspaceDestinationEntry(
                 destination: .island(island.id),
                 title: island.name,
-                subtitle: count == 1 ? "1 project" : "\(count) projects"
+                subtitle: count == 1 ? String(localized: "1 project") : String(localized: "\(count) projects")
             ))
             for project in island.projects {
                 for worktree in project.worktrees {

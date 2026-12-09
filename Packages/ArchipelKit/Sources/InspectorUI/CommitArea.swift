@@ -14,7 +14,9 @@ struct CommitControl: Equatable {
     var isEnabled: Bool
 
     init(status: GitStatus, message: String, isBusy: Bool) {
-        hasChanges = !status.staged.isEmpty || !status.unstaged.isEmpty
+        // Commit All leaves nested repositories and linked worktrees alone, see
+        // `ChangesModel.pathsToStageAll`, so with only those listed there is nothing to commit.
+        hasChanges = !status.staged.isEmpty || status.unstaged.contains { !$0.isDirectory }
         hasConflicts = status.unstaged.contains { $0.kind == .conflicted } || status.staged.contains { $0.kind == .conflicted }
         // With nothing staged, "Commit All" is the only thing a commit can mean.
         mode = status.staged.isEmpty && hasChanges ? .commitAll : .commit
@@ -225,7 +227,7 @@ struct CommitArea: View {
                     pullRequestButton
                 }
                 .controlSize(.large)
-                .animation(.smooth(duration: 0.2), value: model.pullRequest)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.pullRequest)
             }
         }
         .controlSize(.regular)
@@ -302,7 +304,7 @@ struct CommitArea: View {
         .help(help(for: action))
         // The digits roll when a count changes ("Push 3 Commits"); a crossfade under Reduce Motion.
         .contentTransition(reduceMotion ? .interpolate : .numericText())
-        .animation(.smooth(duration: 0.2), value: action)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: action)
         .onChange(of: model.commitCompletions) {
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { showsCommitDone = true }
         }
@@ -343,7 +345,7 @@ struct CommitArea: View {
             .fixedSize()
             .help(pullRequest.title)
             .accessibilityLabel("Pull Request #\(pullRequest.number)")
-            .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
         }
     }
 }
@@ -359,6 +361,7 @@ struct SyncMenu: View {
     /// Called instead of publishing when the host wants the branch named first.
     var publishBranch: (() -> Void)? = nil
     @State private var anchor = MenuAnchor()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let sync = model.syncState
@@ -369,7 +372,7 @@ struct SyncMenu: View {
                 // Font and inset of a native menu button. The header itself uses callout.
                 .font(.body)
                 .padding(.horizontal, 3)
-                .animation(.smooth(duration: 0.3), value: remoteActivity)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: remoteActivity)
         }
         .buttonStyle(.borderless)
         // Monochrome like Refresh beside it.
@@ -411,7 +414,7 @@ struct SyncMenu: View {
             } else {
                 idleLabel(sync)
                     // Delayed so it doesn't overlap the arrow flying off.
-                    .transition(.asymmetric(
+                    .transition(reduceMotion ? .identity : .asymmetric(
                         insertion: .opacity.combined(with: .scale(scale: 0.8)).animation(.smooth(duration: 0.3).delay(0.15)),
                         removal: .identity
                     ))
@@ -428,7 +431,7 @@ struct SyncMenu: View {
             }
             .labelStyle(SyncCountLabelStyle())
             .contentTransition(.numericText())
-            .animation(.smooth, value: sync)
+            .animation(reduceMotion ? nil : .smooth, value: sync)
         } else {
             Image(systemName: "arrow.up.arrow.down")
         }

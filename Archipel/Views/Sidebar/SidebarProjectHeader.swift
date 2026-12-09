@@ -169,7 +169,7 @@ struct SidebarProjectHeader: View {
                     .font(.caption)
                     .monospacedDigit()
                     .contentTransition(.numericText(value: Double(project.worktrees.count)))
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: project.worktrees.count)
+                    .animation(reduceMotion ? nil : Motion.disclosure, value: project.worktrees.count)
                     .foregroundStyle(.tertiary)
                     .accessibilityLabel("\(project.worktrees.count) worktrees")
             }

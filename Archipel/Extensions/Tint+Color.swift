@@ -19,7 +19,7 @@ extension Tint {
     }
 
     var displayName: String {
-        isCustom ? "Custom" : storedValue.capitalized
+        isCustom ? String(localized: "Custom") : storedValue.capitalized
     }
 
     /// The nearest custom tint to a color from the color panel. Nil for a color that has no sRGB

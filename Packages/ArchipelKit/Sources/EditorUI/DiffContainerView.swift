@@ -61,16 +61,21 @@ final class DiffContainerView: NSView {
     private var commenting: DiffCommentContext?
     private var commentEditor: DiffCommentEditorSession?
     private var dragPath: String?
+    /// Where to scroll the panes `makePanes` just built, once `layout` has sized them.
+    private var pendingPlace: (anchor: DiffLineAnchor, offset: CGFloat)?
 
     override var isFlipped: Bool { true }
 
     func configure(document: DiffDocument, version: Int, presentation: DiffPresentation, showsAllLines: Bool, highlights: DiffHighlights?) {
         let rebuildPanes = presentation != self.presentation
         let rebuildLayout = rebuildPanes || version != self.version || showsAllLines != self.showsAllLines
-        // A new version of the same diff, from the poll while an agent works: the reader keeps their
-        // place and the folds they opened.
-        let previous = rebuildLayout && !rebuildPanes && showsAllLines == self.showsAllLines ? layoutState : nil
-        let place = previous.flatMap(scrollPlace(in:))
+        // Whenever the lines are laid out again the reader keeps their place: a new version from
+        // the poll while an agent works, unchanged lines shown or folded, the other presentation.
+        // Read before the panes go, since a new scroll view starts at the top.
+        let place = rebuildLayout ? layoutState.flatMap(scrollPlace(in:)) : nil
+        // The folds they opened carry over too, except when all lines are shown or folded again,
+        // which is what resets them.
+        let previous = rebuildLayout && showsAllLines == self.showsAllLines ? layoutState : nil
         if rebuildPanes {
             self.presentation = presentation
             makePanes(presentation)
@@ -94,7 +99,15 @@ final class DiffContainerView: NSView {
             }
             refreshPanes()
         }
-        if let place { restore(place) }
+        if let place {
+            // New panes have no size until the next layout, and scrolling them now would be
+            // clamped to nothing.
+            if rebuildPanes {
+                pendingPlace = place
+            } else {
+                restore(place)
+            }
+        }
         if rebuildLayout { updateCommentMarkers() }
     }
 
@@ -256,6 +269,10 @@ final class DiffContainerView: NSView {
             pane.scrollView.frame = NSRect(x: x + gutterWidth, y: 0, width: max(0, width - gutterWidth), height: bounds.height)
             pane.view.updateSize()
         }
+        if let place = pendingPlace {
+            pendingPlace = nil
+            restore(place)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -331,7 +348,7 @@ final class DiffContainerView: NSView {
     private static func spokenCode(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return String(localized: "blank line") }
-        return trimmed.count > 80 ? String(trimmed.prefix(80)) + "..." : trimmed
+        return trimmed.count > 80 ? String(trimmed.prefix(80)) + "…" : trimmed
     }
 
     private static func lineDescription(_ anchor: DiffLineAnchor) -> String {

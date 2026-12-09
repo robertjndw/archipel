@@ -29,12 +29,27 @@ struct OrchestratorRunAttentionTests {
 
     @Test func thePlannersTurnIsWorkAndItsAnswerIsAReply() {
         var planning = run(.planning)
-        planning.agentSessions = [RunAgentSession(id: UUID(), role: .planner, agent: .claude, awaitingReply: true)]
+        planning.agentSessions = [RunAgentSession(id: UUID(), role: .planner, agent: .claude, awaitingReply: true, isReady: true)]
         #expect(RunAttention.state(of: planning, pendingPermission: nil) == .working)
         planning.agentSessions[0].awaitingReply = false
         #expect(RunAttention.state(of: planning, pendingPermission: nil) == .replied(nil))
         planning.hold = .plannerNeedsUser(question: "Which database?")
         #expect(RunAttention.state(of: planning, pendingPermission: nil) == .replied("Which database?"))
+    }
+
+    @Test func aPlannerStillStartingIsWorkNotTheUsersTurn() {
+        var planning = run(.planning)
+        planning.agentSessions = [RunAgentSession(id: UUID(), role: .planner, agent: .claude)]
+        #expect(RunAttention.state(of: planning, pendingPermission: nil) == .working)
+        planning.agentSessions[0].isReady = true
+        planning.agentSessions[0].heldPrompt = .planner
+        #expect(RunAttention.state(of: planning, pendingPermission: nil) == .working)
+        planning.agentSessions[0].heldPrompt = nil
+        #expect(RunAttention.state(of: planning, pendingPermission: nil) == .replied(nil))
+        // A planner whose start failed is not still starting.
+        planning.agentSessions[0].isReady = false
+        planning.agentSessions[0].endedAt = orchestratorEpoch
+        #expect(RunAttention.state(of: planning, pendingPermission: nil) == .replied(nil))
     }
 
     @Test func aQuestionInThePlannersChatWaitsForTheUser() {
@@ -60,13 +75,21 @@ struct OrchestratorRunAttentionTests {
         let tasks = [PlanTask(id: "T1", title: "Add schema")]
         let cases: [(RunHold, String)] = [
             (.blocker(taskID: "T1", question: "Keep the old column?"), "Add schema asks: Keep the old column?"),
-            (.signOff(milestoneID: "M1"), "Schema is ready for you to look over."),
-            (.checkFailed(taskID: "T1"), "Add schema did not pass its checks."),
+            (.signOff(milestoneID: "M1"), "Schema is done. Look over the changes, then continue."),
+            (.checkFailed(taskID: "T1"), "Add schema didn't pass its checks."),
             (.stalled(taskID: "T1"), "Add schema has gone quiet."),
             (.stalled(taskID: ""), "The agent has gone quiet."),
             (.limit(.sessions), "The run reached its limit of agent sessions."),
-            (.reviewCapReached(milestoneID: "M1"), "The review still finds problems after its last round."),
+            (.limit(.replansWithoutProgress), "The run reached its limit of plan revisions without progress."),
+            (
+                .reviewCapReached(milestoneID: "M1"),
+                "The review of Schema still finds problems after its last round. Continuing accepts the changes as they are."
+            ),
+            (.checkpointFailed(taskID: "", message: "Locked."), "The run's starting point couldn't be recorded in git. Locked."),
+            (.checkpointFailed(taskID: "T1", message: "Locked."), "Add schema couldn't be recorded in git. Locked."),
             (.agentUnavailable(role: .reviewer, message: "Sign in to Codex."), "Sign in to Codex."),
+            (.agentUnavailable(role: .reviewer, message: ""), "The reviewer's agent isn't available."),
+            (.plannerNeedsUser(question: "Which database?"), "The planner asks: Which database?"),
         ]
         for (hold, message) in cases {
             #expect(RunAttention.state(of: run(.executing, hold: hold, tasks: tasks), pendingPermission: nil) == .waiting(.question, message))
@@ -86,7 +109,7 @@ struct OrchestratorRunAttentionTests {
 
     @Test func aFailedSaveStopsEverythingElseFromShowing() {
         let state = RunAttention.state(of: run(.executing), pendingPermission: nil, persistenceFailed: true)
-        #expect(state == .waiting(.question, "This run could not be saved, so it has stopped."))
+        #expect(state == .waiting(.question, "This run couldn't be saved, so it has stopped."))
     }
 
     // MARK: What the events leave behind

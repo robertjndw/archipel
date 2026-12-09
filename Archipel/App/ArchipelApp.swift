@@ -97,15 +97,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let names = model.documents.dirtyURLs.map(\.lastPathComponent).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             let alert = NSAlert()
             if names.count == 1 {
-                alert.messageText = "Do you want to save the changes you made to \(names[0])?"
-                alert.informativeText = "Your changes will be lost if you don't save them."
+                alert.messageText = String(localized: "Do you want to save the changes you made to \(names[0])?")
+                alert.informativeText = String(localized: "Your changes will be lost if you don't save them.")
             } else {
-                alert.messageText = "You have \(names.count) files with unsaved changes."
-                alert.informativeText = "\(Self.listing(names)). Your changes will be lost if you don't save them."
+                alert.messageText = String(localized: "You have \(names.count) files with unsaved changes.")
+                alert.informativeText = String(localized: "\(Self.listing(names)). Your changes will be lost if you don't save them.")
             }
-            alert.addButton(withTitle: "Save All")
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
+            alert.addButton(withTitle: String(localized: "Save All"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            alert.addButton(withTitle: String(localized: "Discard Changes")).hasDestructiveAction = true
             switch alert.runModal() {
             case .alertFirstButtonReturn:
                 guard model.saveAllDocuments() else { return .terminateCancel }
@@ -120,10 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let busy = model.settings.confirmsQuitWhileWorking ? model.sessionsWithWorkInFlight : 0
         guard busy > 0 else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = busy == 1 ? "Quit Archipel while a session is busy?" : "Quit Archipel while \(busy) sessions are busy?"
-        alert.informativeText = "Agents that are working or waiting for you will be stopped, and so will commands running in a terminal. Agent conversations are kept and resume the next time you open the session."
-        alert.addButton(withTitle: "Quit")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = busy == 1 ? String(localized: "Quit Archipel while a session is busy?") : String(localized: "Quit Archipel while \(busy) sessions are busy?")
+        alert.informativeText = String(localized: "Agents that are working or waiting for you will be stopped, and so will commands running in a terminal. Agent conversations are kept and resume the next time you open the session.")
+        alert.addButton(withTitle: String(localized: "Quit"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }
 
@@ -131,9 +131,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func listing(_ names: [String], limit: Int = 3) -> String {
         let shown = names.prefix(limit)
         let rest = names.count - shown.count
-        if rest > 0 { return shown.joined(separator: ", ") + " and \(rest) more" }
+        if rest > 0 { return shown.joined(separator: ", ") + String(localized: " and \(rest) more") }
         guard let last = shown.last, shown.count > 1 else { return shown.first ?? "" }
-        return shown.dropLast().joined(separator: ", ") + " and " + last
+        return shown.dropLast().joined(separator: ", ") + String(localized: " and ", comment: "Joins the last file name to the list before it") + last
     }
 
     func applicationWillTerminate(_ notification: Notification) {

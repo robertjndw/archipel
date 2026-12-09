@@ -28,13 +28,13 @@ public enum ChildProcessError: Error, Sendable, Hashable, CustomStringConvertibl
 
     public var description: String {
         switch self {
-        case let .executableNotFound(path): "No executable found at \(path)"
-        case let .notExecutable(path): "\(path) is not executable"
-        case let .spawnFailed(path, code): "Could not start \(path): \(String(cString: strerror(code)))"
-        case let .system(call, code): "\(call) failed: \(String(cString: strerror(code)))"
-        case .brokenPipe: "The process stopped reading its input"
-        case .inputClosed: "The process input was already closed"
-        case let .writeFailed(code): "Writing to the process failed: \(String(cString: strerror(code)))"
+        case let .executableNotFound(path): String(localized: "No executable found at \(path)")
+        case let .notExecutable(path): String(localized: "\(path) isn't executable")
+        case let .spawnFailed(path, code): String(localized: "Couldn't start \(path): \(String(cString: strerror(code)))")
+        case let .system(call, code): String(localized: "\(call) failed: \(String(cString: strerror(code)))")
+        case .brokenPipe: String(localized: "The process stopped reading its input")
+        case .inputClosed: String(localized: "The process input was already closed")
+        case let .writeFailed(code): String(localized: "Writing to the process failed: \(String(cString: strerror(code)))")
         }
     }
 

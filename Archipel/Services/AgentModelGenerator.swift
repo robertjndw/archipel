@@ -46,24 +46,24 @@ nonisolated struct AgentModelGenerator: TextGenerator {
     /// is only known from an earlier suggestion.
     @MainActor private static func availability(of agentID: String?, in app: AppModel?) async -> GeneratorAvailability {
         guard let app, app.persistsRuns else {
-            return .unavailable(reason: "Suggestions from an agent model are not available here.")
+            return .unavailable(reason: String(localized: "Suggestions from an agent model aren't available here."))
         }
         guard let agentID, let adapter = app.agentRegistry.adapter(id: agentID) else {
-            return .unavailable(reason: "An agent model needs an agent that can chat. Enable one under Agents.")
+            return .unavailable(reason: String(localized: "An agent model needs an agent that can chat. Enable one under Agents."))
         }
         guard let launcher = await app.chatLauncher(for: adapter) else {
-            return .unavailable(reason: "\(adapter.displayName) cannot run as a chat here.")
+            return .unavailable(reason: String(localized: "\(adapter.displayName) can't run as a chat here."))
         }
         switch await ChatOpener.missingPart(of: launcher) {
         case .adapterNotInstalled?:
-            return .unavailable(reason: "The chat adapter for \(adapter.displayName) isn't installed yet. Open a chat with \(adapter.displayName) once to install it.")
+            return .unavailable(reason: String(localized: "The chat adapter for \(adapter.displayName) isn't installed yet. Open a chat with \(adapter.displayName) once to install it."))
         case let missing?:
             return .unavailable(reason: missing.localizedDescription)
         case nil:
             break
         }
         if app.agentSuggestions.needSignIn.contains(agentID) {
-            return .unavailable(reason: "Sign in to \(adapter.displayName) to use its model for suggestions.")
+            return .unavailable(reason: String(localized: "Sign in to \(adapter.displayName) to use its model for suggestions."))
         }
         return .available
     }

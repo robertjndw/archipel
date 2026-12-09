@@ -7,8 +7,8 @@ import GhosttyKit
 extension SurfaceView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
-    override func accessibilityRoleDescription() -> String? { "terminal" }
-    override func accessibilityLabel() -> String? { "Terminal" }
+    override func accessibilityRoleDescription() -> String? { String(localized: "terminal", comment: "Accessibility role description of the terminal view") }
+    override func accessibilityLabel() -> String? { String(localized: "Terminal") }
     // The file editor is a text area too, so UI tests need this to tell the two apart.
     override func accessibilityIdentifier() -> String { "terminal.surface" }
     override func accessibilityValue() -> Any? { accessibilityScreenText }

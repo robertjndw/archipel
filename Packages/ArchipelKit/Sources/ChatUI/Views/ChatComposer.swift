@@ -166,14 +166,18 @@ struct ChatComposer: View {
         .glassEffect(.regular, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
         .composerTips(for: session)
         .overlay(alignment: .topLeading) {
-            if let completion {
-                CompletionList(kind: completion.kind, rows: rows, selection: selectedRow, choose: { choose($0, from: completion) })
-                // Sits above the composer without taking room, so nothing moves when it opens.
-                .offset(y: -(CompletionList.height(for: completion.count) + 8))
-                .transition(.opacity)
+            ZStack(alignment: .topLeading) {
+                if let completion {
+                    CompletionList(kind: completion.kind, rows: rows, selection: selectedRow, choose: { choose($0, from: completion) })
+                    // Sits above the composer without taking room, so nothing moves when it opens.
+                    .offset(y: -(CompletionList.height(for: completion.count) + 8))
+                    .transition(.opacity)
+                }
             }
+            // On the list alone: the "/" that opens it also hides the placeholder, which must
+            // go at once like it does for any other first letter.
+            .animation(reduceMotion ? nil : Motion.hover, value: completion == nil)
         }
-        .animation(reduceMotion ? nil : Motion.hover, value: completion == nil)
         .conversationHistoryPanel(session: session, actions: actions)
         .animation(reduceMotion ? nil : Motion.disclosure, value: session.attachments)
         .animation(reduceMotion ? nil : Motion.disclosure, value: session.queuedPrompts)
@@ -257,10 +261,10 @@ struct ChatComposer: View {
 
     /// While a turn runs the placeholder says that Return queues the message.
     private var placeholder: String {
-        if session.isTurnRunning { return "Queue a message for \(session.agentName)" }
+        if session.isTurnRunning { return String(localized: "Queue a message for \(session.agentName)") }
         // The host's wording only fits the first message: after it, this is a conversation again.
         if session.transcript.items.isEmpty, let custom = presentation.composerPlaceholder { return custom }
-        return "Message \(session.agentName)"
+        return String(localized: "Message \(session.agentName)")
     }
 
     private var modeControl: ChatControl? {
@@ -393,7 +397,7 @@ struct ChatComposer: View {
         session.addAttachments([url])
         session.requestComposerFocus()
         actions.userInteracted()
-        ChatAnnouncement.post("Attached \(FileMentions.inlineText(for: file))")
+        ChatAnnouncement.post(String(localized: "Attached \(FileMentions.inlineText(for: file))"))
     }
 
     /// Asks the file index for the mention's matches. The next keystroke cancels the task,
@@ -412,13 +416,18 @@ struct ChatComposer: View {
         mentionMatches = MentionMatches(location: search.location, query: search.query, files: files)
         let accepts = pendingAccept == search
         pendingAccept = nil
-        if accepts, let first = files.first, let mention, dismissedCompletionDraft != session.draft {
-            attach(first, replacing: mention)
+        guard accepts, dismissedCompletionDraft != session.draft else { return }
+        if let first = files.first {
+            if let mention { attach(first, replacing: mention) }
+        } else if session.canSend || session.canQueue {
+            // With no matches there is no list, and Return sends; the one held back does now.
+            send()
         }
     }
 
     private func send() {
-        session.send()
+        let queues = session.canQueue
+        if session.send(), !queues { session.viewState.composerSent() }
         actions.userInteracted()
     }
 
@@ -538,10 +547,10 @@ private struct SendButton: View {
     }
 
     private var title: String {
-        if canQueue { return "Queue Message" }
-        guard isTurnRunning else { return "Send" }
-        if isCancelIgnored { return "Stop \(agentName)" }
-        return isCancelling ? "Stopping" : "Stop"
+        if canQueue { return String(localized: "Queue Message") }
+        guard isTurnRunning else { return String(localized: "Send") }
+        if isCancelIgnored { return String(localized: "Stop \(agentName)") }
+        return isCancelling ? String(localized: "Stopping") : String(localized: "Stop")
     }
 }
 

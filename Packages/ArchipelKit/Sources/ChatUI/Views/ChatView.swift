@@ -139,6 +139,10 @@ public struct ChatView: View {
         }
         // Reduce Motion: no travel. The composer is at the bottom as soon as the first message is.
         .animation(reduceMotion ? nil : Motion.selection, value: isEmpty)
+        // Plans that come after the last ones were cleared away start closed, as a new pill would.
+        .onChange(of: session.transcript.plans.isEmpty) { _, isEmpty in
+            if isEmpty { session.viewState.plan.reset() }
+        }
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty, ending == nil else { return false }
@@ -185,7 +189,7 @@ public struct ChatView: View {
                     .id(question.elicitation.id)
                     .transition(askTransition)
             } else if !session.transcript.plans.isEmpty {
-                PlanView(plans: session.transcript.plans, activeID: session.transcript.activePlanID)
+                PlanView(plans: session.transcript.plans, activeID: session.transcript.activePlanID, state: session.viewState.plan)
                     .transition(.opacity)
             }
             ChatComposer(

@@ -29,7 +29,7 @@ extension AppModel {
             shellForegroundCommand: { Self.shellForegroundCommand(in: terminal) }
         )
         return switch work {
-        case .script?: "its script"
+        case .script?: String(localized: "its script")
         case .agentTurn?: agent.adapter.displayName
         case .command(let label)?: label
         case nil: nil
@@ -45,14 +45,14 @@ extension AppModel {
     private static func shellForegroundCommand(in terminal: TerminalSession) -> String? {
         guard let group = terminal.foregroundProcessID else { return nil }
         // A job whose first process has exited while the rest of the pipeline runs has no leader.
-        guard let leader = ProcessSampler.process(group), leader.processGroupID == group else { return "a command" }
+        guard let leader = ProcessSampler.process(group), leader.processGroupID == group else { return String(localized: "a command") }
         let (name, arguments) = ProcessSampler.name(of: group)
         if AgentProcessMatcher.isInteractiveShell(name: name, arguments: arguments) { return nil }
         // Until the shell has taken the terminal for itself, what is in front is the launcher that
         // starts it. A tab closed right after it was opened has nothing to lose.
         guard wasStartedFromAShell(leader) else { return nil }
         let label = ProcessLabel.label(name: name, arguments: arguments)
-        return label.isEmpty ? "a command" : label
+        return label.isEmpty ? String(localized: "a command") : label
     }
 
     /// Whether one of the process's ancestors in its terminal is a shell at its prompt, which is

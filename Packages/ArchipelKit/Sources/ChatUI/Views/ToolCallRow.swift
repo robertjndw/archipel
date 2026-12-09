@@ -225,13 +225,13 @@ struct ToolCallStatusGlyph: View {
     }
 
     private var help: String {
-        if runsInBackground { return "Running in the background" }
+        if runsInBackground { return String(localized: "Running in the background") }
         return switch status {
-        case .pending: "Waiting"
-        case .inProgress: "Running"
-        case .completed: "Completed"
-        case .failed: "Failed"
-        case .cancelled: "Canceled"
+        case .pending: String(localized: "Waiting")
+        case .inProgress: String(localized: "Running")
+        case .completed: String(localized: "Completed")
+        case .failed: String(localized: "Failed")
+        case .cancelled: String(localized: "Canceled")
         }
     }
 }

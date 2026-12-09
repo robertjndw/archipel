@@ -225,6 +225,15 @@ extension ChatSession {
             // `.closed` follows right behind and ends the turn with the reason.
             break
 
+        case let .failure(error) where error.isCancelled && isCancelling:
+            // Some agents answer Stop by failing the prompt as cancelled rather than ending it
+            // with the `cancelled` stop reason. It is the same outcome, not a failure.
+            isCheckingSignIn = false
+            confirmSessionID(into: &effects)
+            transcript.endTurn(.cancelled)
+            endTurnState(transcript: &transcript)
+            effects.append(.agent(.turnFinished(message: transcript.lastAgentText)))
+
         case let .failure(error):
             isCheckingSignIn = false
             transcript.endTurn(nil)
@@ -277,6 +286,7 @@ extension ChatSession {
     func dropAllRequests(transcript: inout ChatTranscript) {
         permissionRequests.removeAll()
         dropElicitations(where: { _ in true }, transcript: &transcript)
+        viewState.questions.removeAll()
     }
 
     private func connectionClosed(_ reason: ACPCloseReason, transcript: inout ChatTranscript, effects: inout [Event]) {
@@ -309,16 +319,16 @@ extension ChatSession {
         let stderr = stderrTail()
         switch reason {
         case .exited(code: 0), .closedByClient:
-            return ChatEnding(exitCode: reason == .closedByClient ? nil : 0, isClean: true, message: "\(agentName) has quit.")
+            return ChatEnding(exitCode: reason == .closedByClient ? nil : 0, isClean: true, message: String(localized: "\(agentName) has quit."))
         case let .exited(code):
             return ChatEnding(
                 exitCode: code, isClean: false,
-                message: "\(agentName) quit unexpectedly (exit code \(code)).", details: stderr
+                message: String(localized: "\(agentName) quit unexpectedly (exit code \(code))."), details: stderr
             )
         case .signaled:
-            return ChatEnding(exitCode: nil, isClean: false, message: "\(agentName) was stopped unexpectedly.", details: stderr)
+            return ChatEnding(exitCode: nil, isClean: false, message: String(localized: "\(agentName) was stopped unexpectedly."), details: stderr)
         case .endOfStream, .protocolError, .transportError:
-            return ChatEnding(exitCode: nil, isClean: false, message: "The connection to \(agentName) was lost.", details: stderr)
+            return ChatEnding(exitCode: nil, isClean: false, message: String(localized: "The connection to \(agentName) was lost."), details: stderr)
         }
     }
 
@@ -400,9 +410,9 @@ extension ChatSession {
 
     static func readableTurnError(_ error: ACPError) -> String {
         if case let .rpc(rpc) = error, !rpc.message.isEmpty {
-            return "The response couldn't be completed: \(rpc.message)"
+            return String(localized: "The response couldn't be completed: \(rpc.message)")
         }
-        return "The response couldn't be completed."
+        return String(localized: "The response couldn't be completed.")
     }
 }
 

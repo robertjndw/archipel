@@ -10,8 +10,9 @@ struct SymbolPicker: View {
     var includesFillVariants = true
     @State private var query = ""
     @State private var category = SymbolPicker.suggested.id
+    @State private var hovered: String?
 
-    private static let suggested = SymbolCatalog.Category(id: "suggested", title: "Suggested", icon: "star")
+    private static let suggested = SymbolCatalog.Category(id: "suggested", title: String(localized: "Suggested"), icon: "star")
     private let catalog = SymbolCatalog.shared
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 8)
 
@@ -76,11 +77,12 @@ struct SymbolPicker: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    .help("Clear Search")
             }
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
-        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous))
+        .background(.quaternary, in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous))
         .disabled(catalog.symbols.isEmpty)
     }
 
@@ -127,12 +129,15 @@ struct SymbolPicker: View {
                 .frame(width: 34, height: 34)
                 .foregroundStyle(isChosen ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
                 .background(
-                    isChosen ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(.quaternary.opacity(0.5)),
+                    isChosen ? AnyShapeStyle(tint.gradient) : hovered == candidate ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
                     in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous)
                 )
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering { hovered = candidate } else if hovered == candidate { hovered = nil }
+        }
         .help(candidate)
         .accessibilityLabel(candidate.replacingOccurrences(of: ".", with: " "))
         .accessibilityAddTraits(isChosen ? .isSelected : [])

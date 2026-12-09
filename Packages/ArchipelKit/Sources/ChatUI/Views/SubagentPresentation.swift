@@ -118,16 +118,16 @@ struct SubagentStatus: Equatable, Sendable {
         case .running:
             steps.last?.displayTitle(relativeTo: workingDirectory)
         case .needsAnswer:
-            "Needs your answer"
+            String(localized: "Needs your answer")
         case .finished, .unknown:
             stepCount(steps.count)
         case let .stopped(stop):
             switch stop {
-            case .outputLimit: "Stopped at the output limit"
-            case .stepLimit: "Stopped at the step limit"
-            case .declined: "Declined"
-            case .cancelled: "Canceled"
-            case .failed: "Failed"
+            case .outputLimit: String(localized: "Stopped at the output limit")
+            case .stepLimit: String(localized: "Stopped at the step limit")
+            case .declined: String(localized: "Declined")
+            case .cancelled: String(localized: "Canceled")
+            case .failed: String(localized: "Failed")
             }
         }
     }
@@ -136,44 +136,44 @@ struct SubagentStatus: Equatable, Sendable {
     static func stepCount(_ count: Int) -> String? {
         switch count {
         case 0: nil
-        case 1: "1 step"
-        default: "\(count) steps"
+        case 1: String(localized: "1 step")
+        default: String(localized: "\(count) steps")
         }
     }
 
     /// The tooltip of the row's status: the error, when the agent gave one.
     static func help(for phase: SubagentPhase) -> String {
         switch phase {
-        case .running: "Running"
-        case .needsAnswer: "Waiting for your answer"
-        case .finished: "Completed"
+        case .running: String(localized: "Running")
+        case .needsAnswer: String(localized: "Waiting for your answer")
+        case .finished: String(localized: "Completed")
         case let .stopped(stop):
             switch stop {
-            case .outputLimit: "Stopped at the output limit"
-            case .stepLimit: "Stopped at the step limit"
-            case .declined: "Declined to continue"
-            case .cancelled: "Canceled"
-            case let .failed(message): message.map { "Failed: \($0)" } ?? "Failed"
+            case .outputLimit: String(localized: "Stopped at the output limit")
+            case .stepLimit: String(localized: "Stopped at the step limit")
+            case .declined: String(localized: "Declined to continue")
+            case .cancelled: String(localized: "Canceled")
+            case let .failed(message): message.map { String(localized: "Failed: \($0)") } ?? String(localized: "Failed")
             }
-        case .unknown: "State unknown"
+        case .unknown: String(localized: "State unknown")
         }
     }
 
     /// For VoiceOver, after the title.
     static func spokenState(of phase: SubagentPhase) -> String {
         switch phase {
-        case .running: "running"
-        case .needsAnswer: "needs your answer"
-        case .finished: "completed"
+        case .running: String(localized: "running")
+        case .needsAnswer: String(localized: "needs your answer")
+        case .finished: String(localized: "completed")
         case let .stopped(stop):
             switch stop {
-            case .outputLimit: "stopped at the output limit"
-            case .stepLimit: "stopped at the step limit"
-            case .declined: "declined"
-            case .cancelled: "canceled"
-            case .failed: "failed"
+            case .outputLimit: String(localized: "stopped at the output limit")
+            case .stepLimit: String(localized: "stopped at the step limit")
+            case .declined: String(localized: "declined")
+            case .cancelled: String(localized: "canceled")
+            case .failed: String(localized: "failed")
             }
-        case .unknown: "state unknown"
+        case .unknown: String(localized: "state unknown")
         }
     }
 }
@@ -192,7 +192,7 @@ enum SubagentStepWindow {
 
     /// "7 earlier steps".
     static func earlierLine(_ hidden: Int) -> String {
-        hidden == 1 ? "1 earlier step" : "\(hidden) earlier steps"
+        hidden == 1 ? String(localized: "1 earlier step") : String(localized: "\(hidden) earlier steps")
     }
 }
 
@@ -235,10 +235,10 @@ enum SubagentGroup {
         let running = phases.count { $0 == .running }
         let needsAnswer = phases.count { $0 == .needsAnswer }
         let failed = phases.count { if case .stopped(.failed) = $0 { true } else { false } }
-        var parts = ["\(phases.count) subagents"]
-        if running > 0 { parts.append("\(running) running") }
-        if needsAnswer > 0 { parts.append(needsAnswer == 1 ? "1 needs your answer" : "\(needsAnswer) need your answer") }
-        if failed > 0 { parts.append("\(failed) failed") }
+        var parts = [String(localized: "\(phases.count) subagents")]
+        if running > 0 { parts.append(String(localized: "\(running) running")) }
+        if needsAnswer > 0 { parts.append(needsAnswer == 1 ? String(localized: "1 needs your answer") : String(localized: "\(needsAnswer) need your answer")) }
+        if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
         return parts.joined(separator: ", ")
     }
 
@@ -248,9 +248,10 @@ enum SubagentGroup {
     }
 
     /// A group opens itself while one of its subagents waits on the user, whose answer is
-    /// docked over the composer and should be traceable to its row.
-    static func isOpen(_ phases: [SubagentPhase], openedByReader: Bool) -> Bool {
-        openedByReader || phases.contains(.needsAnswer)
+    /// docked over the composer and should be traceable to its row. The reader can still close
+    /// it, and then it stays closed until they open it again.
+    static func isOpen(_ phases: [SubagentPhase], openedByReader: Bool, closedByReader: Bool = false) -> Bool {
+        !closedByReader && (openedByReader || phases.contains(.needsAnswer))
     }
 }
 
@@ -260,9 +261,9 @@ enum BackgroundWorkLabel {
     /// not work going on.
     static func text(count: Int, needingAnswer: Int) -> String {
         switch needingAnswer {
-        case 0: "\(count) running"
-        case 1: "1 needs you"
-        default: "\(needingAnswer) need you"
+        case 0: String(localized: "\(count) running")
+        case 1: String(localized: "1 needs you")
+        default: String(localized: "\(needingAnswer) need you")
         }
     }
 
@@ -311,7 +312,7 @@ extension ChatTranscript {
         for text in [subagent?.title, subagent?.description] {
             if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
         }
-        return "Subagent"
+        return String(localized: "Subagent")
     }
 
     /// `ids` and every subagent above them: a subagent's row says it waits on the user when one

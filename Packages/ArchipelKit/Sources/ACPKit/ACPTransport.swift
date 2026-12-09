@@ -15,12 +15,12 @@ public enum ACPCloseReason: Sendable, Hashable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .endOfStream: "The agent closed the connection"
-        case let .exited(code): "The agent exited with status \(code)"
-        case let .signaled(signal): "The agent was terminated by signal \(signal)"
-        case let .protocolError(message): "Protocol error: \(message)"
-        case let .transportError(message): "Connection error: \(message)"
-        case .closedByClient: "Closed"
+        case .endOfStream: String(localized: "The agent closed the connection")
+        case let .exited(code): String(localized: "The agent exited with status \(code)")
+        case let .signaled(signal): String(localized: "The agent was terminated by signal \(signal)")
+        case let .protocolError(message): String(localized: "Protocol error: \(message)")
+        case let .transportError(message): String(localized: "Connection error: \(message)")
+        case .closedByClient: String(localized: "Closed")
         }
     }
 }
@@ -44,7 +44,7 @@ public protocol ACPTransport: Sendable {
 public struct ACPTransportClosed: Error, Sendable, Equatable, CustomStringConvertible {
     public init() {}
 
-    public var description: String { "The transport is closed" }
+    public var description: String { String(localized: "The transport is closed") }
 }
 
 /// One end of an in-memory connection, for tests and previews. Everything sent on one end

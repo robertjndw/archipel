@@ -24,11 +24,11 @@ struct CompactionDivider: View {
 
     private var label: String {
         switch compaction.status {
-        case .inProgress: "Compacting conversation"
-        case .completed: "Conversation compacted"
-        case .failed: "Couldn't compact the conversation"
-        case .cancelled: "Compaction canceled"
-        case .unknown: "Conversation compaction"
+        case .inProgress: String(localized: "Compacting conversation")
+        case .completed: String(localized: "Conversation compacted")
+        case .failed: String(localized: "Couldn't compact the conversation")
+        case .cancelled: String(localized: "Compaction canceled")
+        case .unknown: String(localized: "Conversation compaction")
         }
     }
 
@@ -43,8 +43,8 @@ struct CompactionDivider: View {
 
     private var header: some View {
         let help: String = compaction.status == .failed ? compaction.error ?? "" : ""
-        let value: String = canExpand ? (isExpanded ? "Expanded" : "Collapsed") : ""
-        let hint: String = canExpand ? "Shows what the agent kept" : ""
+        let value: String = canExpand ? (isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed")) : ""
+        let hint: String = canExpand ? String(localized: "Shows what the agent kept") : ""
         return Button(action: toggle) {
             line
         }

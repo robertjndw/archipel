@@ -115,7 +115,7 @@ final class ChangesModelTests {
         try await until { model.status.unstaged.allSatisfy { $0.path != "a.txt" } }
 
         // Not an error, but b.txt was left out and the user should hear about it.
-        #expect(model.actionError == "1 file changed while the question was open and was not discarded.")
+        #expect(model.actionError == "1 file changed while the question was open and wasn't discarded.")
         model.actionError = nil
         #expect(try String(contentsOf: repo.appending(path: "a.txt"), encoding: .utf8) == "a\n")
         // Agreed to as a modification, now a deletion: restoring it was never asked for.
@@ -142,7 +142,7 @@ final class ChangesModelTests {
 
         #expect(try String(contentsOf: repo.appending(path: "a.txt"), encoding: .utf8) == "written while the dialog was open\n")
         // b.txt went, a.txt did not, and the user is told instead of left to wonder.
-        #expect(model.actionError == "1 file changed while the question was open and was not discarded.")
+        #expect(model.actionError == "1 file changed while the question was open and wasn't discarded.")
         model.actionError = nil
     }
 
@@ -330,6 +330,58 @@ final class ChangesModelTests {
         try await until { model.status.staged.count == 3 }
         #expect(model.status.unstaged.isEmpty)
         #expect(model.actionError == nil)
+    }
+
+    @Test func aSelectionWhoseRowWentAwayIsDropped() async throws {
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        let id = ChangeID(path: "a.txt", staged: false)
+        model.selection = id
+        model.dropSelectionIfUnlisted()
+        #expect(model.selection == id)
+
+        model.stage(try #require(model.change(for: id)))
+        try await until { model.status.staged.map(\.path) == ["a.txt"] }
+        model.dropSelectionIfUnlisted()
+        #expect(model.selection == nil)
+    }
+
+    /// An agent's worktree inside this one, as status lists it: one folder with a trailing slash.
+    private func makeNestedRepository() async throws -> GitFileChange {
+        try FileManager.default.createDirectory(at: repo.appending(path: ".claude/worktrees/x"), withIntermediateDirectories: true)
+        try await git("-C", ".claude/worktrees/x", "init", "-q")
+        try await git(
+            "-C", ".claude/worktrees/x", "-c", "user.name=Nested", "-c", "user.email=nested@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "nested"
+        )
+        return GitFileChange(path: ".claude/worktrees/x/", kind: .untracked)
+    }
+
+    @Test func stageAllLeavesNestedRepositoriesAlone() async throws {
+        let nested = try await makeNestedRepository()
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        #expect(model.status.unstaged.contains(nested))
+        model.stageAll()
+        try await until { model.status.staged.count == 2 }
+        #expect(model.status.unstaged == [nested])
+        #expect(model.actionError == nil)
+    }
+
+    @Test func commitAllLeavesNestedRepositoriesAlone() async throws {
+        let nested = try await makeNestedRepository()
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        model.message = "everything"
+        #expect(model.commitControl.mode == .commitAll)
+        model.commit()
+        try await idle(model)
+
+        #expect(model.actionError == nil)
+        #expect(try await git("show", "--name-only", "--format=%s", "HEAD") == "everything\n\na.txt\nb.txt")
+        #expect(model.status.unstaged == [nested])
+        // With only the nested repository left there is nothing to commit.
+        #expect(!model.commitControl.hasChanges)
     }
 
     @Test func aRunningCommitAndItsErrorSurviveLeavingTheWorktree() async throws {

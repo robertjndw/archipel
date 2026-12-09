@@ -34,28 +34,32 @@ enum ChatRow: Identifiable, Equatable, Sendable {
         if case let .fold(fold) = self { fold } else { nil }
     }
 
-    /// `openFolds` names the folds the reader opened, whose steps are rows again.
-    static func rows(for items: [ChatItem], isTurnRunning: Bool, openFolds: Set<String> = []) -> [ChatRow] {
+    /// `openFolds` names the folds the reader opened, whose steps are rows again, and
+    /// `closedFolds` those they closed that would open themselves.
+    static func rows(for items: [ChatItem], isTurnRunning: Bool, openFolds: Set<String> = [], closedFolds: Set<String> = []) -> [ChatRow] {
         let (items, steps) = mainItems(of: items)
         var lookup = SubagentLookup()
         for case let .toolCall(call) in items where call.startsSubagent {
             lookup.statuses[call.toolCallId] = SubagentStatus(call: call)
         }
-        return rows(main: items, steps: steps, subagents: lookup, isTurnRunning: isTurnRunning, openFolds: openFolds)
+        return rows(main: items, steps: steps, subagents: lookup, isTurnRunning: isTurnRunning, openFolds: openFolds, closedFolds: closedFolds)
     }
 
     /// The rows of the whole transcript, subagents the protocol exposes included: each shows
     /// under the call that links to it, or a stand-in call where it was announced. `awaiting`
     /// names the subagents with a request open.
-    static func rows(for transcript: ChatTranscript, isTurnRunning: Bool, openFolds: Set<String> = [], awaiting: Set<String> = []) -> [ChatRow] {
+    static func rows(
+        for transcript: ChatTranscript, isTurnRunning: Bool, openFolds: Set<String> = [], closedFolds: Set<String> = [], awaiting: Set<String> = []
+    ) -> [ChatRow] {
         let (items, steps) = transcript.presentation()
         let stepCalls = steps.mapValues { $0.compactMap(\.toolCallValue) }
         let lookup = transcript.subagentLookup(for: items, steps: stepCalls, awaiting: awaiting)
-        return rows(main: items, steps: stepCalls, subagents: lookup, isTurnRunning: isTurnRunning, openFolds: openFolds)
+        return rows(main: items, steps: stepCalls, subagents: lookup, isTurnRunning: isTurnRunning, openFolds: openFolds, closedFolds: closedFolds)
     }
 
     private static func rows(
-        main items: [ChatItem], steps: [String: [ToolCall]], subagents: SubagentLookup, isTurnRunning: Bool, openFolds: Set<String>
+        main items: [ChatItem], steps: [String: [ToolCall]], subagents: SubagentLookup, isTurnRunning: Bool, openFolds: Set<String>,
+        closedFolds: Set<String>
     ) -> [ChatRow] {
         var rows: [ChatRow] = []
         rows.reserveCapacity(items.count)
@@ -144,7 +148,10 @@ enum ChatRow: Identifiable, Equatable, Sendable {
                     flushStretch()
                     let members = run.map { items[$0] }
                     let phases = members.compactMap { $0.toolCallValue.flatMap { subagents.statuses[$0.toolCallId]?.phase } }
-                    let fold = ActivityFold(subagents: members, phases: phases, openedByReader: openFolds.contains(ActivityFold.id(firstItemID: item.id)))
+                    let foldID = ActivityFold.id(firstItemID: item.id)
+                    let fold = ActivityFold(
+                        subagents: members, phases: phases, openedByReader: openFolds.contains(foldID), closedByReader: closedFolds.contains(foldID)
+                    )
                     rows.append(.fold(fold))
                     if fold.isOpen {
                         members.forEach(appendActivity)

@@ -7,7 +7,7 @@ import UISupport
 enum HistoryTime {
     static func text(for date: Date?, now: Date = .now) -> String {
         guard let date else { return "" }
-        if now.timeIntervalSince(date) < 60 { return "Just now" }
+        if now.timeIntervalSince(date) < 60 { return String(localized: "Just now") }
         let text = date.formatted(.relative(presentation: .named, unitsStyle: .wide))
         // "yesterday" stands alone in a column of times, where it reads as a label.
         return text.prefix(1).uppercased() + text.dropFirst()
@@ -171,8 +171,8 @@ enum ConversationAccessibility {
     static func value(time: String, entry: ChatHistory.Entry) -> String {
         var parts: [String] = []
         if !time.isEmpty { parts.append(time) }
-        if entry.isCurrent { parts.append("open in this chat") }
-        if entry.isOpenElsewhere { parts.append("open in another tab") }
+        if entry.isCurrent { parts.append(String(localized: "open in this chat")) }
+        if entry.isOpenElsewhere { parts.append(String(localized: "open in another tab")) }
         return parts.joined(separator: ", ")
     }
 }
@@ -258,9 +258,9 @@ struct ConversationHistoryPanel: View {
         }
         .onChange(of: model.pendingDeletion) { old, new in
             if let new {
-                ChatAnnouncement.post("Deleted \(new.title)")
+                ChatAnnouncement.post(String(localized: "Deleted \(new.title)"))
             } else if let old, model.records.contains(where: { $0.id == old.record.id }), !model.deleting.contains(old.record.id) {
-                ChatAnnouncement.post("Restored \(old.title)")
+                ChatAnnouncement.post(String(localized: "Restored \(old.title)"))
             }
         }
         .onChange(of: model.deletionError) { _, error in
@@ -331,8 +331,9 @@ struct ConversationHistoryPanel: View {
                     .animation(reduceMotion ? nil : Motion.disclosure, value: entries.map(\.id))
                 }
                 .overlay {
-                    if entries.isEmpty {
-                        placeholder(Text("No conversations match \u{201C}\(query)\u{201D}."))
+                    // Only once the search has stopped fetching pages: a match may be on the next.
+                    if entries.isEmpty, model.phase != .loading, !model.shouldLoadMore(forQuery: query) {
+                        placeholder(Text("No conversations match \u{201C}\(query)\u{201D}"))
                     }
                 }
                 .onChange(of: keyboardMoves) {
@@ -468,7 +469,7 @@ struct ConversationHistoryPanel: View {
         guard let selection, entries.indices.contains(selection) else { return nil }
         let entry = entries[selection]
         let value = ConversationAccessibility.value(time: HistoryTime.text(for: entry.updatedAt), entry: entry)
-        let place = "\(selection + 1) of \(entries.count)"
+        let place = String(localized: "\(selection + 1) of \(entries.count)")
         return [entry.title, value, place].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
@@ -546,7 +547,7 @@ private struct HistoryRow: View {
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
-                    .fill(.quaternary)
+                    .fill(.tint.opacity(0.22))
             }
         }
         // Continuous, so a nudge of the pointer takes the selection back from the keyboard.
@@ -562,7 +563,11 @@ private struct DeleteAction: ViewModifier {
 
     func body(content: Content) -> some View {
         if isAvailable {
-            content.accessibilityAction(named: "Delete Conversation", delete)
+            content
+                .accessibilityAction(named: "Delete Conversation", delete)
+                .contextMenu {
+                    Button("Delete Conversation", systemImage: "trash", role: .destructive, action: delete)
+                }
         } else {
             content
         }
@@ -644,12 +649,12 @@ private struct HistorySearchField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: NSFont.systemFontSize)
-        field.placeholderString = "Search Conversations"
+        field.placeholderString = String(localized: "Search Conversations")
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.lineBreakMode = .byTruncatingTail
         field.delegate = context.coordinator
-        field.setAccessibilityLabel("Search Conversations")
+        field.setAccessibilityLabel(String(localized: "Search Conversations"))
         field.setAccessibilityIdentifier("chat.history.search")
         return field
     }
@@ -700,7 +705,7 @@ private struct HistorySearchField: NSViewRepresentable {
                     coordinator.registeredWith = nil
                     coordinator.parent.undo()
                 }
-                manager.setActionName("Delete Conversation")
+                manager.setActionName(String(localized: "Delete Conversation"))
                 registeredWith = manager
             } else if let manager = registeredWith {
                 manager.removeAllActions(withTarget: self)

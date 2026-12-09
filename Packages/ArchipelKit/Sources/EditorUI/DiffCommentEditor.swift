@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 
 /// The popover for writing or editing the comment on one diff line. One session per popover, so a
 /// popover that is still animating closed cannot report into the next one.
@@ -105,8 +106,8 @@ private struct ReviewCommentEditor: View {
             }
             CommentTextEditor(text: $draft.text, onSubmit: submit, onCancel: { finish(nil) })
                 .frame(height: 84)
-                .clipShape(.rect(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
+                .clipShape(.rect(cornerRadius: CornerRadius.control, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: CornerRadius.control, style: .continuous).strokeBorder(.separator) }
                 .accessibilityLabel("Comment")
             HStack(spacing: 8) {
                 if isEditing {

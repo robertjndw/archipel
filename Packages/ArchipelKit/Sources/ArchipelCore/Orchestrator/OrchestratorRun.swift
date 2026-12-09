@@ -132,7 +132,7 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
             .lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty }
-        guard let firstLine else { return "New Run" }
+        guard let firstLine else { return String(localized: "New Run") }
         guard firstLine.count > Self.maxTitleLength else { return firstLine }
         return firstLine.prefix(Self.maxTitleLength).trimmingCharacters(in: .whitespaces) + "…"
     }

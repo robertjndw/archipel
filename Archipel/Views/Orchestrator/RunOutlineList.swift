@@ -73,7 +73,7 @@ struct RunOutlineList: View, Equatable {
         .listStyle(.sidebar)
         // One surface for the whole tab: the list sits on the content's background, not its own.
         .scrollContentBackground(.hidden)
-        .animation(reduceMotion ? nil : Motion.page, value: outline.allRows.map(\.id))
+        .animation(reduceMotion ? nil : Motion.disclosure, value: outline.allRows.map(\.id))
         .animation(reduceMotion ? nil : Motion.page, value: placeholder)
         .contextMenu(forSelectionType: RunItemID.self) { items in
             contextMenu(for: items)

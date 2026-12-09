@@ -21,7 +21,7 @@ nonisolated struct SymbolCatalog: Sendable {
     /// `.fill` spellings of symbols that also exist as an outline.
     private let fillVariants: Set<String>
 
-    static let all = Category(id: "all", title: "All", icon: "square.grid.2x2")
+    static let all = Category(id: "all", title: String(localized: "All"), icon: "square.grid.2x2")
 
     /// Matches the name and the keywords, so "home" finds `house` as it does in the SF Symbols app.
     /// Leave out the fill variants where the symbol gets filled anyway, as islands do when selected:
@@ -52,10 +52,10 @@ nonisolated struct SymbolCatalog: Sendable {
     private static let skippedCategories: Set<String> = ["all", "whatsnew", "draw", "variable", "multicolor"]
 
     private static let titles: [String: String] = [
-        "objectsandtools": "Objects & Tools",
-        "cameraandphotos": "Camera & Photos",
-        "privacyandsecurity": "Privacy & Security",
-        "textformatting": "Text Formatting",
+        "objectsandtools": String(localized: "Objects & Tools"),
+        "cameraandphotos": String(localized: "Camera & Photos"),
+        "privacyandsecurity": String(localized: "Privacy & Security"),
+        "textformatting": String(localized: "Text Formatting"),
     ]
 
     private static func load() -> SymbolCatalog {

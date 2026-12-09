@@ -13,7 +13,7 @@ struct SidebarAttentionBadge: View {
             switch signal {
             case .needsAttention(let count):
                 Text(count, format: .number)
-                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     // White on system orange is about 2:1; black reads at roughly 10:1.
                     .foregroundStyle(.black)
                     .padding(.horizontal, 4)

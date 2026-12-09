@@ -117,7 +117,10 @@ enum ComposerKeys {
             // answers a card or stops the agent. Closing Find must not stop a turn.
             if context.isFindVisible { return .dismissFind }
             if context.isHistoryVisible { return .dismissHistory }
-            if context.canRejectPermission { return .rejectPermission }
+            // Like Return above: an Esc meant for the message being written must not reject a tool
+            // call. It must not fall through to stopping the turn either, which would reject the
+            // call and throw away the turn with it.
+            if context.canRejectPermission { return context.isDraftEmpty ? .rejectPermission : .swallow }
             if context.isQuestionOpen, context.isDraftEmpty { return .declineQuestion }
             // Never left to the text view, where Esc opens the word completion list.
             return context.isTurnRunning ? .cancelTurn : .swallow

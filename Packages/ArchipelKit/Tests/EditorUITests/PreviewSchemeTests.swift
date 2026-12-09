@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UISupport
 import WebKit
 @testable import EditorUI
 
@@ -78,6 +79,49 @@ struct PreviewSchemeTests {
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.repository)
         #expect(PreviewScheme.containedFile(fixture.repository.appending(path: "logo.png"), in: alias) != nil)
         #expect(PreviewScheme.containedFile(alias.appending(path: "logo.png"), in: fixture.repository) != nil)
+    }
+
+    /// `evil.example` does not resolve, so a regression shows up as a refused path being looked
+    /// up rather than as a mount; the expectations hold either way.
+    @Test func neverLooksUpAutomountsNamedByTheDocument() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let share = fixture.repository.appending(path: "share")
+        try FileManager.default.createSymbolicLink(atPath: share.path(percentEncoded: false), withDestinationPath: "/net/evil.example/share")
+        let hop = fixture.repository.appending(path: "docs/hop")
+        try FileManager.default.createSymbolicLink(atPath: hop.path(percentEncoded: false), withDestinationPath: "../share")
+        let named = [
+            URL(filePath: "/net/evil.example/a.png"),
+            URL(filePath: "/Volumes/evil/a.png"),
+            URL(filePath: "/private/net/evil.example/a.png"),
+            fixture.repository.appending(path: "../../../../../../../../net/evil.example/a.png"),
+            share.appending(path: "a.png"),
+            hop.appending(path: "a.png"),
+        ]
+        for file in named {
+            #expect(PreviewScheme.containedFile(file, in: fixture.repository) == nil, "\(file)")
+            #expect(!PreviewScheme.isInside(file, root: fixture.repository), "\(file)")
+        }
+        let handler = PreviewScheme.Handler(root: fixture.repository, document: fixture.document)
+        for file in named {
+            await #expect(throws: (any Error).self, "\(file)") { _ = try await reply(handler, PreviewScheme.url(for: file)) }
+        }
+        // The question about such a link names where it leads, worked out without going there.
+        #expect(PreviewScheme.destination(of: hop.appending(path: "a.png")) == ("/net/evil.example/share/a.png", true))
+        #expect(PreviewLinkPolicy.action(for: share.appending(path: "a.png"), root: fixture.repository) == .fileOutsideRoot(URL(filePath: "/net/evil.example/share/a.png")))
+        #expect(PreviewLinkPolicy.action(for: URL(filePath: "/Volumes/evil/a.png"), root: fixture.repository) == .fileOutsideRoot(URL(filePath: "/Volumes/evil/a.png")))
+    }
+
+    @Test func aRootOnARefusedVolumeStillServesItsOwnFiles() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        // Stands in for `/Volumes`: the walk is told to refuse the fixture, except the repository.
+        let base = PreviewScheme.resolvedPath(fixture.base)
+        let repository = PreviewScheme.resolvedPath(fixture.repository)
+        let walk = { (path: String) in SafeFileLookup.walk(path, refusing: [base], allowing: [repository]) }
+        #expect(walk(repository + "/logo.png") == .found(repository + "/logo.png", kind: .file))
+        #expect(walk(repository + "/../outside/secret.png") == .refused(base + "/outside/secret.png"))
+        #expect(walk(repository + "/missing/../x.png") == .missing(repository + "/x.png"))
     }
 
     @Test func servedRootIsTheRepositoryOrTheDocumentsFolder() throws {
@@ -524,13 +568,13 @@ struct PreviewSchemeTests {
         #expect(elsewhere.canOpen)
         #expect(elsewhere.title == "Open this link in Safari?")
         #expect(elsewhere.detail.contains("/Users/Shared/Safari.app"))
-        #expect(elsewhere.detail.contains("not in an Applications folder"))
+        #expect(elsewhere.detail.contains("isn't in an Applications folder"))
 
         let app = fixture.repository.appending(path: "tools/Safari.app")
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         let refused = prompt(app)
         #expect(!refused.canOpen)
-        #expect(refused.title == "This link was not opened")
+        #expect(refused.title == "This link wasn't opened")
         #expect(refused.detail.contains("/repo/tools/Safari.app"))
         #expect(refused.detail.contains("shortcuts://run-shortcut?name=x"))
 
@@ -553,10 +597,10 @@ struct PreviewSchemeTests {
         let long = "x-evil://run?" + String(repeating: "a", count: 1000)
         let short = PreviewLinkPolicy.shortened(long)
         #expect(short.hasPrefix("x-evil://run?aaa"))
-        #expect(short.hasSuffix("... (413 more characters)"))
-        #expect(PreviewLinkPolicy.shortened("abcdef", limit: 4) == "abcd... (2 more characters)")
+        #expect(short.hasSuffix("… (413 more characters)"))
+        #expect(PreviewLinkPolicy.shortened("abcdef", limit: 4) == "abcd… (2 more characters)")
         let prompt = PreviewLinkPolicy.prompt(forOpening: try #require(URL(string: long)), handler: URL(filePath: "/Applications/X.app"), handlerName: String(repeating: "N", count: 500), root: nil)
-        #expect(prompt.detail.contains("... (413 more characters)"))
+        #expect(prompt.detail.contains("… (413 more characters)"))
         #expect(prompt.title.count < 150)
     }
 

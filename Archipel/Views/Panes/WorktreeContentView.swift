@@ -180,6 +180,9 @@ private struct PaneStack<Content: View>: View {
     @State private var weights: [Pane.ID: CGFloat] = [:]
     /// The widths of the two panes next to the divider being dragged, as they were when the drag began.
     @State private var dragOrigin: (leading: CGFloat, trailing: CGFloat)?
+    /// A drag that is cancelled (an app switch, a sheet) never reaches `onEnded`. This resets on
+    /// its own either way, so the drag is wrapped up from here too.
+    @GestureState private var isDragging = false
 
     private static var dividerWidth: CGFloat { 1 }
     /// How far to either side of the hairline a drag may start.
@@ -200,6 +203,19 @@ private struct PaneStack<Content: View>: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
         }
+        .onChange(of: isDragging) { _, dragging in
+            if !dragging { finishDrag() }
+        }
+    }
+
+    /// Keeps the widths the divider was left at. Runs from both `onEnded` and the reset of
+    /// `isDragging`, in whichever order they come, so only the first one commits: the second
+    /// would otherwise store the shares the panes had before the drag.
+    private func finishDrag() {
+        dragOrigin = nil
+        guard !weights.isEmpty else { return }
+        onResize(panes.map { Double(weight(of: $0)) })
+        weights = [:]
     }
 
     private func weight(of pane: Pane) -> CGFloat {
@@ -225,16 +241,13 @@ private struct PaneStack<Content: View>: View {
                     .pointerStyle(.columnResize)
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .updating($isDragging) { _, dragging, _ in dragging = true }
                             .onChanged { drag in
                                 let origin = dragOrigin ?? (widths[index], widths[index + 1])
                                 dragOrigin = origin
                                 resize(index, origin: origin, by: drag.translation.width)
                             }
-                            .onEnded { _ in
-                                dragOrigin = nil
-                                onResize(panes.map { Double(weight(of: $0)) })
-                                weights = [:]
-                            }
+                            .onEnded { _ in finishDrag() }
                     )
             }
             // Above the pane that follows, which would otherwise take the clicks on its side of the hairline.
@@ -401,7 +414,7 @@ private struct PaneView: View {
     /// Only agents that can run either way have an Option-click to mention.
     private func startHelp(for agent: any AgentAdapter) -> String {
         guard agent.acp != nil else { return "" }
-        return "Option-click to open in \(model.defaultInterface(for: agent).other.title)"
+        return String(localized: "Option-click to open in \(model.defaultInterface(for: agent).other.title)")
     }
 }
 
@@ -491,7 +504,7 @@ private struct SessionContent: View {
                 .equatable()
             } else if let failure = model.launchFailures[sessionID] {
                 ContentUnavailableView {
-                    Label("Could Not Start", systemImage: "exclamationmark.triangle")
+                    Label("Can't Start", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(failure)
                 } actions: {
@@ -503,6 +516,7 @@ private struct SessionContent: View {
                         openSettings()
                     }
                     .buttonStyle(.glass)
+                    .untinted()
                     .controlSize(.large)
                 }
             } else {
@@ -518,7 +532,7 @@ private struct SessionContent: View {
             ZStack {
                 if let signIn {
                     SignInTerminalBar(
-                        agentName: model.chats[sessionID]?.agentName ?? "the agent",
+                        agentName: model.chats[sessionID]?.agentName ?? String(localized: "the agent"),
                         exitCode: signIn.exitCode,
                         command: signIn.summary.caption
                     ) {
@@ -552,11 +566,12 @@ private struct ExitedBar: View {
 
     var body: some View {
         BottomActionBar(
-            code == 0 ? "This session has ended." : "This session exited with code \(code).",
+            code == 0 ? String(localized: "This session has ended.") : String(localized: "This session exited with code \(code)."),
             systemImage: code == 0 ? "stop.circle" : "exclamationmark.triangle"
         ) {
             Button("Close", systemImage: "xmark", action: close)
                 .buttonStyle(.glass)
+                .untinted()
             Button("Restart", systemImage: "arrow.clockwise", action: restart)
                 .buttonStyle(.glassProminent)
         }
@@ -585,7 +600,7 @@ private struct ExitedBar: View {
         .preferredColorScheme(.dark)
 }
 
-#Preview("Could Not Start") {
+#Preview("Can't Start") {
     WorktreeContentView()
         .environment(AppModel.launchFailurePreview())
         .frame(width: 900, height: 500)

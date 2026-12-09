@@ -30,10 +30,14 @@ struct RunChatSlot: View {
             .equatable()
             // One worker's scroll position and folds must not carry over to the next.
             .id(ObjectIdentifier(chat))
-        } else if session?.endedAt != nil {
-            RunQuietMessage("The conversation is not kept after a relaunch.", systemImage: "text.bubble")
+        } else if let session, session.endedAt != nil {
+            // A session that never reported ready ended before there was a conversation to keep.
+            RunQuietMessage(
+                session.isReady ? String(localized: "The conversation isn't kept after a relaunch.") : String(localized: "This session ended before it started."),
+                systemImage: "text.bubble"
+            )
         } else if !isRunActive {
-            RunQuietMessage("This part of the run never started.", systemImage: "text.bubble")
+            RunQuietMessage(String(localized: "This part of the run never started."), systemImage: "text.bubble")
         } else {
             VStack(spacing: 10) {
                 ProgressView()
@@ -135,7 +139,7 @@ struct RunQuietMessage: View {
 }
 
 #Preview("Chat Gone, Dark") {
-    RunQuietMessage("The conversation is not kept after a relaunch.", systemImage: "text.bubble")
+    RunQuietMessage("The conversation isn't kept after a relaunch.", systemImage: "text.bubble")
         .frame(width: 480, height: 300)
         .background(Color(nsColor: .textBackgroundColor))
         .preferredColorScheme(.dark)

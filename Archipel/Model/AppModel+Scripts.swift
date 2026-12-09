@@ -13,8 +13,8 @@ struct ScriptRun: Equatable {
 extension ScriptKind {
     var title: String {
         switch self {
-        case .setup: "Setup"
-        case .run: "Run"
+        case .setup: String(localized: "Setup")
+        case .run: String(localized: "Run")
         }
     }
 }

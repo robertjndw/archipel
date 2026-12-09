@@ -64,7 +64,7 @@ extension AppModel {
         do {
             try runStore.save(run)
         } catch {
-            problem = "The run could not be created. \(error.localizedDescription)"
+            problem = String(localized: "The run couldn't be created. \(error.localizedDescription)")
             return
         }
         orchestrator.add(makeEntry(for: run, in: worktree), for: run.id)
@@ -89,11 +89,11 @@ extension AppModel {
             orchestrator.add(entry, for: id)
             entry.engine.relaunched()
         } catch RunStore.LoadError.missing {
-            orchestrator.markUnavailable(id, reason: "This run's file is gone.")
+            orchestrator.markUnavailable(id, reason: String(localized: "This run's file is gone."))
         } catch RunStore.LoadError.newerFormat {
-            orchestrator.markUnavailable(id, reason: "This run was made by a newer version of Archipel.")
+            orchestrator.markUnavailable(id, reason: String(localized: "This run was made by a newer version of Archipel."))
         } catch RunStore.LoadError.damaged {
-            orchestrator.markUnavailable(id, reason: "This run's file could not be read and was moved aside.")
+            orchestrator.markUnavailable(id, reason: String(localized: "This run's file couldn't be read and was moved aside."))
         } catch {
             orchestrator.markUnavailable(id, reason: error.localizedDescription)
         }
@@ -207,7 +207,7 @@ extension AppModel {
         let state = RunAttention.state(
             of: engine.run,
             pendingPermission: engine.pendingPermissions.first?.ask.title,
-            pendingQuestion: engine.pendingQuestions.first.map { $0.message.isEmpty ? "The planner has a question." : $0.message },
+            pendingQuestion: engine.pendingQuestions.first.map { $0.message.isEmpty ? String(localized: "The planner has a question.") : $0.message },
             persistenceFailed: engine.persistenceError != nil
         )
         // The planner's chat is also typed into by the user, and the run only hears of such a turn
@@ -318,15 +318,15 @@ extension AppModel {
         else { return nil }
         let running = engine.run.plan.allTasks.filter { $0.status == .running }.count
         let detail = switch running {
-        case 0: "The run is not finished."
-        case 1: "1 task is running."
-        default: "\(running) tasks are running."
+        case 0: String(localized: "The run isn't finished.")
+        case 1: String(localized: "1 task is running.")
+        default: String(localized: "\(running) tasks are running.")
         }
         return RunStopRequest(
             runID: id,
             tab: tab,
-            title: "Stop the run “\(engine.run.displayTitle)” and close it?",
-            message: "\(detail) Changes made so far stay in the worktree."
+            title: String(localized: "Stop the run “\(engine.run.displayTitle)” and close it?"),
+            message: String(localized: "\(detail) Changes made so far stay in the worktree.")
         )
     }
 
@@ -341,13 +341,13 @@ extension AppModel {
 /// What the menus say and do about a run, in one place so the tab's menu, the Tab menu and the
 /// palette cannot drift apart.
 extension OrchestratorTab {
-    static let unavailableHint = "A run needs an agent that can chat. Enable one in Settings."
+    static let unavailableHint = String(localized: "A run needs an agent that can chat. Enable one in Settings.")
 
     /// Shown under the tab's title in its tooltip.
     static func tooltip(for run: OrchestratorRun?) -> String {
         guard let run, !run.goal.isEmpty else { return kindName }
         let progress = run.progress
-        let counts = progress.total > 0 ? "\n\(progress.done) of \(progress.total) tasks" : ""
+        let counts = progress.total > 0 ? String(localized: "\n\(progress.done) of \(progress.total) tasks") : ""
         return kindName + "\n" + run.goal + counts
     }
 
@@ -356,8 +356,8 @@ extension OrchestratorTab {
 
         var title: String {
             switch self {
-            case .pause: "Pause Run"
-            case .resume: "Resume Run"
+            case .pause: String(localized: "Pause Run")
+            case .resume: String(localized: "Resume Run")
             }
         }
 
@@ -379,9 +379,15 @@ extension OrchestratorTab {
             case .executing, .reviewing, .replanning, .finalReview: return .pause
             case .planning, .awaitingPlanApproval, .completed, .stopped: return nil
             }
-        case .userPaused, .interrupted, .stalled, .limit, .checkpointFailed, .agentUnavailable:
+        case .stalled:
+            // A quiet agent is still at its turn; the run's bar offers waiting on it.
+            return .pause
+        case .userPaused, .interrupted, .limit, .checkpointFailed, .agentUnavailable:
             return .resume
-        case .blocker, .signOff, .reviewCapReached, .checkFailed, .plannerNeedsUser:
+        case .plannerNeedsUser:
+            // Answered in the planner's chat. With no chat left to answer in, Resume reopens it.
+            return run.agentSessions.contains { $0.role == .planner && $0.endedAt == nil } ? nil : .resume
+        case .blocker, .signOff, .reviewCapReached, .checkFailed:
             return nil
         }
     }

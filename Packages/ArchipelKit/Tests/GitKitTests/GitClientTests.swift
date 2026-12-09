@@ -267,6 +267,24 @@ final class GitClientTests {
         #expect(try await local.value.stdout == "finished\n")
     }
 
+    @Test func aLocalReadThatHangsIsStoppedButAWriteIsNot() async throws {
+        // What a hung fsmonitor hook or a dead network share does to a status: git never returns.
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            _ = try await GitProcess.run(["-c", "alias.hang=!sleep 60", "hang"], in: repo, readOnly: true, readTimeout: .seconds(1))
+            Issue.record("expected the hanging read to be stopped")
+        } catch let error as GitError {
+            #expect(error.message.contains("didn't finish"))
+        }
+        // Well short of the sleep; the margin is for a busy CI runner.
+        #expect(clock.now - start < .seconds(45))
+
+        let write = try await GitProcess.run(["-c", "alias.slow=!sleep 2; echo done", "slow"], in: repo, readOnly: false, readTimeout: .seconds(1))
+        #expect(write.status == 0)
+        #expect(write.stdout == "done\n")
+    }
+
     @Test func cancelledBeforeItsTurnNeverStarts() async throws {
         let marker = base.appending(path: "started")
         let task = Task { [repo] in
@@ -432,7 +450,7 @@ final class GitClientTests {
             try await failing.discardUnstaged([GitFileChange(path: "other.txt", kind: .untracked)], in: repo)
             Issue.record("expected the failed move to be reported")
         } catch let error as GitError {
-            #expect(error.message.hasPrefix("other.txt was left in place because it could not be moved to the Trash: "))
+            #expect(error.message.hasPrefix("other.txt was left in place because it couldn't be moved to the Trash: "))
         }
     }
 
@@ -798,6 +816,81 @@ final class GitClientTests {
         #expect(try await git.summary(in: wt).upstream == nil)
     }
 
+    @Test func branchNamesStayPlainBesideATagOrLocalBranchOfTheSameName() async throws {
+        try write("a.txt", "a\n")
+        try await commitAll()
+        try await sh("branch", "v2.0")
+        try await sh("tag", "v2.0")
+        // A local branch named like a remote-tracking one, which `refname:short` answers with `remotes/origin/x`.
+        try await sh("branch", "origin/x")
+        try await sh("update-ref", "refs/remotes/origin/x", "main")
+        try await sh("update-ref", "refs/remotes/origin/main", "main")
+        try await sh("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/x")
+
+        #expect(try await git.localBranches(in: repo) == ["main", "origin/x", "v2.0"])
+        #expect(try await git.remoteBranches(in: repo) == ["origin/main", "origin/x"])
+        #expect(await git.remoteDefaultBranch(in: repo) == "origin/x")
+
+        try await git.switchBranch(to: .local("v2.0"), in: repo)
+        #expect(await git.currentBranch(in: repo) == "v2.0")
+    }
+
+    @Test func aFailingPostCheckoutHookDoesNotUndoAWorktreeOrSwitch() async throws {
+        try write("a.txt", "a\n")
+        try await commitAll()
+        try await sh("branch", "existing")
+        let hooks = repo.appending(path: ".git/hooks")
+        try await sh("config", "core.hooksPath", hooks.path)
+        let hook = hooks.appending(path: "post-checkout")
+        let ran = base.appending(path: "hook-ran")
+        try "#!/bin/sh\necho ran >> '\(ran.path)'\necho 'hook says no' >&2\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+
+        let fresh = base.appending(path: "wt-hook-fresh")
+        let existing = base.appending(path: "wt-hook-existing")
+        try await git.addWorktree(repository: repo, path: fresh, branch: "fresh", createBranch: true, base: "main")
+        try await git.addWorktree(repository: repo, path: existing, branch: "existing", createBranch: false)
+        let entries = try await git.worktrees(of: repo)
+        #expect(Set(entries.map(\.path.path)) == [repo.path, fresh.path, existing.path])
+        #expect(Set(entries.compactMap(\.branch)) == ["main", "fresh", "existing"])
+        // The hook really ran and failed both adds, rather than being skipped.
+        #expect(try String(contentsOf: ran, encoding: .utf8) == "ran\nran\n")
+
+        try await git.switchBranch(to: .new("newer", base: nil), in: repo)
+        #expect(await git.currentBranch(in: repo) == "newer")
+        try await git.switchBranch(to: .local("main"), in: repo)
+        #expect(await git.currentBranch(in: repo) == "main")
+        // Already on the branch: the switch changed nothing, so the hook's failure still counts.
+        await #expect(throws: GitError.self) { try await self.git.switchBranch(to: .local("main"), in: self.repo) }
+        // A branch checked out elsewhere is refused before the hook runs.
+        await #expect(throws: GitError.self) { try await self.git.switchBranch(to: .local("existing"), in: self.repo) }
+        #expect(await git.currentBranch(in: repo) == "main")
+    }
+
+    @Test func aWorktreeThatFailsToCheckOutLeavesNoNewBranchBehind() async throws {
+        try write(".gitattributes", "a.txt filter=broken\n")
+        try write("a.txt", "a\n")
+        try await commitAll()
+        try await sh("branch", "taken")
+        // A smudge filter that fails makes the checkout fail, after git has created the branch.
+        try await sh("config", "filter.broken.smudge", "false")
+        try await sh("config", "filter.broken.clean", "cat")
+        try await sh("config", "filter.broken.required", "true")
+
+        let path = base.appending(path: "wt-broken")
+        await #expect(throws: GitError.self) {
+            try await self.git.addWorktree(repository: self.repo, path: path, branch: "fresh", createBranch: true)
+        }
+        #expect(!FileManager.default.fileExists(atPath: path.path))
+        #expect(try await git.localBranches(in: repo) == ["main", "taken"])
+
+        // A branch that was there before the call is not this call's to delete.
+        await #expect(throws: GitError.self) {
+            try await self.git.addWorktree(repository: self.repo, path: path, branch: "taken", createBranch: false)
+        }
+        #expect(try await git.localBranches(in: repo) == ["main", "taken"])
+    }
+
     @Test func deleteBranchThrowsForUnknownBranch() async throws {
         try write("a.txt", "a\n")
         try await commitAll()
@@ -987,6 +1080,13 @@ final class GitClientTests {
         try write("b.txt", "")
         try write("untracked.txt", "ignored by the stat\n")
         #expect(try await git.diffStat(in: repo) == GitDiffStat(insertions: 2, deletions: 2))
+    }
+
+    @Test func diffStatWorksBesideAFileNamedHEAD() async throws {
+        try write("HEAD", "one\n")
+        try await commitAll()
+        try write("HEAD", "one\ntwo\n")
+        #expect(try await git.diffStat(in: repo) == GitDiffStat(insertions: 1, deletions: 0))
     }
 
     // MARK: Helpers

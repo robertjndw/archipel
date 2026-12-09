@@ -86,14 +86,14 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static var categories: Set<UNNotificationCategory> {
-        let allow = UNNotificationAction(identifier: Action.allow, title: "Allow", options: [])
-        let deny = UNNotificationAction(identifier: Action.deny, title: "Deny", options: [])
+        let allow = UNNotificationAction(identifier: Action.allow, title: String(localized: "Allow"), options: [])
+        let deny = UNNotificationAction(identifier: Action.deny, title: String(localized: "Deny"), options: [])
         let reply = UNTextInputNotificationAction(
             identifier: Action.reply,
-            title: "Reply",
+            title: String(localized: "Reply"),
             options: [],
-            textInputButtonTitle: "Send",
-            textInputPlaceholder: "Message to the agent"
+            textInputButtonTitle: String(localized: "Send"),
+            textInputPlaceholder: String(localized: "Message to the agent")
         )
         return [
             UNNotificationCategory(identifier: Category.permission.rawValue, actions: [allow, deny], intentIdentifiers: []),

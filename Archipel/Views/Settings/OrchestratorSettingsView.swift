@@ -7,6 +7,7 @@ import SwiftUI
 /// these can be changed for one run in its tab, so this only sets where runs begin.
 struct OrchestratorSettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let efforts: [RunEffort] = [.economy, .balanced, .thorough]
     private static let roles: [RunRole] = [.planner, .worker, .reviewer]
@@ -76,6 +77,7 @@ struct OrchestratorSettingsView: View {
                             ForEach(agents, id: \.id) { agent in
                                 Label(agent.displayName, symbol: agent.symbolName).tag(agent.id)
                             }
+                            missingChoice(agent(for: role).wrappedValue, among: agents)
                         }
                         .accessibilityIdentifier("settings.orchestrator.\(role.rawValue).agent")
                     }
@@ -106,7 +108,7 @@ struct OrchestratorSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                             .opacity(isAsking ? 1 : 0)
-                            .animation(.default, value: isAsking)
+                            .animation(reduceMotion ? nil : Motion.disclosure, value: isAsking)
                             .accessibilityLabel("Asking \(agent.displayName) for its models")
                             .accessibilityHidden(!isAsking)
                     }
@@ -131,6 +133,16 @@ struct OrchestratorSettingsView: View {
         }
     }
 
+    /// A stored agent that is no longer offered still has to show up, or the pop-up looks empty.
+    @ViewBuilder
+    private func missingChoice(_ id: String, among agents: [any AgentAdapter]) -> some View {
+        if id != Self.defaultAgentTag, !agents.contains(where: { $0.id == id }) {
+            let adapter = model.agentRegistry.adapter(id: id)
+            let reason = adapter == nil ? String(localized: "Not Installed") : model.settings.isEnabled(id) ? String(localized: "Unavailable") : String(localized: "Off")
+            Text("\(adapter?.displayName ?? id) (\(reason))").tag(id)
+        }
+    }
+
     private func agent(for role: RunRole) -> Binding<String> {
         Binding {
             model.settings.orchestratorRoleAgents[role.rawValue] ?? Self.defaultAgentTag
@@ -140,7 +152,7 @@ struct OrchestratorSettingsView: View {
     }
 
     private func modelControl(_ adapter: any AgentAdapter, _ effort: RunEffort, catalog: AgentModelCatalog?) -> some View {
-        AgentModelControl(agent: adapter, catalog: catalog, title: "\(effort.title) Model", width: Self.modelWidth,
+        AgentModelControl(agent: adapter, catalog: catalog, title: String(localized: "\(effort.title) Model"), width: Self.modelWidth,
                           selection: tier(adapter.id, effort, \.model))
             .accessibilityIdentifier("settings.orchestrator.\(adapter.id).\(effort.rawValue).model")
     }
@@ -151,7 +163,7 @@ struct OrchestratorSettingsView: View {
             // An agent without thinking levels gets no control for them: nothing chosen here would apply.
             if !catalog.thoughtLevels.isEmpty {
                 CatalogPicker(
-                    title: "\(effort.title) Thinking", defaultTitle: "Default", shown: catalog.thoughtLevels,
+                    title: String(localized: "\(effort.title) Thinking"), defaultTitle: String(localized: "Default"), shown: catalog.thoughtLevels,
                     selection: tier(agent, effort, \.thoughtLevel), resolve: catalog.thoughtLevel(matching:)
                 )
                 .labelsHidden()

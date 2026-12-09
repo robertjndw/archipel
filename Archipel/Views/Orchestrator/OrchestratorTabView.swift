@@ -29,7 +29,7 @@ struct OrchestratorTabView: View {
                 unavailable(reason)
             } else if let entry = model.orchestrator.entry(for: runID) {
                 if entry.engine.isReadOnly {
-                    unavailable("This run was made by a newer version of Archipel. Update Archipel to open it.")
+                    unavailable(String(localized: "This run was made by a newer version of Archipel. Update Archipel to open it."))
                 } else {
                     RunTabContent(
                         entry: entry,
@@ -241,22 +241,22 @@ private struct RunTabContent: View {
 
     private static func headerStatus(of run: OrchestratorRun, waiting: Bool) -> (RunItemStatus?, String?, String) {
         switch run.phase {
-        case .completed: return (.done, nil, "Finished")
-        case .stopped: return (nil, "stop.circle", "Stopped")
+        case .completed: return (.done, nil, String(localized: "Finished"))
+        case .stopped: return (nil, "stop.circle", String(localized: "Stopped"))
         default: break
         }
         switch run.hold {
-        case .userPaused?, .interrupted?: return (.interrupted, nil, "Paused")
-        case .some: return (.needsUser, nil, "Needs you")
+        case .userPaused?, .interrupted?: return (.interrupted, nil, String(localized: "Paused"))
+        case .some: return (.needsUser, nil, String(localized: "Needs you"))
         case nil: break
         }
-        if waiting || run.isEditingPlan { return (.needsUser, nil, "Needs you") }
-        if !run.hasStarted { return (nil, "circle.dashed", "Not started") }
+        if waiting || run.isEditingPlan { return (.needsUser, nil, String(localized: "Needs you")) }
+        if !run.hasStarted { return (nil, "circle.dashed", String(localized: "Not started")) }
         if run.phase == .planning {
-            let thinking = run.agentSessions.last { $0.role == .planner }?.awaitingReply ?? true
-            return thinking ? (.working, nil, "Planning") : (nil, "text.bubble", "Your turn")
+            let thinking = run.agentSessions.last { $0.role == .planner }.map(RunAttention.isWorking) ?? true
+            return thinking ? (.working, nil, String(localized: "Planning")) : (nil, "text.bubble", String(localized: "Your turn"))
         }
-        return (.working, nil, "Working")
+        return (.working, nil, String(localized: "Working"))
     }
 
     /// What waits for the user, for the header's status and the bottom bars: the row a hold names,

@@ -125,7 +125,7 @@ public final class MarkdownPathLinker: Sendable {
         } else {
             return nil
         }
-        let standardized = NSString(string: absolute).standardizingPath
+        let standardized = SafeFileLookup.lexicallyStandardized(absolute)
         guard standardized.hasPrefix("/"), standardized != "/" else { return nil }
         // The lookup refuses these as well, but checking first keeps them out of the cache.
         guard isInsideBase(standardized) || !Self.unsafePrefixes.contains(where: { SafeFileLookup.isPath(standardized, inside: $0) }) else {

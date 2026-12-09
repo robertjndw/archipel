@@ -1,4 +1,4 @@
-import AgentKit
+@testable import AgentKit
 import ArchipelCore
 import Foundation
 import Testing
@@ -210,6 +210,12 @@ struct OpenCodeAdapterTests {
         """
         let plugins = try #require(OpenCodeCLIConfig.userPlugins(in: Data(text.utf8)))
         #expect(plugins == [#""one""#, #"["two",{"k":"v"}]"#])
+    }
+
+    @Test func aLineCommentEndsAtACRLFLineEnding() throws {
+        let text = "{\r\n  // the plugins\r\n  \"plugins\": [\"one\"] // trailing\r\n}\r\n"
+        #expect(OpenCodeCLIConfig.stripComments(text) == "{\r\n  \r\n  \"plugins\": [\"one\"] \r\n}\r\n")
+        #expect(OpenCodeCLIConfig.userPlugins(in: Data(text.utf8)) == [#""one""#])
     }
 
     @Test func missingPluginsMeansNone() {

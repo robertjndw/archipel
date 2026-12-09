@@ -16,6 +16,7 @@ struct MCPServerSheet: View {
     @State private var edited: [MCPServerConfig.Problem.Field] = []
     @State private var hasTriedToSave = false
     @State private var saveError: String?
+    @State private var confirmsRemove = false
 
     init(store: MCPServerStore, server: MCPServerConfig? = nil) {
         self.store = store
@@ -91,13 +92,11 @@ struct MCPServerSheet: View {
             } header: {
                 Text(isCommand ? "Environment" : "Headers")
             } footer: {
-                Text("Values are kept in your Keychain.")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            if let saveError {
-                Section {
+                if let saveError {
                     SheetFailureLabel(saveError)
+                } else {
+                    Text("Values are kept in your Keychain.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -113,20 +112,26 @@ struct MCPServerSheet: View {
             }
             if !isNew {
                 ToolbarItem(placement: .destructiveAction) {
-                    Button("Remove Server") {
-                        store.remove(draft.id)
-                        dismiss()
-                    }
+                    Button("Remove Server", role: .destructive) { confirmsRemove = true }
                     .accessibilityIdentifier("settings.mcp.sheet.remove")
                 }
             }
             ToolbarItem(placement: .confirmationAction) {
+                // Stays enabled so a press with errors shows their notes, which save() does.
                 Button(isNew ? "Add" : "Save", action: save)
-                    .disabled(problems.contains { $0.severity == .error })
                     .accessibilityIdentifier("settings.mcp.sheet.save")
             }
         }
         .sheetButtons()
+        .confirmationDialog("Remove “\(draft.name.isEmpty ? String(localized: "Untitled") : draft.name)”?", isPresented: $confirmsRemove) {
+            Button("Remove Server", role: .destructive) {
+                store.remove(draft.id)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Its values are deleted from your Keychain. Chats started afterwards no longer get this server.")
+        }
     }
 
     private func variableRow(
@@ -150,6 +155,7 @@ struct MCPServerSheet: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
+                .help(isCommand ? "Remove Variable" : "Remove Header")
                 .accessibilityIdentifier("settings.mcp.sheet.variable.\(index).remove")
             }
             note(for: .variable(variable.id))
@@ -168,22 +174,22 @@ struct MCPServerSheet: View {
            let problem = problems.first(where: { $0.field == field }) {
             Text(Self.text(for: problem.kind))
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(problem.severity == .error ? .red : .orange)
         }
     }
 
     static func text(for kind: MCPServerConfig.Problem.Kind) -> String {
         switch kind {
-        case .emptyName: "Enter a name."
-        case .duplicateName: "Another server already has this name."
-        case .emptyCommand: "Enter a command."
-        case .malformedArguments: "This has an unclosed quote or a trailing backslash."
-        case .invalidURL: "Enter an address that starts with http:// or https://."
-        case .credentialsInURL, .secretInQuery: "This address seems to contain a token. Put it in a header instead."
-        case .emptyVariableName: "Enter a name."
-        case .duplicateVariableName: "Another entry has this name."
-        case .invalidHeaderName: "A header name can't contain spaces or colons."
-        case .invalidEnvironmentName: "A variable name can't contain spaces or =."
+        case .emptyName: String(localized: "Enter a name.")
+        case .duplicateName: String(localized: "Another server already has this name.")
+        case .emptyCommand: String(localized: "Enter a command.")
+        case .malformedArguments: String(localized: "This has an unclosed quote or a trailing backslash.")
+        case .invalidURL: String(localized: "Enter an address that starts with http:// or https://.")
+        case .credentialsInURL, .secretInQuery: String(localized: "This address seems to contain a token. Put it in a header instead.")
+        case .emptyVariableName: String(localized: "Enter a name.")
+        case .duplicateVariableName: String(localized: "Another entry has this name.")
+        case .invalidHeaderName: String(localized: "A header name can't contain spaces or colons.")
+        case .invalidEnvironmentName: String(localized: "A variable name can't contain spaces or =.")
         }
     }
 

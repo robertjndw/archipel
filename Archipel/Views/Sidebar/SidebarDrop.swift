@@ -323,6 +323,7 @@ private struct SidebarDropTarget: ViewModifier {
 private struct SidebarDropModifier: ViewModifier {
     @State private var controller: SidebarDropController
     @Environment(\.windowCornerRadius) private var windowRadius
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: AppModel, reorder: ProjectReorderState) {
         _controller = State(initialValue: SidebarDropController(model: model, reorder: reorder))
@@ -352,14 +353,14 @@ private struct SidebarDropModifier: ViewModifier {
             .overlay {
                 if controller.showsFolderTarget {
                     outline
-                        .fill(.tint.opacity(0.08))
-                        .strokeBorder(.tint, lineWidth: 2)
+                        .fill(.tint.opacity(0.12))
+                        .strokeBorder(.tint, lineWidth: 1.5)
                         .padding(Self.inset)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
             }
-            .animation(Motion.hover, value: controller.showsFolderTarget)
+            .animation(reduceMotion ? nil : Motion.hover, value: controller.showsFolderTarget)
     }
 }
 

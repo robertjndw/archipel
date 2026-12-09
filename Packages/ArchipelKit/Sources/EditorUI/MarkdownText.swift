@@ -309,7 +309,7 @@ struct MarkdownCodeBlock: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     // Nothing to cover up here, so no need to hide it until hover.
-                    copyButton(alwaysVisible: true)
+                    copyButton(floating: false)
                 }
                 .padding(.leading, MarkdownMetrics.codePadding)
                 .padding(.trailing, 6)
@@ -329,10 +329,7 @@ struct MarkdownCodeBlock: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .topTrailing) {
             if language == nil {
-                // The backing keeps the button legible when it lands on a long first line. Glass, as
-                // every floating control in the app is; the app uses no materials.
-                copyButton(alwaysVisible: false)
-                    .glassEffect(.regular, in: .capsule)
+                copyButton(floating: true)
                     .padding(6)
             }
         }
@@ -343,10 +340,12 @@ struct MarkdownCodeBlock: View {
         }
     }
 
-    /// Without a header the button sits on top of the code, so it hides until hover. It also
-    /// shows on keyboard focus, otherwise tabbing lands on an invisible button.
-    private func copyButton(alwaysVisible: Bool) -> some View {
-        Button(action: copy) {
+    /// Without a header the button floats on top of the code, so it hides until hover. It also
+    /// shows on keyboard focus, otherwise tabbing lands on an invisible button. While hidden it
+    /// takes no clicks, or a click on the code's corner would copy it unseen; focus still reaches it.
+    private func copyButton(floating: Bool) -> some View {
+        let isShown = !floating || isHovering || isCopyFocused || copied
+        return Button(action: copy) {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .zoomedFrame(width: 22, height: 22)
@@ -357,7 +356,12 @@ struct MarkdownCodeBlock: View {
         .help("Copy")
         .accessibilityLabel(copied ? "Copied" : "Copy Code")
         .focused($isCopyFocused)
-        .opacity(alwaysVisible || isHovering || isCopyFocused || copied ? 1 : 0)
+        // The backing keeps a floating button legible when it lands on a long first line. Glass, as
+        // every floating control in the app is; the app uses no materials. Inside the opacity, so it
+        // hides with the button rather than leaving an empty capsule on every block.
+        .glassEffect(floating ? .regular : .identity, in: .capsule)
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
         .animation(reduceMotion ? nil : Motion.hover, value: isHovering || isCopyFocused)
         .task(id: copied) {
             guard copied else { return }

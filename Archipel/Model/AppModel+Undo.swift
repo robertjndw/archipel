@@ -23,7 +23,7 @@ extension AppModel {
     // MARK: Tabs
 
     func registerReopen(_ closed: ClosedTab) {
-        registerUndo("Close Tab") { $0.reopen(closed) }
+        registerUndo(String(localized: "Close Tab")) { $0.reopen(closed) }
     }
 
     private func reopen(_ closed: ClosedTab) {
@@ -31,7 +31,7 @@ extension AppModel {
         changingSelection { reopened = $0.reopen(closed) }
         guard let reopened else { return NSSound.beep() }
         // Through the normal close, so redoing it still asks about unsaved edits or a busy agent.
-        registerUndo("Close Tab") { $0.close(tab: reopened) }
+        registerUndo(String(localized: "Close Tab")) { $0.close(tab: reopened) }
     }
 
     /// `before` is where the tab was before a move or split. A drop that left it where it was
@@ -56,7 +56,7 @@ extension AppModel {
     /// `comments` are the worktree's review comments as they were when it went. The status poll
     /// forgets them once the worktree is gone, so the undo carries its own copy.
     func registerRestore(_ removed: RemovedWorktree, comments: [ReviewComment] = []) {
-        registerUndo("Remove Worktree") { $0.restore(removed, comments: comments) }
+        registerUndo(String(localized: "Remove Worktree")) { $0.restore(removed, comments: comments) }
     }
 
     private func restore(_ removed: RemovedWorktree, comments: [ReviewComment]) {
@@ -67,7 +67,7 @@ extension AppModel {
         for comment in comments { reviewComments.add(comment, in: removed.worktree.path) }
         refreshBranches()
         refreshWorktreeDiscovery()
-        registerUndo("Remove Worktree") { $0.removeKeepingFolder(removed.worktree.id) }
+        registerUndo(String(localized: "Remove Worktree")) { $0.removeKeepingFolder(removed.worktree.id) }
     }
 
     private func removeKeepingFolder(_ id: Worktree.ID) {
@@ -89,13 +89,13 @@ extension AppModel {
                 $0.hasCustomTitle = custom
             }
         }
-        registerUndo("Rename Session") { $0.setTitle(ofSession: id, to: old.title, custom: old.hasCustomTitle) }
+        registerUndo(String(localized: "Rename Session")) { $0.setTitle(ofSession: id, to: old.title, custom: old.hasCustomTitle) }
     }
 
     func renameProject(_ id: Project.ID, to name: String) {
         guard let old = workspace.project(id: id)?.name, old != name else { return }
         mutate { $0.renameProject(id: id, to: name) }
-        registerUndo("Rename Project") { $0.renameProject(id, to: old) }
+        registerUndo(String(localized: "Rename Project")) { $0.renameProject(id, to: old) }
     }
 
     func updateIsland(_ id: Island.ID, name: String, symbol: String, tint: Tint) {
@@ -109,7 +109,7 @@ extension AppModel {
                 island.tint = tint
             }
         }
-        let actionName = (old.symbol, old.tint) == (symbol, tint) ? "Rename Island" : "Edit Island"
+        let actionName = (old.symbol, old.tint) == (symbol, tint) ? String(localized: "Rename Island") : String(localized: "Edit Island")
         registerUndo(actionName) { $0.updateIsland(id, name: old.name, symbol: old.symbol, tint: old.tint) }
     }
 }

@@ -340,7 +340,7 @@ struct StatusBarPreview: View {
         .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Status bar preview")
-        .accessibilityValue(shown.isEmpty ? "Empty" : shown.map(\.title).formatted(.list(type: .and)))
+        .accessibilityValue(shown.isEmpty ? String(localized: "Empty") : shown.map(\.title).formatted(.list(type: .and)))
         .accessibilityHint("Its actions show or hide each item.")
         .statusBarMenu(settings)
         .accessibilityIdentifier("settings.statusBarPreview")
@@ -409,7 +409,7 @@ struct SidebarRowsPreview: View {
         // VoiceOver can't open a menu that only a right-click brings up.
         .accessibilityActions {
             ForEach(Self.parts, id: \.title) { part in
-                Button((settings[keyPath: part.setting] ? "Hide " : "Show ") + part.title) {
+                Button(settings[keyPath: part.setting] ? String(localized: "Hide \(part.title)") : String(localized: "Show \(part.title)")) {
                     settings[keyPath: part.setting].toggle()
                 }
             }
@@ -437,14 +437,14 @@ struct SidebarRowsPreview: View {
 
     /// The parts of a row the preview can show or hide, for its menu and its VoiceOver actions.
     private static let parts: [(title: String, setting: ReferenceWritableKeyPath<AppSettings, Bool>)] = [
-        ("Git Status", \.showsGitStatusInSidebar),
-        ("Pull Requests", \.showsPullRequests),
-        ("Agent Messages", \.showsAgentMessagesInSidebar),
+        (String(localized: "Git Status"), \.showsGitStatusInSidebar),
+        (String(localized: "Pull Requests"), \.showsPullRequests),
+        (String(localized: "Agent Messages"), \.showsAgentMessagesInSidebar),
     ]
 
     private var shownParts: String {
         let shown = Self.parts.filter { settings[keyPath: $0.setting] }.map { $0.title.localizedLowercase }
-        guard let first = shown.first else { return "Branch names only" }
+        guard let first = shown.first else { return String(localized: "Branch names only") }
         let list = shown.formatted(.list(type: .and))
         // Sentence case: only the list's first word starts with a capital.
         return first.prefix(1).localizedUppercase + list.dropFirst()

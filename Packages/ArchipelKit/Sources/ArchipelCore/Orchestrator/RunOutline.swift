@@ -66,6 +66,9 @@ public struct RunOutline: Equatable, Sendable {
             var rows = tasks.map { Self.taskRow($0, hold: run.hold) }
             let rounds = run.reviews.filter { $0.milestoneID == milestone.id }
             rows += rounds.map { Self.reviewRow($0, latest: $0.round == rounds.map(\.round).max(), run: run) }
+            // A revision can drop every task of a milestone. While editing a draft the section stays,
+            // so the user can add tasks back to it.
+            if rows.isEmpty, run.phase != .awaitingPlanApproval { continue }
             let done = tasks.filter { $0.status == .done }.count
             sections.append(Section(
                 id: milestone.id,
@@ -76,10 +79,10 @@ public struct RunOutline: Equatable, Sendable {
         }
 
         if !run.revisions.isEmpty {
-            sections.append(Section(id: "revisions", title: "Plan changes", rows: run.revisions.map { note in
+            sections.append(Section(id: "revisions", title: String(localized: "Plan changes"), rows: run.revisions.map { note in
                 Row(
                     id: .revision(note.revision),
-                    title: "Plan revised",
+                    title: String(localized: "Plan revised"),
                     symbolName: "arrow.triangle.2.circlepath",
                     detail: "+\(note.addedTaskIDs.count) -\(note.droppedTaskIDs.count)"
                 )
@@ -92,23 +95,25 @@ public struct RunOutline: Equatable, Sendable {
         if run.phase == .completed || run.phase == .stopped {
             closing.append(Row(
                 id: .summary,
-                title: "Summary",
+                title: String(localized: "Summary"),
                 status: run.phase == .completed ? .done : nil,
                 symbolName: "list.bullet.clipboard"
             ))
         }
-        if !closing.isEmpty { sections.append(Section(id: "closing", title: "Wrap-up", rows: closing)) }
+        if !closing.isEmpty { sections.append(Section(id: "closing", title: String(localized: "Wrap-up"), rows: closing)) }
 
         self.sections = sections
     }
 
     /// The row the run is busy with or waiting on, for a selection that follows the work: the task or review
     /// the hold names (for a run cut off by a relaunch, the first task it cut off), else the first running
-    /// task, else a running review, else the planner while planning or awaiting approval, else the summary
-    /// when finished. Between steps it stays on the task that ran last, so a selection that follows does not
-    /// jump to the planner and back while a checkpoint is recorded; with nothing run yet it is the planner.
-    /// Never nil, so the tab always has a row to show and highlight.
+    /// task, else a running review, else the planner while planning or awaiting approval. A finished or
+    /// stopped run is always on its summary. Between steps it stays on the task that ran last, so a selection
+    /// that follows does not jump to the planner and back while a checkpoint is recorded; with nothing run
+    /// yet it is the planner. Never nil, so the tab always has a row to show and highlight.
     public static func activeItem(of run: OrchestratorRun) -> RunItemID {
+        // A run stopped mid-review leaves the round open, and nothing is at work on it.
+        guard run.isActive else { return .summary }
         let visible = Set(run.plan.allTasks.filter { $0.status != .dropped }.map(\.id))
         switch run.hold {
         case .blocker(let id, _), .stalled(let id), .checkFailed(let id), .checkpointFailed(let id, _):
@@ -132,7 +137,6 @@ public struct RunOutline: Equatable, Sendable {
         }
         switch run.phase {
         case .planning, .awaitingPlanApproval, .replanning: return .planner
-        case .completed, .stopped: return .summary
         default: break
         }
         if let last = run.attempts.last(where: { visible.contains($0.taskID) }) { return .task(last.taskID) }
@@ -148,18 +152,18 @@ public struct RunOutline: Equatable, Sendable {
         }
         guard lines.count > limit else { return lines.joined(separator: "\n") }
         let shown = max(limit - 1, 0)
-        return (lines.prefix(shown) + ["and \(lines.count - shown) more"]).joined(separator: "\n")
+        return (lines.prefix(shown) + [String(localized: "and \(lines.count - shown) more")]).joined(separator: "\n")
     }
 
     private static func label(of status: RunItemStatus) -> String {
         switch status {
-        case .queued: "queued"
-        case .working: "working"
-        case .needsUser: "needs you"
-        case .done: "done"
-        case .failed: "failed"
-        case .blocked: "blocked"
-        case .interrupted: "interrupted"
+        case .queued: String(localized: "queued", comment: "State of a run row in a text preview")
+        case .working: String(localized: "working", comment: "State of a run row in a text preview")
+        case .needsUser: String(localized: "needs you", comment: "State of a run row in a text preview")
+        case .done: String(localized: "done", comment: "State of a run row in a text preview")
+        case .failed: String(localized: "failed", comment: "State of a run row in a text preview")
+        case .blocked: String(localized: "blocked", comment: "State of a run row in a text preview")
+        case .interrupted: String(localized: "interrupted", comment: "State of a run row in a text preview")
         }
     }
 
@@ -179,13 +183,26 @@ public struct RunOutline: Equatable, Sendable {
             status = .queued
         } else {
             switch run.phase {
-            // A paused or cut-off run has no planner at work, whatever its phase says.
-            case .planning, .replanning: status = run.hold == .userPaused || run.hold == .interrupted ? .interrupted : .working
+            // A held run has no planner at work, whatever its phase says.
+            case .planning, .replanning:
+                let planner = run.agentSessions.last { $0.role == .planner }?.id
+                status = mayBeWorking(run, session: planner) ? .working : .interrupted
             case .awaitingPlanApproval: status = .needsUser
             default: status = .done
             }
         }
-        return Row(id: .planner, title: "Planner", status: status, symbolName: "sparkles")
+        return Row(id: .planner, title: String(localized: "Planner"), status: status, symbolName: "sparkles")
+    }
+
+    /// Whether the planner or a reviewer the run's phase calls for can be at work. Any hold but a
+    /// stall stands the run still, as does its end; under a soft pause a turn already under way
+    /// still finishes.
+    private static func mayBeWorking(_ run: OrchestratorRun, session: UUID?) -> Bool {
+        guard run.isActive else { return false }
+        switch run.hold {
+        case nil, .stalled?: return true
+        default: return session.flatMap(run.agentSession)?.awaitingReply == true
+        }
     }
 
     private static func taskRow(_ task: PlanTask, hold: RunHold?) -> Row {
@@ -207,9 +224,9 @@ public struct RunOutline: Equatable, Sendable {
         }
         var detail: String?
         if case .fix = task.origin {
-            detail = "fix"
+            detail = String(localized: "fix", comment: "Tag on a run task that fixes another task")
         } else if task.kind == .readOnly {
-            detail = "read-only"
+            detail = String(localized: "read-only")
         }
         return Row(id: .task(task.id), title: task.title.isEmpty ? task.id : task.title, status: status, detail: detail)
     }
@@ -219,13 +236,13 @@ public struct RunOutline: Equatable, Sendable {
         var detail: String?
         switch review.verdict {
         case nil:
-            status = run.hold == .interrupted ? .interrupted : .working
+            status = mayBeWorking(run, session: review.sessionID) ? .working : .interrupted
         case .pass:
             status = .done
         case .changesRequested:
             status = .done
             let n = review.findings.count
-            detail = "\(n) \(n == 1 ? "finding" : "findings")"
+            detail = "\(n) \(n == 1 ? String(localized: "finding") : String(localized: "findings"))"
         }
         if latest {
             switch run.hold {
@@ -234,12 +251,8 @@ public struct RunOutline: Equatable, Sendable {
             default: break
             }
         }
-        let title: String
-        if review.milestoneID == nil {
-            title = "Final review"
-        } else {
-            title = review.round > 1 ? "Review, round \(review.round)" : "Review"
-        }
+        let name = review.milestoneID == nil ? String(localized: "Final review") : String(localized: "Review")
+        let title = review.round > 1 ? String(localized: "\(name), round \(review.round)") : name
         return Row(
             id: .review(milestoneID: review.milestoneID, round: review.round),
             title: title,

@@ -213,6 +213,14 @@ struct ComposerKeysTests {
         #expect(action(.escape) == .swallow)
     }
 
+    @Test func escapeRejectsAPermissionOnlyWithNothingTyped() {
+        #expect(action(.escape) { $0.canRejectPermission = true; $0.isDraftEmpty = false } == .swallow)
+        // Nor does it stop the turn that is waiting on the answer.
+        #expect(action(.escape) { $0.canRejectPermission = true; $0.isDraftEmpty = false; $0.isTurnRunning = true } == .swallow)
+        // The completion list still closes first.
+        #expect(action(.escape) { $0.canRejectPermission = true; $0.isDraftEmpty = false; $0.isCompletionVisible = true } == .dismissCompletion)
+    }
+
     @Test func escapeClosesFindBeforeItAnswersACardOrStopsTheTurn() {
         #expect(action(.escape) { $0.isFindVisible = true } == .dismissFind)
         #expect(action(.escape) { $0.isFindVisible = true; $0.isTurnRunning = true } == .dismissFind)
@@ -724,6 +732,14 @@ struct ChatControlLabelTests {
     @Test func aChoiceThatIsNotListedFallsBackToTheName() {
         let control = ChatControl(id: "x", name: "Effort", category: nil, value: .select(current: "?", groups: []))
         #expect(control.barLabel == "Effort")
+        #expect(control.popoverLabel(limit: 28) == "Effort")
+        let model = ChatControl(
+            id: "model", name: "Model", category: .model,
+            value: .select(current: "gone", groups: [.init(name: nil, choices: [ConfigOptionValue(value: "opus", name: "Opus")])])
+        )
+        #expect(model.popoverLabel(limit: 28) == "Model")
+        let unset = ChatControl(id: "mode", name: "Mode", category: .mode, value: .select(current: nil, groups: []))
+        #expect(unset.popoverLabel(limit: 28) == "Mode")
     }
 
     @Test func onlyTheModeAndTheModelArePrimary() {

@@ -348,6 +348,52 @@ struct OrchestratorEngineTests {
         try expectSavedFirst(h)
     }
 
+    @Test func keepWaitingWatchesForTheNextStall() async throws {
+        let h = try EngineHarness(settings: settings(.handsOff) {
+            $0.stallSeconds = 60
+            $0.taskSeconds = 600
+        })
+        defer { h.cleanUp() }
+        h.runtime.script = { turn in turn.role == .worker ? nil : passingScript(turn) }
+        try await h.plan(threeTasks)
+        h.engine.approvePlan()
+        try await h.wait("T1 runs with its timers") { h.runtime.waitingTurns.count == 1 && h.clock.sleeperCount == 2 }
+        h.clock.advance(by: .seconds(60))
+        try await h.wait("the stall holds") { h.run.hold == .stalled(taskID: "T1") }
+
+        h.engine.resume()
+        #expect(h.run.hold == nil)
+        try await h.wait("the stall timer runs again") { h.clock.deadlines == [.seconds(120), .seconds(600)] }
+        h.clock.advance(by: .seconds(60))
+        try await h.wait("the stall holds again") { h.run.hold == .stalled(taskID: "T1") }
+    }
+
+    @Test func aPromptHeldWhilePausedDoesNotSpendTheTimeBudget() async throws {
+        let h = try EngineHarness(settings: settings(.handsOff) { $0.taskSeconds = 600 })
+        defer { h.cleanUp() }
+        h.runtime.script = { turn in turn.role == .worker ? nil : passingScript(turn) }
+        try await h.plan(threeTasks)
+        h.engine.approvePlan()
+        try await h.wait("T1 runs with its timers") { h.runtime.waitingTurns.count == 1 && h.clock.sleeperCount == 2 }
+        h.clock.advance(by: .seconds(100))
+        h.engine.pause(now: false)
+        // A reply without a handoff asks for a repair, which waits for Resume.
+        h.runtime.finish(task: "T1", with: TurnResult(outcome: .endTurn, text: "Done, I think."))
+        try await h.wait("the repair is held") { h.run.agentSessions.contains { $0.heldPrompt != nil } }
+        try await h.wait("no timer runs while paused") { h.clock.sleeperCount == 0 }
+        h.clock.advance(by: .seconds(1000))
+        #expect(h.run.attempts(for: "T1").last?.failure == nil)
+
+        h.engine.resume()
+        try await h.wait("the repair is sent with what was left of the budget") {
+            h.runtime.waitingTurns.count == 1 && h.clock.deadlines.contains(.seconds(1100 + 500))
+        }
+        h.clock.advance(by: .seconds(499))
+        #expect(h.run.attempts(for: "T1").last?.failure == nil)
+        h.clock.advance(by: .seconds(1))
+        try await h.wait("the rest of the budget runs out") { h.run.attempts(for: "T1").first?.failure == .timedOut }
+    }
+
     @Test func openPermissionRequestIsNotAStall() async throws {
         let h = try EngineHarness(settings: settings(.handsOff) { $0.stallSeconds = 60 })
         defer { h.cleanUp() }

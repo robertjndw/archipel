@@ -36,6 +36,8 @@ struct PaneTabBar: View {
     @State private var frozenTabCount: Int?
     @State private var isPointerInRow = false
     @State private var dragSlot: TabSlot?
+    /// Whether a tab drag started in this row and has not ended yet, see `isDraggingTab`.
+    @State private var isDragSource = false
     @State private var scrollPosition = ScrollPosition()
     @State private var scroll = HorizontalScroll()
 
@@ -102,7 +104,7 @@ struct PaneTabBar: View {
                 let sameDiffTwice = entry.staged != nil
                     && group.contains { $0.id != entry.id && $0.staged != nil && $0.path == entry.path }
                 if sameDiffTwice, let staged = entry.staged {
-                    result[entry.id] = staged ? "Staged" : "Working Tree"
+                    result[entry.id] = staged ? String(localized: "Staged") : String(localized: "Working Tree")
                 } else {
                     let folder = ((entry.path as NSString).deletingLastPathComponent as NSString).lastPathComponent
                     if !folder.isEmpty { result[entry.id] = folder }
@@ -164,14 +166,18 @@ struct PaneTabBar: View {
                         // The tabs' paste targets get in the way of a tab drag, see TabDropTarget.
                         .onDragSessionUpdated { session in
                             switch session.phase {
-                            case .initial, .active, .ending: model.isDraggingTab = true
-                            default: model.isDraggingTab = false
+                            case .initial, .active, .ending: isDragSource = true
+                            default: isDragSource = false
                             }
+                            model.isDraggingTab = isDragSource
                         }
                         // reorderContainer only handles this pane's tabs. This picks up tabs
                         // dragged in from other panes.
                         .dropDestination(for: TabDragItem.self) { items, session in
                             let foreign = items.map(\.id).filter { id in !pane.tabs.contains { $0.id == id } }
+                            // Taking the last tab of a pane removes that pane and its row, whose
+                            // drag session then never reports its end. The drag is over here.
+                            model.isDraggingTab = false
                             move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end)
                         }
                         // One tick per slot the insertion point passes through, never while it stays put.
@@ -260,6 +266,10 @@ struct PaneTabBar: View {
             if let frozen = frozenTabCount, new > frozen { frozenTabCount = new }
         }
         .renameAlert($renaming)
+        // The same flag for a source row that goes away by any other way mid-drag.
+        .onDisappear {
+            if isDragSource { model.isDraggingTab = false }
+        }
     }
 
     /// `position` refers to the order before the move, so the index is looked up with the moved
@@ -313,30 +323,9 @@ struct PaneTabBar: View {
         }
         if case .session(let id) = tab.content, let session = worktree.sessions.first(where: { $0.id == id }) {
             Divider()
-            Button("Rename Session…", systemImage: "pencil") {
-                renaming = RenameTarget(kind: .session(id), name: session.displayTitle)
-            }
-            Button("Restart Session", systemImage: "arrow.clockwise") { model.restartSession(id) }
-            if session.agentSessionID != nil {
-                Button("Restart with a New Conversation", systemImage: "plus.bubble") {
-                    model.restartSession(id, fresh: true)
-                }
-            }
-            if session.effectiveInterface == .acp, model.chats[id] != nil {
-                Button("Conversation History…", systemImage: "clock.arrow.circlepath") {
-                    model.select(tab: tab.id)
-                    model.showHistory(for: id)
-                }
-                .disabled(!model.canShowHistory(for: id))
-            }
-            if model.canSwitchInterface(id) {
-                let target = session.effectiveInterface.other
-                // The words of the Tab menu and the command palette. "Open in" is for what leaves
-                // the tab where it is and shows it somewhere else, as the items below do.
-                Button("Switch to \(target.title)", systemImage: target.symbolName) {
-                    model.requestInterfaceSwitch(target, for: id)
-                }
-            }
+            SidebarMenuContent(entries: SessionMenuEntries.entries(model: model, session: session, renaming: $renaming) {
+                model.select(tab: tab.id)
+            })
         }
         if case .file(let url) = tab.content {
             Divider()
@@ -344,7 +333,8 @@ struct PaneTabBar: View {
             if let editor = model.preferredEditor {
                 Button("Open in \(editor.name)", systemImage: "chevron.left.forwardslash.chevron.right") { model.openInEditor(url) }
             }
-            Button("Open in Default App", systemImage: "arrow.up.forward.app") { NSWorkspace.shared.open(url) }
+            // A file from a clone nobody has read may run when opened; those are shown instead.
+            Button("Open in Default App", systemImage: "arrow.up.forward.app") { InspectorFileOpen.openOrReveal([url]) }
             Button("Copy Path", systemImage: "document.on.document") { model.copyToPasteboard(url.path) }
         }
         if case .diff(let path, _) = tab.content {
@@ -375,9 +365,9 @@ struct PaneTabBar: View {
         Button("Close Tab", systemImage: "xmark") { model.close(tab: tab.id) }
         let others = pane.tabs.filter { $0.id != tab.id }
         let right = pane.tabs.drop { $0.id != tab.id }.dropFirst()
-        Button("Close Other Tabs") { model.close(tabs: others.map(\.id)) }
+        Button("Close Other Tabs", systemImage: "xmark.circle") { model.close(tabs: others.map(\.id)) }
             .disabled(others.isEmpty)
-        Button("Close Tabs to the Right") { model.close(tabs: right.map(\.id)) }
+        Button("Close Tabs to the Right", systemImage: "xmark.rectangle") { model.close(tabs: right.map(\.id)) }
             .disabled(right.isEmpty)
     }
 
@@ -450,7 +440,7 @@ private struct TabButton: View {
     private var baseLabel: TabLabel {
         switch tab.content {
         case .session(let id):
-            let title = session?.displayTitle ?? "Session"
+            let title = session?.displayTitle ?? String(localized: "Session")
             let isChat = session?.effectiveInterface == .acp
             // A chat shows the conversation itself, so the tab only needs to say so where people
             // look for details: the tooltip under the title, not a badge that takes title room.
@@ -478,7 +468,7 @@ private struct TabButton: View {
             return TabLabel(
                 title: (path as NSString).lastPathComponent,
                 symbol: "plus.forwardslash.minus",
-                detail: path + "\n" + (staged ? "Staged changes" : "Working tree changes"),
+                detail: path + "\n" + (staged ? String(localized: "Staged changes") : String(localized: "Working tree changes")),
                 activity: nil
             )
         case .web(let url):
@@ -536,9 +526,9 @@ private struct TabButtonContent: View, Equatable {
         }
         .padding(.horizontal, 8)
         .frame(width: width, height: Chrome.controlHeight)
-        .animation(.snappy(duration: 0.25), value: label.devServers)
-        .animation(.snappy(duration: 0.25), value: label.activity?.subagents.count)
-        .animation(.snappy(duration: 0.25), value: label.activity?.backgroundTasks)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: label.devServers)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: label.activity?.subagents.count)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: label.activity?.backgroundTasks)
         // The same curve the sidebar row uses for this change, so a session's two glyphs move together.
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: label.activity?.status)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: label.activity?.unread)
@@ -547,7 +537,7 @@ private struct TabButtonContent: View, Equatable {
                 Capsule().fill(.quinary)
             }
         }
-        .animation(Motion.hover, value: isHovered)
+        .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
         .contentShape(.capsule)
         // The tab-wide taps also fire for a click on the close button, which would select the tab
         // being closed and make closing it pick a neighbour. A background tap target would not
@@ -616,7 +606,7 @@ private struct TabButtonContent: View, Equatable {
             if width >= Self.badgeWidth {
                 if !label.devServers.isEmpty {
                     DevServerPill(links: label.devServers)
-                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                 }
                 BackgroundTaskBadge(count: label.activity?.backgroundTasks ?? 0)
                 SubagentBadge(count: label.activity?.subagents.count ?? 0)
@@ -652,6 +642,8 @@ private struct TabButtonContent: View, Equatable {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
+            // ⌘W closes the focused pane's selected tab, so only that tab can promise it.
+            .help(isSelected && isActive ? "Close Tab (\u{2318}W)" : "Close Tab")
             .accessibilityLabel("Close Tab")
             .modifier(SwapEffect(isShown: isHovered, reduceMotion: reduceMotion))
             .onHover { isOverClose = $0 }
@@ -660,7 +652,7 @@ private struct TabButtonContent: View, Equatable {
     }
 
     private var accessibilityValue: String {
-        if label.hasUnsavedChanges { return "Unsaved changes" }
+        if label.hasUnsavedChanges { return String(localized: "Unsaved changes") }
         let tasks = label.activity?.backgroundTasks ?? 0
         let subagents = label.activity?.subagents.count ?? 0
         return [
@@ -766,6 +758,7 @@ struct GlyphButtonStyle: ButtonStyle {
     private struct GlyphButton: View {
         let configuration: ButtonStyleConfiguration
         let height: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var isHovered = false
 
         var body: some View {
@@ -778,7 +771,7 @@ struct GlyphButtonStyle: ButtonStyle {
                 }
                 .contentShape(.capsule)
                 .onHover { isHovered = $0 }
-                .animation(Motion.hover, value: isHovered)
+                .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
         }
     }
 }
@@ -1012,7 +1005,7 @@ private struct NewSessionMenu: View {
         menu.autoenablesItems = false
         for agent in model.enabledAgents {
             let canStart = model.canStartSession(with: agent)
-            let item = actions.item("New \(agent.displayName) Session", enabled: canStart) {
+            let item = actions.item(String(localized: "New \(agent.displayName) Session"), enabled: canStart) {
                 model.newSession(in: worktree, agent: agent, pane: pane)
             }
             if !canStart { item.toolTip = agent.missingCommandHint }
@@ -1021,7 +1014,7 @@ private struct NewSessionMenu: View {
                 // Shown in place of the item above while Option is held, like Option in the
                 // Finder's File menu.
                 let other = model.defaultInterface(for: agent).other
-                let alternate = actions.item("New \(agent.displayName) Session in \(other.title)", enabled: canStart) {
+                let alternate = actions.item(String(localized: "New \(agent.displayName) Session in \(other.title)"), enabled: canStart) {
                     model.newSession(in: worktree, agent: agent, pane: pane, interface: other)
                 }
                 item.keyEquivalentModifierMask = []
@@ -1035,16 +1028,16 @@ private struct NewSessionMenu: View {
             let submenu = NSMenu()
             submenu.autoenablesItems = false
             for entry in presets {
-                submenu.addItem(actions.item("\(entry.agent.displayName): \(entry.preset.title)", enabled: model.canStartSession(with: entry.agent)) {
+                submenu.addItem(actions.item(String(localized: "\(entry.agent.displayName): \(entry.preset.title)"), enabled: model.canStartSession(with: entry.agent)) {
                     model.newSession(in: worktree, agent: entry.agent, preset: entry.preset, pane: pane)
                 })
             }
             submenu.addItem(.separator())
-            submenu.addItem(actions.item("Edit Presets…") {
+            submenu.addItem(actions.item(String(localized: "Edit Presets…")) {
                 SettingsView.select(.agents)
                 openSettings()
             })
-            let presetsItem = NSMenuItem(title: "New Session with Preset", action: nil, keyEquivalent: "")
+            let presetsItem = NSMenuItem(title: String(localized: "New Session with Preset"), action: nil, keyEquivalent: "")
             presetsItem.submenu = submenu
             // The File menu has an item with the same title. The UI tests look this one up by identifier.
             presetsItem.identifier = NSUserInterfaceItemIdentifier("pane.newSession.presets")
@@ -1053,7 +1046,7 @@ private struct NewSessionMenu: View {
         }
         if model.settings.orchestratorEnabled {
             menu.addItem(.separator())
-            let run = actions.item("New Orchestrator Run", enabled: model.canStartOrchestrator) {
+            let run = actions.item(String(localized: "New Orchestrator Run"), enabled: model.canStartOrchestrator) {
                 model.newOrchestratorRun(in: worktree)
             }
             run.identifier = NSUserInterfaceItemIdentifier("pane.newSession.orchestrator")

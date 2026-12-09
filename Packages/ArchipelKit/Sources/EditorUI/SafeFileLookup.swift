@@ -21,13 +21,37 @@ public enum SafeFileLookup {
     /// file or folder, or would pass through a prefix in `refusing`. A step inside `allowing`
     /// is always fine, so a project that lives on a network volume still works.
     public static func lookUp(_ path: String, refusing: [String], allowing: [String] = []) -> (path: String, kind: Kind)? {
-        guard path.hasPrefix("/"), !containsControlCharacters(path) else { return nil }
+        guard case .found(let found, let kind?) = walk(path, refusing: refusing, allowing: allowing) else { return nil }
+        return (found, kind)
+    }
+
+    enum Walk: Equatable {
+        /// Every component exists. `kind` is nil for a device, socket or FIFO, and for `/`.
+        case found(String, kind: Kind?)
+        /// Followed up to a component that is missing or cannot be looked up; the rest is
+        /// appended as written, with `.` and `..` folded.
+        case missing(String)
+        /// The next step would have entered a refused place. The path is where it was going,
+        /// worked out from the text and the links read so far, without looking there.
+        case refused(String)
+    }
+
+    /// Where `path` leads, followed as far as it safely can be. `lookUp` is this walk for
+    /// callers that only want existing files and folders.
+    static func walk(_ path: String, refusing: [String], allowing: [String] = []) -> Walk {
+        guard path.hasPrefix("/"), !containsControlCharacters(path) else { return .refused(path) }
+        // The folders above an allowed one are on the way to it, so `/Volumes` itself has to
+        // pass for a project in `/Volumes/Work` to be reached.
         let isAllowed = { (candidate: String) in
-            allowing.contains { isPath(candidate, inside: $0) } || !refusing.contains { isPath(candidate, inside: $0) }
+            allowing.contains { isPath(candidate, inside: $0) || isPath($0, inside: candidate) }
+                || !refusing.contains { isPath(candidate, inside: $0) }
         }
         var pending = components(of: path)
         var resolved: [Substring] = []
         var hops = 0
+        func rest(from name: Substring) -> String {
+            lexicallyStandardized("/" + (resolved + [name] + pending).joined(separator: "/"))
+        }
         while !pending.isEmpty {
             let name = pending.removeFirst()
             if name == "." { continue }
@@ -36,28 +60,53 @@ public enum SafeFileLookup {
                 continue
             }
             let next = "/" + (resolved + [name]).joined(separator: "/")
-            guard isAllowed(next) else { return nil }
+            guard isAllowed(next) else { return .refused(rest(from: name)) }
             var info = stat()
-            guard lstat(next, &info) == 0 else { return nil }
+            guard lstat(next, &info) == 0 else { return .missing(rest(from: name)) }
             switch info.st_mode & S_IFMT {
             case S_IFLNK:
                 hops += 1
-                guard hops <= maximumHops, let target = readLink(next), !containsControlCharacters(target) else { return nil }
+                guard hops <= maximumHops, let target = readLink(next) else { return .missing(rest(from: name)) }
+                guard !containsControlCharacters(target) else { return .refused(next) }
                 if target.hasPrefix("/") { resolved = [] }
                 pending = components(of: target) + pending
             case S_IFDIR:
                 resolved.append(name)
-            case S_IFREG:
-                // Only the last component can be a file.
-                guard pending.allSatisfy({ $0 == "." }) else { return nil }
-                resolved.append(name)
-                return ("/" + resolved.joined(separator: "/"), .file)
             default:
-                return nil
+                // Only the last component can be something other than a folder.
+                guard pending.allSatisfy({ $0 == "." }) else { return .missing(rest(from: name)) }
+                resolved.append(name)
+                let kind: Kind? = info.st_mode & S_IFMT == S_IFREG ? .file : nil
+                return .found("/" + resolved.joined(separator: "/"), kind: kind)
             }
         }
-        guard !resolved.isEmpty else { return nil }
-        return ("/" + resolved.joined(separator: "/"), .folder)
+        guard !resolved.isEmpty else { return .found("/", kind: nil) }
+        return .found("/" + resolved.joined(separator: "/"), kind: .folder)
+    }
+
+    /// `path` with `.`, `..` and empty components folded away by the text alone. Foundation's
+    /// `standardizingPath` and `standardizedFileURL` look the result up to drop a leading
+    /// `/private`, so for `/private/net/host` they ask the automounter about `/net/host`.
+    public static func lexicallyStandardized(_ path: String) -> String {
+        let isAbsolute = path.hasPrefix("/")
+        var result: [Substring] = []
+        for name in components(of: path) {
+            switch name {
+            case ".":
+                continue
+            case "..":
+                if let last = result.last, last != ".." {
+                    result.removeLast()
+                } else if !isAbsolute {
+                    result.append(name)
+                }
+            default:
+                result.append(name)
+            }
+        }
+        let joined = result.joined(separator: "/")
+        if isAbsolute { return "/" + joined }
+        return joined.isEmpty ? "." : joined
     }
 
     /// `path` and the real path it leads to, for checking that one folder holds another however

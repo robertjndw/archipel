@@ -62,7 +62,7 @@ public final class ChatRunRuntime: RunRuntime {
 
     public func startSession(_ request: AgentSessionRequest) async throws -> AgentSessionInfo {
         guard let chat = await makeChat(request.agent, request.workingDirectory, request.resumeAgentSessionID) else {
-            throw StartError(message: "\(request.agent.rawValue) has no chat to run this in, or is not installed.")
+            throw StartError(message: String(localized: "\(request.agent.rawValue) has no chat to run this in, or isn't installed."))
         }
         let id = request.sessionID
         // A run goes on with nobody watching, and a question nobody answers would hold it for
@@ -106,7 +106,7 @@ public final class ChatRunRuntime: RunRuntime {
             throw StartError(message: ending.message)
         case .starting:
             await abandon(chat, in: id)
-            throw StartError(message: "\(chat.agentName) did not finish starting.")
+            throw StartError(message: String(localized: "\(chat.agentName) didn't finish starting."))
         }
 
         var notes: [String] = []
@@ -149,7 +149,7 @@ public final class ChatRunRuntime: RunRuntime {
             let sent = line.map { chat.send(text: prompt, displayedAs: $0) } ?? chat.send(text: prompt)
             if !sent {
                 engineTurns[session] = nil
-                waiting.resume(returning: TurnResult(outcome: .failed("\(chat.agentName) could not take the prompt.")))
+                waiting.resume(returning: TurnResult(outcome: .failed(String(localized: "\(chat.agentName) couldn't take the prompt."))))
             }
         }
     }
@@ -194,9 +194,12 @@ public final class ChatRunRuntime: RunRuntime {
 
     /// At app quit: stops every agent process at once, without waiting for any of them.
     public func terminateAll() {
-        for (id, chat) in chats where ended.insert(id).inserted {
-            engineTurns.removeValue(forKey: id)?.resume(returning: TurnResult(outcome: .cancelled))
-            releaseIdleWaiters(of: id)
+        for (id, chat) in chats {
+            if ended.insert(id).inserted {
+                engineTurns.removeValue(forKey: id)?.resume(returning: TurnResult(outcome: .cancelled))
+                releaseIdleWaiters(of: id)
+            }
+            // An ended session's agent may still be on its way out, and only a signal stops it now.
             chat.terminateNow()
         }
         continuation.finish()
@@ -298,9 +301,9 @@ public final class ChatRunRuntime: RunRuntime {
         case .cancelled: .cancelled
         case .maxTokens: .maxTokens
         case .refusal: .refusal
-        case .maxTurnRequests: .failed("\(chat.agentName) reached its limit of steps for one turn.")
-        case .unknown(let reason): .failed("\(chat.agentName) stopped: \(reason).")
-        case nil: .failed("\(chat.agentName) ended the turn without saying why.")
+        case .maxTurnRequests: .failed(String(localized: "\(chat.agentName) reached its limit of steps for one turn."))
+        case .unknown(let reason): .failed(String(localized: "\(chat.agentName) stopped: \(reason)."))
+        case nil: .failed(String(localized: "\(chat.agentName) ended the turn without saying why."))
         }
         return TurnResult(outcome: outcome, text: text)
     }
@@ -377,23 +380,23 @@ public final class ChatRunRuntime: RunRuntime {
         let access: AccessLevel = request.access == .ask && request.role != .worker ? .readOnly : request.access
         let mustConfirm = access != .edit
         func refuse(_ reason: String) -> StartError {
-            let need = request.access == .ask ? "asks before each change" : "cannot change files"
-            return StartError(message: "\(chat.agentName) \(reason), so this role cannot be sure it is in a mode that \(need).")
+            let need = request.access == .ask ? String(localized: "asks before each change") : String(localized: "can't change files")
+            return StartError(message: String(localized: "\(chat.agentName) \(reason), so this role can't be sure it is in a mode that \(need)."))
         }
         guard let control = chat.controls.first(where: { $0.category == .mode }) else {
-            if mustConfirm { throw refuse("does not let Archipel choose its mode") }
-            notes.append("\(chat.agentName) does not let Archipel choose its mode, so it runs in its own.")
+            if mustConfirm { throw refuse(String(localized: "doesn't let Archipel choose its mode")) }
+            notes.append(String(localized: "\(chat.agentName) doesn't let Archipel choose its mode, so it runs in its own."))
             return nil
         }
         let offered = control.choices.map(\.value)
         guard let mode = modes.candidates(for: request.agent, access: access).first(where: offered.contains) else {
-            if mustConfirm { throw refuse("offers no mode Archipel knows for this") }
-            notes.append("\(chat.agentName) offers no mode Archipel knows for this role, so it runs in its own: \(control.currentChoiceName ?? "default").")
+            if mustConfirm { throw refuse(String(localized: "offers no mode Archipel knows for this")) }
+            notes.append(String(localized: "\(chat.agentName) offers no mode Archipel knows for this role, so it runs in its own: \(control.currentChoiceName ?? String(localized: "default"))."))
             return control.currentValue
         }
         if control.currentValue != mode, await !chat.setControl(control.id, to: mode) {
-            if mustConfirm { throw refuse("would not switch modes") }
-            notes.append("\(chat.agentName) would not switch to the mode this role needs.")
+            if mustConfirm { throw refuse(String(localized: "wouldn't switch modes")) }
+            notes.append(String(localized: "\(chat.agentName) wouldn't switch to the mode this role needs."))
         }
         return chat.controls.first { $0.id == control.id }?.currentValue
     }
@@ -403,7 +406,7 @@ public final class ChatRunRuntime: RunRuntime {
             if let value = Self.match(wanted, among: control.choices) {
                 if control.currentValue != value { await chat.setControl(control.id, to: value) }
             } else {
-                notes.append("\(chat.agentName) does not offer the model \"\(wanted)\", so it uses \(control.currentChoiceName ?? "its default").")
+                notes.append(String(localized: "\(chat.agentName) doesn't offer the model \"\(wanted)\", so it uses \(control.currentChoiceName ?? String(localized: "its default"))."))
             }
         }
         if let wanted = preference?.thoughtLevel, let control = chat.controls.first(where: { $0.category == .thoughtLevel }),

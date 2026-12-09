@@ -24,7 +24,7 @@ struct SubagentBadge: View {
     }
 
     static func description(_ count: Int) -> String {
-        count == 1 ? "1 subagent running" : "\(count) subagents running"
+        count == 1 ? String(localized: "1 subagent running") : String(localized: "\(count) subagents running")
     }
 }
 

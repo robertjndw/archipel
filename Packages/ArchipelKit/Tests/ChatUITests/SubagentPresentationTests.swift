@@ -172,6 +172,48 @@ struct SubagentPresentationTests {
         #expect(ChatRow.rows(for: transcript, isTurnRunning: true)[1].fold?.isOpen == true)
     }
 
+    @Test func theReaderCanCloseAGroupThatOpenedItself() throws {
+        var transcript = rooted()
+        for id in ["c1", "c2", "c3", "c4"] { announce(&transcript, id) }
+        var expanded: Set<String> = []
+        var closed: Set<String> = []
+        func fold(awaiting: Set<String>) throws -> ActivityFold {
+            try #require(ChatRow.rows(for: transcript, isTurnRunning: true, openFolds: expanded, closedFolds: closed, awaiting: awaiting)[1].fold)
+        }
+        let asking = try fold(awaiting: ["c2"])
+        #expect(asking.isOpen)
+        // One click on the open line closes it, and the open request does not reopen it.
+        FoldToggle.toggle(asking.id, isOpen: asking.isOpen, expanded: &expanded, closedFolds: &closed)
+        #expect(try !fold(awaiting: ["c2"]).isOpen)
+        // Once answered it stays closed rather than staying open from a click that changed nothing.
+        #expect(try !fold(awaiting: []).isOpen)
+        // Opened again, it is open as long as the reader wants, request or not.
+        FoldToggle.toggle(asking.id, isOpen: false, expanded: &expanded, closedFolds: &closed)
+        #expect(try fold(awaiting: ["c2"]).isOpen)
+        #expect(try fold(awaiting: []).isOpen)
+        FoldToggle.toggle(asking.id, isOpen: true, expanded: &expanded, closedFolds: &closed)
+        #expect(try !fold(awaiting: []).isOpen)
+        #expect(try !fold(awaiting: ["c2"]).isOpen)
+    }
+
+    @Test func closedByTheReaderWinsOverEverythingElse() {
+        #expect(!SubagentGroup.isOpen([.needsAnswer], openedByReader: false, closedByReader: true))
+        #expect(!SubagentGroup.isOpen([.needsAnswer], openedByReader: true, closedByReader: true))
+        #expect(SubagentGroup.isOpen([.needsAnswer], openedByReader: false, closedByReader: false))
+    }
+
+    @Test func togglingFollowsWhatTheRowShows() {
+        var expanded: Set<String> = []
+        var closed: Set<String> = []
+        FoldToggle.toggle("a", isOpen: false, expanded: &expanded, closedFolds: &closed)
+        #expect(expanded == ["a"] && closed.isEmpty)
+        FoldToggle.toggle("a", isOpen: true, expanded: &expanded, closedFolds: &closed)
+        #expect(expanded.isEmpty && closed == ["a"])
+        // Open without being in `expanded`: the click still closes it.
+        FoldToggle.toggle("b", isOpen: true, expanded: &expanded, closedFolds: &closed)
+        #expect(expanded.isEmpty && closed == ["a", "b"])
+    }
+
     @Test func aNestedSubagentWaitingOnTheUserMarksTheRowItIsShownUnder() {
         var transcript = rooted()
         announce(&transcript, "c1")

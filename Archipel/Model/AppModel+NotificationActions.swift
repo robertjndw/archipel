@@ -190,7 +190,7 @@ extension AppModel {
         guard let summary = held.summary(activities: activities), let target = summary.sessionID else { return }
         if settings.suppressesNotificationsWhileActive, NSApp.isActive { return }
         notifier.postSummary(
-            title: "While you were busy",
+            title: String(localized: "While you were busy"),
             body: summary.text,
             sessionID: target,
             covering: summary.covered,

@@ -211,7 +211,7 @@ extension AppModel {
     private func deleteConversation(_ id: String, key: ChatHistories.Key) async -> String? {
         let adapter = AgentKind(rawValue: key.agentID).adapter
         // A tab may have opened it during the undo window.
-        guard !openConversations(ofAgent: key.agentID).contains(id) else { return "This conversation is open in a tab." }
+        guard !openConversations(ofAgent: key.agentID).contains(id) else { return String(localized: "This conversation is open in a tab.") }
         let live = chats.first { sessionID, chat in
             chat.phase.isReady && chat.canDeleteSessions && chat.agentSessionID != id
                 && workspace.session(id: sessionID)?.agent.rawValue == key.agentID
@@ -220,7 +220,7 @@ extension AppModel {
             if let live {
                 try await live.deleteSession(id: id)
             } else {
-                guard let service = await historyService(for: adapter) else { return "\(adapter.displayName) can't delete conversations." }
+                guard let service = await historyService(for: adapter) else { return String(localized: "\(adapter.displayName) can't delete conversations.") }
                 try await service.delete(id)
             }
             return nil
@@ -228,9 +228,9 @@ extension AppModel {
             switch ChatHistory.failure(for: error, agentName: adapter.displayName) {
             case .unsupported:
                 chatHistories.existing(key)?.model.canDelete = false
-                return "\(adapter.displayName) can't delete conversations."
+                return String(localized: "\(adapter.displayName) can't delete conversations.")
             case .cancelled, .nothingToList:
-                return "The conversation could not be deleted."
+                return String(localized: "The conversation couldn't be deleted.")
             case let .message(text):
                 return text
             }

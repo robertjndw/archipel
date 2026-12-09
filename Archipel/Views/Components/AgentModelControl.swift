@@ -19,7 +19,7 @@ struct AgentModelControl: View {
             let current = selection.flatMap(catalog.model(matching:))?.value
             let shortlist = catalog.modelShortlist(current: current, agentName: agent.displayName)
             CatalogPicker(
-                title: title, defaultTitle: "Agent Default", shown: shortlist.shown, others: shortlist.others,
+                title: title, defaultTitle: String(localized: "Agent Default"), shown: shortlist.shown, others: shortlist.others,
                 selection: $selection, resolve: catalog.model(matching:)
             )
             .labelsHidden()

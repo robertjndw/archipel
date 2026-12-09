@@ -33,9 +33,9 @@ struct ResourcesItem: View {
             .animation(reduceMotion ? nil : Motion.hover, value: alerts.isEmpty)
         }
         .buttonStyle(.plain)
-        .help(alerts.isEmpty ? "CPU and memory of your tabs" : alerts.map(ResourceFormat.detail).joined(separator: "\n"))
+        .help(alerts.isEmpty ? String(localized: "CPU and memory of your tabs") : alerts.map(ResourceFormat.detail).joined(separator: "\n"))
         .accessibilityLabel("Resources")
-        .accessibilityValue(alerts.isEmpty ? "No warnings" : alerts.map(ResourceFormat.detail).joined(separator: ", "))
+        .accessibilityValue(alerts.isEmpty ? String(localized: "No warnings") : alerts.map(ResourceFormat.detail).joined(separator: ", "))
         .popover(isPresented: $showsDetails, arrowEdge: .top) {
             ResourcesPopover()
         }
@@ -54,20 +54,20 @@ enum ResourceFormat {
 
     static func summary(of alert: ResourceMonitor.Alert) -> String {
         switch alert {
-        case .leftovers(let count): "\(count) left running"
+        case .leftovers(let count): String(localized: "\(count) left running")
         case .memory(let name, let bytes): "\(name) \(memory(bytes))"
-        case .cpu(let label, let percent): "\(label) \(cpu(percent)) CPU"
+        case .cpu(let label, let percent): String(localized: "\(label) \(cpu(percent)) CPU")
         }
     }
 
     static func detail(of alert: ResourceMonitor.Alert) -> String {
         switch alert {
         case .leftovers(let count):
-            count == 1 ? "A process is still running after its tab closed" : "\(count) processes are still running after their tabs closed"
+            count == 1 ? String(localized: "A process is still running after its tab closed") : String(localized: "\(count) processes are still running after their tabs closed")
         case .memory(let name, let bytes):
-            "\(name) uses \(memory(bytes)) of memory"
+            String(localized: "\(name) uses \(memory(bytes)) of memory")
         case .cpu(let label, let percent):
-            "\(label) has used \(cpu(percent)) CPU for over \(Int(ResourceMonitor.cpuWarningDuration / 60)) minutes"
+            String(localized: "\(label) has used \(cpu(percent)) CPU for over \(Int(ResourceMonitor.cpuWarningDuration / 60)) minutes")
         }
     }
 }
@@ -154,11 +154,10 @@ private struct ResourcesPopover: View {
                 .frame(width: MetricPair.memoryWidth, alignment: .trailing)
             Color.clear.frame(width: resourceRowGutter, height: 1)
         }
-        .font(.caption)
-        .textCase(.uppercase)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
-        .background(.quaternary.opacity(0.4))
     }
 
     private func sortButton(_ title: String, _ option: ResourceSort) -> some View {
@@ -174,7 +173,7 @@ private struct ResourcesPopover: View {
                 }
             }
         }
-        .accessibilityValue(sort == option ? (option == .name ? "Sorted ascending" : "Sorted descending") : "")
+        .accessibilityValue(sort == option ? (option == .name ? String(localized: "Sorted ascending") : String(localized: "Sorted descending")) : "")
         .accessibilityAddTraits(sort == option ? .isSelected : [])
         .buttonStyle(.plain)
         .fontWeight(sort == option ? .semibold : .regular)
@@ -186,7 +185,6 @@ private struct ResourcesPopover: View {
         ResourceRow(level: 0, isExpanded: isExpanded) {
             Text(project.name)
                 .font(.subheadline.weight(.semibold))
-                .textCase(.uppercase)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         } metrics: {
@@ -342,7 +340,7 @@ private struct ResourceRow<Label: View, Metrics: View, Trailing: View>: View {
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
                             .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
                             .frame(width: 12, height: 16)
                             .contentShape(.rect)
@@ -367,7 +365,7 @@ private struct ResourceRow<Label: View, Metrics: View, Trailing: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
-        .background(isHovered && action != nil ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear))
+        .background(isHovered && action != nil ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear))
         .contentShape(.rect)
         .onHover { hovering in withAnimation(reduceMotion ? nil : Motion.hover) { isHovered = hovering } }
     }
@@ -415,7 +413,7 @@ private struct LeftoversRows: View {
                     model.resources.quit(leftovers.flatMap { $0.usage.processes.map(\.id) })
                 }
             } message: {
-                Text("They are asked to stop, and killed if they do not.")
+                Text("They are asked to stop, and killed if they don't.")
             }
             if isExpanded {
                 ForEach(leftovers) { leftover in
@@ -434,7 +432,7 @@ private struct LeftoversRows: View {
                 }
             }
         }
-        .background(.orange.opacity(0.08))
+        .background(.orange.opacity(0.12))
     }
 }
 
@@ -597,7 +595,7 @@ private extension AppModel {
         ResourcesItem().environment(AppModel.previewResources(alerts: false))
         ResourcesItem().environment(AppModel.previewResources(alerts: true))
     }
-    .font(.system(size: 11))
+    .font(StatusBarMetrics.font)
     .frame(height: 80)
     .padding()
 }

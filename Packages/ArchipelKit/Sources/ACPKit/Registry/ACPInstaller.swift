@@ -31,45 +31,45 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .notBinaryDistribution:
-            "This agent is not distributed as a downloadable program."
+            String(localized: "This agent isn't distributed as a downloadable program.")
         case .notPackageDistribution:
-            "This agent is not distributed as an npm package."
+            String(localized: "This agent isn't distributed as an npm package.")
         case .invalidPackageSpec(let spec):
-            "The registry's package \"\(spec)\" is not a plain npm package with an exact version, so it was rejected."
+            String(localized: "The registry's package \"\(spec)\" isn't a plain npm package with an exact version, so it was rejected.")
         case .npmFailed(let stderr):
-            "npm could not install the agent: \(stderr.isEmpty ? "no details" : stderr)"
+            String(localized: "npm couldn't install the agent: \(stderr.isEmpty ? String(localized: "no details") : stderr)")
         case .noRunnableBin(let package, let reason):
-            "The package \"\(package)\" has no program Archipel can run: \(reason)"
+            String(localized: "The package \"\(package)\" has no program Archipel can run: \(reason)")
         case .toolMissing(let path):
-            "\"\(path)\" is not an executable program."
+            String(localized: "\"\(path)\" isn't an executable program.")
         case .invalidIdentifier(let value):
-            "\"\(value)\" is not a valid agent id or version."
+            String(localized: "\"\(value)\" isn't a valid agent id or version.")
         case .invalidCommand(let cmd):
-            "The registry's launch command \"\(cmd)\" points outside the install folder, so it was rejected."
+            String(localized: "The registry's launch command \"\(cmd)\" points outside the install folder, so it was rejected.")
         case .noNetwork:
-            "Could not reach the download server. Check your internet connection and try again."
+            String(localized: "Couldn't reach the download server. Check your internet connection and try again.")
         case .downloadFailed(let reason):
-            "The download failed: \(reason)"
+            String(localized: "The download failed: \(reason)")
         case .checksumMismatch(let expected, let actual):
-            "The download does not match the registry checksum (expected \(expected), got \(actual)), so it was discarded."
+            String(localized: "The download doesn't match the registry checksum (expected \(expected), got \(actual)), so it was discarded.")
         case .unsupportedArchive(let name):
-            "The archive \"\(name)\" is in a format Archipel cannot unpack."
+            String(localized: "The archive \"\(name)\" is in a format Archipel can't unpack.")
         case .unpackFailed(let tool, let stderr):
-            "Unpacking failed (\(tool)): \(stderr.isEmpty ? "no details" : stderr)"
+            String(localized: "Unpacking failed (\(tool)): \(stderr.isEmpty ? String(localized: "no details") : stderr)")
         case .unsafeArchive:
-            "The archive contains files outside its own folder, so it was rejected."
+            String(localized: "The archive contains files outside its own folder, so it was rejected.")
         case .executableMissing(let cmd):
-            "The download does not contain the expected program \"\(cmd)\"."
+            String(localized: "The download doesn't contain the expected program \"\(cmd)\".")
         case .executableOutsideInstall(let cmd):
-            "The program \"\(cmd)\" resolves to a location outside the install folder, so it was rejected."
+            String(localized: "The program \"\(cmd)\" resolves to a location outside the install folder, so it was rejected.")
         case .installFailed(let reason):
-            "The install could not be completed: \(reason)"
+            String(localized: "The install couldn't be completed: \(reason)")
         case .npmTimedOut(let minutes):
-            "npm didn't finish within \(minutes) minutes, so it was stopped. Check your internet connection and try again."
+            String(localized: "npm didn't finish within \(minutes) minutes, so it was stopped. Check your internet connection and try again.")
         case .localArchiveRejected:
-            "The registry lists a download on this Mac instead of on the web, so it was rejected."
+            String(localized: "The registry lists a download on this Mac instead of on the web, so it was rejected.")
         case .notInstalled:
-            "This agent's chat adapter is not installed."
+            String(localized: "This agent's chat adapter isn't installed.")
         }
     }
 }
@@ -118,6 +118,13 @@ public actor ACPInstaller {
         /// The npm package spec of a package install; nil for binaries, so a version directory
         /// left by one kind is never mistaken for the other.
         var package: String?
+        /// How the registry said to run what was installed: `cmd` for a binary, `args` and `env`
+        /// for both kinds. A later registry entry may describe a newer version differently, and
+        /// those flags must not be handed to this one. Nil in installs made before this was kept,
+        /// which go by the entry they are launched with.
+        var cmd: String?
+        var args: [String]?
+        var env: [String: String]?
     }
 
     private struct InFlight {
@@ -234,7 +241,7 @@ public actor ACPInstaller {
         if archive.isFileURL {
             guard allowsFileArchives else { throw ACPInstallError.localArchiveRejected }
         } else if archive.scheme != "https" {
-            throw ACPInstallError.downloadFailed("the registry lists an insecure download address")
+            throw ACPInstallError.downloadFailed(String(localized: "the registry lists an insecure download address"))
         }
 
         let installed = try await coalesced(key: "\(agentID)/\(version)", progress: progress) { report in
@@ -265,7 +272,7 @@ public actor ACPInstaller {
             }
             inFlight[key] = InFlight(id: id, task: task)
         }
-        guard var flight = inFlight[key] else { throw ACPInstallError.installFailed("install vanished") }
+        guard var flight = inFlight[key] else { throw ACPInstallError.installFailed(String(localized: "install vanished")) }
         flight.waiters += 1
         if let progress { flight.observers[observerID] = progress }
         inFlight[key] = flight
@@ -353,7 +360,7 @@ public actor ACPInstaller {
         try makeExecutable(stagedExecutable)
         await clearQuarantine(content)
 
-        try commit(content, to: finalDirectory, marker: Marker(checksumVerified: verified, package: nil))
+        try commit(content, to: finalDirectory, marker: Marker(checksumVerified: verified, package: nil, cmd: cmd, args: args, env: env))
 
         guard let result = installed(at: finalDirectory, version: version, cmd: cmd, args: args, env: env) else {
             throw ACPInstallError.executableMissing(cmd)
@@ -465,13 +472,13 @@ public actor ACPInstaller {
         _ = try resolveBin(in: prefix, name: name)
 
         // Moving the whole prefix keeps `node_modules/.bin` valid because npm links relatively.
-        try commit(prefix, to: finalDirectory, marker: Marker(checksumVerified: false, package: package))
+        try commit(prefix, to: finalDirectory, marker: Marker(checksumVerified: false, package: package, args: args, env: env))
 
         guard let result = installedPackage(
             at: finalDirectory, version: version, package: package, name: name, args: args, env: env, node: tools.node
         ) else {
             try? fileManager.removeItem(at: finalDirectory)
-            throw ACPInstallError.noRunnableBin(package: name, reason: "the installed files could not be read back")
+            throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "the installed files could not be read back"))
         }
         await progress(1)
         return result
@@ -485,7 +492,7 @@ public actor ACPInstaller {
               let bin = try? resolveBin(in: directory, name: name)
         else { return nil }
         return ACPInstalledAgent(
-            launch: ACPLaunchSpec(command: .file(node), arguments: [bin.path] + args, environment: env),
+            launch: ACPLaunchSpec(command: .file(node), arguments: [bin.path] + (marker.args ?? args), environment: marker.env ?? env),
             installDirectory: directory,
             version: version,
             source: .npmPackage,
@@ -498,7 +505,7 @@ public actor ACPInstaller {
         let packageDirectory = prefix.appendingPathComponent("node_modules").appendingPathComponent(name)
         guard let data = try? Data(contentsOf: packageDirectory.appendingPathComponent("package.json")),
               let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { throw ACPInstallError.noRunnableBin(package: name, reason: "its package.json is missing or unreadable") }
+        else { throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "its package.json is missing or unreadable")) }
 
         let relative: String
         switch manifest["bin"] {
@@ -511,21 +518,21 @@ public actor ACPInstaller {
             } else if table.count == 1, let only = table.values.first {
                 relative = only
             } else if table.isEmpty {
-                throw ACPInstallError.noRunnableBin(package: name, reason: "it declares no bin")
+                throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "it declares no bin"))
             } else {
                 let keys = table.keys.sorted().joined(separator: ", ")
-                throw ACPInstallError.noRunnableBin(package: name, reason: "it declares several bins (\(keys)) and none is named \"\(unscoped)\"")
+                throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "it declares several bins (\(keys)) and none is named \"\(unscoped)\""))
             }
         default:
-            throw ACPInstallError.noRunnableBin(package: name, reason: "it declares no bin")
+            throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "it declares no bin"))
         }
         guard !relative.isEmpty, !relative.contains("\0") else {
-            throw ACPInstallError.noRunnableBin(package: name, reason: "its bin path is empty")
+            throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "its bin path is empty"))
         }
 
         let candidate = packageDirectory.appendingPathComponent(relative)
         guard FileManager.default.fileExists(atPath: candidate.path) else {
-            throw ACPInstallError.noRunnableBin(package: name, reason: "its bin \"\(relative)\" does not exist")
+            throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "its bin \"\(relative)\" does not exist"))
         }
         // The bin is data from the package, so containment is judged on resolved paths.
         let resolved = candidate.resolvingSymlinksInPath()
@@ -576,11 +583,11 @@ public actor ACPInstaller {
         at directory: URL, version: String, cmd: String, args: [String], env: [String: String]
     ) -> ACPInstalledAgent? {
         guard let marker = readMarker(in: directory), marker.package == nil,
-              let executable = try? resolveExecutable(in: directory, cmd: cmd),
+              let executable = try? resolveExecutable(in: directory, cmd: marker.cmd ?? cmd),
               FileManager.default.isExecutableFile(atPath: executable.path)
         else { return nil }
         return ACPInstalledAgent(
-            launch: ACPLaunchSpec(command: .file(executable), arguments: args, environment: env),
+            launch: ACPLaunchSpec(command: .file(executable), arguments: marker.args ?? args, environment: marker.env ?? env),
             installDirectory: directory,
             version: version,
             source: .binary,
@@ -638,7 +645,7 @@ public actor ACPInstaller {
             await pump.value
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 try? FileManager.default.removeItem(at: temporary)
-                throw ACPInstallError.downloadFailed("the server answered with status \(http.statusCode)")
+                throw ACPInstallError.downloadFailed(String(localized: "the server answered with status \(http.statusCode)"))
             }
             try FileManager.default.moveItem(at: temporary, to: destination)
         } catch let error as ACPInstallError {
@@ -731,7 +738,7 @@ public actor ACPInstaller {
         let errorFile = FileManager.default.temporaryDirectory.appendingPathComponent("acp-tool-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: errorFile.path, contents: nil),
               let errorHandle = try? FileHandle(forWritingTo: errorFile)
-        else { throw ACPInstallError.installFailed("could not capture output") }
+        else { throw ACPInstallError.installFailed(String(localized: "could not capture output")) }
         defer {
             try? errorHandle.close()
             try? FileManager.default.removeItem(at: errorFile)

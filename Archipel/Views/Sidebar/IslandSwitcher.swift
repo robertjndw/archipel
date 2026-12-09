@@ -74,7 +74,7 @@ struct IslandSwitcher: View {
                 .scrollIndicators(.never)
                 .onChange(of: selectedID, initial: true) {
                     guard let selectedID else { return }
-                    withAnimation(reduceMotion ? nil : .smooth) { proxy.scrollTo(selectedID, anchor: .center) }
+                    withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(selectedID, anchor: .center) }
                 }
             }
         }
@@ -541,6 +541,7 @@ struct IslandEditor: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let mode: Mode
     @State private var name = ""
     @State private var symbol = IslandEditor.symbols[0]
@@ -602,9 +603,11 @@ struct IslandEditor: View {
                 .foregroundStyle(.white)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 60, height: 60)
-                .background(tint.color.gradient, in: .rect(cornerRadius: 15, style: .continuous))
-                .animation(.snappy, value: tint)
-                .animation(.snappy, value: symbol)
+                // The icon tile proportion `ProjectIconTile` uses (size * 0.26), so an island's
+                // tile reads like a project's.
+                .background(tint.color.gradient, in: .rect(cornerRadius: 60 * 0.26, style: .continuous))
+                .animation(reduceMotion ? nil : .snappy, value: tint)
+                .animation(reduceMotion ? nil : .snappy, value: symbol)
             Text(trimmedName.isEmpty ? (isEditing ? "Island" : "New Island") : trimmedName)
                 .font(.headline)
                 .lineLimit(1)

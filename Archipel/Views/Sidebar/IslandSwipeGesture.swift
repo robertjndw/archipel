@@ -757,12 +757,20 @@ private struct IslandSwipeDriver: ViewModifier {
         let anchorPosition = strip.firstIndex(of: anchor) ?? 0
         if strip.isEmpty { strip = [anchor] }
         if !strip.contains(new) {
-            // Put it next to the centered page, on the side where the new island is. It replaces
-            // whatever was in that slot; only the anchor and its direct neighbours can be on screen.
-            if to > from {
-                if anchorPosition + 1 < strip.count { strip[anchorPosition + 1] = new } else { strip.append(new) }
+            // Put it in the first slot on the side where the new island is whose page is out of
+            // view, replacing what was there. Mid-slide the page next to the anchor can still be
+            // half on screen, and overwriting it would turn it into the new island at once.
+            let offset = state.offset
+            let isVisible = { (index: Int) in abs(Double(index - anchorPosition) * state.width + offset) < state.width - 0.5 }
+            let step = to > from ? 1 : -1
+            var slot = anchorPosition + step
+            while strip.indices.contains(slot), isVisible(slot) { slot += step }
+            if strip.indices.contains(slot) {
+                strip[slot] = new
+            } else if step > 0 {
+                strip.append(new)
             } else {
-                if anchorPosition > 0 { strip[anchorPosition - 1] = new } else { strip.insert(new, at: 0) }
+                strip.insert(new, at: 0)
             }
         }
         let shift = Double(strip.firstIndex(of: new)! - strip.firstIndex(of: anchor)!) * state.width
@@ -846,6 +854,10 @@ private struct IslandSwipeMonitor: NSViewRepresentable {
         var ended: ((IslandSwipe) -> Void)?
         private var monitor: Any?
         private var gesture: IslandSwipe?
+        /// Set when the fingers leave the trackpad at the end of a horizontal swipe. The flick's
+        /// momentum arrives after that, with the gesture already gone, and would otherwise scroll
+        /// whatever is under the pointer then: the new island's list or the switcher's row.
+        private var swallowsMomentum = false
 
         func install() {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
@@ -870,8 +882,15 @@ private struct IslandSwipeMonitor: NSViewRepresentable {
             guard event.hasPreciseScrollingDeltas, let view, event.window != nil, event.window === view.window else {
                 return event
             }
+            if event.momentumPhase != [], swallowsMomentum {
+                if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
+                    swallowsMomentum = false
+                }
+                return nil
+            }
             if event.phase.contains(.began) {
                 gesture = nil
+                swallowsMomentum = false
                 let point = view.convert(event.locationInWindow, from: nil)
                 if view.bounds.contains(point) { gesture = begin?(view.bounds.width) }
             }
@@ -889,6 +908,7 @@ private struct IslandSwipeMonitor: NSViewRepresentable {
             if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
                 gesture = nil
                 if current.axis == .horizontal {
+                    swallowsMomentum = event.phase.contains(.ended)
                     ended?(current)
                     return nil
                 }

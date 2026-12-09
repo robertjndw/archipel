@@ -46,9 +46,9 @@ struct RunSettingsPopover: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Checkpoints")
                 Picker("Checkpoints", selection: $settings.checkpointMode) {
-                    choice("Snapshots", caption: "Your branch stays untouched; you commit at the end.")
+                    choice(String(localized: "Snapshots"), caption: String(localized: "Your branch stays untouched; you commit at the end."))
                         .tag(CheckpointMode.snapshots)
-                    choice("Commits", caption: "Each finished task is committed on this branch.")
+                    choice(String(localized: "Commits"), caption: String(localized: "Each finished task is committed on this branch."))
                         .tag(CheckpointMode.commits)
                 }
                 .pickerStyle(.radioGroup)
@@ -120,8 +120,8 @@ struct RunSettingsPopover: View {
             let current = settings.roles[role]?.model.flatMap(catalog.model(matching:))?.value
             let shortlist = catalog.modelShortlist(current: current, agentName: agent.adapter.displayName)
             CatalogPicker(
-                title: "\(role.title) Model",
-                defaultTitle: decided.map { "Automatic (\($0.name))" } ?? "Automatic",
+                title: String(localized: "\(role.title) Model"),
+                defaultTitle: decided.map { String(localized: "Automatic (\($0.name))") } ?? String(localized: "Automatic"),
                 shown: shortlist.shown,
                 others: shortlist.others,
                 selection: modelBinding(for: role),

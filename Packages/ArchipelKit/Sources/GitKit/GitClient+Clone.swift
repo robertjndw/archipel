@@ -10,7 +10,7 @@ extension GitClient {
     public func clone(_ url: String, to destination: URL, progress: @escaping @Sendable (CloneProgress) -> Void) async throws {
         // attributesOfItem rather than fileExists, which follows a symlink and misses a dangling one.
         if (try? FileManager.default.attributesOfItem(atPath: destination.path)) != nil {
-            throw GitError(message: "\(destination.path) already exists.")
+            throw GitError(message: String(localized: "\(destination.path) already exists."))
         }
         let parent = destination.deletingLastPathComponent()
         do {

@@ -31,12 +31,12 @@ struct ActivityFold: Equatable, Sendable {
     }
 
     /// The line of subagents started side by side, each in `phases` in the same order.
-    init(subagents items: [ChatItem], phases: [SubagentPhase], openedByReader: Bool) {
+    init(subagents items: [ChatItem], phases: [SubagentPhase], openedByReader: Bool, closedByReader: Bool = false) {
         id = Self.id(firstItemID: items.first?.id ?? "")
         itemIDs = items.map(\.id)
         summary = SubagentGroup.summary(of: phases)
         symbolName = "arrow.triangle.branch"
-        isOpen = SubagentGroup.isOpen(phases, openedByReader: openedByReader)
+        isOpen = SubagentGroup.isOpen(phases, openedByReader: openedByReader, closedByReader: closedByReader)
         holdsSubagents = true
         isWorking = SubagentGroup.isWorking(phases)
     }
@@ -92,12 +92,12 @@ struct ActivityFold: Equatable, Sendable {
         func phrase(_ count: Int) -> String {
             let one = count == 1
             return switch self {
-            case .command: one ? "ran 1 command" : "ran \(count) commands"
-            case .read: one ? "read 1 file" : "read \(count) files"
-            case .search: one ? "searched once" : "searched \(count) times"
-            case .fetch: one ? "fetched 1 page" : "fetched \(count) pages"
-            case .tool: one ? "used 1 tool" : "used \(count) tools"
-            case .thought: one ? "thought once" : "thought \(count) times"
+            case .command: one ? String(localized: "ran 1 command") : String(localized: "ran \(count) commands")
+            case .read: one ? String(localized: "read 1 file") : String(localized: "read \(count) files")
+            case .search: one ? String(localized: "searched once") : String(localized: "searched \(count) times")
+            case .fetch: one ? String(localized: "fetched 1 page") : String(localized: "fetched \(count) pages")
+            case .tool: one ? String(localized: "used 1 tool") : String(localized: "used \(count) tools")
+            case .thought: one ? String(localized: "thought once") : String(localized: "thought \(count) times")
             }
         }
     }
@@ -131,9 +131,25 @@ struct ActivityFold: Equatable, Sendable {
             }
             .map(\.element)
         var parts = ranked.map { $0.phrase(counts[$0] ?? 0) }
-        if failed > 0 { parts.append("\(failed) failed") }
+        if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
         let text = parts.joined(separator: ", ")
         return (text.prefix(1).uppercased() + text.dropFirst(), (ranked.first ?? .tool).symbolName)
+    }
+}
+
+/// What a click on a row that opens does to what the reader opened and closed.
+enum FoldToggle {
+    /// Turns the row `id` the other way from how it shows, `isOpen`. A fold can be open without
+    /// the reader having opened it, so a click on an open one has to close it whatever opened it:
+    /// it goes into `closedFolds`, which wins over the fold opening itself.
+    static func toggle(_ id: String, isOpen: Bool, expanded: inout Set<String>, closedFolds: inout Set<String>) {
+        if isOpen {
+            expanded.remove(id)
+            closedFolds.insert(id)
+        } else {
+            expanded.insert(id)
+            closedFolds.remove(id)
+        }
     }
 }
 

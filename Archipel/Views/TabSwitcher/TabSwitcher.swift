@@ -44,20 +44,23 @@ struct TabSwitcher: View {
 private struct SwitcherPanel: View {
     @Environment(TabSwitcherModel.self) private var switcher
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// One per ViewThatFits variant. Both variants are built to be measured, and one namespace
+    /// would hold two sources for the highlight, which then jumps or starts from the wrong card.
     @Namespace private var selection
+    @Namespace private var scrolledSelection
     @State private var pointer = PointerMovement()
     let gesture: TabSwitch
     let maxWidth: CGFloat
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            cards
+            cards(in: selection)
             ScrollViewReader { proxy in
-                ScrollView(.horizontal) { cards }
+                ScrollView(.horizontal) { cards(in: scrolledSelection) }
                     .scrollIndicators(.never)
                     .onAppear { proxy.scrollTo(gesture.selectedID, anchor: .center) }
                     .onChange(of: gesture.selection) {
-                        withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(gesture.selectedID, anchor: .center) }
+                        withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(gesture.selectedID, anchor: .center) }
                     }
             }
         }
@@ -74,7 +77,7 @@ private struct SwitcherPanel: View {
         .accessibilityLabel("Recent Tabs")
     }
 
-    private var cards: some View {
+    private func cards(in selection: Namespace.ID) -> some View {
         HStack(spacing: SwitcherMetrics.cardSpacing) {
             ForEach(gesture.candidates, id: \.self) { id in
                 SwitcherCard(
@@ -98,15 +101,15 @@ private struct SwitcherPanel: View {
     }
 }
 
-/// Radii are derived from each other so the highlight stays concentric with the panel and the
-/// preview stays concentric with the highlight.
+/// Radii are derived top-down from the app's panel radius, so the highlight stays concentric with
+/// the panel and the preview stays concentric with the highlight (20, 14, 8).
 private enum SwitcherMetrics {
     static let previewSize = CGSize(width: 188, height: 120)
-    static let previewRadius: CGFloat = 10
-    static let cardPadding: CGFloat = 7
-    static let cardRadius = previewRadius + cardPadding
-    static let panelPadding: CGFloat = 10
-    static let panelRadius = cardRadius + panelPadding
+    static let panelRadius = Chrome.panelRadius
+    static let panelPadding: CGFloat = 6
+    static let cardRadius = Chrome.concentricRadius(panelRadius, inset: panelPadding)
+    static let cardPadding: CGFloat = 6
+    static let previewRadius = Chrome.concentricRadius(cardRadius, inset: cardPadding)
     static let cardSpacing: CGFloat = 4
 }
 
@@ -118,6 +121,7 @@ private struct SwitcherCard: View {
     /// The tab the gesture started from. It gets a "Current" badge.
     let isCurrent: Bool
     let selection: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let label = label
@@ -160,7 +164,7 @@ private struct SwitcherCard: View {
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: SwitcherMetrics.cardRadius, style: .continuous)
-                    .fill(.primary.opacity(0.09))
+                    .fill(.tint.opacity(0.22))
                     .matchedGeometryEffect(id: "highlight", in: selection)
             }
         }
@@ -193,7 +197,7 @@ private struct SwitcherCard: View {
         case .session(let id)?:
             let session = model.workspace.session(id: id)
             return Label(
-                title: session?.displayTitle ?? "Session",
+                title: session?.displayTitle ?? String(localized: "Session"),
                 symbol: (session.map { model.effectiveAgent(for: $0).adapter } ?? ShellAdapter()).symbolName,
                 place: where_,
                 project: project,
@@ -212,7 +216,7 @@ private struct SwitcherCard: View {
             return Label(
                 title: (path as NSString).lastPathComponent,
                 symbol: "plus.forwardslash.minus",
-                place: "\(staged ? "Staged" : "Working Tree") · \(where_)",
+                place: "\(staged ? String(localized: "Staged") : String(localized: "Working Tree")) · \(where_)",
                 project: project,
                 file: worktree?.path.appending(path: path),
                 isDiff: true
@@ -233,7 +237,7 @@ private struct SwitcherCard: View {
                 activity: model.activity(for: runID)
             )
         case nil:
-            return Label(title: "Tab", symbol: "questionmark", place: "")
+            return Label(title: String(localized: "Tab"), symbol: "questionmark", place: "")
         }
     }
 
@@ -257,14 +261,14 @@ private struct SwitcherCard: View {
         return ZStack {
             if let content {
                 PreviewContent(preview: content)
-                    .transition(.blurReplace)
+                    .transition(reduceMotion ? .opacity : AnyTransition(.blurReplace))
             } else {
                 ZStack {
                     LinearGradient(colors: [tint.opacity(0.28), tint.opacity(0.1)], startPoint: .top, endPoint: .bottom)
                     placeholderIcon(label)
                         .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
                 }
-                .transition(.blurReplace)
+                .transition(reduceMotion ? .opacity : AnyTransition(.blurReplace))
             }
         }
         .frame(width: SwitcherMetrics.previewSize.width, height: SwitcherMetrics.previewSize.height)

@@ -10,17 +10,22 @@ public struct ChatAgentConnection: Sendable {
     public var terminateNow: @Sendable () -> Void
     /// Waits up to the given time for the process to exit; false when it is still running then.
     public var waitForExit: @Sendable (Duration) async -> Bool
+    /// Whether the process is known to have exited, after which `terminateNow` has nothing left
+    /// to stop.
+    public var hasExited: @Sendable () -> Bool
 
     public init(
         transport: any ACPTransport,
         stderrText: @escaping @Sendable () -> String = { "" },
         terminateNow: @escaping @Sendable () -> Void = {},
-        waitForExit: @escaping @Sendable (Duration) async -> Bool = { _ in true }
+        waitForExit: @escaping @Sendable (Duration) async -> Bool = { _ in true },
+        hasExited: @escaping @Sendable () -> Bool = { false }
     ) {
         self.transport = transport
         self.stderrText = stderrText
         self.terminateNow = terminateNow
         self.waitForExit = waitForExit
+        self.hasExited = hasExited
     }
 
     /// Starts `launch` as a child process in `workingDirectory`, with the app's environment plus
@@ -39,7 +44,8 @@ public struct ChatAgentConnection: Sendable {
             transport: transport,
             stderrText: { process.stderrText },
             terminateNow: { process.terminateNow() },
-            waitForExit: { await process.waitForExit(timeout: $0) != nil }
+            waitForExit: { await process.waitForExit(timeout: $0) != nil },
+            hasExited: { process.termination != nil }
         )
     }
 
@@ -67,6 +73,45 @@ extension ChatAgentConnection {
         if await waitForExit(limit) { return }
         terminateNow()
         _ = await waitForExit(.seconds(1))
+    }
+}
+
+/// The agent processes chats started that have not exited yet, by the chat that started them.
+///
+/// A chat lets go of its agent before the agent is gone: a stop gives it seconds to exit, a retry
+/// or an abandoned start stops the old one in the background, and the chat itself may be released
+/// by then. The agent leads a session of its own, so nothing ends it when the app quits unless it
+/// is signalled; this is what still reaches it.
+@MainActor
+final class AgentProcessRegistry {
+    static let shared = AgentProcessRegistry()
+
+    private var entries: [(owner: UUID, connection: ChatAgentConnection)] = []
+
+    func register(_ connection: ChatAgentConnection, owner: UUID) {
+        pruneExited()
+        entries.append((owner, connection))
+    }
+
+    /// Signals every process `owner` started that may still be running.
+    func terminate(owner: UUID) {
+        pruneExited()
+        for entry in entries where entry.owner == owner { entry.connection.terminateNow() }
+    }
+
+    func terminateAll() {
+        pruneExited()
+        for entry in entries { entry.connection.terminateNow() }
+    }
+
+    /// How many processes are held, for tests.
+    var count: Int {
+        pruneExited()
+        return entries.count
+    }
+
+    private func pruneExited() {
+        entries.removeAll { $0.connection.hasExited() }
     }
 }
 

@@ -26,6 +26,9 @@ struct SwitchBranchSheet: View {
     @State private var isRepository = true
     @State private var isWorking = false
     @State private var failure: String?
+    /// Why the branch list could not be read. Kept apart from `failure`, which the next keystroke
+    /// clears, because the list stays wrong until a reload works.
+    @State private var loadFailure: String?
     /// Set when the chosen branch is held by a worktree whose folder is missing, which the user
     /// has to confirm was deleted before its registration is dropped. Keeps the row that was
     /// chosen, since the list can re-rank while the question is up.
@@ -43,7 +46,7 @@ struct SwitchBranchSheet: View {
                     searchField(rows: rows)
                     results(rows: rows)
                 } footer: {
-                    if let failure {
+                    if let failure = failure ?? loadFailure {
                         SheetFailureLabel(failure)
                     } else if isLoaded, current == nil {
                         // On a detached HEAD the list has no current row, so the hint says it.
@@ -61,7 +64,7 @@ struct SwitchBranchSheet: View {
                     }
                 }
             } else {
-                Label("\(worktree.path.lastPathComponent) is not a git repository, so it has no branches.", systemImage: "exclamationmark.triangle")
+                Label("\(worktree.path.lastPathComponent) isn't a git repository, so it has no branches.", systemImage: "exclamationmark.triangle")
             }
         }
         .formStyle(.grouped)
@@ -71,20 +74,23 @@ struct SwitchBranchSheet: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
                     .untinted()
+                    .disabled(isWorking)
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button(actionTitle(for: selected)) { Task { await perform() } }
+                Button(actionTitle(for: selected)) { startPerform() }
                     .disabled(!canPerform(selected) || isWorking)
             }
         }
         .sheetButtons()
+        // A checkout cannot be interrupted halfway, so the sheet stays until it finished or failed.
+        .interactiveDismissDisabled(isWorking)
         .task { if asksGit { await load() } }
         .confirmationDialog(
             "Release \(leftover?.error.branch ?? "the branch")?",
             isPresented: Binding { leftover != nil } set: { if !$0 { leftover = nil } },
             presenting: leftover
         ) { leftover in
-            Button("Release Branch", role: .destructive) { Task { await perform(leftover.suggestion, releasingLeftover: true) } }
+            Button("Release Branch", role: .destructive) { startPerform(leftover.suggestion, releasingLeftover: true) }
         } message: { leftover in
             Text(leftover.error.question)
         }
@@ -96,14 +102,14 @@ struct SwitchBranchSheet: View {
         let busy = model.busySessionCount(in: worktree.id)
         if busy > 0 {
             warnings.append(busy == 1
-                ? "An agent is working in this worktree. Its files change under it when you switch."
-                : "\(busy) agents are working in this worktree. Their files change under them when you switch.")
+                ? String(localized: "An agent is working in this worktree. Its files change under it when you switch.")
+                : String(localized: "\(busy) agents are working in this worktree. Their files change under them when you switch."))
         }
         let changed = model.gitState(for: worktree.id)?.summary?.changedFiles ?? 0
         if changed > 0 {
             warnings.append(changed == 1
-                ? "The uncommitted change comes along to the new branch. Git refuses the switch if it would be overwritten."
-                : "The \(changed) uncommitted changes come along to the new branch. Git refuses the switch if any would be overwritten.")
+                ? String(localized: "The uncommitted change comes along to the new branch. Git refuses the switch if it would be overwritten.")
+                : String(localized: "The \(changed) uncommitted changes come along to the new branch. Git refuses the switch if any would be overwritten."))
         }
         return warnings
     }
@@ -112,7 +118,7 @@ struct SwitchBranchSheet: View {
 
     private func searchField(rows: [Suggestion]) -> some View {
         SheetSearchField(
-            title: "Branch", prompt: "Search branches or name a new one", text: $query, isFocused: $queryFocused,
+            title: String(localized: "Branch"), prompt: String(localized: "Search branches or name a new one"), text: $query, isFocused: $queryFocused,
             onMove: { moveSelection($0, count: rows.count) }
         ) {
             if isWorking {
@@ -135,13 +141,13 @@ struct SwitchBranchSheet: View {
             onSelect: { row in selection = rows.firstIndex { $0.id == row.id } ?? selection },
             onConfirm: { row in
                 selection = rows.firstIndex { $0.id == row.id } ?? selection
-                Task { await perform() }
+                startPerform()
             }
         ) { row, isSelected in
             SearchResultRow(
                 symbol: row.symbol,
                 title: title(of: row),
-                detail: row.kind == .create && createNameInvalid ? "Not a valid branch name" : row.detail,
+                detail: row.kind == .create && createNameInvalid ? String(localized: "Not a valid branch name") : row.detail,
                 detailIsWarning: row.kind == .create && createNameInvalid,
                 isSelected: isSelected
             )
@@ -181,9 +187,9 @@ struct SwitchBranchSheet: View {
 
     private func actionTitle(for selected: Suggestion?) -> String {
         switch selected?.kind {
-        case .create: "Create and Switch"
-        case .elsewhere: "Go to Worktree"
-        default: "Switch"
+        case .create: String(localized: "Create and Switch")
+        case .elsewhere: String(localized: "Go to Worktree")
+        default: String(localized: "Switch")
         }
     }
 
@@ -201,7 +207,7 @@ struct SwitchBranchSheet: View {
     /// as existing, with or without the configured prefix: someone who types its name means that
     /// branch, not a new and unrelated one off the base.
     private var createName: String? {
-        guard let name = model.newBranchName(fromTyped: query), !localNames.contains(name) else { return nil }
+        guard isLoaded, let name = model.newBranchName(fromTyped: query), !localNames.contains(name) else { return nil }
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let remoteOnly = Set(remote.compactMap { branch in
             branch.firstIndex(of: "/").map { String(branch[branch.index(after: $0)...]) }
@@ -225,13 +231,13 @@ struct SwitchBranchSheet: View {
                 candidates.append(Suggestion(
                     kind: .elsewhere(target?.id),
                     title: branch,
-                    detail: "In \(path.lastPathComponent)",
+                    detail: String(localized: "In \(path.lastPathComponent)"),
                     help: target == nil
-                        ? "Checked out in \(path.abbreviatedPath), which is not in the sidebar. A branch can only be checked out in one worktree."
-                        : "Checked out in \(path.abbreviatedPath). A branch can only be checked out in one worktree, so this goes there instead."
+                        ? String(localized: "Checked out in \(path.abbreviatedPath), which isn't in the sidebar. A branch can only be checked out in one worktree.")
+                        : String(localized: "Checked out in \(path.abbreviatedPath). A branch can only be checked out in one worktree, so this goes there instead.")
                 ))
             } else {
-                candidates.append(Suggestion(kind: .local, title: branch, detail: "Branch"))
+                candidates.append(Suggestion(kind: .local, title: branch, detail: String(localized: "Branch")))
             }
         }
         for branch in remote {
@@ -239,11 +245,11 @@ struct SwitchBranchSheet: View {
             guard let slash = branch.firstIndex(of: "/") else { continue }
             let name = String(branch[branch.index(after: slash)...])
             guard !localNames.contains(name) else { continue }
-            candidates.append(Suggestion(kind: .remote, title: branch, detail: "Remote", help: "Creates \(name) tracking \(branch)"))
+            candidates.append(Suggestion(kind: .remote, title: branch, detail: String(localized: "Remote"), help: String(localized: "Creates \(name) tracking \(branch)")))
         }
         candidates.sort { $0.order < $1.order }
         if let current {
-            candidates.insert(Suggestion(kind: .current, title: current, detail: "Current"), at: 0)
+            candidates.insert(Suggestion(kind: .current, title: current, detail: String(localized: "Current")), at: 0)
         }
 
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -257,8 +263,8 @@ struct SwitchBranchSheet: View {
         let create = Suggestion(
             kind: .create,
             title: name,
-            detail: "from \(baseBranch)",
-            help: "Creates \(name) from \(baseBranch) and switches to it"
+            detail: String(localized: "from \(baseBranch)"),
+            help: String(localized: "Creates \(name) from \(baseBranch) and switches to it")
         )
         // An exact hit beats creating; otherwise Return should do what was typed.
         if let first = rows.first, first.title.caseInsensitiveCompare(typed) == .orderedSame {
@@ -276,7 +282,7 @@ struct SwitchBranchSheet: View {
         guard let project = model.project(ofWorktree: worktree.id) else { return }
         // Every call below would bring up the system's install dialog.
         guard model.isGitAvailable else {
-            failure = AppModel.gitMissingMessage
+            loadFailure = AppModel.gitMissingMessage
             return
         }
         isRepository = await model.git.isRepository(worktree.path)
@@ -284,7 +290,7 @@ struct SwitchBranchSheet: View {
         do {
             try await loadBranches(in: project)
         } catch {
-            failure = error.localizedDescription
+            loadFailure = error.localizedDescription
         }
     }
 
@@ -319,9 +325,14 @@ struct SwitchBranchSheet: View {
         createNameInvalid = !isValid
     }
 
-    private func perform(_ chosen: Suggestion? = nil, releasingLeftover: Bool = false) async {
+    /// Sets `isWorking` before the task starts, so a second Return in between cannot start a second switch.
+    private func startPerform(_ chosen: Suggestion? = nil, releasingLeftover: Bool = false) {
         guard let suggestion = chosen ?? selectedSuggestion, canPerform(suggestion), !isWorking else { return }
         isWorking = true
+        Task { await perform(suggestion, releasingLeftover: releasingLeftover) }
+    }
+
+    private func perform(_ suggestion: Suggestion, releasingLeftover: Bool) async {
         defer { isWorking = false }
         do {
             switch suggestion.kind {

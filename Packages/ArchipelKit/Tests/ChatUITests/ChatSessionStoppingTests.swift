@@ -26,7 +26,7 @@ struct ChatSessionStoppingTests {
         await harness.session.start()
         let failure = try #require(harness.session.phase.failure)
         #expect(failure.reason == .couldNotStart)
-        #expect(failure.title == "Could Not Start Fake Agent")
+        #expect(failure.title == "Can't Start Fake Agent")
         #expect(failure.message == "Fake Agent didn't respond.")
         #expect(failure.details == "waiting for something")
         #expect(harness.events == [.failed(failure)])
@@ -67,6 +67,37 @@ struct ChatSessionStoppingTests {
         #expect(agent.requests(ACPMethod.sessionLoad).first?.params["sessionId"] == "s-old")
         #expect(agent.requests(ACPMethod.sessionNew).isEmpty)
         await harness.session.shutDown()
+    }
+
+    @Test func aRestoreGivenUpOnMidReplayPutsTheEarlierConversationBack() async throws {
+        var script = ScriptedAgent.Script()
+        script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true))
+        let harness = ChatHarness(script: script)
+        try await harness.start()
+        let first = try harness.agent()
+        let promptID = try await harness.send("Hi")
+        try first.finishPrompt(promptID)
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        first.close()
+        try await waitUntil("the chat ends") { harness.session.phase.ending != nil }
+        let before = harness.session.transcript.readableItems
+
+        harness.editTemplate {
+            $0.load = .silent
+            $0.replay = [
+                #"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Hi"}}"#,
+                #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Half of"}}"#,
+            ]
+        }
+        let retry = Task { await harness.session.retry() }
+        try await waitUntil("part of the history is replayed") {
+            harness.session.transcript.readableItems.contains("agent: Half of")
+        }
+        harness.session.cancelStart()
+        await retry.value
+        #expect(harness.session.phase.failure?.message == "Starting Fake Agent was canceled.")
+        #expect(harness.session.transcript.readableItems == before)
+        #expect(!harness.session.transcript.isReplaying)
     }
 
     // MARK: Cancelling a start
@@ -179,6 +210,31 @@ struct ChatSessionStoppingTests {
         await harness.session.shutDown()
     }
 
+    @Test func aPromptFailedAsCancelledAfterStopIsAStopNotAnError() async throws {
+        let harness = ChatHarness(timing: Self.quickGrace)
+        try await harness.start()
+        let promptID = try await harness.send("Work")
+        await harness.session.cancel()
+        harness.clearEvents()
+        try harness.agent().failPrompt(promptID, code: JSONRPCError.requestCancelled, message: "Request cancelled")
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(harness.session.turnError == nil)
+        #expect(harness.session.transcript.lastStopReason == .cancelled)
+        #expect(!harness.session.isCancelling)
+        #expect(harness.events.contains(.agent(.turnFinished(message: nil))))
+        await harness.session.shutDown()
+    }
+
+    @Test func aPromptFailedAsCancelledWithoutStopIsStillAnError() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        let promptID = try await harness.send("Work")
+        try harness.agent().failPrompt(promptID, code: JSONRPCError.requestCancelled, message: "Request cancelled")
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(harness.session.turnError == "The response couldn't be completed: Request cancelled")
+        await harness.session.shutDown()
+    }
+
     // MARK: Shutting down
 
     @Test func shuttingDownMidTurnCancelsTheTurnFirst() async throws {
@@ -209,6 +265,68 @@ struct ChatSessionStoppingTests {
         try await harness.start()
         await harness.session.shutDown(exitWithin: .milliseconds(50))
         #expect(harness.terminations.withLock { $0 } == 0)
+    }
+
+    @Test func quittingWhileAShutdownWaitsStillStopsTheAgent() async throws {
+        let harness = ChatHarness(exits: false)
+        harness.session.agentProcesses = AgentProcessRegistry()
+        try await harness.start()
+        await harness.session.shutDown()
+        #expect(harness.terminations.withLock { $0 } == 0)
+        harness.session.terminateNow()
+        #expect(harness.terminations.withLock { $0 } == 1)
+    }
+
+    @Test func quittingReachesAgentsLeftExitingByTryAgain() async throws {
+        var script = ScriptedAgent.Script()
+        script.newSession = [.silent]
+        let harness = ChatHarness(script: script, timing: Self.quickDeadlines)
+        harness.session.agentProcesses = AgentProcessRegistry()
+        await harness.session.start()
+        #expect(harness.session.phase.failure != nil)
+        await harness.session.retry()
+        #expect(harness.launchCount == 2)
+        harness.session.terminateNow()
+        // Both the agent the failed start let go of and the current one.
+        #expect(harness.terminations.withLock { $0 } == 2)
+    }
+
+    @Test func quittingReachesAgentsOfChatsAlreadyLetGo() async throws {
+        let registry = AgentProcessRegistry()
+        let closed = ChatHarness(exits: false)
+        let open = ChatHarness(exits: false)
+        closed.session.agentProcesses = registry
+        open.session.agentProcesses = registry
+        try await closed.start()
+        try await open.start()
+        await closed.session.shutDown()
+        registry.terminateAll()
+        #expect(closed.terminations.withLock { $0 } == 1)
+        #expect(open.terminations.withLock { $0 } == 1)
+        await open.session.shutDown()
+    }
+
+    @Test func theRegistryLetsGoOfAgentsThatExited() {
+        let registry = AgentProcessRegistry()
+        let signalled = Locked<[String]>([])
+        let exited = Locked(false)
+        func connection(_ name: String, exited: @escaping @Sendable () -> Bool) -> ChatAgentConnection {
+            ChatAgentConnection(
+                transport: InMemoryTransport.pair().0,
+                terminateNow: { signalled.withLock { $0.append(name) } },
+                hasExited: exited
+            )
+        }
+        let owner = UUID()
+        registry.register(connection("first", exited: { exited.withLock { $0 } }), owner: owner)
+        registry.register(connection("other", exited: { false }), owner: UUID())
+        #expect(registry.count == 2)
+        registry.terminate(owner: owner)
+        #expect(signalled.withLock { $0 } == ["first"])
+        exited.withLock { $0 = true }
+        #expect(registry.count == 1)
+        registry.terminateAll()
+        #expect(signalled.withLock { $0 } == ["first", "other"])
     }
 
     // MARK: Answers that arrive too late

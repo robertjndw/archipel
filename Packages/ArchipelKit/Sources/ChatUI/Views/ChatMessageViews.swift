@@ -30,6 +30,14 @@ struct UserMessageView: View {
                         .background(.quinary, in: .rect(cornerRadius: ChatMetrics.surfaceRadius, style: .continuous))
                 }
             }
+            .contextMenu {
+                Button("Copy Message", systemImage: "doc.on.doc") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(message.text, forType: .string)
+                }
+                .disabled(message.text.isEmpty)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("You: \(message.text)")
@@ -147,6 +155,12 @@ struct ThoughtRow: View {
                 .foregroundStyle(.secondary)
                 .zoomedFrame(height: ChatMetrics.activityRowHeight)
                 .contentShape(.rect)
+                .background {
+                    RoundedRectangle(cornerRadius: ChatMetrics.blockRadius, style: .continuous)
+                        .fill(.quinary)
+                        .padding(.horizontal, -6)
+                        .opacity(isHovered ? 1 : 0)
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Thought")
@@ -302,10 +316,10 @@ struct TurnEndNote: View {
 
     private var message: String {
         switch reason {
-        case .maxTokens: "Stopped at the output limit."
-        case .maxTurnRequests: "Stopped at the step limit."
-        case .refusal: "\(agentName ?? "The agent") declined to continue."
-        case .endTurn, .cancelled, .unknown: "The response ended early."
+        case .maxTokens: String(localized: "Stopped at the output limit.")
+        case .maxTurnRequests: String(localized: "Stopped at the step limit.")
+        case .refusal: String(localized: "\(agentName ?? String(localized: "The agent")) declined to continue.")
+        case .endTurn, .cancelled, .unknown: String(localized: "The response ended early.")
         }
     }
 
@@ -374,9 +388,9 @@ struct AttachmentChip: View {
                 self.init(name: link.name, symbol: link.uri.hasSuffix("/") ? Self.folderSymbol : FileSymbol.name(for: link.name))
             case let .image(_, _, uri):
                 let name = uri.flatMap(URL.init(string:))?.lastPathComponent
-                self.init(name: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Image", symbol: "photo")
+                self.init(name: name.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Image"), symbol: "photo")
             case .audio:
-                self.init(name: "Audio", symbol: "waveform")
+                self.init(name: String(localized: "Audio"), symbol: "waveform")
             case let .resource(resource):
                 let name = URL(string: resource.uri)?.lastPathComponent ?? resource.uri
                 self.init(name: name, symbol: FileSymbol.name(for: name))
@@ -408,6 +422,8 @@ struct AttachmentChip: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                // Its own tooltip, or the chip's path shows over the button.
+                .help("Remove \(item.name)")
                 .accessibilityLabel("Remove \(item.name)")
             }
         }

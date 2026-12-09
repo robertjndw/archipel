@@ -8,7 +8,7 @@ enum LineEnding: Equatable, Sendable {
         switch self {
         case .lf: "LF"
         case .crlf: "CRLF"
-        case .mixed: "Mixed"
+        case .mixed: String(localized: "Mixed", comment: "Line endings of a file are a mix of LF and CRLF")
         }
     }
 }

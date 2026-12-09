@@ -586,6 +586,8 @@ extension TerminalApp {
             let typed = items.compactMap { item in
                 NSPasteboard.PasteboardType(mimeType: item.mime).map { ($0, item.data) }
             }
+            // Declaring no types would still empty the clipboard.
+            guard !typed.isEmpty else { return }
             pasteboard.declareTypes(typed.map(\.0), owner: nil)
             for (type, data) in typed {
                 pasteboard.setData(data, forType: type)

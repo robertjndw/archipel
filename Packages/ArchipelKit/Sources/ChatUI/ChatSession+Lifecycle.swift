@@ -65,7 +65,7 @@ extension ChatSession {
         if step == .signingIn {
             cancelSignIn()
         } else {
-            abandonStart(message: "Starting \(agentName) was canceled.")
+            abandonStart(message: String(localized: "Starting \(agentName) was canceled."))
         }
     }
 
@@ -102,7 +102,7 @@ extension ChatSession {
                     await self.waitUntilNoElicitations()
                     continue
                 }
-                self.abandonStart(message: "\(self.agentName) didn't respond.")
+                self.abandonStart(message: String(localized: "\(self.agentName) didn't respond."))
                 return
             }
         }
@@ -153,6 +153,7 @@ extension ChatSession {
             fail(.couldNotStart(agentName: agentName, message: error.localizedDescription))
             return
         }
+        agentProcesses.register(connection, owner: agentProcessOwner)
         let client = ACPClient(transport: connection.transport)
         let inbox = EventInbox()
         self.client = client
@@ -222,6 +223,7 @@ extension ChatSession {
                 // The replay rebuilds the whole conversation; what is on screen from before a
                 // retry would be shown twice otherwise.
                 let previous = transcript
+                transcriptBeforeLoad = previous
                 transcript = ChatTranscript()
                 isReplayPending = true
                 do {
@@ -230,13 +232,16 @@ extension ChatSession {
                         await waitForReplayEnd()
                         return setup
                     }
+                    // Discarding the client mid-load already put the old transcript back.
                     guard isCurrent(launchID) else { return }
+                    transcriptBeforeLoad = nil
                     transcript.apply(setup)
                     isHistoryUnavailable = false
                     restored = true
                 } catch {
                     await waitForReplayEnd()
                     guard isCurrent(launchID) else { return }
+                    transcriptBeforeLoad = nil
                     transcript = previous
                     guard Self.isMissingSession(error) else { throw error }
                 }
@@ -304,17 +309,17 @@ extension ChatSession {
         if names.count == 1 {
             list = names[0]
         } else {
-            list = names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+            list = names.dropLast().joined(separator: ", ") + String(localized: " and ", comment: "Joins the last two names of a list") + names[names.count - 1]
         }
         if names.count == 1, let server = skipped.first(where: { $0.name != nil }) {
             let kind = switch server {
-            case .http: "HTTP servers"
-            case .sse: "SSE servers"
-            default: "this server type"
+            case .http: String(localized: "HTTP servers")
+            case .sse: String(localized: "SSE servers")
+            default: String(localized: "this server type")
             }
-            return "\(list) was not connected: \(agentName) does not support \(kind)."
+            return String(localized: "\(list) wasn't connected: \(agentName) doesn't support \(kind).")
         }
-        return "\(list) were not connected: \(agentName) does not support their server type."
+        return String(localized: "\(list) weren't connected: \(agentName) doesn't support their server type.")
     }
 
     /// Agents report a session they do not know in different ways (-32002, an internal error
@@ -350,7 +355,7 @@ extension ChatSession {
                 return
             }
             phase = .failed(failure)
-            notice = "Signing in to \(agentName) didn't finish. \(Self.readableMessage(error))"
+            notice = String(localized: "Signing in to \(agentName) didn't finish. \(Self.readableMessage(error))")
             return
         }
         guard isCurrent(launchID), attempt == signInAttempt else { return }
@@ -387,7 +392,7 @@ extension ChatSession {
     func reportUnfinishedSignIn() {
         guard isCheckingSignIn else { return }
         isCheckingSignIn = false
-        notice = "Signing in to \(agentName) didn't finish."
+        notice = String(localized: "Signing in to \(agentName) didn't finish.")
     }
 
     // MARK: Stopping
@@ -444,17 +449,28 @@ extension ChatSession {
     }
 
     /// Stops the agent at once without waiting, for app quit.
+    ///
+    /// Also after `shutDown()`, which may still be giving the agent time to exit, and for agents a
+    /// retry or a cancelled start left exiting: those are signalled again, since nothing else
+    /// would end them once the app is gone.
     public func terminateNow() {
+        agentProcesses.terminate(owner: agentProcessOwner)
         guard !isShuttingDown else { return }
         isShuttingDown = true
         startTask?.cancel()
-        connection?.terminateNow()
         endLocally()
+    }
+
+    /// At app quit: signals every agent process any chat started that may still be running,
+    /// including those of chats already let go of while their agent was being stopped.
+    public static func terminateAllAgents() {
+        AgentProcessRegistry.shared.terminateAll()
     }
 
     private func endLocally() {
         inbox = nil
         connectedCapabilities = nil
+        abandonLoad()
         replayEnded()
         transcript.endCompactions()
         if isTurnRunning { transcript.endTurn(nil) }
@@ -464,7 +480,7 @@ extension ChatSession {
         client = nil
         connection = nil
         if case .ended = phase { return }
-        phase = .ended(ChatEnding(exitCode: nil, isClean: true, message: "This chat has ended."))
+        phase = .ended(ChatEnding(exitCode: nil, isClean: true, message: String(localized: "This chat has ended.")))
     }
 
     /// Lets go of the current client without hearing from it again, and stops its process.
@@ -474,6 +490,7 @@ extension ChatSession {
         connection = nil
         inbox = nil
         connectedCapabilities = nil
+        abandonLoad()
         replayEnded()
         // A compaction goes with the process. Background calls are left to `.closed`, which
         // reports them as over to the owner.
@@ -484,6 +501,17 @@ extension ChatSession {
         if let client {
             Task { await client.shutdown() }
         }
+    }
+
+    /// Puts back the transcript a `session/load` under way was replacing. With the client gone,
+    /// neither the end of the replay nor the load's failure is ever folded, so the half-replayed
+    /// conversation would stay on screen, still taken for a replay.
+    private func abandonLoad() {
+        if let previous = transcriptBeforeLoad {
+            transcriptBeforeLoad = nil
+            transcript = previous
+        }
+        if transcript.isReplaying { transcript.endReplay() }
     }
 
     // MARK: Failing
@@ -499,8 +527,8 @@ extension ChatSession {
         let details = stderrTail()
         let message: String = if let reason = closeReason ?? (error as? ACPError).flatMap(Self.closeReason) {
             reason == .endOfStream || reason == .closedByClient
-                ? "\(agentName) quit while starting."
-                : "\(agentName) quit while starting. \(reason.description)."
+                ? String(localized: "\(agentName) quit while starting.")
+                : String(localized: "\(agentName) quit while starting. \(reason.description).")
         } else {
             Self.readableMessage(error)
         }
@@ -521,11 +549,11 @@ extension ChatSession {
         switch error as? ChatLaunchError {
         case .nodeMissing:
             return ChatFailure(
-                reason: .nodeMissing, title: "Node.js Is Required",
-                message: "\(agentName) needs Node.js to run as a chat. Install it from nodejs.org or with Homebrew, then try again."
+                reason: .nodeMissing, title: String(localized: "Node.js Is Required"),
+                message: String(localized: "\(agentName) needs Node.js to run as a chat. Install it from nodejs.org or with Homebrew, then try again.")
             )
         case .notInRegistry, .unsupportedDistribution, .installFailed:
-            return ChatFailure(reason: .installFailed, title: "Could Not Install \(agentName)", message: message)
+            return ChatFailure(reason: .installFailed, title: String(localized: "Can't Install \(agentName)"), message: message)
         case .cliNotInstalled, .commandNotFound, .registryUnreachable, .adapterNotInstalled, nil:
             return .couldNotStart(agentName: agentName, message: message)
         }

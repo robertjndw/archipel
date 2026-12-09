@@ -317,22 +317,26 @@ public final class TerminalSession: Identifiable {
     /// Ghostty's paste protection flagged the clipboard (for example it
     /// contains a newline that would run a command). Ask before pasting.
     func requestPasteConfirmation(contents: [ClipboardContent], available: [String], state: UnsafeMutableRawPointer?) {
-        if let previous = pendingPaste, let surface {
-            ghostty_surface_deny_clipboard_request(surface, previous)
+        guard let surface else { return }
+        // One question at a time. Replacing the pending request instead would leave its alert up
+        // with nothing to answer, and the new one queued behind it looking the same.
+        guard pendingPaste == nil else {
+            ghostty_surface_deny_clipboard_request(surface, state)
+            return
         }
         pendingPaste = state
 
         let alert = NSAlert()
-        alert.messageText = "Paste into the terminal?"
-        alert.informativeText = "The clipboard looks like it may run commands when pasted.\n\n"
+        alert.messageText = String(localized: "Paste into the terminal?")
+        alert.informativeText = String(localized: "The clipboard looks like it may run commands when pasted.") + "\n\n"
             + (contents.first { $0.mime == "text/plain" }.flatMap { String(data: $0.data, encoding: .utf8) }?
                 .prefix(1_000).description ?? "")
-        alert.addButton(withTitle: "Paste")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: String(localized: "Paste"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
 
         let finish: @MainActor (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            // The session may have closed, or a newer paste replaced this one,
-            // while the alert was up; Ghostty's state is then already resolved.
+            // The session may have closed while the alert was up; Ghostty's
+            // state is then already resolved.
             guard let self, let surface = self.surface, let pending = self.pendingPaste, pending == state else { return }
             self.pendingPaste = nil
             if response == .alertFirstButtonReturn {

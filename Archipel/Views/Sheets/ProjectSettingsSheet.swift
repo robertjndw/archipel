@@ -11,6 +11,14 @@ struct ProjectSettingsSheet: View {
         case scripts = "Scripts"
 
         var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .general: String(localized: "General")
+            case .worktrees: String(localized: "Worktrees")
+            case .scripts: String(localized: "Scripts")
+            }
+        }
     }
 
     private enum IconKind: Hashable { case automatic, symbol, image }
@@ -44,12 +52,14 @@ struct ProjectSettingsSheet: View {
     @State private var isPickingImage = false
     @State private var isPickingFolder = false
     @State private var didLoad = false
+    /// Read once on load: the model flag stays set after Run opened the sheet, so it must not drive the footer live.
+    @State private var openedByRun = false
     @State private var confirmsDiscard = false
 
     var body: some View {
         VStack(spacing: 0) {
             Picker("Page", selection: $page) {
-                ForEach(Page.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(Page.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             // Large draws as a capsule on macOS 26+, matching the app's other pill-shaped switchers.
@@ -161,7 +171,7 @@ struct ProjectSettingsSheet: View {
         }
 
         Section {
-            TintSwatchPicker(selection: $tint, automaticLabel: "Same as Island")
+            TintSwatchPicker(selection: $tint, automaticLabel: String(localized: "Same as Island"))
         } header: {
             Text("Color")
         } footer: {
@@ -286,9 +296,13 @@ struct ProjectSettingsSheet: View {
         } header: {
             Text("Run Script")
         } footer: {
-            // Run (⌘R) opens this page when there is nothing to run, so the empty state says why.
+            // Run (⌘R) opens this page when there is nothing to run, so then the empty state says why.
             if run.allSatisfy(\.isWhitespace) {
-                Text("There's no run script yet, which is why Run (⌘R) opened this page. Add a command like npm run dev.")
+                if openedByRun {
+                    Text("There's no run script yet, which is why Run (⌘R) opened this page. Add a command like npm run dev.")
+                } else {
+                    Text("Add a command like npm run dev. Run (⌘R) starts it.")
+                }
             } else {
                 Text("Started with Run (⌘R), for example a dev server. Running again restarts it.")
             }
@@ -311,7 +325,10 @@ struct ProjectSettingsSheet: View {
     private func load() async {
         guard !didLoad else { return }
         didLoad = true
-        if model.projectSettingsShowsScripts { page = .scripts }
+        if model.projectSettingsShowsScripts {
+            page = .scripts
+            openedByRun = true
+        }
         name = project.name
         icon = project.icon
         tint = project.tint
