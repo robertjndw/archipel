@@ -107,11 +107,14 @@ struct ChatOneShotsTests {
     @Test func theDeadlineStopsAHangingTurnAndShutsTheSessionDown() async throws {
         let box = OneShotBox()
         let started = ContinuousClock.now
-        await #expect(throws: ChatOneShotError.timedOut) {
-            _ = try await box.oneShots.answer(box.question(deadline: .milliseconds(300)), from: "fake", makeChat: box.makeChat)
+        // The deadline also covers starting the agent. Too short, and a busy CI runner hits it
+        // before the prompt is sent, leaving no turn to stop.
+        let asking = Task {
+            try await box.oneShots.answer(box.question(deadline: .seconds(2)), from: "fake", makeChat: box.makeChat)
         }
+        let agent = try await box.prompted()
+        await #expect(throws: ChatOneShotError.timedOut) { _ = try await asking.value }
         #expect(ContinuousClock.now - started < .seconds(5))
-        let agent = try box.agent()
         #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
         #expect(!agent.notifications(ACPMethod.sessionCancel).isEmpty)
         #expect(box.chats.allSatisfy { $0.phase.ending != nil })
