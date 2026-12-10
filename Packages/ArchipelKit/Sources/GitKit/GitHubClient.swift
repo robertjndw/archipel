@@ -157,10 +157,10 @@ enum GitHubParser {
         do {
             payload = try JSONDecoder().decode(Payload.self, from: json)
         } catch {
-            throw GitError(message: "Unexpected output from gh: \(error.localizedDescription)")
+            throw GitError(message: String(localized: "Unexpected output from gh: \(error.localizedDescription)"))
         }
         guard let state = GitPullRequest.State(rawValue: payload.state.lowercased()) else {
-            throw GitError(message: "Unknown pull request state \(payload.state)")
+            throw GitError(message: String(localized: "Unknown pull request state \(payload.state)"))
         }
         return GitPullRequest(
             number: payload.number, url: payload.url, title: payload.title, state: state, isDraft: payload.isDraft, headCommit: payload.headRefOid
@@ -189,7 +189,7 @@ enum GitHubParser {
         do {
             payloads = try decoder.decode([RepositoryPayload].self, from: json)
         } catch {
-            throw GitError(message: "Unexpected output from gh: \(error.localizedDescription)")
+            throw GitError(message: String(localized: "Unexpected output from gh: \(error.localizedDescription)"))
         }
         return payloads.map { payload in
             GitHubRepository(

@@ -61,7 +61,9 @@ public enum OpenCodeCLIConfig {
                 result.append(character)
                 index = next
             } else if character == "/", next < text.endIndex, text[next] == "/" {
-                index = text[next...].firstIndex(of: "\n") ?? text.endIndex
+                // Not `firstIndex(of: "\n")`: a CRLF line ending is the single Character "\r\n",
+                // which that never matches, and the comment would run to the end of the file.
+                index = text[next...].firstIndex(where: \.isNewline) ?? text.endIndex
             } else if character == "/", next < text.endIndex, text[next] == "*" {
                 guard let end = text.range(of: "*/", range: text.index(after: next)..<text.endIndex) else { return result }
                 index = end.upperBound

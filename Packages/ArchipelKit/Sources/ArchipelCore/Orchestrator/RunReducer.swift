@@ -450,7 +450,7 @@ private struct RunReducer {
             if run.phase == .planning { setHold(.plannerNeedsUser(question: Self.excerpt(text))) }
         case .malformed(_, let problems):
             if !repair(id, kind: .plan, problems: problems), run.phase == .planning {
-                setHold(.plannerNeedsUser(question: "The planner's plan could not be read: " + problems.joined(separator: " ")))
+                setHold(.plannerNeedsUser(question: String(localized: "The planner's plan couldn't be read: ") + problems.joined(separator: " ")))
             }
         case .failed(let failure):
             if failure == .cancelled {
@@ -579,7 +579,7 @@ private struct RunReducer {
     /// The session stays open after the repair cap so the user can talk the planner round.
     mutating func replanUnreadable(_ id: UUID, _ problems: [String]) {
         if !repair(id, kind: .plan, problems: problems) {
-            setHold(.plannerNeedsUser(question: "The revised plan could not be used: " + problems.joined(separator: " ")))
+            setHold(.plannerNeedsUser(question: String(localized: "The revised plan couldn't be used: ") + problems.joined(separator: " ")))
         }
     }
 
@@ -683,12 +683,9 @@ private struct RunReducer {
     }
 
     mutating func attemptFailed(_ index: Int, _ failure: AttemptFailure) {
-        let attempt = run.attempts[index]
-        let taskID = attempt.taskID
+        let taskID = run.attempts[index].taskID
         guard let task = run.plan.task(id: taskID) else { return }
-        run.attempts[index].failure = failure
-        run.attempts[index].endedAt = now
-        if openSession(attempt.sessionID) { endSession(attempt.sessionID) }
+        closeAttempt(index, failure)
         switch failure {
         case .cancelled:
             setStatus(taskID, .interrupted)
@@ -710,6 +707,13 @@ private struct RunReducer {
             }
         }
         advance()
+    }
+
+    mutating func closeAttempt(_ index: Int, _ failure: AttemptFailure) {
+        let attempt = run.attempts[index]
+        run.attempts[index].failure = failure
+        run.attempts[index].endedAt = now
+        if openSession(attempt.sessionID) { endSession(attempt.sessionID) }
     }
 
     /// Cut-offs the user caused or must fix do not use up a task's attempts.
@@ -741,13 +745,32 @@ private struct RunReducer {
     }
 
     mutating func retry(_ taskID: String) {
-        guard run.phase == .executing, let task = run.plan.task(id: taskID),
-              task.status == .failed || task.status == .blocked else { return }
+        guard run.phase == .executing, let task = run.plan.task(id: taskID) else { return }
+        if case .stalled(let held) = run.hold, held == taskID, task.status == .running {
+            retryStalled(taskID)
+            return
+        }
+        guard task.status == .failed || task.status == .blocked else { return }
         if let attempt = run.attempts(for: taskID).last, openSession(attempt.sessionID) {
             endSession(attempt.sessionID)
         }
         setStatus(taskID, .pending)
         clearTaskHold(taskID)
+        advance()
+    }
+
+    /// The user gave up waiting on a quiet task. The attempt ends the way one past its time limit
+    /// does, so it counts like any other failed attempt, and the task starts over in a fresh session.
+    mutating func retryStalled(_ taskID: String) {
+        guard let index = run.attempts.lastIndex(where: { $0.taskID == taskID }), activeAttempt(run.attempts[index].sessionID) == index
+        else { return }
+        let session = run.attempts[index].sessionID
+        if run.agentSession(session)?.awaitingReply == true { commands.append(.cancelTurn(session)) }
+        // Ending the session takes the stall with it.
+        closeAttempt(index, .timedOut)
+        note("\(taskID) went quiet and was retried by the user.")
+        setStatus(taskID, .pending)
+        if case .stalled = run.hold { run.hold = nil }
         advance()
     }
 
@@ -886,7 +909,7 @@ private struct RunReducer {
         case .malformed(_, let problems):
             if !repair(id, kind: .findings, problems: problems) {
                 endSession(id)
-                setHold(.agentUnavailable(role: .reviewer, message: "The review could not be read: " + problems.joined(separator: " ")))
+                setHold(.agentUnavailable(role: .reviewer, message: String(localized: "The review couldn't be read: ") + problems.joined(separator: " ")))
             }
         case .failed(let failure):
             endSession(id)
@@ -896,7 +919,7 @@ private struct RunReducer {
             let problems = ["The reply has no `archipel-findings` block."]
             if !repair(id, kind: .findings, problems: problems) {
                 endSession(id)
-                setHold(.agentUnavailable(role: .reviewer, message: "The review could not be read."))
+                setHold(.agentUnavailable(role: .reviewer, message: String(localized: "The review couldn't be read.")))
             }
         }
     }
@@ -1159,7 +1182,7 @@ private struct RunReducer {
         run.agentSessions.contains { $0.role == .planner && $0.repliesReceived > 0 }
     }
 
-    static let continueInChat = "The planning chat was reopened. Continue the conversation there."
+    static let continueInChat = String(localized: "The planning chat was reopened. Continue the conversation there.")
 
     /// Sends a repair prompt if the turn has any left. False when the cap is reached.
     mutating func repair(_ id: UUID, kind: StructuredReplyKind, problems: [String]) -> Bool {
@@ -1305,8 +1328,20 @@ private struct RunReducer {
         case .limit(.replansWithoutProgress)?:
             run.counters.replansSinceProgress = 0
             run.hold = nil
+        case .limit(.sessions)?:
+            // Nothing else raises these limits, so Resume is the user allowing more: another
+            // default-sized allowance on top of what the run has used.
+            let more = RunLimits.defaults(for: run.settings.effort).sessionsPerRun
+            run.settings.limits.sessionsPerRun = max(limits.sessionsPerRun, run.counters.sessionsStarted) + more
+            note("The user allowed \(more) more agent sessions.")
+            run.hold = nil
+        case .limit(.replans)?:
+            let more = RunLimits.defaults(for: run.settings.effort).replansPerRun
+            run.settings.limits.replansPerRun = max(limits.replansPerRun, run.counters.replans) + more
+            note("The user allowed \(more) more plan revisions.")
+            run.hold = nil
         case .limit?:
-            // Still over the limit, the run holds again at once; the user raises it in settings first.
+            // No limit of tasks holds a run yet; Resume only lets it try again.
             run.hold = nil
         case .reviewCapReached(let scope)?:
             note(scope.map { "Review of \($0) accepted by the user with findings still open." }
@@ -1489,14 +1524,14 @@ private struct RunReducer {
 
     static func describe(_ failure: AttemptFailure) -> String {
         switch failure {
-        case .processExited: "The agent process exited."
-        case .turnFailed(let message): message.isEmpty ? "The turn failed." : message
-        case .malformedOutput(let message): "The reply could not be read: \(message)"
-        case .maxTokens: "The agent ran out of output tokens."
-        case .refusal: "The agent refused."
-        case .cancelled: "The turn was cancelled."
-        case .timedOut: "The task ran past its time limit."
-        case .signInRequired: "The agent needs you to sign in."
+        case .processExited: String(localized: "The agent process exited.")
+        case .turnFailed(let message): message.isEmpty ? String(localized: "The turn failed.") : message
+        case .malformedOutput(let message): String(localized: "The reply could not be read: \(message)")
+        case .maxTokens: String(localized: "The agent ran out of output tokens.")
+        case .refusal: String(localized: "The agent refused.")
+        case .cancelled: String(localized: "The turn was cancelled.")
+        case .timedOut: String(localized: "The task ran past its time limit.")
+        case .signInRequired: String(localized: "The agent needs you to sign in.")
         }
     }
 }

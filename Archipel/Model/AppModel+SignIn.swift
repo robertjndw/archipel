@@ -30,7 +30,7 @@ extension AppModel {
                 launch = try await chat.terminalSignInLaunch(for: method)
             } catch {
                 guard chats[id] === chat else { return }
-                chat.showHostNotice("Couldn't start the sign-in. \(error.localizedDescription)")
+                chat.showHostNotice(String(localized: "Couldn't start the sign-in. \(error.localizedDescription)"))
                 return
             }
             // Checked again: the tab may have closed, or a second click started a sign-in, while
@@ -48,7 +48,7 @@ extension AppModel {
                     waitAfterCommand: true
                 ))
             } catch {
-                chat.showHostNotice("Couldn't open a terminal to sign in. \(error.localizedDescription)")
+                chat.showHostNotice(String(localized: "Couldn't open a terminal to sign in. \(error.localizedDescription)"))
                 return
             }
             endSignIn(of: id)

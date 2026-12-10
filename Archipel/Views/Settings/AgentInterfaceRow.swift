@@ -93,8 +93,8 @@ private struct AgentAccountRow: View {
     private var line: String? {
         switch status {
         case .idle: nil
-        case .signingOut: "Signing out…"
-        case .signedOut: "Signed out."
+        case .signingOut: String(localized: "Signing out…")
+        case .signedOut: String(localized: "Signed out.")
         case .failed(let message): message
         }
     }
@@ -166,23 +166,23 @@ private struct ChatAdapterRow: View {
     private var status: String {
         if let progress {
             return switch progress {
-            case .checkingRegistry: "Checking…"
-            case .downloading(let fraction): "Downloading… \(fraction.formatted(.percent.precision(.fractionLength(0))))"
+            case .checkingRegistry: String(localized: "Checking…")
+            case .downloading(let fraction): String(localized: "Downloading… \(fraction.formatted(.percent.precision(.fractionLength(0))))")
             // Done is only seen for a moment between the install and the row taking it in.
-            case .installingPackages, .done: "Installing…"
+            case .installingPackages, .done: String(localized: "Installing…")
             }
         }
-        if !isLoaded { return "Checking…" }
+        if !isLoaded { return String(localized: "Checking…") }
         if needsNode { return ChatLaunchError.nodeMissing(agentName: agent.displayName).localizedDescription }
-        guard let installedVersion else { return "Not installed. Downloaded the first time a chat starts." }
-        if let latest, !latest.isUpdateAvailable { return "Version \(installedVersion), up to date" }
-        return "Version \(installedVersion)"
+        guard let installedVersion else { return String(localized: "Not installed. Downloaded the first time a chat starts.") }
+        if let latest, !latest.isUpdateAvailable { return String(localized: "Version \(installedVersion), up to date") }
+        return String(localized: "Version \(installedVersion)")
     }
 
     private var actionTitle: String {
-        if installedVersion == nil { return "Install Now" }
-        if let latest, latest.isUpdateAvailable { return "Update to \(latest.latestVersion)" }
-        return "Check for Update"
+        if installedVersion == nil { return String(localized: "Install Now") }
+        if let latest, latest.isUpdateAvailable { return String(localized: "Update to \(latest.latestVersion)") }
+        return String(localized: "Check for Update")
     }
 
     private func primaryAction() {

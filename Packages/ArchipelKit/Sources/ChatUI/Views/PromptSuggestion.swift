@@ -162,7 +162,7 @@ struct SuggestionCycle: Equatable {
     /// VoiceOver reads, so the label carries it.
     static func accessibilityLabel(placeholder: String, suggestion: ChatPromptSuggestion?) -> String {
         guard let suggestion else { return placeholder }
-        return "\(placeholder). Suggestion: \(suggestion.text), press Tab to accept"
+        return String(localized: "\(placeholder). Suggestion: \(suggestion.text), press Tab to accept")
     }
 }
 
@@ -193,6 +193,8 @@ extension View {
 private struct PromptSuggestionOverlay: ViewModifier {
     let suggestion: ChatPromptSuggestion?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .topLeading) {
@@ -202,12 +204,11 @@ private struct PromptSuggestionOverlay: ViewModifier {
                         .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 }
             }
-            // Opacity only, which is also all Reduce Motion asks to keep. The placeholder fades
-            // out under the same animation as the ghost comes.
-            .animation(Motion.hover, value: suggestion)
+            // The placeholder fades out under the same animation as the ghost comes.
+            .animation(reduceMotion ? nil : Motion.hover, value: suggestion)
             // Read out when it comes, since VoiceOver's cursor stays in the text.
             .onChange(of: suggestion?.text) { _, text in
-                if let text { ChatAnnouncement.post("Suggestion: \(text). Press Tab to accept.") }
+                if let text { ChatAnnouncement.post(String(localized: "Suggestion: \(text). Press Tab to accept.")) }
             }
     }
 }

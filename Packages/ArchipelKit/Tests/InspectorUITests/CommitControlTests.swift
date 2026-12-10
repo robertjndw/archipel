@@ -26,6 +26,28 @@ struct CommitControlTests {
         #expect(!CommitControl(status: status(unstaged: [modified]), message: "m", isBusy: true).isEnabled)
     }
 
+    @Test func stageAllLeavesConflictsAndNestedRepositoriesOut() {
+        let unstaged = [
+            modified,
+            conflict,
+            GitFileChange(path: "vendor/lib/", kind: .untracked),
+            GitFileChange(path: "new.txt", kind: .untracked),
+            GitFileChange(path: "moved.txt", originalPath: "old.txt", kind: .renamed),
+        ]
+        #expect(ChangesModel.pathsToStageAll(unstaged) == ["a.txt", "new.txt", "moved.txt", "old.txt"])
+        #expect(ChangesModel.pathsToStageAll([]).isEmpty)
+    }
+
+    @Test func aNestedRepositoryAloneIsNothingToCommit() {
+        let nested = GitFileChange(path: ".claude/worktrees/x/", kind: .untracked)
+        let alone = CommitControl(status: status(unstaged: [nested]), message: "m", isBusy: false)
+        #expect(!alone.hasChanges)
+        #expect(!alone.isEnabled)
+        #expect(CommitControl(status: status(unstaged: [nested, modified]), message: "m", isBusy: false).isEnabled)
+        // Staged, it no longer has the slash and is the user's deliberate choice.
+        #expect(CommitControl(status: status(staged: [GitFileChange(path: ".claude/worktrees/x", kind: .added)], unstaged: [nested]), message: "m", isBusy: false).isEnabled)
+    }
+
     @Test func anUnmergedPathDisablesCommitInEitherMode() {
         // With nothing staged, Commit All would stage the conflict markers and commit them.
         let all = CommitControl(status: status(unstaged: [modified, conflict]), message: "m", isBusy: false)
@@ -201,14 +223,14 @@ struct DiscardRequestTests {
 
     @Test func whatDiscardAllLeftOutIsDescribedAsWhatHappenedToIt() {
         #expect(ChangesModel.skippedNotice(changed: 0, gone: 0, discardedAny: true) == nil)
-        #expect(ChangesModel.skippedNotice(changed: 1, gone: 0, discardedAny: true) == "1 file changed while the question was open and was not discarded.")
+        #expect(ChangesModel.skippedNotice(changed: 1, gone: 0, discardedAny: true) == "1 file changed while the question was open and wasn't discarded.")
         #expect(ChangesModel.skippedNotice(changed: 2, gone: 0, discardedAny: false)
             == "Nothing was discarded: the files changed while the question was open. Look at them again before you discard them.")
         // Committed by the agent behind the dialog: gone from the list, with no change to go looking for.
-        #expect(ChangesModel.skippedNotice(changed: 0, gone: 1, discardedAny: true) == "1 file has no unstaged changes any more and was not discarded.")
+        #expect(ChangesModel.skippedNotice(changed: 0, gone: 1, discardedAny: true) == "1 file has no unstaged changes any more and wasn't discarded.")
         #expect(ChangesModel.skippedNotice(changed: 0, gone: 3, discardedAny: false) == "Nothing was discarded: the files have no unstaged changes any more.")
         #expect(ChangesModel.skippedNotice(changed: 1, gone: 1, discardedAny: true)
-            == "2 files changed or lost their unstaged changes while the question was open and were not discarded.")
+            == "2 files changed or lost their unstaged changes while the question was open and weren't discarded.")
     }
 
     @Test func aNestedRepositoryIsNotAChangeToDiscard() {

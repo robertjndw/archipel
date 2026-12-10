@@ -44,7 +44,7 @@ extension AppModel {
               !reviewComments.comments(in: worktree.path).isEmpty
         else { return }
         if case .exited = activity(for: sessionID).status {
-            problem = "\(session.displayTitle) is not running, so the review comments were not sent. Restart it and try again; your comments are kept."
+            problem = String(localized: "\(session.displayTitle) isn't running, so the review comments weren't sent. Restart it and try again; your comments are kept.")
             return
         }
         let pending = PendingReview(root: worktree.path, requestedAt: .now)
@@ -84,7 +84,7 @@ extension AppModel {
         let status = activity(for: id).status
         if case .exited = status {
             pendingReviews[id] = nil
-            problem = "\(session.displayTitle) stopped before the review comments could be sent. Your comments are kept."
+            problem = String(localized: "\(session.displayTitle) stopped before the review comments could be sent. Your comments are kept.")
             return
         }
         if let chat = chats[id] { return deliver(pending, to: chat, of: id) }
@@ -112,14 +112,14 @@ extension AppModel {
         // A hand-started Claude can exit or be suspended at any time, and the shell would then run
         // each line of the prompt as a command.
         guard agent.acceptsPrompts, detectedAgentHoldsTerminal(id) else {
-            problem = "\(session.displayTitle) is no longer running an agent, so the review comments were not sent. Your comments are kept."
+            problem = String(localized: "\(session.displayTitle) is no longer running an agent, so the review comments were not sent. Your comments are kept.")
             return
         }
         // A menu takes pasted text as key presses: letters and digits pick rows, and the comments
         // would be gone for nothing. The live grid, for the reason given in `answer(_:)`.
         let showsMenu = terminal.readActiveScreenText().map { ApprovalPrompt.trailingMenu(in: $0) != nil } ?? false
         if status == .needsAttention(.permission) || showsMenu {
-            problem = "\(session.displayTitle) is waiting for you to answer a prompt, so the review comments were not sent. Answer it and send them again; your comments are kept."
+            problem = String(localized: "\(session.displayTitle) is waiting for you to answer a prompt, so the review comments were not sent. Answer it and send them again; your comments are kept.")
             return
         }
         terminal.sendText(ReviewPrompt.text(for: comments))
@@ -158,8 +158,8 @@ extension AppModel {
             try? await Task.sleep(until: requestedAt.advanced(by: Self.reviewDeliveryTimeout), clock: .continuous)
             guard let self, self.pendingReviews[id]?.requestedAt == requestedAt else { return }
             self.pendingReviews[id] = nil
-            let title = self.workspace.session(id: id)?.displayTitle ?? "The session"
-            self.problem = "\(title) did not get ready for input, so the review comments were not sent. Your comments are kept."
+            let title = self.workspace.session(id: id)?.displayTitle ?? String(localized: "The session")
+            self.problem = String(localized: "\(title) didn't get ready for input, so the review comments weren't sent. Your comments are kept.")
         }
     }
 }

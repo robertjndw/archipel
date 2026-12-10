@@ -19,16 +19,16 @@ final class AppSettings {
 
         var title: String {
             switch self {
-            case .system: "Auto"
+            case .system: String(localized: "Auto")
             case .vali: "Vali"
-            case .blueprint: "Blueprint"
-            case .monochrome: "Mono"
-            case .neon: "Neon"
-            case .terminal: "Terminal"
-            case .sunset: "Sunset"
-            case .lagoon: "Lagoon"
-            case .midnight: "Midnight"
-            case .paper: "Paper"
+            case .blueprint: String(localized: "Blueprint")
+            case .monochrome: String(localized: "Mono")
+            case .neon: String(localized: "Neon")
+            case .terminal: String(localized: "Terminal")
+            case .sunset: String(localized: "Sunset")
+            case .lagoon: String(localized: "Lagoon")
+            case .midnight: String(localized: "Midnight")
+            case .paper: String(localized: "Paper")
             }
         }
     }
@@ -40,9 +40,9 @@ final class AppSettings {
 
         var title: String {
             switch self {
-            case .compact: "Compact"
-            case .comfortable: "Comfortable"
-            case .spacious: "Spacious"
+            case .compact: String(localized: "Compact")
+            case .comfortable: String(localized: "Comfortable")
+            case .spacious: String(localized: "Spacious")
             }
         }
     }
@@ -55,8 +55,8 @@ final class AppSettings {
 
         var title: String {
             switch self {
-            case .compact: "Compact"
-            case .comfortable: "Comfortable"
+            case .compact: String(localized: "Compact")
+            case .comfortable: String(localized: "Comfortable")
             }
         }
     }
@@ -68,8 +68,8 @@ final class AppSettings {
 
         var title: String {
             switch self {
-            case .numbers: "Percentages"
-            case .bars: "Bars"
+            case .numbers: String(localized: "Percentages")
+            case .bars: String(localized: "Bars")
             }
         }
     }
@@ -81,8 +81,8 @@ final class AppSettings {
 
         var title: String {
             switch self {
-            case .used: "Used"
-            case .remaining: "Remaining"
+            case .used: String(localized: "Used")
+            case .remaining: String(localized: "Remaining")
             }
         }
     }
@@ -94,12 +94,12 @@ final class AppSettings {
 
         var title: String {
             switch self {
-            case .usage: "Usage limits"
-            case .model: "Model"
-            case .context: "Context & cache"
-            case .agents: "Agents"
-            case .resources: "Resources"
-            case .stayAwake: "Stay awake"
+            case .usage: String(localized: "Usage limits")
+            case .model: String(localized: "Model")
+            case .context: String(localized: "Context & cache")
+            case .agents: String(localized: "Agents")
+            case .resources: String(localized: "Resources")
+            case .stayAwake: String(localized: "Stay awake")
             }
         }
 
@@ -123,7 +123,7 @@ final class AppSettings {
         var title: String {
             switch self {
             case .appleIntelligence: "Apple Intelligence"
-            case .agentModel: "Agent Model"
+            case .agentModel: String(localized: "Agent Model")
             }
         }
     }

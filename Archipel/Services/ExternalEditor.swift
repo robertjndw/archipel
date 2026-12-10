@@ -74,7 +74,7 @@ extension AppModel {
         NSWorkspace.shared.open([url], withApplicationAt: editor.url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
             guard let error else { return }
             Task { @MainActor in
-                self?.problem = "\(editor.name) could not open \(url.lastPathComponent). \(error.localizedDescription)"
+                self?.problem = String(localized: "\(editor.name) couldn't open \(url.lastPathComponent). \(error.localizedDescription)")
             }
         }
     }
@@ -87,8 +87,8 @@ extension AppModel {
         panel.allowedContentTypes = [.application]
         panel.directoryURL = URL(filePath: "/Applications", directoryHint: .isDirectory)
         panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose the application that opens worktrees and files."
+        panel.prompt = String(localized: "Choose")
+        panel.message = String(localized: "Choose the application that opens worktrees and files.")
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
@@ -101,7 +101,7 @@ extension AppModel {
     /// Nil when the application is now the editor, otherwise why it cannot be.
     func useEditor(at url: URL) -> String? {
         guard let bundleID = Bundle(url: url)?.bundleIdentifier else {
-            return "\(url.deletingPathExtension().lastPathComponent) is not an application Archipel can open files with."
+            return String(localized: "\(url.deletingPathExtension().lastPathComponent) isn't an application Archipel can open files with.")
         }
         settings.externalEditorBundleID = bundleID
         refreshInstalledEditors()

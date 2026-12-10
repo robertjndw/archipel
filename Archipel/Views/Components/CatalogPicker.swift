@@ -67,10 +67,10 @@ struct CatalogPicker: View {
     @ViewBuilder private var otherChoices: some View {
         let usesSubmenus = others.count > 1 && others.reduce(0) { $0 + $1.choices.count } >= Self.submenuThreshold
         ForEach(Array(others.enumerated()), id: \.offset) { _, group in
-            let picker = Picker(group.name ?? "Other", selection: tag) { choices(group.choices) }
+            let picker = Picker(group.name ?? String(localized: "Other"), selection: tag) { choices(group.choices) }
                 .pickerStyle(.inline)
             if usesSubmenus {
-                Menu(group.name ?? "Other") { picker.labelsHidden() }
+                Menu(group.name ?? String(localized: "Other")) { picker.labelsHidden() }
             } else if group.name != nil, others.count > 1 {
                 picker
             } else {

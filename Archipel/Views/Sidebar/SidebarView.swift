@@ -14,6 +14,7 @@ struct SidebarView: View {
     @State private var swipe = IslandSwipeState()
     @State private var peek = SidebarPeekModel()
     @State private var reorder = ProjectReorderState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -26,7 +27,7 @@ struct SidebarView: View {
             }
         }
         .environment(\.sidebarDensity, model.settings.sidebarDensity)
-        .animation(.snappy, value: model.settings.sidebarDensity)
+        .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
         .background { SidebarPeekKeyMonitor(peek: peek, model: model) }
         .environment(peek)
         .onChange(of: model.selectedIsland?.id) { peek.close() }
@@ -90,7 +91,7 @@ struct SidebarView: View {
         .sidebarDropTarget()
         // Here as well as on the sidebar: each page of the pager is a hosting view of its own,
         // which animations from outside do not reach.
-        .animation(.snappy, value: model.settings.sidebarDensity)
+        .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
         .accessibilityIdentifier("sidebar")
         .onDeleteCommand(perform: removeSelection)
         .overlay {
@@ -362,8 +363,8 @@ private struct SidebarHeader: View {
         menu.autoenablesItems = false
         // The button is disabled while the list is filtered, and an AppKit overlay ignores that.
         let enabled = !model.showsOnlyNeedsMe
-        menu.addItem(actions.item("Add Folder…", enabled: enabled) { isAddingProject = true })
-        menu.addItem(actions.item("Clone Repository…", enabled: enabled) { model.cloneRepository() })
+        menu.addItem(actions.item(String(localized: "Add Folder…"), enabled: enabled) { isAddingProject = true })
+        menu.addItem(actions.item(String(localized: "Clone Repository…"), enabled: enabled) { model.cloneRepository() })
         return menu
     }
 
@@ -375,74 +376,71 @@ private struct SidebarHeader: View {
     }
 
     private func needsMeHelp(waiting: Int) -> String {
-        if model.showsOnlyNeedsMe { return "Show everything again (⌥⌘U). ⇧⌘U jumps to the next waiting session." }
-        let action = "Show what needs you, from every island, and jump to it (⌥⌘U)"
-        return waiting > 0 ? "\(waiting) waiting. \(action)" : action
+        if model.showsOnlyNeedsMe { return String(localized: "Show everything again (⌥⌘U). ⇧⌘U jumps to the next waiting session.") }
+        let action = String(localized: "Show what needs you, from every island, and jump to it (⌥⌘U)")
+        return waiting > 0 ? String(localized: "\(waiting) waiting. \(action)") : action
     }
 }
 
 /// `NewSessionMenu` in the tab bar builds the same menu in AppKit. Change one, change the other.
-struct NewSessionButtons: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
-    let worktree: Worktree.ID
-    var pane: Pane.ID?
-
-    var body: some View {
-        ForEach(model.enabledAgents, id: \.id) { agent in
+enum NewSessionButtons {
+    static func entries(
+        model: AppModel, worktree: Worktree.ID, pane: Pane.ID? = nil, openSettings: OpenSettingsAction
+    ) -> [SidebarMenuEntry] {
+        var entries: [SidebarMenuEntry] = model.enabledAgents.map { agent in
             let canStart = model.canStartSession(with: agent)
-            let item = Button("New \(agent.displayName) Session", symbol: agent.symbolName) {
+            let item = SidebarMenuButton(
+                title: String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName, isEnabled: canStart,
+                help: canStart ? nil : agent.missingCommandHint
+            ) {
                 model.newSession(in: worktree, agent: agent, pane: pane)
             }
-            .disabled(!canStart)
-            .help(canStart ? "" : agent.missingCommandHint)
-            if agent.acp != nil {
-                // Becomes an alternate NSMenuItem, like Option in the Finder's File menu. For those
-                // who never hold Option, File > Open In starts one the other way and a tab's
-                // context menu moves a running session over.
-                let other = model.defaultInterface(for: agent).other
-                item.modifierKeyAlternate(.option) {
-                    Button("New \(agent.displayName) Session in \(other.title)", symbol: agent.symbolName) {
-                        model.newSession(in: worktree, agent: agent, pane: pane, interface: other)
-                    }
-                    .disabled(!canStart)
-                }
-            } else {
-                item
+            guard agent.acp != nil else { return .button(item) }
+            // For those who never hold Option, File > Open In starts one the other way and a
+            // tab's context menu moves a running session over.
+            let other = model.defaultInterface(for: agent).other
+            let alternate = SidebarMenuButton(
+                title: String(localized: "New \(agent.displayName) Session in \(other.title)"), symbol: agent.symbolName, isEnabled: canStart
+            ) {
+                model.newSession(in: worktree, agent: agent, pane: pane, interface: other)
             }
+            return .button(item, alternate: alternate)
         }
         let presets = model.presetsInMenuOrder
         if !presets.isEmpty {
-            Divider()
-            Menu("New Session with Preset", systemImage: "rectangle.stack") {
-                ForEach(presets, id: \.preset.id) { entry in
-                    Button("\(entry.agent.displayName): \(entry.preset.title)", symbol: entry.agent.symbolName) {
-                        model.newSession(in: worktree, agent: entry.agent, preset: entry.preset, pane: pane)
-                    }
-                    .disabled(!model.canStartSession(with: entry.agent))
-                }
-                Divider()
-                Button("Edit Presets…") {
-                    SettingsView.select(.agents)
-                    openSettings()
-                }
+            var items: [SidebarMenuEntry] = presets.map { entry in
+                .button(SidebarMenuButton(
+                    title: String(localized: "\(entry.agent.displayName): \(entry.preset.title)"), symbol: entry.agent.symbolName,
+                    isEnabled: model.canStartSession(with: entry.agent)
+                ) {
+                    model.newSession(in: worktree, agent: entry.agent, preset: entry.preset, pane: pane)
+                })
             }
+            items.append(.divider)
+            items.append(.button(SidebarMenuButton(title: String(localized: "Edit Presets…")) {
+                SettingsView.select(.agents)
+                openSettings()
+            }))
+            entries.append(.divider)
+            entries.append(.submenu(title: String(localized: "New Session with Preset"), symbol: "rectangle.stack", entries: items))
         }
         if model.settings.orchestratorEnabled {
-            Divider()
-            Button("New Orchestrator Run", systemImage: OrchestratorTab.symbolName) {
+            entries.append(.divider)
+            entries.append(.button(SidebarMenuButton(
+                title: String(localized: "New Orchestrator Run"), symbol: OrchestratorTab.symbolName, isEnabled: model.canStartOrchestrator,
+                help: model.canStartOrchestrator ? nil : OrchestratorTab.unavailableHint
+            ) {
                 model.newOrchestratorRun(in: worktree)
-            }
-            .disabled(!model.canStartOrchestrator)
-            .help(model.canStartOrchestrator ? "" : OrchestratorTab.unavailableHint)
+            }))
         }
+        return entries
     }
 }
 
 extension AgentAdapter {
     /// The tooltip on a start button that is disabled because the agent's executable is missing.
     var missingCommandHint: String {
-        "The \"\(executableName)\" command was not found on your PATH"
+        String(localized: "The \"\(executableName)\" command wasn't found on your PATH")
     }
 }
 

@@ -8,6 +8,7 @@ import SwiftUI
 struct BranchNameSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let worktree: Worktree
     let purpose: BranchNameRequest.Purpose
 
@@ -51,7 +52,7 @@ struct BranchNameSheet: View {
                 footer
             }
         }
-        .animation(.smooth(duration: 0.2), value: suggestion)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: suggestion)
         .formStyle(.grouped)
         .scrollDisabled(true)
         .frame(width: SheetLayout.width)
@@ -92,7 +93,7 @@ struct BranchNameSheet: View {
             } else if purpose == .publish {
                 Text("Name the branch before it goes to the remote.")
             } else {
-                Text("The branch has not been published, so only the name here changes.")
+                Text("The branch hasn't been published, so only the name here changes.")
             }
             if purpose == .publish || offeredSuggestion != nil {
                 Spacer(minLength: 0)
@@ -151,8 +152,8 @@ struct BranchNameSheet: View {
 
         var message: String {
             switch self {
-            case .invalid: "Not a valid branch name."
-            case .taken(let name): "A branch named \(name) already exists, here or on a remote."
+            case .invalid: String(localized: "Not a valid branch name.")
+            case .taken(let name): String(localized: "A branch named \(name) already exists, here or on a remote.")
             }
         }
     }

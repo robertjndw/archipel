@@ -73,10 +73,10 @@ extension AppModel {
 
     private static func menuBarDetail(of activity: SessionActivity) -> String {
         switch activity.status {
-        case .needsAttention(.permission): "Needs your approval"
-        case .needsAttention(.question): "Asked you a question"
+        case .needsAttention(.permission): String(localized: "Needs your approval")
+        case .needsAttention(.question): String(localized: "Asked you a question")
         // An unread session is not always a finished turn: it may have exited.
-        default: activity.showsProgress ? "Working" : activity.status.label
+        default: activity.showsProgress ? String(localized: "Working") : activity.status.label
         }
     }
 }
@@ -271,7 +271,7 @@ private struct MenuBarRowStyle: ButtonStyle {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(
-                isHovering || configuration.isPressed ? Color.primary.opacity(0.1) : .clear,
+                isHovering || configuration.isPressed ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear),
                 in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous)
             )
             .onHover { hovering in withAnimation(reduceMotion ? nil : Motion.hover) { isHovering = hovering } }

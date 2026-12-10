@@ -40,7 +40,7 @@ struct NotificationSettingsView: View {
             } header: {
                 Text("Notify Me When")
             } footer: {
-                Text("Only for sessions you are not looking at. Click a notification to open its session.")
+                Text("Only for sessions you aren't looking at. Click a notification to open its session.")
             }
 
             Section {
@@ -86,8 +86,8 @@ struct NotificationSettingsView: View {
 
     private var authorizationNote: (title: String, detail: String)? {
         switch authorization {
-        case .denied: ("Notifications are off", "Turned off for Archipel in System Settings, so nothing below shows a banner.")
-        case .notDetermined: ("Not allowed yet", "macOS has not asked yet whether Archipel may send notifications.")
+        case .denied: (String(localized: "Notifications are off"), String(localized: "Turned off for Archipel in System Settings, so nothing below shows a banner."))
+        case .notDetermined: (String(localized: "Not allowed yet"), String(localized: "macOS hasn't asked yet whether Archipel may send notifications."))
         default: nil
         }
     }

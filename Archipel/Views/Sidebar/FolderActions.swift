@@ -8,15 +8,21 @@ struct FolderActions: View {
     var isMissing = false
 
     var body: some View {
-        Button("Show in Finder", systemImage: "folder") { model.revealInFinder(folder) }
-            .disabled(isMissing)
+        SidebarMenuContent(entries: Self.entries(model: model, folder: folder, isMissing: isMissing))
+    }
+
+    static func entries(model: AppModel, folder: URL, isMissing: Bool) -> [SidebarMenuEntry] {
+        var entries: [SidebarMenuEntry] = [
+            .button(SidebarMenuButton(title: String(localized: "Show in Finder"), symbol: "folder", isEnabled: !isMissing) { model.revealInFinder(folder) }),
+        ]
         if let editor = model.preferredEditor {
-            Button("Open in \(editor.name)", systemImage: "chevron.left.forwardslash.chevron.right") { model.openInEditor(folder) }
-                .disabled(isMissing)
+            entries.append(.button(SidebarMenuButton(
+                title: String(localized: "Open in \(editor.name)"), symbol: "chevron.left.forwardslash.chevron.right", isEnabled: !isMissing
+            ) { model.openInEditor(folder) }))
         }
-        Button("Open in Terminal", systemImage: "apple.terminal") { model.openInTerminal(folder) }
-            .disabled(isMissing)
-        Button("Copy Path", systemImage: "document.on.document") { model.copyToPasteboard(folder.path) }
+        entries.append(.button(SidebarMenuButton(title: String(localized: "Open in Terminal"), symbol: "apple.terminal", isEnabled: !isMissing) { model.openInTerminal(folder) }))
+        entries.append(.button(SidebarMenuButton(title: String(localized: "Copy Path"), symbol: "document.on.document") { model.copyToPasteboard(folder.path) }))
+        return entries
     }
 }
 

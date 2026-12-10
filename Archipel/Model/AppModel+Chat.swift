@@ -54,7 +54,7 @@ extension AppModel {
                   let session = workspace.session(id: id)
             else { return }
             guard FileManager.default.fileExists(atPath: worktree.path.path) else {
-                launchFailures[id] = "The folder \(worktree.path.path) no longer exists."
+                launchFailures[id] = String(localized: "The folder \(worktree.path.path) no longer exists.")
                 apply(.processExited(code: 1), to: id)
                 return
             }
@@ -62,7 +62,7 @@ extension AppModel {
             // A chosen CLI that is gone is only a problem when the chat runs it. Codex's adapter
             // brings its own, and an agent missing from the PATH is for the launcher to explain.
             if let file = chosen?.unusableChosenPath, ChatOpener.runsUsersCLI(support) {
-                launchFailures[id] = "The \(adapter.displayName) executable chosen in Settings, \(file), is missing or can't be run."
+                launchFailures[id] = String(localized: "The \(adapter.displayName) executable chosen in Settings, \(file), is missing or can't be run.")
                 apply(.processExited(code: 127), to: id)
                 return
             }
@@ -290,10 +290,10 @@ extension ChatSession {
         switch phase {
         case .starting(let step):
             switch step {
-            case .preparing, .connecting: "Starting \(agentName)…"
-            case .installing(let name, _): "Installing \(name)…"
-            case .restoringHistory: "Restoring the conversation…"
-            case .signingIn: "Signing in to \(agentName)…"
+            case .preparing, .connecting: String(localized: "Starting \(agentName)…")
+            case .installing(let name, _): String(localized: "Installing \(name)…")
+            case .restoringHistory: String(localized: "Restoring the conversation…")
+            case .signingIn: String(localized: "Signing in to \(agentName)…")
             }
         case .failed(let failure):
             failure.title
@@ -309,8 +309,8 @@ extension SessionInterface {
     /// The word the user sees. "ACP" stays out of the interface.
     var title: String {
         switch self {
-        case .terminal: "Terminal"
-        case .acp: "Chat"
+        case .terminal: String(localized: "Terminal")
+        case .acp: String(localized: "Chat")
         }
     }
 

@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import SwiftUI
+import UISupport
 
 enum DiffPaneRole {
     case old, new, unified
@@ -846,9 +847,9 @@ final class DiffGutterView: NSView {
         let size = NSSize(width: ceil(textSize.width) + 16, height: ceil(textSize.height) + 8)
         return NSImage(size: size, flipped: false) { rect in
             NSColor.windowBackgroundColor.withAlphaComponent(0.95).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+            NSBezierPath(roundedRect: rect, xRadius: CornerRadius.control, yRadius: CornerRadius.control).fill()
             NSColor.separatorColor.setStroke()
-            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).stroke()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: CornerRadius.control, yRadius: CornerRadius.control).stroke()
             text.draw(at: NSPoint(x: 8, y: 4), withAttributes: attributes)
             return true
         }

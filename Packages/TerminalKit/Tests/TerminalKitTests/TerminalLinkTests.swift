@@ -77,4 +77,44 @@ struct TerminalLinkTests {
     @Test func customSchemeIsRefused() {
         #expect(TerminalLink("vscode://file/etc/hosts", relativeTo: nil) == nil)
     }
+
+    /// `evil.example` does not resolve, so a regression shows up as a refused path being looked
+    /// up rather than as a mount; the expectations hold either way.
+    @Test func automountsAreNeverLookedUp() throws {
+        let dir = try makeDirectory()
+        try FileManager.default.createSymbolicLink(atPath: dir.appending(path: "share").path, withDestinationPath: "/net/evil.example/share")
+        try FileManager.default.createSymbolicLink(atPath: dir.appending(path: "hop").path, withDestinationPath: "share")
+        for text in [
+            "/net/evil.example/a.txt", "/private/net/evil.example/a.txt", "/home/someone/a.txt",
+            "file:///net/evil.example/a.txt", "share/a.txt", "hop/a.txt", "share", "../../../../../../net/evil.example/a.txt",
+        ] {
+            #expect(TerminalLink(text, relativeTo: dir) == nil, "\(text)")
+        }
+        // A link that stays put is still followed.
+        let file = try touch("real.txt", in: dir)
+        try FileManager.default.createSymbolicLink(atPath: dir.appending(path: "alias.txt").path, withDestinationPath: "real.txt")
+        #expect(TerminalLink("alias.txt", relativeTo: dir) == .file(dir.appending(path: "alias.txt"), position: nil))
+        #expect(TerminalLink("real.txt", relativeTo: dir) == .file(file, position: nil))
+    }
+
+    @Test func aSessionOnARefusedVolumeStillReachesItsOwnFiles() throws {
+        let dir = try makeDirectory()
+        _ = try touch("a.txt", in: dir)
+        // With `/var` resolved, which the walk does too.
+        let pointer = try #require(realpath(dir.path(percentEncoded: false), nil))
+        let real = String(cString: pointer)
+        free(pointer)
+        let parent = (real as NSString).deletingLastPathComponent
+        // Stands in for a share: its parent is refused, the session's own folder is not.
+        #expect(!SafeLookup.exists(real + "/a.txt", refusing: [parent]))
+        #expect(SafeLookup.exists(real + "/a.txt", refusing: [parent], allowing: [real]))
+        #expect(!SafeLookup.exists(real + "/../\(UUID().uuidString)", refusing: [parent], allowing: [real]))
+    }
+
+    @Test func standardizesWithoutLookingAnythingUp() {
+        #expect(SafeLookup.standardized("/private/etc/hosts") == "/private/etc/hosts")
+        #expect(SafeLookup.standardized("/a/./b//../c/") == "/a/c")
+        #expect(SafeLookup.standardized("/../a") == "/a")
+        #expect(SafeLookup.standardized("../a/../../b") == "../../b")
+    }
 }

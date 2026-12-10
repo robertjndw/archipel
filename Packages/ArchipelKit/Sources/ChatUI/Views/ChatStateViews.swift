@@ -52,9 +52,9 @@ struct ChatStartingView: View {
         case .preparing, .connecting:
             progress("Starting…")
         case .restoringHistory:
-            progress("Restoring Conversation…")
+            progress("Restoring conversation…")
         case .signingIn:
-            progress("Signing In…")
+            progress("Signing in…")
         }
     }
 
@@ -346,7 +346,7 @@ struct ChatWelcome: View {
     @Environment(\.chatAgentSymbol) private var agentSymbol
     @Environment(\.chatPresentation) private var presentation
 
-    private var title: String { presentation.welcomeTitle ?? "Chat with \(agentName)" }
+    private var title: String { presentation.welcomeTitle ?? String(localized: "Chat with \(agentName)") }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -503,14 +503,14 @@ struct NoticeCapsule: View {
 
     /// The whole text, which two lines may have cut short.
     private var help: String {
-        guard let description = notice.description else { return "Dismiss" }
+        guard let description = notice.description else { return String(localized: "Dismiss") }
         return "\(notice.title)\n\(description)"
     }
 
     private var accessibilityLabel: String {
         let kind = switch notice.severity {
-        case .warning: "Warning: "
-        case .error: "Error: "
+        case .warning: String(localized: "Warning: ")
+        case .error: String(localized: "Error: ")
         case .info, .unknown: ""
         }
         return kind + [notice.title, notice.description].compactMap(\.self).joined(separator: ". ")

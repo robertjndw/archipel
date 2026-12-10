@@ -8,9 +8,9 @@ enum SyncAction {
 
     var failureTitle: String {
         switch self {
-        case .push: "The push failed."
-        case .pull: "The pull failed."
-        case .fetch: "The fetch failed."
+        case .push: String(localized: "The push failed.")
+        case .pull: String(localized: "The pull failed.")
+        case .fetch: String(localized: "The fetch failed.")
         }
     }
 
@@ -48,8 +48,8 @@ extension AppModel {
 
     /// What the menu item says. The ellipsis is there while Publish opens the name sheet first.
     func pushTitle(_ id: Worktree.ID?) -> String {
-        guard pushPublishes(id) else { return "Push" }
-        return needsBranchName(id) ? "Publish Branch…" : "Publish Branch"
+        guard pushPublishes(id) else { return String(localized: "Push") }
+        return needsBranchName(id) ? String(localized: "Publish Branch…") : String(localized: "Publish Branch")
     }
 
     /// A push of a branch that still has its generated name asks for the real one first, see

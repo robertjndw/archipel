@@ -18,10 +18,10 @@ public enum ChatAgentServiceError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupported: "The agent doesn't offer this."
-        case .notInstalled: "The agent's chat adapter isn't installed yet."
+        case .unsupported: String(localized: "The agent doesn't offer this.")
+        case .notInstalled: String(localized: "The agent's chat adapter isn't installed yet.")
         case let .signInRequired(failure), let .couldNotStart(failure): failure.message
-        case .cancelled: "Canceled."
+        case .cancelled: String(localized: "Canceled.")
         case let .failed(message): message
         }
     }
@@ -141,7 +141,7 @@ public struct ChatAgentService: Sendable {
         } catch Interrupted.cancelled {
             return .failure(.cancelled)
         } catch Interrupted.timedOut {
-            return .failure(.couldNotStart(.couldNotStart(agentName: agentName, message: "\(agentName) didn't respond.", details: connection.stderrTail())))
+            return .failure(.couldNotStart(.couldNotStart(agentName: agentName, message: String(localized: "\(agentName) didn't respond."), details: connection.stderrTail())))
         } catch ACPError.unsupportedProtocolVersion(let version) {
             return .failure(.couldNotStart(.unsupportedProtocolVersion(version, agentName: agentName)))
         } catch let error as ACPError where error.isAuthenticationRequired {
@@ -157,7 +157,7 @@ public struct ChatAgentService: Sendable {
         } catch Interrupted.cancelled {
             return .failure(.cancelled)
         } catch Interrupted.timedOut {
-            return .failure(.failed("\(agentName) didn't respond."))
+            return .failure(.failed(String(localized: "\(agentName) didn't respond.")))
         } catch let error as ACPError where error.isAuthenticationRequired {
             return .failure(.signInRequired(ChatFailure.signInRequired(agentName: agentName, methods: response.authMethods)))
         } catch {
@@ -175,7 +175,7 @@ public struct ChatAgentService: Sendable {
     }
 
     private static func failureMessage(_ error: any Error, agentName: String) -> String {
-        if case .connectionClosed = error as? ACPError { return "\(agentName) quit unexpectedly." }
+        if case .connectionClosed = error as? ACPError { return String(localized: "\(agentName) quit unexpectedly.") }
         return ChatSession.readableMessage(error)
     }
 }

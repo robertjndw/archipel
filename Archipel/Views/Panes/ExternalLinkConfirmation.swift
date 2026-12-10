@@ -32,8 +32,8 @@ enum ExternalLinkConfirmation {
             return
         }
         // No default button, so a Return that was meant for something else does not open it.
-        alert.addButton(withTitle: "Open").keyEquivalent = ""
-        let cancel = alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: String(localized: "Open")).keyEquivalent = ""
+        let cancel = alert.addButton(withTitle: String(localized: "Cancel"))
         // With Full Keyboard Access the first button would start out focused, and Space presses
         // whatever has the focus. The alert has to lay itself out before it accepts another choice.
         alert.layout()

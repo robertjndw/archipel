@@ -7,9 +7,9 @@ import Foundation
 /// ("Reading"). It is there for the whole turn, so the end of the transcript does not jump each
 /// time the agent moves from one step to the next.
 enum WorkingStatus {
-    static let working = "Working"
-    static let thinking = "Thinking"
-    static let stopping = "Stopping"
+    static let working = String(localized: "Working")
+    static let thinking = String(localized: "Thinking")
+    static let stopping = String(localized: "Stopping")
 
     /// The phrase for where the turn is right now.
     ///
@@ -46,15 +46,15 @@ extension ToolKind {
     /// The kind of work as something going on: "Reading".
     var activityVerb: String {
         switch self {
-        case .read: "Reading"
-        case .edit: "Editing"
-        case .delete: "Deleting"
-        case .move: "Moving"
-        case .search: "Searching"
-        case .execute: "Running"
+        case .read: String(localized: "Reading")
+        case .edit: String(localized: "Editing")
+        case .delete: String(localized: "Deleting")
+        case .move: String(localized: "Moving")
+        case .search: String(localized: "Searching")
+        case .execute: String(localized: "Running")
         case .think: WorkingStatus.thinking
-        case .fetch: "Fetching"
-        case .switchMode: "Planning"
+        case .fetch: String(localized: "Fetching")
+        case .switchMode: String(localized: "Planning")
         case .other: WorkingStatus.working
         }
     }
@@ -98,9 +98,9 @@ enum ElapsedTime {
     /// 1m 09s as at 1m 10s and nothing next to it moves when it ticks.
     static func text(seconds: Int) -> String {
         let seconds = max(seconds, 0)
-        if seconds < 60 { return "\(seconds)s" }
-        if seconds < 3600 { return "\(seconds / 60)m \(twoDigits(seconds % 60))s" }
-        return "\(seconds / 3600)h \(twoDigits(seconds % 3600 / 60))m"
+        if seconds < 60 { return String(localized: "\(seconds)s", comment: "Elapsed time in seconds") }
+        if seconds < 3600 { return String(localized: "\(seconds / 60)m \(twoDigits(seconds % 60))s", comment: "Elapsed time in minutes and seconds") }
+        return String(localized: "\(seconds / 3600)h \(twoDigits(seconds % 3600 / 60))m", comment: "Elapsed time in hours and minutes")
     }
 
     /// The same time in words, for VoiceOver: "1 minute, 12 seconds".

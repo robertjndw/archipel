@@ -32,13 +32,13 @@ public struct AppleIntelligenceGenerator: TextGenerator {
         case .available:
             return .available
         case .unavailable(.deviceNotEligible):
-            return .unavailable(reason: "This Mac does not support Apple Intelligence.")
+            return .unavailable(reason: String(localized: "This Mac does not support Apple Intelligence."))
         case .unavailable(.appleIntelligenceNotEnabled):
-            return .unavailable(reason: "Apple Intelligence is turned off in System Settings.")
+            return .unavailable(reason: String(localized: "Apple Intelligence is turned off in System Settings."))
         case .unavailable(.modelNotReady):
-            return .unavailable(reason: "The Apple Intelligence model is still downloading.")
+            return .unavailable(reason: String(localized: "The Apple Intelligence model is still downloading."))
         case .unavailable:
-            return .unavailable(reason: "Apple Intelligence is not available right now.")
+            return .unavailable(reason: String(localized: "Apple Intelligence is not available right now."))
         }
     }
 }

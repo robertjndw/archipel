@@ -51,30 +51,30 @@ struct RemoveWorktreeSheet: View {
         let busy = model.busySessionCount(in: worktree.id)
         if busy > 0 {
             warnings.append(busy == 1
-                ? "An agent is working in this worktree. Removing it stops that agent."
-                : "\(busy) agents are working in this worktree. Removing it stops them.")
+                ? String(localized: "An agent is working in this worktree. Removing it stops that agent.")
+                : String(localized: "\(busy) agents are working in this worktree. Removing it stops them."))
         }
         let idle = worktree.sessions.count - busy
         if idle > 0 {
             // "Other" only reads right after the line about the busy ones.
-            let other = busy > 0 ? "other " : ""
-            warnings.append(idle == 1 ? "Its \(other)session is closed too." : "Its \(idle) \(other)sessions are closed too.")
+            let other = busy > 0 ? String(localized: "other ") : ""
+            warnings.append(idle == 1 ? String(localized: "Its \(other)session is closed too.") : String(localized: "Its \(idle) \(other)sessions are closed too."))
         }
         if deletesFromDisk, worktree.branch == nil {
-            warnings.append("This worktree is on a detached HEAD. Commits made here are not on any branch, and are only reachable through the reflog once the folder is deleted.")
+            warnings.append(String(localized: "This worktree is on a detached HEAD. Commits made here aren't on any branch, and are only reachable through the reflog once the folder is deleted."))
         }
         let unsaved = model.unsavedDocuments(under: worktree.path).count
         if unsaved > 0 {
             // What `AppModel.removeWorktree` does with them: edits to files that are deleted or
             // already gone are dropped, edits to files that stay are kept for Save All and the
             // prompt at quit.
-            let count = unsaved == 1 ? "1 file has unsaved changes in the editor." : "\(unsaved) files have unsaved changes in the editor."
+            let count = unsaved == 1 ? String(localized: "1 file has unsaved changes in the editor.") : String(localized: "\(unsaved) files have unsaved changes in the editor.")
             let fate = if deletesFromDisk {
-                "Deleting the folder discards them."
+                String(localized: "Deleting the folder discards them.")
             } else if isMissing, !isUnavailable {
-                "The folder is gone, so removing the worktree discards them."
+                String(localized: "The folder is gone, so removing the worktree discards them.")
             } else {
-                "Their tabs close, but the changes are kept until you save them with Save All or quit."
+                String(localized: "Their tabs close, but the changes are kept until you save them with Save All or quit.")
             }
             warnings.append("\(count) \(fate)")
         }
@@ -95,9 +95,6 @@ struct RemoveWorktreeSheet: View {
                         }
                     }
                 }
-            }
-            if let failure {
-                SheetFailureLabel(failure)
             }
         }
         .formStyle(.grouped)
@@ -140,15 +137,19 @@ struct RemoveWorktreeSheet: View {
             Section {
                 Label(
                     isUnavailable
-                        ? "The folder cannot be reached right now. It may be on a volume that is not connected."
+                        ? "The folder can't be reached right now. It may be on a volume that isn't connected."
                         : "The folder is already gone, so there is nothing to delete from disk.",
                     systemImage: "questionmark.folder"
                 )
                 .foregroundStyle(.secondary)
             } footer: {
-                Text(isUnavailable
-                    ? "Removing it closes its sessions and takes it out of the sidebar. The worktree itself is left as it is, and you can add it back from Add Worktree once the folder is reachable."
-                    : "Removing it closes its sessions and takes it out of the sidebar.")
+                if let failure {
+                    SheetFailureLabel(failure)
+                } else {
+                    Text(isUnavailable
+                        ? "Removing it closes its sessions and takes it out of the sidebar. The worktree itself is left as it is, and you can add it back from Add Worktree once the folder is reachable."
+                        : "Removing it closes its sessions and takes it out of the sidebar.")
+                }
             }
         } else {
             Section {
@@ -169,7 +170,9 @@ struct RemoveWorktreeSheet: View {
                     .foregroundStyle(.red)
                 }
             } footer: {
-                if !deleteFolder {
+                if let failure {
+                    SheetFailureLabel(failure)
+                } else if !deleteFolder {
                     Text("The folder and branch stay on disk. You can add the worktree back from Add Worktree.")
                 } else if worktree.branch != nil {
                     if let mergedPullRequest {
@@ -199,9 +202,9 @@ struct RemoveWorktreeSheet: View {
     private var note: String? {
         switch outcome {
         case .keptUnmerged(let branch):
-            "The worktree was removed. The branch \(branch) was kept because it has commits that are not merged or pushed."
+            String(localized: "The worktree was removed. The branch \(branch) was kept because it has commits that aren't merged or pushed.")
         case .failed(let branch, let message):
-            "The worktree was removed, but the branch \(branch) could not be deleted: \(message)"
+            String(localized: "The worktree was removed, but the branch \(branch) couldn't be deleted: \(message)")
         default:
             nil
         }

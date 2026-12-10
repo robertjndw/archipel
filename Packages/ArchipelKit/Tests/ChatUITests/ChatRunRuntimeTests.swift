@@ -358,6 +358,15 @@ struct ChatRunRuntimeTests {
         #expect(await runtime.runTurn("again", displayedAs: nil, in: id).outcome == .processExited)
     }
 
+    @Test func quittingStillSignalsTheAgentOfAnEndedSession() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        await runtime.endSession(id)
+        #expect(harness.terminations.withLock { $0 } == 0)
+        runtime.terminateAll()
+        #expect(harness.terminations.withLock { $0 } == 1)
+    }
+
     @Test func endingASessionClosesItOnTheAgent() async throws {
         harness.script.initialize = .result(ScriptedAgent.initializeResult(close: true))
         let id = UUID()
@@ -446,11 +455,14 @@ final class RuntimeHarness {
     /// What each chat is configured to advertise, before the runtime takes anything away.
     var features: ClientFeatures = []
     private var agents: [ObjectIdentifier: Locked<[ScriptedAgent]>] = [:]
+    /// How often any chat's connection was told to terminate.
+    let terminations = Locked(0)
     private(set) lazy var runtime = ChatRunRuntime(
         makeChat: { [unowned self] _, folder, resuming in
             guard self.available else { return nil }
             let launched = Locked<[ScriptedAgent]>([])
             let script = self.script
+            let terminations = self.terminations
             var configuration = ChatSession.Configuration(
                 agentName: "Fake Agent",
                 workingDirectory: folder.path,
@@ -464,7 +476,10 @@ final class RuntimeHarness {
                     return ChatAgentConnection(
                         transport: client,
                         stderrText: { "" },
-                        terminateNow: { agentEnd.closeNow() },
+                        terminateNow: {
+                            terminations.withLock { $0 += 1 }
+                            agentEnd.closeNow()
+                        },
                         waitForExit: { _ in true }
                     )
                 },

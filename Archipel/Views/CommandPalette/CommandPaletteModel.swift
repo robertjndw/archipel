@@ -45,7 +45,7 @@ struct PaletteCommand: Identifiable {
             let isAvailable = canStartSession && model.canStartSession(with: agent)
             var commands = [PaletteCommand(
                 id: "new-\(agent.id)",
-                title: "New \(agent.displayName) Session",
+                title: String(localized: "New \(agent.displayName) Session"),
                 symbol: agent.symbolName,
                 shortcutHint: index < shortcutHints.count ? shortcutHints[index] : nil,
                 isAvailable: isAvailable
@@ -56,7 +56,7 @@ struct PaletteCommand: Identifiable {
                 let other = model.defaultInterface(for: agent).other
                 commands.append(PaletteCommand(
                     id: "new-\(agent.id)-\(other.rawValue)",
-                    title: other == .acp ? "New \(agent.displayName) Chat" : "New \(agent.displayName) Terminal Session",
+                    title: other == .acp ? String(localized: "New \(agent.displayName) Chat") : String(localized: "New \(agent.displayName) Terminal Session"),
                     symbol: agent.symbolName,
                     isAvailable: isAvailable,
                     // The File menu's wording, so either phrasing finds it.
@@ -72,7 +72,7 @@ struct PaletteCommand: Identifiable {
         let presetSessions = model.presetsInMenuOrder.enumerated().map { index, entry in
             PaletteCommand(
                 id: "new-preset-\(entry.preset.id.uuidString)",
-                title: "New \(entry.agent.displayName) Session: \(entry.preset.title)",
+                title: String(localized: "New \(entry.agent.displayName) Session: \(entry.preset.title)"),
                 symbol: entry.agent.symbolName,
                 shortcutHint: index < 9 ? "⌃⌘\(index + 1)" : nil,
                 isAvailable: canStartSession && model.canStartSession(with: entry.agent)
@@ -85,7 +85,7 @@ struct PaletteCommand: Identifiable {
         let stayAwakeModes = StayAwake.Mode.allCases.map { mode in
             PaletteCommand(
                 id: "stay-awake-\(mode.rawValue)",
-                title: "Stay Awake: \(mode.title)",
+                title: String(localized: "Stay Awake: \(mode.title)"),
                 symbol: mode == .off ? "cup.and.saucer" : "cup.and.heat.waves.fill",
                 isAvailable: stayAwake.mode != mode
             ) { stayAwake.mode = mode }
@@ -97,7 +97,7 @@ struct PaletteCommand: Identifiable {
         let projectMoves = model.workspace.islands.filter { $0.id != island?.id }.map { destination in
             PaletteCommand(
                 id: "move-project-\(destination.id.uuidString)",
-                title: "Move Project to \(destination.name)",
+                title: String(localized: "Move Project to \(destination.name)"),
                 symbol: destination.symbol,
                 isAvailable: project != nil,
                 alias: "Move to Island"
@@ -106,13 +106,13 @@ struct PaletteCommand: Identifiable {
             }
         }
         let islandCommands = [
-            PaletteCommand(id: "edit-island", title: "Edit Island…", symbol: "pencil", isAvailable: island != nil, refocusesTab: false) {
+            PaletteCommand(id: "edit-island", title: String(localized: "Edit Island…"), symbol: "pencil", isAvailable: island != nil, refocusesTab: false) {
                 if let island, model.readyForSheet() { model.islandBeingEdited = island }
             },
             PaletteCommand(
                 id: "delete-island",
                 // The ellipsis promises a confirmation, which an empty island does not get.
-                title: island?.projects.isEmpty == true ? "Delete Island" : "Delete Island…",
+                title: island?.projects.isEmpty == true ? String(localized: "Delete Island") : String(localized: "Delete Island…"),
                 symbol: "trash",
                 isAvailable: island != nil && hasOtherIslands,
                 refocusesTab: false
@@ -121,7 +121,7 @@ struct PaletteCommand: Identifiable {
             },
         ]
         let projectCommands = projectMoves + [
-            PaletteCommand(id: "remove-project", title: "Remove Project…", symbol: "trash", isAvailable: project != nil, refocusesTab: false) {
+            PaletteCommand(id: "remove-project", title: String(localized: "Remove Project…"), symbol: "trash", isAvailable: project != nil, refocusesTab: false) {
                 if let project, model.readyForSheet() { model.projectAwaitingRemoval = project }
             },
         ]
@@ -131,7 +131,7 @@ struct PaletteCommand: Identifiable {
         let runCommands = [
             PaletteCommand(
                 id: "new-orchestrator-run",
-                title: "New Orchestrator Run",
+                title: String(localized: "New Orchestrator Run"),
                 symbol: OrchestratorTab.symbolName,
                 shortcutHint: "⌃⌘T",
                 isAvailable: canStartSession && model.settings.orchestratorEnabled && model.canStartOrchestrator
@@ -140,7 +140,7 @@ struct PaletteCommand: Identifiable {
             },
             PaletteCommand(
                 id: "pause-run",
-                title: runPause?.title ?? "Pause Run",
+                title: runPause?.title ?? String(localized: "Pause Run"),
                 symbol: runPause?.symbol ?? "pause",
                 isAvailable: runPause != nil,
                 alias: "Pause Run Resume Run"
@@ -150,32 +150,32 @@ struct PaletteCommand: Identifiable {
         ]
 
         return newSessions + runCommands + [
-            PaletteCommand(id: "add-project", title: "Add Project…", symbol: "folder.badge.plus", shortcutHint: "⇧⌘O", refocusesTab: false) { actions.addProject() },
-            PaletteCommand(id: "clone-repository", title: "Clone Repository…", symbol: "square.and.arrow.down.on.square", shortcutHint: "⌥⇧⌘O", refocusesTab: false) { actions.cloneRepository() },
-            PaletteCommand(id: "new-island", title: "New Island…", symbol: "plus.square.on.square", refocusesTab: false) {
+            PaletteCommand(id: "add-project", title: String(localized: "Add Project…"), symbol: "folder.badge.plus", shortcutHint: "⇧⌘O", refocusesTab: false) { actions.addProject() },
+            PaletteCommand(id: "clone-repository", title: String(localized: "Clone Repository…"), symbol: "square.and.arrow.down.on.square", shortcutHint: "⌥⇧⌘O", refocusesTab: false) { actions.cloneRepository() },
+            PaletteCommand(id: "new-island", title: String(localized: "New Island…"), symbol: "plus.square.on.square", refocusesTab: false) {
                 if model.readyForSheet() { model.isCreatingIsland = true }
             },
             PaletteCommand(
                 id: "toggle-inspector",
-                title: actions.isInspectorShown ? "Hide Inspector" : "Show Inspector",
+                title: actions.isInspectorShown ? String(localized: "Hide Inspector") : String(localized: "Show Inspector"),
                 symbol: "sidebar.trailing",
                 shortcutHint: "⌥⌘0",
                 // The title names what it will do now; people still look for it by what it is.
                 alias: "Toggle Inspector"
             ) { actions.toggleInspector() },
-            PaletteCommand(id: "show-files", title: "Show Files", symbol: "folder", shortcutHint: "⌥⌘1") { actions.revealInspector(.files) },
-            PaletteCommand(id: "show-changes", title: "Show Changes", symbol: "plus.forwardslash.minus", shortcutHint: "⌥⌘2") {
+            PaletteCommand(id: "show-files", title: String(localized: "Show Files"), symbol: "folder", shortcutHint: "⌥⌘1") { actions.revealInspector(.files) },
+            PaletteCommand(id: "show-changes", title: String(localized: "Show Changes"), symbol: "plus.forwardslash.minus", shortcutHint: "⌥⌘2") {
                 actions.revealInspector(.changes)
             },
             PaletteCommand(
                 id: "toggle-sidebar",
-                title: actions.isSidebarCollapsed ? "Show Sidebar" : "Hide Sidebar",
+                title: actions.isSidebarCollapsed ? String(localized: "Show Sidebar") : String(localized: "Hide Sidebar"),
                 symbol: "sidebar.leading",
                 shortcutHint: "⌃⌘S"
             ) { actions.toggleSidebar() },
             PaletteCommand(
                 id: "split-right",
-                title: "Split Right",
+                title: String(localized: "Split Right"),
                 symbol: "rectangle.split.2x1",
                 shortcutHint: "⌘\\",
                 isAvailable: (worktree?.focusedPane?.tabs.count ?? 0) >= 2
@@ -184,7 +184,7 @@ struct PaletteCommand: Identifiable {
             },
             PaletteCommand(
                 id: "focus-next-pane",
-                title: "Focus Next Pane",
+                title: String(localized: "Focus Next Pane"),
                 symbol: "arrow.right.square",
                 shortcutHint: "⌘]",
                 isAvailable: (worktree?.panes.count ?? 0) > 1,
@@ -193,61 +193,61 @@ struct PaletteCommand: Identifiable {
             ) { model.focusAdjacentPane(offset: 1) },
             PaletteCommand(
                 id: "focus-previous-pane",
-                title: "Focus Previous Pane",
+                title: String(localized: "Focus Previous Pane"),
                 symbol: "arrow.left.square",
                 shortcutHint: "⌘[",
                 isAvailable: (worktree?.panes.count ?? 0) > 1,
                 refocusesTab: false
             ) { model.focusAdjacentPane(offset: -1) },
-            PaletteCommand(id: "close-tab", title: "Close Tab", symbol: "xmark", shortcutHint: "⌘W", isAvailable: model.focusedTab != nil) {
+            PaletteCommand(id: "close-tab", title: String(localized: "Close Tab"), symbol: "xmark", shortcutHint: "⌘W", isAvailable: model.focusedTab != nil) {
                 if let tab = model.focusedTab { model.close(tab: tab.id) }
             },
-            PaletteCommand(id: "reload-page", title: "Reload Page", symbol: "arrow.clockwise", isAvailable: actions.focusedWebTab != nil) {
+            PaletteCommand(id: "reload-page", title: String(localized: "Reload Page"), symbol: "arrow.clockwise", isAvailable: actions.focusedWebTab != nil) {
                 actions.reloadFocusedPage()
             },
-            PaletteCommand(id: "zoom-in", title: "Zoom In", symbol: "plus.magnifyingglass", shortcutHint: "⌘+", isAvailable: actions.canZoom(.zoomIn)) {
+            PaletteCommand(id: "zoom-in", title: String(localized: "Zoom In"), symbol: "plus.magnifyingglass", shortcutHint: "⌘+", isAvailable: actions.canZoom(.zoomIn)) {
                 actions.zoom(.zoomIn)
             },
-            PaletteCommand(id: "zoom-out", title: "Zoom Out", symbol: "minus.magnifyingglass", shortcutHint: "⌘-", isAvailable: actions.canZoom(.zoomOut)) {
+            PaletteCommand(id: "zoom-out", title: String(localized: "Zoom Out"), symbol: "minus.magnifyingglass", shortcutHint: "⌘-", isAvailable: actions.canZoom(.zoomOut)) {
                 actions.zoom(.zoomOut)
             },
             PaletteCommand(
-                id: "actual-size", title: "Actual Size", symbol: "1.magnifyingglass", shortcutHint: "⌘0",
+                id: "actual-size", title: String(localized: "Actual Size"), symbol: "1.magnifyingglass", shortcutHint: "⌘0",
                 isAvailable: actions.canZoom(.actualSize), alias: "Reset Zoom"
             ) {
                 actions.zoom(.actualSize)
             },
-            PaletteCommand(id: "save", title: "Save", symbol: "square.and.arrow.down", shortcutHint: "⌘S", isAvailable: actions.unsavedFocusedFile != nil) {
+            PaletteCommand(id: "save", title: String(localized: "Save"), symbol: "square.and.arrow.down", shortcutHint: "⌘S", isAvailable: actions.unsavedFocusedFile != nil) {
                 // Not `actions.save()`: that asks the first responder first, which is the palette's
                 // own text field while this runs.
                 if let url = actions.unsavedFocusedFile { try? model.documents.save(url) }
             },
             PaletteCommand(
                 id: "save-all",
-                title: "Save All",
+                title: String(localized: "Save All"),
                 symbol: "square.and.arrow.down.on.square",
                 shortcutHint: "⌥⌘S",
                 isAvailable: !model.documents.dirtyURLs.isEmpty
             ) { model.saveAllDocuments() },
             PaletteCommand(
                 id: "rename-session",
-                title: "Rename Session…",
+                title: String(localized: "Rename Session…"),
                 symbol: "pencil",
                 isAvailable: session != nil,
                 refocusesTab: false
             ) { actions.renameFocusedSession() },
-            PaletteCommand(id: "restart-session", title: "Restart Session", symbol: "arrow.clockwise", isAvailable: session != nil) {
+            PaletteCommand(id: "restart-session", title: String(localized: "Restart Session"), symbol: "arrow.clockwise", isAvailable: session != nil) {
                 actions.restartFocusedSession()
             },
             PaletteCommand(
                 id: "restart-session-fresh",
-                title: "Restart with a New Conversation",
+                title: String(localized: "Restart with a New Conversation"),
                 symbol: "plus.bubble",
                 isAvailable: session?.agentSessionID != nil
             ) { actions.restartFocusedSession(fresh: true) },
             PaletteCommand(
                 id: "conversation-history",
-                title: "Conversation History…",
+                title: String(localized: "Conversation History…"),
                 symbol: "clock.arrow.circlepath",
                 shortcutHint: "⌘Y",
                 isAvailable: model.focusedSessionID.map(model.canShowHistory(for:)) ?? false,
@@ -255,14 +255,14 @@ struct PaletteCommand: Identifiable {
             ) { if let id = model.focusedSessionID { model.showHistory(for: id) } },
             PaletteCommand(
                 id: "switch-interface",
-                title: "Switch to \(switchTarget.title)",
+                title: String(localized: "Switch to \(switchTarget.title)"),
                 symbol: switchTarget.symbolName,
                 shortcutHint: "⌃⌘C",
                 isAvailable: actions.focusedSessionSwitchTarget != nil
             ) { actions.switchFocusedSessionInterface() },
             PaletteCommand(
                 id: "find-in-conversation",
-                title: "Find in Conversation…",
+                title: String(localized: "Find in Conversation…"),
                 symbol: "magnifyingglass",
                 shortcutHint: "⌘F",
                 isAvailable: actions.focusedChat?.canFind == true,
@@ -270,7 +270,7 @@ struct PaletteCommand: Identifiable {
             ) { actions.findInChat() },
             PaletteCommand(
                 id: "next-attention",
-                title: "Next Session Needing Attention",
+                title: String(localized: "Next Session Needing Attention"),
                 symbol: "bell.badge",
                 shortcutHint: "⇧⌘U"
             ) { model.selectNextNeedingAttention() },
@@ -280,15 +280,15 @@ struct PaletteCommand: Identifiable {
                 symbol: model.needsMeFilterSymbol,
                 shortcutHint: "⌥⌘U"
             ) { model.toggleNeedsMeFilter() },
-            PaletteCommand(id: "mark-read", title: "Mark as Read", symbol: "envelope.open", isAvailable: actions.selectedWorktreeHasUnread) {
+            PaletteCommand(id: "mark-read", title: String(localized: "Mark as Read"), symbol: "envelope.open", isAvailable: actions.selectedWorktreeHasUnread) {
                 actions.markSelectedWorktreeRead()
             },
-            PaletteCommand(id: "run", title: "Run", symbol: "play", shortcutHint: "⌘R", isAvailable: hasSelection) {
+            PaletteCommand(id: "run", title: String(localized: "Run"), symbol: "play", shortcutHint: "⌘R", isAvailable: hasSelection) {
                 if let worktreeID { model.runProject(in: worktreeID) }
             },
             PaletteCommand(
                 id: "run-setup",
-                title: "Run Setup Script",
+                title: String(localized: "Run Setup Script"),
                 symbol: "wrench.and.screwdriver",
                 isAvailable: project?.scripts.setupCommand != nil
             ) {
@@ -296,38 +296,38 @@ struct PaletteCommand: Identifiable {
             },
             PaletteCommand(
                 id: "commit",
-                title: "Commit…",
+                title: String(localized: "Commit…"),
                 symbol: "checkmark.circle",
                 shortcutHint: "⌥⌘C",
                 isAvailable: actions.canCommit,
                 refocusesTab: false
             ) { actions.startCommit() },
-            PaletteCommand(id: "pull", title: "Pull", symbol: "arrow.down", isAvailable: model.canSync(.pull, worktreeID)) { actions.sync(.pull) },
+            PaletteCommand(id: "pull", title: String(localized: "Pull"), symbol: "arrow.down", isAvailable: model.canSync(.pull, worktreeID)) { actions.sync(.pull) },
             PaletteCommand(
                 id: "push",
                 title: model.pushTitle(worktreeID),
                 symbol: publishes ? "icloud.and.arrow.up" : "arrow.up",
                 isAvailable: model.canSync(.push, worktreeID)
             ) { actions.sync(.push) },
-            PaletteCommand(id: "fetch", title: "Fetch", symbol: "arrow.triangle.2.circlepath", isAvailable: model.canSync(.fetch, worktreeID)) { actions.sync(.fetch) },
+            PaletteCommand(id: "fetch", title: String(localized: "Fetch"), symbol: "arrow.triangle.2.circlepath", isAvailable: model.canSync(.fetch, worktreeID)) { actions.sync(.fetch) },
             PaletteCommand(
                 id: "open-in-editor",
-                title: model.preferredEditor.map { "Open in \($0.name)" } ?? "Open in Editor",
+                title: model.preferredEditor.map { String(localized: "Open in \($0.name)") } ?? String(localized: "Open in Editor"),
                 symbol: "chevron.left.forwardslash.chevron.right",
                 shortcutHint: "⇧⌘E",
                 isAvailable: hasSelection && model.preferredEditor != nil
             ) {
                 if let worktree { model.openInEditor(worktree.path) }
             },
-            PaletteCommand(id: "show-in-finder", title: "Show in Finder", symbol: "folder", isAvailable: hasSelection) {
+            PaletteCommand(id: "show-in-finder", title: String(localized: "Show in Finder"), symbol: "folder", isAvailable: hasSelection) {
                 if let worktree { model.revealInFinder(worktree.path) }
             },
-            PaletteCommand(id: "open-in-terminal", title: "Open in Terminal", symbol: "apple.terminal", isAvailable: hasSelection) {
+            PaletteCommand(id: "open-in-terminal", title: String(localized: "Open in Terminal"), symbol: "apple.terminal", isAvailable: hasSelection) {
                 if let worktree { model.openInTerminal(worktree.path) }
             },
             PaletteCommand(
                 id: "copy-branch-name",
-                title: "Copy Branch Name",
+                title: String(localized: "Copy Branch Name"),
                 symbol: "arrow.triangle.branch",
                 isAvailable: worktree?.branch != nil
             ) {
@@ -335,14 +335,14 @@ struct PaletteCommand: Identifiable {
             },
             PaletteCommand(
                 id: "new-worktree",
-                title: "New Worktree",
+                title: String(localized: "New Worktree"),
                 symbol: "plus.square.dashed",
                 shortcutHint: "⌥⌘N",
                 isAvailable: actions.canStartWorktree
             ) { actions.startWorktree() },
             PaletteCommand(
                 id: "add-worktree",
-                title: "Add Worktree…",
+                title: String(localized: "Add Worktree…"),
                 symbol: "plus",
                 shortcutHint: "⇧⌘N",
                 isAvailable: actions.projectForNewWorktree != nil,
@@ -350,7 +350,7 @@ struct PaletteCommand: Identifiable {
             ) { actions.addWorktree() },
             PaletteCommand(
                 id: "switch-branch",
-                title: "Switch Branch…",
+                title: String(localized: "Switch Branch…"),
                 symbol: "arrow.triangle.swap",
                 shortcutHint: "⇧⌘B",
                 isAvailable: actions.worktreeForBranchSwitch != nil,
@@ -358,7 +358,7 @@ struct PaletteCommand: Identifiable {
             ) { actions.switchBranch() },
             PaletteCommand(
                 id: "rename-branch",
-                title: "Rename Branch…",
+                title: String(localized: "Rename Branch…"),
                 symbol: "pencil",
                 isAvailable: actions.worktreeForBranchRename != nil,
                 refocusesTab: false
@@ -370,19 +370,19 @@ struct PaletteCommand: Identifiable {
                 isAvailable: !actions.removableWorktrees.isEmpty,
                 refocusesTab: false
             ) { actions.removeSelectedWorktree() },
-            PaletteCommand(id: "project-settings", title: "Project Settings…", symbol: "gearshape", isAvailable: project != nil, refocusesTab: false) {
+            PaletteCommand(id: "project-settings", title: String(localized: "Project Settings…"), symbol: "gearshape", isAvailable: project != nil, refocusesTab: false) {
                 if let project { model.openProjectSettings(project.id) }
             },
         ] + projectCommands + islandCommands + stayAwakeModes + [
-            PaletteCommand(id: "settings", title: "Settings…", symbol: "gearshape", shortcutHint: "⌘,", refocusesTab: false) { actions.openSettings() },
+            PaletteCommand(id: "settings", title: String(localized: "Settings…"), symbol: "gearshape", shortcutHint: "⌘,", refocusesTab: false) { actions.openSettings() },
             PaletteCommand(
                 id: "check-for-updates",
-                title: "Check for Updates…",
+                title: String(localized: "Check for Updates…"),
                 symbol: "arrow.down.circle",
                 isAvailable: Updater.isEnabled && actions.updater.canCheckForUpdates,
                 refocusesTab: false
             ) { actions.updater.checkForUpdates() },
-            PaletteCommand(id: "help", title: "Archipel Help", symbol: "questionmark.circle", refocusesTab: false) {
+            PaletteCommand(id: "help", title: String(localized: "Archipel Help"), symbol: "questionmark.circle", refocusesTab: false) {
                 NSWorkspace.shared.open(AppActions.helpURL)
             },
         ] + presetSessions
@@ -429,6 +429,9 @@ final class CommandPaletteModel {
     /// Set while a file ranking is in flight, when `rows` still belong to an earlier query.
     @ObservationIgnored private var isRanking = false
     @ObservationIgnored private var activatesWhenRanked = false
+    /// Arrow presses made while a ranking is in flight. They move through rows of the previous
+    /// query, so they are played again on the new rows once those arrive.
+    @ObservationIgnored private var movesWhileRanking = 0
     @ObservationIgnored private weak var previousResponder: NSResponder?
 
     private static let destinationLimit = 200
@@ -471,6 +474,7 @@ final class CommandPaletteModel {
         generation += 1
         isRanking = false
         activatesWhenRanked = false
+        movesWhileRanking = 0
         // Keep the rows until the next present. The panel is still fading out at this point and an
         // empty list would flash "No results".
         files = []
@@ -497,6 +501,7 @@ final class CommandPaletteModel {
     }
 
     func move(_ delta: Int) {
+        if isRanking { movesWhileRanking += delta }
         guard !rows.isEmpty else { return }
         selection = (selection + delta + rows.count) % rows.count
     }
@@ -534,6 +539,7 @@ final class CommandPaletteModel {
         generation += 1
         isRanking = false
         activatesWhenRanked = false
+        movesWhileRanking = 0
         let restrictsToCommands = query.hasPrefix(">")
         let text = restrictsToCommands ? String(query.dropFirst()) : query
 
@@ -701,7 +707,9 @@ final class CommandPaletteModel {
                 perform: { app.openFile(url, preview: false) }
             )
         }
-        selection = 0
+        // Clamped rather than wrapped: an Up pressed on the old rows should not land on the last hit.
+        selection = rows.isEmpty ? 0 : min(max(movesWhileRanking, 0), rows.count - 1)
+        movesWhileRanking = 0
         isRanking = false
         if activatesWhenRanked {
             activatesWhenRanked = false

@@ -88,6 +88,14 @@ public final class ChatSession {
     @ObservationIgnored var fileIndex: WorktreeFileIndex?
     @ObservationIgnored var client: ACPClient?
     @ObservationIgnored var connection: ChatAgentConnection?
+    /// Holds every agent this chat started until it exited, including the ones it already let go
+    /// of, so `terminateNow()` still reaches them. Tests give a chat a registry of its own.
+    @ObservationIgnored var agentProcesses = AgentProcessRegistry.shared
+    /// Tells this chat's agents apart from other chats' in `agentProcesses`.
+    @ObservationIgnored let agentProcessOwner = UUID()
+    /// The transcript from before a `session/load` started replacing it, until the load settled.
+    /// A load that is given up on puts it back.
+    @ObservationIgnored var transcriptBeforeLoad: ChatTranscript?
     /// The inbox of the current client. Events drained from any other inbox belong to a client
     /// that was replaced by `retry()` and are dropped.
     @ObservationIgnored var inbox: EventInbox?

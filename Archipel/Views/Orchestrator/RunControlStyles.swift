@@ -36,8 +36,7 @@ extension View {
 struct RunBarChevron: View {
     var body: some View {
         Image(systemName: "chevron.down")
-            .font(.caption2.weight(.bold))
-            .imageScale(.small)
+            .font(.system(size: 7, weight: .bold))
             .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
     }

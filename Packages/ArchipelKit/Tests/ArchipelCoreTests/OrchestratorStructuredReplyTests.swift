@@ -249,6 +249,12 @@ struct OrchestratorStructuredReplyTests {
         #expect(handoff.checks.map(\.outcome) == [.notRun, .notRun])
     }
 
+    @Test func repeatedFilesAreListedOnceInTheirFirstPlace() throws {
+        let json = #"{"status": "failed", "filesTouched": ["b.swift", "a.swift", " b.swift ", "a.swift", "c.swift"]}"#
+        let handoff = try StructuredReply.handoff(from: Data(json.utf8), for: task)
+        #expect(handoff.filesTouched == ["b.swift", "a.swift", "c.swift"])
+    }
+
     @Test func unknownOutcomeIsAProblem() {
         let json = #"{"status": "failed", "checks": [{"check": "a", "outcome": "maybe"}]}"#
         let messages = problems { try StructuredReply.handoff(from: Data(json.utf8), for: task) }

@@ -562,6 +562,35 @@ import Testing
         #expect(store.draft(for: question).page == 0)
     }
 
+    @Test func aDraftIsNotAppliedToAnotherQuestionWithTheSameID() {
+        let store = QuestionDrafts()
+        let question = ChatPreviewSamples.severalQuestions
+        store.update(question) { _ = $0.activate(row: 1) }
+        #expect(store.draft(for: question).page == 1)
+
+        // A restarted agent numbers its requests from the start again.
+        var asked = question
+        asked.message = "Something else entirely?"
+        store.keep(only: [asked.id])
+        #expect(store.draft(for: asked).page == 0)
+        var other = question
+        other.content = .form(ElicitationSchema(fields: [ElicitationField(name: "name", title: "Name", kind: .text(.init()))]))
+        #expect(store.draft(for: other) == QuestionDraft(other))
+
+        // What changes while the same question is open keeps the answers.
+        var waiting = question
+        waiting.isAwaitingCompletion = true
+        #expect(store.draft(for: waiting).page == 1)
+    }
+
+    @Test func removingAllForgetsEveryDraft() {
+        let store = QuestionDrafts()
+        let question = ChatPreviewSamples.severalQuestions
+        store.update(question) { _ = $0.activate(row: 1) }
+        store.removeAll()
+        #expect(store.draft(for: question).page == 0)
+    }
+
     @Test func aFocusRequestForTheSameFieldCountsAgain() {
         let store = QuestionDrafts()
         store.requestFocus("a")

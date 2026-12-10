@@ -21,13 +21,13 @@ public enum ChatOneShotError: Error, Equatable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unavailable: "The agent could not be started."
+        case .unavailable: String(localized: "The agent couldn't be started.")
         case let .signInRequired(message): message
-        case let .notReadOnly(agentName): "\(agentName) could not be put in a mode that changes nothing."
+        case let .notReadOnly(agentName): String(localized: "\(agentName) couldn't be put in a mode that changes nothing.")
         case let .failed(message): message
-        case .timedOut: "The agent took too long to answer."
-        case .emptyReply: "The agent answered with nothing."
-        case .closed: "The app is quitting."
+        case .timedOut: String(localized: "The agent took too long to answer.")
+        case .emptyReply: String(localized: "The agent answered with nothing.")
+        case .closed: String(localized: "The app is quitting.")
         }
     }
 }
@@ -278,7 +278,7 @@ extension ChatOneShots {
             case .ended(let ending):
                 throw ChatOneShotError.failed(ending.message)
             case .starting:
-                throw ChatOneShotError.failed("\(chat.agentName) did not finish starting.")
+                throw ChatOneShotError.failed(String(localized: "\(chat.agentName) didn't finish starting."))
             }
 
             try await enterReadOnlyMode()
@@ -288,7 +288,7 @@ extension ChatOneShots {
 
             turnEnd = nil
             guard chat.send(text: question.message) else {
-                throw ChatOneShotError.failed("\(chat.agentName) could not take the prompt.")
+                throw ChatOneShotError.failed(String(localized: "\(chat.agentName) couldn't take the prompt."))
             }
             await withCheckedContinuation { waiter in
                 if stopReason != nil || turnEnd != nil {
@@ -309,12 +309,12 @@ extension ChatOneShots {
                 if case .signInRequired = failure.reason { throw ChatOneShotError.signInRequired(failure.message) }
                 throw ChatOneShotError.failed(failure.message)
             case .exited, nil:
-                throw ChatOneShotError.failed("\(chat.agentName) stopped before it answered.")
+                throw ChatOneShotError.failed(String(localized: "\(chat.agentName) stopped before it answered."))
             }
             if let error = chat.turnError { throw ChatOneShotError.failed(error) }
             // A reply cut off by a limit or a refusal is not the requested text, however it reads.
             guard chat.transcript.lastStopReason == .endTurn else {
-                throw ChatOneShotError.failed("\(chat.agentName) stopped before it answered.")
+                throw ChatOneShotError.failed(String(localized: "\(chat.agentName) stopped before it answered."))
             }
             let text = (chat.lastAgentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw ChatOneShotError.emptyReply }
@@ -370,7 +370,7 @@ extension ChatOneShots {
             for request in chat.permissionRequests where refused.insert(request.id.description).inserted {
                 guard let option = ChatOneShots.refusal(among: request.options) else {
                     // Left open, the request would hold the turn until the deadline.
-                    stop(ChatOneShotError.failed("\(chat.agentName) asked for a permission that cannot be refused."))
+                    stop(ChatOneShotError.failed(String(localized: "\(chat.agentName) asked for a permission that can't be refused.")))
                     return
                 }
                 let chat = chat

@@ -43,7 +43,7 @@ import Testing
         #expect(ChatAgentServiceError.unsupported.signOutResult(agentName: "Codex") == .failed("Codex doesn't support signing out from Archipel."))
         #expect(ChatAgentServiceError.notInstalled.signOutResult(agentName: "Codex") == .failed("Nothing to sign out of yet: Codex hasn't been used as a chat on this Mac."))
         #expect(ChatAgentServiceError.failed("Codex quit unexpectedly.").signOutResult(agentName: "Codex") == .failed("Couldn't sign out. Codex quit unexpectedly."))
-        let failure = ChatFailure(reason: .couldNotStart, title: "Could Not Start Codex", message: "Codex didn't respond.")
+        let failure = ChatFailure(reason: .couldNotStart, title: "Can't Start Codex", message: "Codex didn't respond.")
         #expect(ChatAgentServiceError.couldNotStart(failure).signOutResult(agentName: "Codex") == .failed("Couldn't sign out. Codex didn't respond."))
         #expect(SignOutResult.timedOut(agentName: "Codex") == .failed("Couldn't sign out. Codex didn't respond."))
     }

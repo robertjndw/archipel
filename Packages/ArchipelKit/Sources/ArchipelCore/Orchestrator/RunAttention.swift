@@ -21,7 +21,7 @@ public enum RunAttention {
     public static func state(
         of run: OrchestratorRun, pendingPermission: String?, pendingQuestion: String? = nil, persistenceFailed: Bool = false
     ) -> RunAttentionState {
-        if persistenceFailed { return .waiting(.question, "This run could not be saved, so it has stopped.") }
+        if persistenceFailed { return .waiting(.question, String(localized: "This run couldn't be saved, so it has stopped.")) }
         switch run.phase {
         case .completed:
             return .finished(summary(of: run))
@@ -39,10 +39,10 @@ public enum RunAttention {
         switch run.phase {
         case .planning:
             guard let planner = run.agentSessions.last(where: { $0.role == .planner }) else { return .idle }
-            return planner.awaitingReply ? .working : .replied(nil)
+            return isWorking(planner) ? .working : .replied(nil)
         case .awaitingPlanApproval:
             let count = run.plan.allTasks.count
-            return .waiting(.question, "Plan ready: \(count) \(count == 1 ? "task" : "tasks")")
+            return .waiting(.question, String(localized: "Plan ready: \(count) \(count == 1 ? String(localized: "task") : String(localized: "tasks"))"))
         case .executing, .reviewing, .replanning, .finalReview:
             return .working
         case .completed, .stopped:
@@ -51,47 +51,28 @@ public enum RunAttention {
     }
 
     private static func state(for hold: RunHold, in run: OrchestratorRun) -> RunAttentionState {
-        func title(_ taskID: String) -> String {
-            run.plan.task(id: taskID).map { $0.title.isEmpty ? $0.id : $0.title } ?? "A task"
-        }
-        func milestone(_ id: String) -> String {
-            run.plan.milestones.first { $0.id == id }.map { $0.title.isEmpty ? $0.id : $0.title } ?? "A milestone"
-        }
         switch hold {
         case .userPaused, .interrupted:
             // The user paused it, or will see it when they come back to it. Neither is news.
             return .idle
-        case .blocker(let taskID, let question):
-            return .waiting(.question, "\(title(taskID)) asks: \(question)")
-        case .signOff(let milestoneID):
-            return .waiting(.question, "\(milestone(milestoneID)) is ready for you to look over.")
-        case .stalled(let taskID):
-            return .waiting(.question, taskID.isEmpty ? "The agent has gone quiet." : "\(title(taskID)) has gone quiet.")
-        case .limit(let kind):
-            let what = switch kind {
-            case .sessions: "its limit of agent sessions"
-            case .replans, .replansWithoutProgress: "its limit of plan revisions"
-            case .tasks: "its limit of tasks"
-            }
-            return .waiting(.question, "The run reached \(what).")
-        case .reviewCapReached:
-            return .waiting(.question, "The review still finds problems after its last round.")
-        case .checkFailed(let taskID):
-            return .waiting(.question, "\(title(taskID)) did not pass its checks.")
-        case .checkpointFailed(let taskID, let message):
-            return .waiting(.question, "\(title(taskID)) could not be recorded in git. \(message)")
-        case .agentUnavailable(_, let message):
-            return .waiting(.question, message)
         case .plannerNeedsUser(let question):
             // While planning this is the planner's turn of the conversation. Mid-run it stops the run.
             if case .planning = run.phase { return .replied(question) }
-            return .waiting(.question, question)
+        default:
+            break
         }
+        return .waiting(.question, hold.message(taskTitle: run.titleOfTask, milestoneTitle: run.titleOfMilestone))
+    }
+
+    /// Whether a planner session still owes its turn: waiting on its reply, still starting, or
+    /// holding a prompt it has yet to send. Until then the conversation is not the user's turn.
+    public static func isWorking(_ planner: RunAgentSession) -> Bool {
+        planner.awaitingReply || (planner.endedAt == nil && (!planner.isReady || planner.heldPrompt != nil))
     }
 
     private static func summary(of run: OrchestratorRun) -> String {
         let done = run.progress.done
-        return "\(done) \(done == 1 ? "task" : "tasks") done"
+        return String(localized: "\(done) \(done == 1 ? String(localized: "task") : String(localized: "tasks")) done")
     }
 
     /// The events that take a status from `old` to `new`. Empty when nothing changed.
@@ -112,5 +93,64 @@ public enum RunAttention {
             case .idle, .replied, .finished: return []
             }
         }
+    }
+}
+
+extension RunHold {
+    /// What the run is held for, in a sentence or two. The run's own bar and everything that
+    /// announces the run outside its tab say the same thing.
+    public func message(taskTitle: (String) -> String, milestoneTitle: (String) -> String) -> String {
+        switch self {
+        case .userPaused:
+            return String(localized: "The run is paused.")
+        case .interrupted:
+            return String(localized: "This run was interrupted when Archipel quit.")
+        case .blocker(let id, let question):
+            return question.isEmpty ? String(localized: "\(taskTitle(id)) has a question for you.") : String(localized: "\(taskTitle(id)) asks: \(question)")
+        case .signOff(let id):
+            return String(localized: "\(milestoneTitle(id)) is done. Look over the changes, then continue.")
+        case .stalled(let id):
+            return id.isEmpty ? String(localized: "The agent has gone quiet.") : String(localized: "\(taskTitle(id)) has gone quiet.")
+        case .limit(let kind):
+            let what = switch kind {
+            case .sessions: String(localized: "its limit of agent sessions")
+            case .replans: String(localized: "its limit of plan revisions")
+            case .replansWithoutProgress: String(localized: "its limit of plan revisions without progress")
+            case .tasks: String(localized: "its limit of tasks")
+            }
+            return String(localized: "The run reached \(what).")
+        case .reviewCapReached(let id):
+            let scope = id.map { String(localized: "The review of \(milestoneTitle($0))") } ?? String(localized: "The final review")
+            return String(localized: "\(scope) still finds problems after its last round. Continuing accepts the changes as they are.")
+        case .checkFailed(let id):
+            return String(localized: "\(taskTitle(id)) didn't pass its checks.")
+        case .checkpointFailed(let id, let message):
+            // An empty id is the base checkpoint, which belongs to no task.
+            let subject = id.isEmpty ? String(localized: "The run's starting point") : taskTitle(id)
+            return String(localized: "\(subject) couldn't be recorded in git. \(message)")
+        case .agentUnavailable(let role, let message):
+            guard message.isEmpty else { return message }
+            let agent = switch role {
+            case .planner: String(localized: "planner")
+            case .worker: String(localized: "worker")
+            case .reviewer: String(localized: "reviewer")
+            }
+            return String(localized: "The \(agent)'s agent isn't available.")
+        case .plannerNeedsUser(let question):
+            return question.isEmpty ? String(localized: "The planner has a question for you.") : String(localized: "The planner asks: \(question)")
+        }
+    }
+}
+
+extension OrchestratorRun {
+    /// A task's title for a message, or its id when it has none or is gone.
+    func titleOfTask(_ id: String) -> String {
+        guard let task = plan.task(id: id) else { return id }
+        return task.title.isEmpty ? task.id : task.title
+    }
+
+    func titleOfMilestone(_ id: String) -> String {
+        guard let milestone = plan.milestones.first(where: { $0.id == id }) else { return id }
+        return milestone.title.isEmpty ? milestone.id : milestone.title
     }
 }

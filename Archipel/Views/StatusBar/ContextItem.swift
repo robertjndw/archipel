@@ -96,7 +96,7 @@ struct ContextLabel: View {
             .fixedSize()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.parts(modelName: modelName, usedPercent: usedPercent).accessibilityLabel)
-            .accessibilityValue([modelName, percent.map { "\($0) percent" }, countdown?.spokenText].compactMap(\.self).joined(separator: ", "))
+            .accessibilityValue([modelName, percent.map { String(localized: "\($0) percent") }, countdown?.spokenText].compactMap(\.self).joined(separator: ", "))
         }
     }
 
@@ -106,17 +106,17 @@ struct ContextLabel: View {
 
         var accessibilityLabel: String {
             switch self {
-            case .model: "Model"
-            case .context: "Context"
-            case .both: "Model and context"
+            case .model: String(localized: "Model")
+            case .context: String(localized: "Context")
+            case .both: String(localized: "Model and context")
             }
         }
 
         var detailsHelp: String {
             switch self {
-            case .model: "Show Model Details"
-            case .context: "Show Context Details"
-            case .both: "Show Model and Context Details"
+            case .model: String(localized: "Show Model Details")
+            case .context: String(localized: "Show Context Details")
+            case .both: String(localized: "Show Model and Context Details")
             }
         }
     }
@@ -181,15 +181,15 @@ struct CacheCountdown {
     }
 
     var shortText: String {
-        remaining > 60 ? "\(Int((remaining / 60).rounded(.up))) min" : "\(Int(remaining.rounded(.up))) sec"
+        remaining > 60 ? String(localized: "\(Int((remaining / 60).rounded(.up))) min") : String(localized: "\(Int(remaining.rounded(.up))) sec")
     }
 
     var spokenText: String {
-        guard isWarm else { return "cache expired" }
+        guard isWarm else { return String(localized: "cache expired") }
         let left = remaining > 60
             ? Duration.seconds(60 * (remaining / 60).rounded(.up)).formatted(.units(allowed: [.minutes], width: .wide))
             : Duration.seconds(remaining.rounded(.up)).formatted(.units(allowed: [.seconds], width: .wide))
-        return "cache expires in \(left)"
+        return String(localized: "cache expires in \(left)")
     }
 
     /// The moments the text changes: every minute counting back from the expiry, every second in
@@ -218,10 +218,10 @@ enum ContextFormat {
 
     /// For the tab's tooltip. The cache as a time rather than a countdown, since a tooltip does not tick.
     static func summary(of context: SessionContext, cache: PromptCacheState?, at now: Date) -> String {
-        let percent = "Context \(Int(context.usedPercent.rounded()))% full"
+        let percent = String(localized: "Context \(Int(context.usedPercent.rounded()))% full")
         guard let cache else { return percent }
         let time = cache.expiresAt.formatted(date: .omitted, time: .shortened)
-        return percent + (cache.isWarm(at: now) ? ", cache warm until \(time)" : ", cache expired at \(time)")
+        return percent + (cache.isWarm(at: now) ? String(localized: ", cache warm until \(time)") : String(localized: ", cache expired at \(time)"))
     }
 }
 
@@ -316,11 +316,11 @@ struct ContextDetails: View {
         let isWarm = isWorking || cache.isWarm(at: now)
         let ttl = Duration.seconds(cache.ttl).formatted(.units(allowed: [.hours, .minutes], width: .wide))
         let (status, explanation) = if isWorking {
-            ("Warm", "Every request keeps it warm while Claude works.")
+            (String(localized: "Warm"), String(localized: "Every request keeps it warm while Claude works."))
         } else if isWarm {
-            ("Warm until \(time)", "Kept for \(ttl) after each request.")
+            (String(localized: "Warm until \(time)"), String(localized: "Kept for \(ttl) after each request."))
         } else {
-            ("Expired at \(time)", "The next message rebuilds it.")
+            (String(localized: "Expired at \(time)"), String(localized: "The next message rebuilds it."))
         }
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
@@ -363,7 +363,7 @@ struct ContextDetails: View {
             ContextLabel(usedPercent: 94, cache: expired, display: .bars, fill: .remaining)
         }
     }
-    .font(.system(size: 11))
+    .font(StatusBarMetrics.font)
     .monospacedDigit()
     .padding()
 }
@@ -375,7 +375,7 @@ struct ContextDetails: View {
         ContextLabel(modelName: "Sonnet 4.6 (1M context)", usedPercent: 78, cache: nil, display: .bars, fill: .used)
         ContextLabel(modelName: "Opus", usedPercent: nil, cache: nil, display: .bars, fill: .used)
     }
-    .font(.system(size: 11))
+    .font(StatusBarMetrics.font)
     .monospacedDigit()
     .padding()
 }

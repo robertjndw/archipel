@@ -167,7 +167,7 @@ struct ChatLauncherTests {
         await #expect(throws: ChatLaunchError.cliNotInstalled(agentName: "Demo Agent")) {
             try await box.launcher(support: support, cliPath: nil).resolve()
         }
-        #expect(ChatLaunchError.cliNotInstalled(agentName: "OpenCode").localizedDescription == "OpenCode is not installed.")
+        #expect(ChatLaunchError.cliNotInstalled(agentName: "OpenCode").localizedDescription == "OpenCode isn't installed.")
     }
 
     // MARK: Registry binaries

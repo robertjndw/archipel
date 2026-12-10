@@ -136,7 +136,7 @@ extension GitCheckpointTests {
 
     @Test func uncommittedWorkIsAnObstacleToCommitting() async throws {
         try "mine\n".write(to: repo.appending(path: "notes.txt"), atomically: true, encoding: .utf8)
-        #expect(await client.obstacleToCommitting(in: repo)?.contains("not committed") == true)
+        #expect(await client.obstacleToCommitting(in: repo)?.contains("aren't committed") == true)
     }
 
     @Test func aMergeInProgressIsAnObstacleToCommitting() async throws {

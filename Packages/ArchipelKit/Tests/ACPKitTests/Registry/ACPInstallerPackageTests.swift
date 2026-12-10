@@ -196,6 +196,23 @@ struct ACPInstallerPackageTests {
         #expect(box.runCount() == 1)
     }
 
+    @Test func anInstalledPackageRunsWithTheArgumentsItWasInstalledWith() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let installer = ACPInstaller(root: box.root)
+        let first = try await installer.installPackage(
+            agentID: "codex", version: "2.10.0", distribution: box.distribution(args: ["--old"], env: ["A": "1"]), tools: box.tools
+        )
+        // The entry of a newer version, pinned back to the installed one.
+        let again = try await installer.installPackage(
+            agentID: "codex", version: "2.10.0", distribution: box.distribution(args: ["--new"], env: ["A": "2"]), tools: box.tools,
+            existingOnly: true
+        )
+        #expect(again == first)
+        #expect(again.launch.arguments.last == "--old")
+        #expect(again.launch.environment == ["A": "1"])
+    }
+
     @Test func npmFailureSurfacesStderrAndInstallsNothing() async throws {
         let box = try Sandbox(mode: .failure)
         defer { box.cleanup() }

@@ -331,4 +331,48 @@ struct DiffContainerRefreshTests {
         // Two lines were added above, so the same line is two rows further down.
         #expect(clip.bounds.minY == EditorTheme.lineHeight * 11 + 3)
     }
+
+    @Test func showingAllLinesKeepsTheLineAtTheTop() throws {
+        let container = DiffContainerView(frame: NSRect(x: 0, y: 0, width: 800, height: 60))
+        container.configure(document: long(), version: 1, presentation: .inline, showsAllLines: false, highlights: nil)
+        container.layoutSubtreeIfNeeded()
+        let pane = try #require(panes(in: container).first)
+        let folded = try #require(pane.layoutState)
+        let clip = try #require(pane.enclosingScrollView?.contentView)
+        // The fold of the first 17 lines, then the rows from line 18: the third of them at the top.
+        clip.setBoundsOrigin(NSPoint(x: 0, y: EditorTheme.lineHeight * 3 + 2))
+        let anchor = try #require(DiffFolding.anchor(at: 3, in: folded.items, rows: folded.rows, document: folded.document))
+
+        container.configure(document: long(), version: 1, presentation: .inline, showsAllLines: true, highlights: nil)
+        let all = try #require(pane.layoutState)
+        #expect(DiffFolding.item(showing: anchor, in: all.items, rows: all.rows, document: all.document) == 19)
+        #expect(clip.bounds.minY == EditorTheme.lineHeight * 19 + 2)
+    }
+
+    @Test func switchingThePresentationKeepsTheLineAtTheTopAndTheOpenedFolds() throws {
+        // Ten changed lines, which are ten rows side by side and twenty inline, above forty unchanged.
+        let lines = (1...10).map { GitDiffLine(.removed, "old \($0)") } + (1...10).map { GitDiffLine(.added, "new \($0)") }
+            + (1...40).map { GitDiffLine(.context, "line \($0)") }
+        let document = DiffDocument(diff: diff(lines))
+        let container = DiffContainerView(frame: NSRect(x: 0, y: 0, width: 800, height: 120))
+        container.configure(document: document, version: 1, presentation: .sideBySide, showsAllLines: false, highlights: nil)
+        container.layoutSubtreeIfNeeded()
+        let right = try #require(panes(in: container).last)
+        let sideBySide = try #require(right.layoutState)
+        let fold = try #require(sideBySide.items.firstIndex { if case .fold = $0 { true } else { false } })
+        right.onExpandFold?(fold)
+        let clip = try #require(right.enclosingScrollView?.contentView)
+        clip.setBoundsOrigin(NSPoint(x: 0, y: EditorTheme.lineHeight * 30 + 4))
+        let anchor = try #require(DiffFolding.anchor(at: 30, in: sideBySide.items, rows: sideBySide.rows, document: document))
+
+        container.configure(document: document, version: 1, presentation: .inline, showsAllLines: false, highlights: nil)
+        container.layoutSubtreeIfNeeded()
+        let unified = try #require(panes(in: container).first)
+        #expect(panes(in: container).count == 1)
+        let inline = try #require(unified.layoutState)
+        #expect(!inline.items.contains { if case .fold = $0 { true } else { false } })
+        let item = try #require(DiffFolding.item(showing: anchor, in: inline.items, rows: inline.rows, document: document))
+        #expect(item == 40)
+        #expect(unified.enclosingScrollView?.contentView.bounds.minY == EditorTheme.lineHeight * CGFloat(item) + 4)
+    }
 }

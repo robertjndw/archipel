@@ -74,7 +74,7 @@ struct StatusBarMenuArea: NSViewRepresentable {
             }
             if openSettings != nil {
                 menu.addItem(.separator())
-                let settingsItem = NSMenuItem(title: "Status Bar Settings…", action: #selector(showSettings), keyEquivalent: "")
+                let settingsItem = NSMenuItem(title: String(localized: "Status Bar Settings…"), action: #selector(showSettings), keyEquivalent: "")
                 settingsItem.target = self
                 menu.addItem(settingsItem)
             }
@@ -97,7 +97,7 @@ extension View {
         overlay { StatusBarMenuArea(settings: settings, openSettings: openSettings) }
             .accessibilityActions {
                 ForEach(AppSettings.StatusBarItem.allCases) { item in
-                    Button((settings.shows(item) ? "Hide " : "Show ") + item.title) {
+                    Button(settings.shows(item) ? String(localized: "Hide \(item.title)") : String(localized: "Show \(item.title)")) {
                         settings.toggle(item)
                     }
                 }

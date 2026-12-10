@@ -53,7 +53,7 @@ extension AppModel {
         // Asked fresh because the cached name lags behind a checkout made in a terminal, and
         // renaming whatever the sidebar last saw could hit another branch.
         guard let current = await git.currentBranch(in: worktree.path) else {
-            throw GitError(message: "The worktree is not on a branch, so there is nothing to rename.")
+            throw GitError(message: String(localized: "The worktree isn't on a branch, so there is nothing to rename."))
         }
         // Bumped on both sides, for the reason in `switchBranch(of:to:)`: a branch or status read
         // that started before the rename would otherwise write the old name back.

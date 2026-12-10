@@ -15,10 +15,10 @@ public enum ChatSessionRequestError: Error, Sendable, Equatable, LocalizedError 
 
     public var errorDescription: String? {
         switch self {
-        case .unsupported: "The agent doesn't offer this."
-        case .conversationIsOpen: "This conversation is open in a chat."
-        case .notATerminalMethod: "This sign-in doesn't run in a terminal."
-        case .timedOut: "The agent didn't respond."
+        case .unsupported: String(localized: "The agent doesn't offer this.")
+        case .conversationIsOpen: String(localized: "This conversation is open in a chat.")
+        case .notATerminalMethod: String(localized: "This sign-in doesn't run in a terminal.")
+        case .timedOut: String(localized: "The agent didn't respond.")
         }
     }
 }
@@ -90,9 +90,9 @@ extension ChatSession {
             fail(signInFailure())
             return true
         case let .finished(.failure(error)):
-            notice = "Couldn't sign out of \(agentName). \(Self.readableMessage(error))"
+            notice = String(localized: "Couldn't sign out of \(agentName). \(Self.readableMessage(error))")
         case .timedOut:
-            notice = "Couldn't sign out of \(agentName). It didn't respond."
+            notice = String(localized: "Couldn't sign out of \(agentName). It didn't respond.")
         case .cancelled:
             break
         }

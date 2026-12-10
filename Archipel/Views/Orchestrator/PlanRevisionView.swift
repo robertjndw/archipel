@@ -9,21 +9,21 @@ struct PlanRevisionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RunDetailHeader(title: "Plan Revised", subtitle: subtitle) { EmptyView() }
+            RunDetailHeader(title: String(localized: "Plan Revised"), subtitle: subtitle) { EmptyView() }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if !note.rationale.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            RunSectionTitle("Why")
+                            RunSectionTitle(String(localized: "Why"))
                             Text(note.rationale)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    tasks("Added", note.addedTaskIDs, systemImage: "plus.circle", links: true)
-                    tasks("Changed", note.changedTaskIDs, systemImage: "pencil.circle", links: true)
-                    tasks("Dropped", note.droppedTaskIDs, systemImage: "minus.circle", links: false)
+                    tasks(String(localized: "Added"), note.addedTaskIDs, systemImage: "plus.circle", links: true)
+                    tasks(String(localized: "Changed"), note.changedTaskIDs, systemImage: "pencil.circle", links: true)
+                    tasks(String(localized: "Dropped"), note.droppedTaskIDs, systemImage: "minus.circle", links: false)
                     if note.addedTaskIDs.isEmpty, note.changedTaskIDs.isEmpty, note.droppedTaskIDs.isEmpty {
                         Text("The planner kept the remaining tasks as they were.")
                             .foregroundStyle(.secondary)
@@ -38,10 +38,10 @@ struct PlanRevisionView: View {
 
     private var subtitle: String {
         let trigger = switch note.trigger {
-        case .milestoneFinished(let id): "After \(run.milestoneTitle(id))"
-        case .taskFailed(let id): "After \(run.taskTitle(id)) failed"
-        case .taskBlocked(let id): "After \(run.taskTitle(id)) could not go on"
-        case .userRequested: "You asked for it"
+        case .milestoneFinished(let id): String(localized: "After \(run.milestoneTitle(id))")
+        case .taskFailed(let id): String(localized: "After \(run.taskTitle(id)) failed")
+        case .taskBlocked(let id): String(localized: "After \(run.taskTitle(id)) couldn't go on")
+        case .userRequested: String(localized: "You asked for it")
         }
         return trigger + " · " + note.date.formatted(date: .omitted, time: .shortened)
     }

@@ -20,30 +20,30 @@ extension ToolKind {
     /// What the agent is asking for, to follow its name: "Claude Code wants to edit a file".
     var permissionPhrase: String {
         switch self {
-        case .read: "wants to read a file"
-        case .edit: "wants to edit a file"
-        case .delete: "wants to delete a file"
-        case .move: "wants to move a file"
-        case .search: "wants to search"
-        case .execute: "wants to run a command"
-        case .fetch: "wants to fetch from the web"
-        case .switchMode: "has a plan ready"
-        case .think, .other: "wants to use a tool"
+        case .read: String(localized: "wants to read a file")
+        case .edit: String(localized: "wants to edit a file")
+        case .delete: String(localized: "wants to delete a file")
+        case .move: String(localized: "wants to move a file")
+        case .search: String(localized: "wants to search")
+        case .execute: String(localized: "wants to run a command")
+        case .fetch: String(localized: "wants to fetch from the web")
+        case .switchMode: String(localized: "has a plan ready")
+        case .think, .other: String(localized: "wants to use a tool")
         }
     }
 
     fileprivate var fallbackTitle: String {
         switch self {
-        case .read: "Read"
-        case .edit: "Edit"
-        case .delete: "Delete"
-        case .move: "Move"
-        case .search: "Search"
-        case .execute: "Run Command"
-        case .think: "Think"
-        case .fetch: "Fetch"
-        case .switchMode: "Plan"
-        case .other: "Tool"
+        case .read: String(localized: "Read")
+        case .edit: String(localized: "Edit")
+        case .delete: String(localized: "Delete")
+        case .move: String(localized: "Move")
+        case .search: String(localized: "Search")
+        case .execute: String(localized: "Run Command")
+        case .think: String(localized: "Think")
+        case .fetch: String(localized: "Fetch")
+        case .switchMode: String(localized: "Plan")
+        case .other: String(localized: "Tool")
         }
     }
 }
@@ -52,11 +52,11 @@ extension ToolCallStatus {
     /// For VoiceOver, after the title: "Read README.md, completed".
     var spokenName: String {
         switch self {
-        case .pending: "waiting"
-        case .inProgress: "running"
-        case .completed: "completed"
-        case .failed: "failed"
-        case .cancelled: "canceled"
+        case .pending: String(localized: "waiting")
+        case .inProgress: String(localized: "running")
+        case .completed: String(localized: "completed")
+        case .failed: String(localized: "failed")
+        case .cancelled: String(localized: "canceled")
         }
     }
 }
@@ -176,7 +176,7 @@ extension ToolCall {
     }
 
     func accessibilityLabel(relativeTo workingDirectory: String? = nil) -> String {
-        "\(displayTitle(relativeTo: workingDirectory)), \(isRunningInBackground ? "running in the background" : status.spokenName)"
+        "\(displayTitle(relativeTo: workingDirectory)), \(isRunningInBackground ? String(localized: "running in the background") : status.spokenName)"
     }
 
     /// A subagent has a symbol of its own. Claude files the call under thinking, which would

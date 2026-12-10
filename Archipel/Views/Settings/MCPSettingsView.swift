@@ -5,6 +5,7 @@ import SwiftUI
 struct MCPSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var sheet: SheetTarget?
+    @State private var removing: MCPServerConfig?
 
     private struct SheetTarget: Identifiable {
         var id: UUID
@@ -17,7 +18,7 @@ struct MCPSettingsView: View {
         Form {
             Section {
                 if store.servers.isEmpty {
-                    Text("No servers yet.").foregroundStyle(.secondary)
+                    Text("No servers yet").foregroundStyle(.secondary)
                 }
                 ForEach(store.servers) { server in
                     row(server, store: store, problems: problems.filter { $0.serverID == server.id })
@@ -29,13 +30,23 @@ struct MCPSettingsView: View {
             } header: {
                 Text("Servers")
             } footer: {
-                Text("Archipel passes these servers to chats of every agent. Servers from an agent's own configuration keep working and do not need to be added here. Changes apply to chats started or restarted afterwards. Terminal sessions use the agent's own configuration.")
+                Text("Archipel passes these servers to chats of every agent. Servers from an agent's own configuration keep working and don't need to be added here. Changes apply to chats started or restarted afterwards. Terminal sessions use the agent's own configuration.")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .formStyle(.grouped)
         .sheet(item: $sheet) { target in
             MCPServerSheet(store: store, server: target.server)
+        }
+        .confirmationDialog(
+            "Remove “\(removing.map { $0.name.isEmpty ? String(localized: "Untitled") : $0.name } ?? String(localized: "server"))”?",
+            isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } },
+            presenting: removing
+        ) { server in
+            Button("Remove Server", role: .destructive) { store.remove(server.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Its values are deleted from your Keychain. Chats started afterwards no longer get this server.")
         }
     }
 
@@ -51,7 +62,7 @@ struct MCPSettingsView: View {
         )
         return HStack {
             Toggle(isOn: isOn) {
-                Text(server.name.isEmpty ? "Untitled" : server.name)
+                Text(server.name.isEmpty ? String(localized: "Untitled") : server.name)
                 Text(Self.summary(of: server)).lineLimit(1).truncationMode(.middle)
                 if let firstError {
                     Text(MCPServerSheet.text(for: firstError.kind)).foregroundStyle(.orange)
@@ -68,7 +79,7 @@ struct MCPSettingsView: View {
         .contextMenu {
             Button("Edit…") { sheet = SheetTarget(id: server.id, server: server) }
             Button("Duplicate") { store.duplicate(server.id) }
-            Button("Remove", role: .destructive) { store.remove(server.id) }
+            Button("Remove…", role: .destructive) { removing = server }
         }
     }
 
@@ -85,8 +96,8 @@ struct MCPSettingsView: View {
             .filter { adapter in model.chatFacts.facts[adapter.id].map { !accepts($0) } ?? false }
             .map(\.displayName)
         guard !names.isEmpty else { return nil }
-        let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
-        return "Not available in \(list), which \(names.count == 1 ? "does" : "do") not support \(label)."
+        let list = names.count == 1 ? names[0] : String(localized: "\(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1])")
+        return String(localized: "Not available in \(list), which \(names.count == 1 ? String(localized: "doesn't") : String(localized: "don't")) support \(label).")
     }
 
     private static func summary(of server: MCPServerConfig) -> String {
@@ -95,7 +106,7 @@ struct MCPSettingsView: View {
             let words = [server.command, server.arguments]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            return "Command · " + words.joined(separator: " ")
+            return String(localized: "Command · \(words.joined(separator: " "))")
         case .http, .sse:
             let label = server.transport == .http ? "HTTP" : "SSE"
             let host = URLComponents(string: server.url.trimmingCharacters(in: .whitespacesAndNewlines))?.host

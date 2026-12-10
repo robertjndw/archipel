@@ -122,8 +122,8 @@ private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.wi
 
 #Preview("Plan") {
     VStack(alignment: .leading, spacing: 12) {
-        PlanView(plans: [ChatPlan(id: "plan", content: .entries(ChatPreviewSamples.plan))], activeID: "plan", isExpanded: true)
-        PlanView(plans: [ChatPlan(id: "plan", content: .entries(ChatPreviewSamples.plan))], activeID: "plan")
+        PlanView(plans: [ChatPlan(id: "plan", content: .entries(ChatPreviewSamples.plan))], activeID: "plan", state: PlanPresentation(isExpanded: true))
+        PlanView(plans: [ChatPlan(id: "plan", content: .entries(ChatPreviewSamples.plan))], activeID: "plan", state: PlanPresentation())
     }
     .padding(20)
     .frame(width: 520, alignment: .leading)
@@ -300,7 +300,7 @@ private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.wi
     chatPreview(.preview(.nodeMissing))
 }
 
-#Preview("Could Not Start") {
+#Preview("Can't Start") {
     chatPreview(ChatPreviewScenes.couldNotStart)
 }
 
@@ -533,7 +533,7 @@ private enum ChatPreviewScenes {
     static var couldNotStart: ChatSession {
         let failure = ChatFailure(
             reason: .couldNotStart,
-            title: "Could Not Start Claude Code",
+            title: "Can't Start Claude Code",
             message: "Claude Code quit while starting.",
             details: "Error: Cannot find module '/Users/me/.archipel/agents/claude/dist/index.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)"
         )

@@ -227,7 +227,7 @@ extension ChatSession {
         case let (.strings(list), _): return list.joined(separator: ", ")
         case let (.integer(number), _): return String(number)
         case let (.number(number), _): return number.formatted()
-        case let (.bool(flag), _): return flag ? "Yes" : "No"
+        case let (.bool(flag), _): return flag ? String(localized: "Yes") : String(localized: "No")
         }
     }
 

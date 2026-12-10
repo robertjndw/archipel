@@ -158,13 +158,13 @@ public enum RolePrompts {
     public static func displayLine(for role: RunRole, task: PlanTask?, milestone: Milestone?) -> String {
         switch role {
         case .planner:
-            return "Planning"
+            return String(localized: "Planning")
         case .worker:
-            guard let task else { return "Task" }
-            return task.title.isEmpty ? "Task \(task.id)" : "Task \(task.id): \(task.title)"
+            guard let task else { return String(localized: "Task") }
+            return task.title.isEmpty ? String(localized: "Task \(task.id)") : String(localized: "Task \(task.id): \(task.title)")
         case .reviewer:
-            guard let milestone else { return "Final review" }
-            return milestone.title.isEmpty ? "Review \(milestone.id)" : "Review \(milestone.id): \(milestone.title)"
+            guard let milestone else { return String(localized: "Final review") }
+            return milestone.title.isEmpty ? String(localized: "Review \(milestone.id)") : String(localized: "Review \(milestone.id): \(milestone.title)")
         }
     }
 

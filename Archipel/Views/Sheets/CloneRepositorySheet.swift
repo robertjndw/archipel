@@ -8,6 +8,7 @@ import SwiftUI
 struct CloneRepositorySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var query: String
     /// The row picked with the arrows or the pointer. Nil follows the query: its best row, or
@@ -52,6 +53,8 @@ struct CloneRepositorySheet: View {
                 footer(source: source)
             }
         }
+        .animation(reduceMotion ? nil : Motion.disclosure, value: isCloning)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: failure != nil)
         .formStyle(.grouped)
         .scrollDisabled(true)
         .frame(width: SheetLayout.wideWidth)
@@ -91,13 +94,16 @@ struct CloneRepositorySheet: View {
         }
         .task(id: DestinationCheck(folder: destinationURL, source: source?.url)) { await checkDestination(source: source) }
         .onDisappear { cloneTask?.cancel() }
+        // The error is about the name and folder it was given, so changing either retires it.
+        .onChange(of: name) { failure = nil }
+        .onChange(of: parent) { failure = nil }
     }
 
     // MARK: Search
 
     private func searchField(rows: [Row]) -> some View {
         SheetSearchField(
-            title: "Repository", prompt: "Search or enter repository URL", text: $query, isFocused: $queryFocused,
+            title: String(localized: "Repository"), prompt: String(localized: "Search or enter repository URL"), text: $query, isFocused: $queryFocused,
             identifier: "clone.field",
             onMove: { moveSelection($0, in: rows) }
         )
@@ -171,7 +177,7 @@ struct CloneRepositorySheet: View {
             case .signedOut:
                 Text("Enter a repository URL, or run gh auth login in Terminal to list your GitHub repositories here.")
             case .failed(let message):
-                Text("Your GitHub repositories could not be listed. \(message)")
+                Text("Your GitHub repositories couldn't be listed. \(message)")
             case .signedIn:
                 Text("Enter a repository URL. Your GitHub account has no repositories yet.")
             }
@@ -231,8 +237,8 @@ struct CloneRepositorySheet: View {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose the folder to clone the repository into."
+        panel.prompt = String(localized: "Choose")
+        panel.message = String(localized: "Choose the folder to clone the repository into.")
         panel.directoryURL = parent
         Task {
             // On the sheet's own window, so it slides down from the sheet rather than floating free.
@@ -278,7 +284,7 @@ struct CloneRepositorySheet: View {
             if let problem = nameProblem {
                 SheetFailureLabel(problem)
             } else if destination == .occupied, let folder {
-                SheetFailureLabel("A folder named \(folder.lastPathComponent) already exists in \(folder.deletingLastPathComponent().abbreviatedPath).")
+                SheetFailureLabel(String(localized: "A folder named \(folder.lastPathComponent) already exists in \(folder.deletingLastPathComponent().abbreviatedPath)."))
             } else {
                 Text("Clones into \(folder?.abbreviatedPath ?? "")")
             }
@@ -308,10 +314,10 @@ struct CloneRepositorySheet: View {
 
     private static func label(of phase: CloneProgress.Phase) -> String {
         switch phase {
-        case .connecting, .counting: "Connecting…"
-        case .receiving: "Receiving objects"
-        case .resolving: "Resolving deltas"
-        case .checkingOut: "Checking out files"
+        case .connecting, .counting: String(localized: "Connecting…")
+        case .receiving: String(localized: "Receiving objects")
+        case .resolving: String(localized: "Resolving deltas")
+        case .checkingOut: String(localized: "Checking out files")
         }
     }
 
@@ -419,9 +425,9 @@ struct CloneRepositorySheet: View {
     }
 
     private var nameProblem: String? {
-        if trimmedName.isEmpty { return "Enter a name for the folder." }
-        if trimmedName.contains("/") { return "A folder name can’t contain “/”." }
-        if trimmedName.hasPrefix(".") { return "A folder name can’t start with a period." }
+        if trimmedName.isEmpty { return String(localized: "Enter a name for the folder.") }
+        if trimmedName.contains("/") { return String(localized: "A folder name can’t contain “/”.") }
+        if trimmedName.hasPrefix(".") { return String(localized: "A folder name can’t start with a period.") }
         return nil
     }
 
@@ -476,9 +482,9 @@ struct CloneRepositorySheet: View {
 
         var title: String {
             switch self {
-            case .clone: "Clone"
-            case .show: "Show"
-            case .addExisting: "Add Existing"
+            case .clone: String(localized: "Clone")
+            case .show: String(localized: "Show")
+            case .addExisting: String(localized: "Add Existing")
             }
         }
     }

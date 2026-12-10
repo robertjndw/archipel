@@ -143,6 +143,45 @@ struct ACPInstallerTests {
         #expect(await counter.value == 1)
     }
 
+    @Test func anInstallRunsAsItWasInstalledWhateverTheEntrySaysNow() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let archive = try await box.zip(output: "installed")
+        let installer = ACPInstaller(root: box.root)
+        _ = try await installer.installLocal(
+            agentID: "demo", version: "1", distribution: box.distribution(archive, args: ["acp"], env: ["A": "1"])
+        )
+        // A later entry, for a newer version, that renamed the program and changed its flags.
+        let again = try await installer.install(
+            agentID: "demo", version: "1",
+            distribution: box.distribution(archive, cmd: "./renamed", args: ["--new"], env: ["A": "2"]),
+            allowsFileArchives: true, existingOnly: true
+        )
+        #expect(again.launch.arguments == ["acp"])
+        #expect(again.launch.environment == ["A": "1"])
+        #expect(try await launched(again) == "installed")
+    }
+
+    @Test func anInstallFromBeforeTheRecordGoesByTheEntry() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let archive = try await box.zip(output: "older")
+        let installer = ACPInstaller(root: box.root)
+        let first = try await installer.installLocal(
+            agentID: "demo", version: "1", distribution: box.distribution(archive, args: ["acp"])
+        )
+        // The marker as installs used to write it.
+        try Data(#"{"checksumVerified":false}"#.utf8)
+            .write(to: first.installDirectory.appendingPathComponent(ACPInstaller.markerName))
+        let again = try await installer.install(
+            agentID: "demo", version: "1", distribution: box.distribution(archive, args: ["--new"], env: ["A": "2"]),
+            allowsFileArchives: true, existingOnly: true
+        )
+        #expect(again.launch.arguments == ["--new"])
+        #expect(again.launch.environment == ["A": "2"])
+        #expect(try await launched(again) == "older")
+    }
+
     @Test func incompleteDirectoryIsNotTreatedAsInstalled() async throws {
         let box = try Sandbox()
         defer { box.cleanup() }

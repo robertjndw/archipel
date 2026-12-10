@@ -80,6 +80,21 @@ struct ChatElicitationTests {
         await harness.session.shutDown()
     }
 
+    @Test func anAgentThatQuitTakesTheDraftsOfItsQuestionsWithIt() async throws {
+        let (harness, agent) = try await started()
+        try await harness.send("Ask")
+        try agent.requestForm(id: .int(0), properties: Self.fruit)
+        try await waitUntil("the question shows") { harness.session.elicitations.count == 1 }
+        let question = try #require(harness.session.elicitations.first)
+        let drafts = harness.session.viewState.questions
+        drafts.update(question) { $0.touch("question_0") }
+        #expect(drafts.draft(for: question) != QuestionDraft(question))
+
+        agent.close()
+        try await waitUntil("the chat ends") { harness.session.phase.ending != nil }
+        #expect(drafts.draft(for: question) == QuestionDraft(question))
+    }
+
     @Test func cancellingTheTurnAnswersOpenQuestions() async throws {
         let (harness, agent) = try await started()
         let prompt = try await harness.send("Ask")

@@ -433,4 +433,54 @@ struct OrchestratorHoldAndResumeTests {
         #expect(d.send(.relaunched).isEmpty)
         #expect(d.run.hold == nil && d.run.phase == .stopped)
     }
+
+    // MARK: Retrying a quiet task, and allowing more past a limit
+
+    @Test func retryingAStalledTaskEndsTheAttemptAsTimedOutAndStartsOver() {
+        var d = RunDriver()
+        d.approve(threeTasks)
+        let session = d.session(of: "T1")
+        d.send(.stalled(session))
+        #expect(d.run.hold == .stalled(taskID: "T1"))
+        let out = d.send(.retry(taskID: "T1"))
+        #expect(out.cancelled == [session])
+        #expect(out.ended == [session])
+        #expect(out.startedTasks == ["T1"])
+        #expect(d.run.hold == nil)
+        #expect(d.run.attempts(for: "T1").map(\.failure) == [.timedOut, nil])
+        #expect(d.run.attempts(for: "T1").last?.isContinuation == false)
+        #expect(d.task("T1").status == .running)
+        #expect(d.run.notes.last?.message == "T1 went quiet and was retried by the user.")
+    }
+
+    @Test func retryIgnoresARunningTaskThatIsNotTheStalledOne() {
+        var d = RunDriver()
+        d.approve(readers)
+        d.send(.stalled(d.session(of: "R1")))
+        #expect(d.send(.retry(taskID: "R2")).isEmpty)
+        #expect(d.task("R2").status == .running)
+    }
+
+    @Test func allowingMoreSessionsRaisesTheRunsOwnLimit() {
+        var d = RunDriver(settings: settings(.handsOff) { $0.sessionsPerRun = 2 })
+        d.approve(threeTasks)
+        d.finish("T1")
+        #expect(d.run.hold == .limit(.sessions))
+        let out = d.send(.resume)
+        #expect(d.run.settings.limits.sessionsPerRun == 2 + RunLimits().sessionsPerRun)
+        #expect(d.run.hold == nil)
+        #expect(!out.launches.isEmpty)
+        #expect(d.run.notes.last?.message == "The user allowed \(RunLimits().sessionsPerRun) more agent sessions.")
+    }
+
+    @Test func allowingMorePlanRevisionsRaisesTheRunsOwnLimit() {
+        var d = RunDriver(settings: settings(.handsOff) { $0.replansPerRun = 0 })
+        d.approve(threeTasks)
+        d.finish("T1", Handoff(status: .failed))
+        #expect(d.run.hold == .limit(.replans))
+        d.send(.resume)
+        #expect(d.run.settings.limits.replansPerRun == RunLimits().replansPerRun)
+        #expect(d.run.hold == nil)
+        #expect(d.run.phase == .replanning(.taskFailed("T1")))
+    }
 }

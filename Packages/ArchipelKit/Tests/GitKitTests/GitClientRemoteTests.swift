@@ -527,7 +527,7 @@ final class GitClientRemoteTests {
             try await git.pull(in: repo)
             Issue.record("expected a pull without an upstream to be refused")
         } catch let error as GitError {
-            #expect(error.message.contains("origin/main does not exist yet"))
+            #expect(error.message.contains("origin/main doesn't exist yet"))
         }
 
         try await git.push(in: repo)

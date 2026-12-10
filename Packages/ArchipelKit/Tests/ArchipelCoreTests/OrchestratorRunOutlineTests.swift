@@ -134,6 +134,41 @@ struct OrchestratorRunOutlineTests {
         #expect(row(outline, .review(milestoneID: "M1", round: 1))?.status == .interrupted)
     }
 
+    @Test func openReviewOnlyWorksWhileTheRunCanMove() {
+        func status(_ phase: RunPhase = .reviewing(milestoneID: "M1"), _ hold: RunHold? = nil, awaiting: Bool = false) -> RunItemStatus? {
+            var r = run(phase: phase, hold: hold, milestones: [Milestone(id: "M1")], reviews: [ReviewRound(milestoneID: "M1")])
+            r.agentSessions = [RunAgentSession(id: r.reviews[0].sessionID, role: .reviewer, agent: .claude, awaitingReply: awaiting)]
+            return row(RunOutline(r), .review(milestoneID: "M1", round: 1))?.status
+        }
+        #expect(status() == .working)
+        #expect(status(.reviewing(milestoneID: "M1"), .stalled(taskID: "")) == .working)
+        #expect(status(.stopped) == .interrupted)
+        #expect(status(.completed) == .interrupted)
+        #expect(status(.reviewing(milestoneID: "M1"), .userPaused) == .interrupted)
+        #expect(status(.reviewing(milestoneID: "M1"), .agentUnavailable(role: .reviewer, message: "gone")) == .interrupted)
+        #expect(status(.reviewing(milestoneID: "M1"), .limit(.sessions)) == .interrupted)
+        // A soft pause lets the turn at hand finish.
+        #expect(status(.reviewing(milestoneID: "M1"), .userPaused, awaiting: true) == .working)
+    }
+
+    @Test func finalReviewRoundsAreNumberedLikeMilestoneReviews() {
+        let reviews = [ReviewRound(milestoneID: nil, round: 1, verdict: .changesRequested), ReviewRound(milestoneID: nil, round: 2)]
+        let outline = RunOutline(run(phase: .finalReview, milestones: [], reviews: reviews))
+        #expect(row(outline, .review(milestoneID: nil, round: 1))?.title == "Final review")
+        #expect(row(outline, .review(milestoneID: nil, round: 2))?.title == "Final review, round 2")
+    }
+
+    @Test func aMilestoneLeftWithNothingToShowHasNoSection() {
+        let milestones = [
+            Milestone(id: "M1", tasks: [task("T1", .done)]),
+            Milestone(id: "M2", tasks: [task("T2", .dropped)]),
+            Milestone(id: "M3", tasks: [task("T3")]),
+        ]
+        #expect(RunOutline(run(milestones: milestones)).sections.map(\.id) == ["planner", "M1", "M3"])
+        // While editing a draft an empty milestone stays, for its Add Task row.
+        #expect(RunOutline(run(phase: .awaitingPlanApproval, milestones: milestones)).sections.map(\.id) == ["planner", "M1", "M2", "M3"])
+    }
+
     @Test func signOffAndCapHoldsNameTheLatestRound() {
         let reviews = [
             ReviewRound(milestoneID: "M1", round: 1, verdict: .changesRequested),
@@ -159,6 +194,9 @@ struct OrchestratorRunOutlineTests {
         #expect(status(.replanning(.userRequested)) == .working)
         #expect(status(.awaitingPlanApproval) == .needsUser)
         #expect(status(.planning, .plannerNeedsUser(question: "q")) == .needsUser)
+        #expect(status(.planning, .agentUnavailable(role: .planner, message: "gone")) == .interrupted)
+        #expect(status(.replanning(.userRequested), .limit(.sessions)) == .interrupted)
+        #expect(status(.replanning(.userRequested), .stalled(taskID: "")) == .working)
         #expect(status(.executing) == .done)
         #expect(status(.completed) == .done)
     }
@@ -214,6 +252,8 @@ struct OrchestratorRunOutlineTests {
         #expect(active(.executing, hold: .plannerNeedsUser(question: "q"), milestones: done) == .planner)
         #expect(active(.completed, milestones: done) == .summary)
         #expect(active(.stopped, milestones: done) == .summary)
+        // Stopped during a review: the open round is dead, the summary is what there is to see.
+        #expect(active(.stopped, milestones: done, reviews: running) == .summary)
         // Nothing at work and nothing run yet: the planner, so a row is always selected.
         #expect(active(.executing, milestones: done) == .planner)
     }

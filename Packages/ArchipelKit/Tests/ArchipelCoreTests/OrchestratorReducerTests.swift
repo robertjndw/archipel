@@ -416,11 +416,9 @@ struct OrchestratorReducerTests {
         let out = d.finish("T1")
         #expect(out.startedTasks.isEmpty)
         #expect(d.run.hold == .limit(.sessions))
-        // Resuming without raising the limit holds again at once.
-        d.send(.resume)
-        #expect(d.run.hold == .limit(.sessions))
-        d.send(.settingsChanged(settings(.handsOff) { $0.sessionsPerRun = 5 }))
+        // Resuming allows the run another default-sized allowance of sessions.
         #expect(d.send(.resume).startedTasks == ["T2"])
+        #expect(d.run.settings.limits.sessionsPerRun == 2 + RunLimits().sessionsPerRun)
     }
 
     @Test func stallHoldsWithoutKillingAndClearsWithActivity() {

@@ -24,8 +24,8 @@ struct SecretStoreError: LocalizedError {
     var status: OSStatus
 
     var errorDescription: String? {
-        let text = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
-        return "Could not \(operation) the Keychain: \(text)"
+        let text = SecCopyErrorMessageString(status, nil) as String? ?? String(localized: "error \(status)")
+        return String(localized: "Couldn't \(operation) the Keychain: \(text)")
     }
 }
 
@@ -51,7 +51,7 @@ struct KeychainSecretStore: SecretStore {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &result)
         if status == errSecItemNotFound { return [:] }
-        guard status == errSecSuccess else { throw SecretStoreError(operation: "read", status: status) }
+        guard status == errSecSuccess else { throw SecretStoreError(operation: String(localized: "read", comment: "Fills in: Couldn't read the Keychain"), status: status) }
         guard let data = result as? Data else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
@@ -60,19 +60,19 @@ struct KeychainSecretStore: SecretStore {
         if secrets.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw SecretStoreError(operation: "write to", status: status)
+                throw SecretStoreError(operation: String(localized: "write to", comment: "Fills in: Couldn't write to the Keychain"), status: status)
             }
             return
         }
         let data = try JSONEncoder().encode(secrets)
         let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if update == errSecSuccess { return }
-        guard update == errSecItemNotFound else { throw SecretStoreError(operation: "write to", status: update) }
+        guard update == errSecItemNotFound else { throw SecretStoreError(operation: String(localized: "write to", comment: "Fills in: Couldn't write to the Keychain"), status: update) }
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         let status = SecItemAdd(add as CFDictionary, nil)
-        guard status == errSecSuccess else { throw SecretStoreError(operation: "write to", status: status) }
+        guard status == errSecSuccess else { throw SecretStoreError(operation: String(localized: "write to", comment: "Fills in: Couldn't write to the Keychain"), status: status) }
     }
 }
 

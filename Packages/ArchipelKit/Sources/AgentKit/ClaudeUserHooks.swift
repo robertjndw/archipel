@@ -26,13 +26,13 @@ public enum ClaudeUserHooks {
         public var errorDescription: String? {
             switch self {
             case .invalidJSON(let file):
-                "\(file) is not valid JSON, so Archipel did not change it."
+                String(localized: "\(file) isn't valid JSON, so Archipel didn't change it.")
             case .notAnObject(let file):
-                "\(file) does not contain a JSON object, so Archipel did not change it."
+                String(localized: "\(file) doesn't contain a JSON object, so Archipel didn't change it.")
             case .unexpectedShape(let key):
-                "\(key) in the settings file is not in the format Claude Code expects, so Archipel did not change it."
+                String(localized: "\(key) in the settings file isn't in the format Claude Code expects, so Archipel didn't change it.")
             case .changedWhileWriting(let file):
-                "\(file) changed while Archipel was updating it. Try again."
+                String(localized: "\(file) changed while Archipel was updating it. Try again.")
             }
         }
     }

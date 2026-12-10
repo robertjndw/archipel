@@ -73,7 +73,7 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     /// One default island, because the sidebar needs somewhere to put the first project.
     public init() {
-        self.init(islands: [Island(name: "Personal", symbol: "person.crop.circle", tint: .blue)])
+        self.init(islands: [Island(name: String(localized: "Personal"), symbol: "person.crop.circle", tint: .blue)])
     }
 
     // MARK: Lookups

@@ -14,19 +14,13 @@ struct PlanView: View {
     /// The plan the agent is at work on, from `ChatTranscript.activePlanID`.
     let activeID: String?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded: Bool
-    /// The plan paged to while the pill is open. Nil follows `activeID`.
-    @State private var pagedID: String?
+    /// Whether the pill is open and the plan it is paged to, from the session's view state.
+    let state: PlanPresentation
 
-    /// Previews pass `isExpanded` to start with the plan open, and `pagedID` to open on another
-    /// plan than the active one.
-    init(plans: [ChatPlan], activeID: String?, isExpanded: Bool = false, pagedID: String? = nil) {
-        self.plans = plans
-        self.activeID = activeID
-        _isExpanded = State(initialValue: isExpanded)
-        _pagedID = State(initialValue: pagedID)
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isExpanded: Bool { state.isExpanded }
+    private var pagedID: String? { state.pagedID }
 
     private var shownIndex: Int {
         let wanted = isExpanded ? pagedID ?? activeID : activeID
@@ -44,8 +38,8 @@ struct PlanView: View {
             HStack(spacing: 8) {
                 Button {
                     withAnimation(reduceMotion ? nil : Motion.disclosure) {
-                        isExpanded.toggle()
-                        if !isExpanded { pagedID = nil }
+                        state.isExpanded.toggle()
+                        if !state.isExpanded { state.pagedID = nil }
                     }
                 } label: {
                     PlanHeader(plan: plan, isExpanded: isExpanded)
@@ -57,13 +51,13 @@ struct PlanView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(PlanHeader.accessibilityLabel(for: plan))
-                .accessibilityValue(isExpanded ? "Expanded" : PlanHeader.accessibilityValue(for: plan))
+                .accessibilityValue(isExpanded ? String(localized: "Expanded") : PlanHeader.accessibilityValue(for: plan))
                 .accessibilityIdentifier("chat.plan")
 
                 if isExpanded, plans.count > 1 {
                     Spacer(minLength: 8)
-                    StepPager(index: shownIndex, count: plans.count, noun: "Plan") { index in
-                        withAnimation(reduceMotion ? nil : Motion.selection) { pagedID = plans[index].id }
+                    StepPager(index: shownIndex, count: plans.count, noun: String(localized: "Plan")) { index in
+                        withAnimation(reduceMotion ? nil : Motion.selection) { state.pagedID = plans[index].id }
                     }
                     .accessibilityIdentifier("chat.plan.pager")
                     .transition(.opacity)
@@ -100,11 +94,33 @@ struct PlanView: View {
             // The plan paged to was taken away: stay where it was, on the plan that moved up
             // into its place, or the one before it at the end.
             guard let paged = pagedID, !new.contains(paged), let index = old.firstIndex(of: paged), !new.isEmpty else { return }
-            pagedID = new[min(index, new.count - 1)]
+            state.pagedID = new[min(index, new.count - 1)]
         }
     }
 
     static let pillHeight: CGFloat = 30
+}
+
+/// Whether the plan pill is open, and which plan it is paged to. Outlives the pill, which gives
+/// way to every permission or question card and would otherwise come back closed.
+@MainActor @Observable
+final class PlanPresentation {
+    var isExpanded: Bool
+    /// The plan paged to while the pill is open. Nil follows the plan the agent is at work on.
+    var pagedID: String?
+
+    /// Previews pass `isExpanded` to start with the plan open, and `pagedID` to open on another
+    /// plan than the active one.
+    init(isExpanded: Bool = false, pagedID: String? = nil) {
+        self.isExpanded = isExpanded
+        self.pagedID = pagedID
+    }
+
+    /// Back to a closed pill, for plans that start over.
+    func reset() {
+        isExpanded = false
+        pagedID = nil
+    }
 }
 
 /// The pill's one line: progress and the step under way for a checklist, the title for a
@@ -123,14 +139,14 @@ private struct PlanHeader: View {
                 Text("\(progress.completed) of \(entries.count)")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                title(isExpanded ? "Plan" : progress.current?.content ?? "Plan complete")
+                title(isExpanded ? String(localized: "Plan") : progress.current?.content ?? String(localized: "Plan complete"))
             case let .markdown(markdown, _):
                 Image(systemName: "doc.text")
                     .foregroundStyle(.secondary)
                     .zoomedFrame(width: 14, height: 14)
                     .accessibilityHidden(true)
                 // Open, the document's own heading is right below.
-                title(isExpanded ? "Plan" : PlanProgress.title(ofMarkdown: markdown) ?? "Plan")
+                title(isExpanded ? String(localized: "Plan") : PlanProgress.title(ofMarkdown: markdown) ?? String(localized: "Plan"))
             }
             DisclosureChevron(isExpanded: isExpanded)
         }
@@ -152,15 +168,15 @@ private struct PlanHeader: View {
     static func accessibilityLabel(for plan: ChatPlan) -> String {
         switch plan.content {
         case let .entries(entries):
-            "Plan, \(PlanProgress(entries: entries).completed) of \(entries.count) steps done"
+            String(localized: "Plan, \(PlanProgress(entries: entries).completed) of \(entries.count) steps done")
         case let .markdown(markdown, _):
-            "Plan, \(PlanProgress.title(ofMarkdown: markdown) ?? "document")"
+            String(localized: "Plan, \(PlanProgress.title(ofMarkdown: markdown) ?? String(localized: "document"))")
         }
     }
 
     static func accessibilityValue(for plan: ChatPlan) -> String {
-        guard case let .entries(entries) = plan.content else { return "Collapsed" }
-        return PlanProgress(entries: entries).current?.content ?? "Complete"
+        guard case let .entries(entries) = plan.content else { return String(localized: "Collapsed") }
+        return PlanProgress(entries: entries).current?.content ?? String(localized: "Complete")
     }
 }
 
@@ -259,9 +275,9 @@ private struct PlanSteps: View {
 
     private func spokenStatus(_ status: PlanEntryStatus) -> String {
         switch status {
-        case .completed: "done"
-        case .inProgress: "in progress"
-        case .pending: "to do"
+        case .completed: String(localized: "done")
+        case .inProgress: String(localized: "in progress")
+        case .pending: String(localized: "to do")
         }
     }
 }
@@ -274,21 +290,21 @@ struct StepPager: View {
     let index: Int
     let count: Int
     /// What is being paged through, for VoiceOver: "Plan 2 of 3".
-    var noun: String = "Item"
+    var noun: String = String(localized: "Item")
     let select: @MainActor (Int) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 2) {
-            chevron("chevron.left", label: "Previous \(noun)", to: index - 1)
+            chevron("chevron.left", label: String(localized: "Previous \(noun)"), to: index - 1)
             Text("\(index + 1) of \(count)")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .contentTransition(reduceMotion ? .identity : .numericText(value: Double(index)))
                 .animation(reduceMotion ? nil : Motion.selection, value: index)
                 .accessibilityHidden(true)
-            chevron("chevron.right", label: "Next \(noun)", to: index + 1)
+            chevron("chevron.right", label: String(localized: "Next \(noun)"), to: index + 1)
         }
         .zoomedFont(.callout)
         .fixedSize()
@@ -357,10 +373,10 @@ private let previewPlans = [
 @MainActor
 private func planPreviews() -> some View {
     VStack(alignment: .leading, spacing: 12) {
-        PlanView(plans: [previewMarkdownPlan], activeID: "doc")
-        PlanView(plans: [previewMarkdownPlan], activeID: "doc", isExpanded: true)
-        PlanView(plans: previewPlans, activeID: "steps")
-        PlanView(plans: previewPlans, activeID: "steps", isExpanded: true, pagedID: "doc")
+        PlanView(plans: [previewMarkdownPlan], activeID: "doc", state: PlanPresentation())
+        PlanView(plans: [previewMarkdownPlan], activeID: "doc", state: PlanPresentation(isExpanded: true))
+        PlanView(plans: previewPlans, activeID: "steps", state: PlanPresentation())
+        PlanView(plans: previewPlans, activeID: "steps", state: PlanPresentation(isExpanded: true, pagedID: "doc"))
     }
     .padding(20)
     .frame(width: 520, alignment: .leading)

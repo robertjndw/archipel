@@ -7,7 +7,16 @@ struct RunSummaryView: View {
     let run: OrchestratorRun
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isShown = false
+    @State private var isShown: Bool
+
+    /// Runs whose summary has made its entrance. The view is made anew each time the row is
+    /// selected, so its own state would replay the entrance every time.
+    @MainActor private static var arrived: Set<UUID> = []
+
+    init(run: OrchestratorRun) {
+        self.run = run
+        _isShown = State(initialValue: Self.arrived.contains(run.id))
+    }
 
     var body: some View {
         ScrollView {
@@ -34,7 +43,7 @@ struct RunSummaryView: View {
 
                 if !concerns.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        RunSectionTitle("Concerns")
+                        RunSectionTitle(String(localized: "Concerns"))
                         ForEach(concerns, id: \.text) { concern in
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -76,6 +85,7 @@ struct RunSummaryView: View {
         .accessibilityIdentifier("orchestrator.summary")
         .onAppear {
             guard !isShown else { return }
+            Self.arrived.insert(run.id)
             if reduceMotion {
                 isShown = true
             } else {
@@ -87,9 +97,9 @@ struct RunSummaryView: View {
     private var isFinished: Bool { run.phase == .completed }
 
     private var heading: String {
-        guard isFinished else { return "Run Stopped" }
+        guard isFinished else { return String(localized: "Run Stopped") }
         let failed = run.plan.allTasks.contains { $0.status == .failed }
-        return failed ? "Run Finished with Failures" : "Run Finished"
+        return failed ? String(localized: "Run Finished with Failures") : String(localized: "Run Finished")
     }
 
     private var counts: some View {
@@ -98,11 +108,11 @@ struct RunSummaryView: View {
         let done = tasks.filter { $0.status == .done }.count
         let duration = run.finishedAt.map { Duration.seconds($0.timeIntervalSince(run.createdAt)) }
         return HStack(spacing: 28) {
-            stat("\(done) of \(tasks.count)", "Tasks Done")
-            stat("\(fixes)", fixes == 1 ? "Fix Task" : "Fix Tasks")
-            stat("\(run.reviews.count)", run.reviews.count == 1 ? "Review Round" : "Review Rounds")
+            stat(String(localized: "\(done) of \(tasks.count)"), String(localized: "Tasks Done"))
+            stat("\(fixes)", fixes == 1 ? String(localized: "Fix Task") : String(localized: "Fix Tasks"))
+            stat("\(run.reviews.count)", run.reviews.count == 1 ? String(localized: "Review Round") : String(localized: "Review Rounds"))
             if let duration {
-                stat(duration.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2)), "Duration")
+                stat(duration.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2)), String(localized: "Duration"))
             }
         }
     }
@@ -148,8 +158,8 @@ struct RunSummaryView: View {
 
     private var footnote: String {
         switch run.settings.checkpointMode {
-        case .snapshots: "Nothing was committed or pushed. Review the changes and commit when you're ready."
-        case .commits: "Each finished task was committed on this branch. Nothing was pushed."
+        case .snapshots: String(localized: "Nothing was committed or pushed. Review the changes and commit when you're ready.")
+        case .commits: String(localized: "Each finished task was committed on this branch. Nothing was pushed.")
         }
     }
 }

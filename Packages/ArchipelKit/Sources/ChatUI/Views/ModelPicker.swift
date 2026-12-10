@@ -139,7 +139,7 @@ struct ModelPicker: View {
             .frame(height: min(Self.height(of: self.sections(query: "")), Self.maximumListHeight))
             .overlay {
                 if rows.isEmpty {
-                    Text("No models match “\(query)”.")
+                    Text("No models match “\(query)”")
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 16)
                 }
@@ -261,7 +261,7 @@ private struct ModelRow: View {
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: CornerRadius.control, style: .continuous)
-                    .fill(.quaternary)
+                    .fill(.tint.opacity(0.22))
             }
         }
         // Continuous, so that moving inside a row counts too: after the keyboard took the

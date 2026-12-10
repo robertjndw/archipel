@@ -43,6 +43,21 @@ final class FileTreeModel {
         return children[url.deletingLastPathComponent().pathKey]?.first { $0.url.pathKey == key }?.isDirectory ?? false
     }
 
+    /// Whether `url` is in the loaded tree: in its folder's listing, and that folder in its
+    /// parent's, up to the root. A deleted folder's own listing stays cached, so its files alone
+    /// say nothing.
+    func isListed(_ url: URL) -> Bool {
+        let rootKey = root.pathKey
+        var current = url
+        while current.pathKey != rootKey {
+            let key = current.pathKey
+            let parent = current.deletingLastPathComponent()
+            guard let nodes = children[parent.pathKey], nodes.contains(where: { $0.url.pathKey == key }) else { return false }
+            current = parent
+        }
+        return true
+    }
+
     func isExpanded(_ directory: URL) -> Bool {
         expanded[directory.pathKey] != nil
     }
@@ -166,7 +181,17 @@ struct FilesTab: View {
         }
         // Slower than the Changes tab: this lists folders rather than asking git, and an unchanged
         // listing writes nothing, so the poll is only there to pick up files an agent creates.
-        .refreshing(every: .seconds(5)) { await model.refresh() }
+        .refreshing(every: .seconds(5)) {
+            await model.refresh()
+            dropUnlistedSelection()
+        }
+    }
+
+    /// A file that was deleted and comes back would otherwise come back selected, and a click on
+    /// it would select nothing new.
+    private func dropUnlistedSelection() {
+        let listed = selection.filter(model.isListed)
+        if listed.count != selection.count { selection = listed }
     }
 
     private var list: some View {
@@ -221,7 +246,7 @@ struct FilesTab: View {
         if !urls.isEmpty {
             let urls = urls.sorted { $0.path < $1.path }
             let files = urls.filter { !model.isDirectory($0) }
-            Button("Open in Tab", systemImage: "doc") { files.forEach { actions.openFile($0, false) } }
+            Button("Open File", systemImage: "doc") { files.forEach { actions.openFile($0, false) } }
                 .disabled(files.isEmpty)
             Button("Open in Default App", systemImage: "arrow.up.forward.app") { FileActions.open(urls) }
             Button("Show in Finder", systemImage: "folder") { FileActions.reveal(urls) }
@@ -247,7 +272,7 @@ struct FilesTab: View {
             refresh()
         }
         if !result.failures.isEmpty {
-            actions.reportProblem("Not everything could be moved to the Trash. " + result.failures.joined(separator: " "))
+            actions.reportProblem(String(localized: "Not everything could be moved to the Trash. ") + result.failures.joined(separator: " "))
         }
     }
 

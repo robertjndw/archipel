@@ -55,6 +55,10 @@ struct ChatControlsBar: View {
         // what moving the effort slider inside that popover does.
         .popover(isPresented: $showsSettings, attachmentAnchor: .rect(.rect(popoverAnchor)), arrowEdge: .top) {
             ControlsPopover(controls: hidden, recentModels: recentModels, favoriteModels: favoriteModels, select: select, setToggle: setToggle)
+                // The bar is drawn again with every change to the conversation. An open menu in
+                // the popover that is drawn again rewrites its items, which closes the Other
+                // Models submenu under the pointer, so the popover is only drawn for its own.
+                .equatable()
         }
         .onChange(of: hidden.isEmpty) {
             // The row that fits now has no settings button for the popover to belong to.
@@ -91,7 +95,7 @@ struct ChatControlsBar: View {
                 }
                 .buttonStyle(.plain)
                 .barItem(isActive: showsSettings)
-                .help(switchedOn.map { "More Settings: \($0)" } ?? "More Settings")
+                .help(switchedOn.map { String(localized: "More Settings: \($0)") } ?? String(localized: "More Settings"))
                 .accessibilityLabel("More Settings")
                 .accessibilityValue([effort?.barLabel, switchedOn].compactMap(\.self).joined(separator: ", "))
                 .accessibilityIdentifier("chat.control.more")
@@ -188,7 +192,9 @@ extension View {
 
 /// The settings that are not in the bar, one row each: the name, then a switch or a menu of the
 /// choices. It stays open, so several can be changed in one visit.
-struct ControlsPopover: View {
+///
+/// Equatable on what it shows; the closures never change that.
+struct ControlsPopover: View, Equatable {
     let controls: [ChatControl]
     var recentModels: [String] = []
     var favoriteModels: [String] = []
@@ -200,6 +206,10 @@ struct ControlsPopover: View {
     static let minimumWidth: CGFloat = 240
     /// A value longer than this is cut in its middle. A model's name has no upper bound.
     static let valueLimit = 28
+
+    nonisolated static func == (lhs: ControlsPopover, rhs: ControlsPopover) -> Bool {
+        lhs.controls == rhs.controls && lhs.recentModels == rhs.recentModels && lhs.favoriteModels == rhs.favoriteModels
+    }
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
@@ -507,12 +517,12 @@ struct ContextUsageRing: View {
     private var size: String { usage.size.formatted(.number.notation(.compactName)) }
 
     private var summary: String {
-        "\(percent) of context used (\(used) of \(size) tokens)"
+        String(localized: "\(percent) of context used (\(used) of \(size) tokens)")
     }
 
     /// The popover's row already says it is the context.
     private var figures: String {
-        "\(percent), \(used) of \(size) tokens"
+        String(localized: "\(percent), \(used) of \(size) tokens")
     }
 
     static func formatted(_ cost: UsageUpdate.Cost) -> String {

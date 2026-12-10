@@ -23,17 +23,17 @@ struct TaskDetail: View {
             RunDetailHeader(title: run.taskTitle(task.id), subtitle: statusLine(attempts: attempts)) {
                 RunSegmentedSwitch(
                     segments: [
-                        .init(title: "Transcript", value: .transcript, isEnabled: !attempts.isEmpty,
-                              help: attempts.isEmpty ? "The task has not started" : "The worker's conversation"),
-                        .init(title: "Handoff", value: .handoff, isEnabled: handoff != nil,
-                              help: handoff == nil ? "The worker has not handed off yet" : "What the worker reported"),
-                        .init(title: "Task", value: .task, help: "The task as planned"),
+                        .init(title: String(localized: "Transcript"), value: .transcript, isEnabled: !attempts.isEmpty,
+                              help: attempts.isEmpty ? String(localized: "The task hasn't started") : String(localized: "The worker's conversation")),
+                        .init(title: String(localized: "Handoff"), value: .handoff, isEnabled: handoff != nil,
+                              help: handoff == nil ? String(localized: "The worker hasn't handed off yet") : String(localized: "What the worker reported")),
+                        .init(title: String(localized: "Task"), value: .task, help: String(localized: "The task as planned")),
                     ],
                     selection: Binding(get: { mode }, set: { detail in
                         viewState.detail = detail
                         viewState.detailChosenFor = item
                     }),
-                    label: "Show"
+                    label: String(localized: "Show")
                 )
                 .accessibilityIdentifier("orchestrator.detailMode")
             }
@@ -48,7 +48,7 @@ struct TaskDetail: View {
                     worktreeID: worktreeID,
                     runID: run.id,
                     isRunActive: run.isActive,
-                    startingMessage: "Starting the task's agent"
+                    startingMessage: String(localized: "Starting the task's agent")
                 )
             case .handoff:
                 if let handoff {
@@ -67,9 +67,9 @@ struct TaskDetail: View {
     private func statusLine(attempts: [TaskAttempt]) -> String {
         var parts: [String] = []
         if let status { parts.append(status.word.prefix(1).uppercased() + status.word.dropFirst()) }
-        if case .fix(let round, _) = task.origin { parts.append(round > 0 ? "Fix from review round \(round)" : "Fix") }
-        if task.kind == .readOnly { parts.append("Read-only") }
-        if attempts.count > 1 { parts.append("Attempt \(attempts.count)") }
+        if case .fix(let round, _) = task.origin { parts.append(round > 0 ? String(localized: "Fix from review round \(round)") : String(localized: "Fix")) }
+        if task.kind == .readOnly { parts.append(String(localized: "Read-only")) }
+        if attempts.count > 1 { parts.append(String(localized: "Attempt \(attempts.count)")) }
         if let last = attempts.last {
             if let failure = last.failure, status != .done {
                 parts.append(Self.describe(failure))
@@ -77,21 +77,21 @@ struct TaskDetail: View {
                 parts.append(Duration.seconds(ended.timeIntervalSince(last.startedAt)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2)))
             }
         } else if status == .queued, !task.dependsOn.isEmpty {
-            parts.append("After " + task.dependsOn.map(run.taskTitle).formatted(.list(type: .and)))
+            parts.append(String(localized: "After \(task.dependsOn.map(run.taskTitle).formatted(.list(type: .and)))"))
         }
         return parts.joined(separator: " · ")
     }
 
     static func describe(_ failure: AttemptFailure) -> String {
         switch failure {
-        case .processExited: "The agent quit"
-        case .turnFailed(let message): message.isEmpty ? "The turn failed" : message
-        case .malformedOutput: "The handoff could not be read"
-        case .maxTokens: "The agent ran out of output"
-        case .refusal: "The agent declined"
-        case .cancelled: "Stopped"
-        case .timedOut: "Ran past its time limit"
-        case .signInRequired: "The agent needs you to sign in"
+        case .processExited: String(localized: "The agent quit")
+        case .turnFailed(let message): message.isEmpty ? String(localized: "The turn failed") : message
+        case .malformedOutput: String(localized: "The handoff couldn't be read")
+        case .maxTokens: String(localized: "The agent ran out of output")
+        case .refusal: String(localized: "The agent declined")
+        case .cancelled: String(localized: "Stopped")
+        case .timedOut: String(localized: "Ran past its time limit")
+        case .signInRequired: String(localized: "The agent needs you to sign in")
         }
     }
 }
@@ -105,15 +105,15 @@ struct TaskInfoView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) {
-                    RunSectionTitle("Instructions")
-                    Text(task.instructions.isEmpty ? "No instructions." : task.instructions)
+                    RunSectionTitle(String(localized: "Instructions"))
+                    Text(task.instructions.isEmpty ? String(localized: "No instructions.") : task.instructions)
                         .foregroundStyle(task.instructions.isEmpty ? .secondary : .primary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !task.acceptanceChecks.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        RunSectionTitle("Acceptance Checks")
+                        RunSectionTitle(String(localized: "Acceptance Checks"))
                         ForEach(Array(task.acceptanceChecks.enumerated()), id: \.offset) { _, check in
                             Label {
                                 Text(check)
@@ -129,7 +129,7 @@ struct TaskInfoView: View {
                 }
                 if !task.dependsOn.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        RunSectionTitle("Starts After")
+                        RunSectionTitle(String(localized: "Starts After"))
                         Text(task.dependsOn.map(run.taskTitle).formatted(.list(type: .and)))
                     }
                 }

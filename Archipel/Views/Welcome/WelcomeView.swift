@@ -86,7 +86,7 @@ struct WelcomeView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .animation(.smooth(duration: 0.3), value: checks)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: checks)
         .onChange(of: step) { onStepChange(step) }
         .accessibilityIdentifier("welcome")
     }
@@ -110,38 +110,38 @@ struct WelcomeView: View {
     @ViewBuilder private var content: some View {
         switch step {
         case .welcome:
-            StepLayout(hero: AppIconHero(), title: "Welcome to Archipel", message: "Run coding agents side by side, each in its own worktree.") {
+            StepLayout(hero: AppIconHero(), title: String(localized: "Welcome to Archipel"), message: String(localized: "Run coding agents side by side, each in its own worktree.")) {
                 VStack(alignment: .leading, spacing: 16) {
-                    point("square.stack.3d.up.fill", "Islands", "Groups of projects, like Work and Personal. Switch between them with Control-1 to 9.")
-                    point("folder.fill", "Projects", "A git repository on this Mac.")
-                    point("arrow.triangle.branch", "Worktrees", "One checkout per task, with its own branch and agent sessions, so agents never edit the same files.")
+                    point("square.stack.3d.up.fill", String(localized: "Islands"), String(localized: "Groups of projects, like Work and Personal. Switch between them with Control-1 to 9."))
+                    point("folder.fill", String(localized: "Projects"), String(localized: "A git repository on this Mac."))
+                    point("arrow.triangle.branch", String(localized: "Worktrees"), String(localized: "One checkout per task, with its own branch and agent sessions, so agents never edit the same files."))
                 }
             }
 
         case .setup:
-            StepLayout(symbol: "checklist", title: "Your Agents and Tools", message: "Archipel starts the agents installed on this Mac. New sessions use the default one.") {
+            StepLayout(symbol: "checklist", title: String(localized: "Your Agents and Tools"), message: String(localized: "Archipel starts the agents installed on this Mac. New sessions use the default one.")) {
                 VStack(alignment: .leading, spacing: 20) {
-                    section("Agents") {
+                    section(String(localized: "Agents")) {
                         ForEach(checks.agents) { agentRow($0) }
                         if !checks.hasInstalledAgent {
-                            note("Install at least one agent to start sessions. Archipel finds it on your login shell's PATH when you come back.")
+                            note(String(localized: "Install at least one agent to start sessions. Archipel finds it on your login shell's PATH when you come back."))
                         }
                     }
-                    section("Tools") {
+                    section(String(localized: "Tools")) {
                         toolRow("Git", symbol: "terminal", installed: checks.isGitInstalled,
-                                missing: "Run xcode-select --install in Terminal.", installURL: nil)
+                                missing: String(localized: "Run xcode-select --install in Terminal."), installURL: nil)
                         toolRow("GitHub CLI", symbol: "link", installed: checks.isGitHubCLIInstalled,
-                                missing: "Optional. Shows pull requests for your branches.",
+                                missing: String(localized: "Optional. Shows pull requests for your branches."),
                                 installURL: URL(string: "https://cli.github.com"))
                     }
                     if checks.isTranslocated {
-                        note("Move Archipel to the Applications folder and open it from there. Run from the disk image or Downloads, it cannot update itself or report status from shell tabs.")
+                        note(String(localized: "Move Archipel to the Applications folder and open it from there. Run from the disk image or Downloads, it can't update itself or report status from shell tabs."))
                     }
                 }
             }
 
         case .interface:
-            StepLayout(symbol: "bubble.left.and.text.bubble.right.fill", title: "Chat or Terminal", message: "How new agent sessions open. Each session can switch later from the Tab menu.") {
+            StepLayout(symbol: "bubble.left.and.text.bubble.right.fill", title: String(localized: "Chat or Terminal"), message: String(localized: "How new agent sessions open. Each session can switch later from the Tab menu.")) {
                 VStack(spacing: 14) {
                     TilePicker(selection: $interface, options: SessionInterface.allCases, title: \.title, previewRadius: Chrome.controlRadius) {
                         InterfacePreview(interface: $0)
@@ -154,12 +154,12 @@ struct WelcomeView: View {
             }
 
         case .sidebar:
-            StepLayout(symbol: "sidebar.left", title: "Sidebar", message: "How much room each worktree gets, and what its row shows.") {
+            StepLayout(symbol: "sidebar.left", title: String(localized: "Sidebar"), message: String(localized: "How much room each worktree gets, and what its row shows.")) {
                 sidebarChoices
             }
 
         case .panes:
-            StepLayout(symbol: "rectangle.split.2x1.fill", title: "Panes", message: "Split the window to keep a diff or a file next to an agent. You can change this later in Settings > Appearance.") {
+            StepLayout(symbol: "rectangle.split.2x1.fill", title: String(localized: "Panes"), message: String(localized: "Split the window to keep a diff or a file next to an agent. You can change this later in Settings > Appearance.")) {
                 @Bindable var settings = settings
                 VStack(spacing: 14) {
                     TilePicker(selection: $settings.paneStyle, options: AppSettings.PaneStyle.allCases, title: \.title) {
@@ -172,16 +172,16 @@ struct WelcomeView: View {
             }
 
         case .ready:
-            StepLayout(symbol: "folder.fill.badge.plus", title: "Add Your First Project", message: "Choose a folder with a git repository. It becomes the first project on this island.") {
+            StepLayout(symbol: "folder.fill.badge.plus", title: String(localized: "Add Your First Project"), message: String(localized: "Choose a folder with a git repository. It becomes the first project on this island.")) {
                 VStack(spacing: 24) {
                     // Under the message it answers, so the footer keeps one action beside the page dots.
                     Button("Or clone a repository…", action: onCloneRepository)
                         .buttonStyle(.link)
                     VStack(alignment: .leading, spacing: 12) {
-                        shortcut("⌘K", "Go to any island, worktree, session or command")
-                        shortcut("⌘T", "Start a session with your default agent")
-                        shortcut("⇧⌘N", "Add a worktree for a new task")
-                        shortcut("⇧⌘U", "Jump to the next session that needs you")
+                        shortcut("⌘K", String(localized: "Go to any island, worktree, session or command"))
+                        shortcut("⌘T", String(localized: "Start a session with your default agent"))
+                        shortcut("⇧⌘N", String(localized: "Add a worktree for a new task"))
+                        shortcut("⇧⌘U", String(localized: "Jump to the next session that needs you"))
                     }
                 }
             }
@@ -211,22 +211,25 @@ struct WelcomeView: View {
     private var footer: some View {
         HStack {
             Button("Back") { go(-1) }
+                .buttonStyle(.glass)
+                .untinted()
                 .opacity(step == .welcome ? 0 : 1)
                 .disabled(step == .welcome)
             Spacer()
             if step == .ready {
                 Button("Add Project…", action: onAddProject)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
             } else {
                 Button("Continue") { go(1) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
             }
         }
         // An overlay, so the dots stay centered while the buttons on either side change width.
         .overlay { PageDots(count: Step.allCases.count, current: step.rawValue) }
         .controlSize(.large)
+        .buttonBorderShape(.capsule)
         .padding(.top, 12)
     }
 
@@ -272,7 +275,7 @@ struct WelcomeView: View {
                 Text("Not installed").foregroundStyle(.secondary)
                 if let url = agent.installURL { Link("Install", destination: url) }
             } else if agent.isDefault {
-                badge("Default")
+                badge(String(localized: "Default"))
             } else {
                 Button("Make Default") { onMakeDefault(agent.id) }
                     .buttonStyle(.link)
@@ -301,7 +304,7 @@ struct WelcomeView: View {
             case nil:
                 ProgressView().controlSize(.small)
             case true?:
-                badge("Installed")
+                badge(String(localized: "Installed"))
             case false?:
                 if let installURL { Link("Install", destination: installURL) }
                 else { Text("Not installed").foregroundStyle(.orange) }
@@ -339,8 +342,8 @@ struct WelcomeView: View {
 private extension SessionInterface {
     var welcomeSummary: String {
         switch self {
-        case .terminal: "The agent's own CLI in a Ghostty terminal."
-        case .acp: "The conversation as messages instead of a terminal."
+        case .terminal: String(localized: "The agent's own CLI in a Ghostty terminal.")
+        case .acp: String(localized: "The conversation as messages instead of a terminal.")
         }
     }
 }
@@ -417,6 +420,7 @@ private struct AppIconHero: View {
 }
 
 private struct PageDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let count: Int
     let current: Int
 
@@ -428,7 +432,7 @@ private struct PageDots: View {
                     .frame(width: index == current ? 18 : 7, height: 7)
             }
         }
-        .animation(.snappy(duration: 0.3), value: current)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: current)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Step \(current + 1) of \(count)")
     }
@@ -503,7 +507,7 @@ private struct InterfacePreview: View {
         .padding(.horizontal, isUser ? 8 : 0)
         .padding(.vertical, isUser ? 6 : 0)
         .background {
-            if isUser { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.tint) }
+            if isUser { RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous).fill(.tint) }
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }

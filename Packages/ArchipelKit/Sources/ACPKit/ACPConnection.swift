@@ -26,10 +26,10 @@ public enum ACPError: Error, Sendable, Hashable, CustomStringConvertible, Locali
     public var description: String {
         switch self {
         case let .rpc(error): error.description
-        case let .unsupportedProtocolVersion(version): "The agent speaks ACP version \(version), which this app does not support"
+        case let .unsupportedProtocolVersion(version): String(localized: "The agent speaks ACP version \(version), which this app doesn't support")
         case let .connectionClosed(reason): reason.description
-        case let .invalidResponse(message): "Unexpected answer from the agent: \(message)"
-        case let .encodingFailed(message): "Could not encode a message: \(message)"
+        case let .invalidResponse(message): String(localized: "Unexpected answer from the agent: \(message)")
+        case let .encodingFailed(message): String(localized: "Couldn't encode a message: \(message)")
         }
     }
 

@@ -18,8 +18,9 @@ extension GitClient {
     /// Throws on an unborn branch, where there is no HEAD to compare with.
     public func diffStat(in folder: URL) async throws -> GitDiffStat {
         // --numstat rather than --shortstat: the short form is a translated sentence, the numbers are not.
+        // Without the `--`, a file or folder named HEAD makes the revision ambiguous and git refuses.
         let output = try await run(
-            ["diff", "--numstat", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"],
+            ["diff", "--numstat", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--"],
             in: folder
         )
         return GitParser.numstat(output)

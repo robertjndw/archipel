@@ -60,7 +60,7 @@ extension GitClient {
             try await commit(message: message, in: folder)
         }
         guard let head = await headCommit(in: folder) else {
-            throw GitError(message: "There is nothing to commit yet.")
+            throw GitError(message: String(localized: "There is nothing to commit yet."))
         }
         return head
     }
@@ -70,16 +70,16 @@ extension GitClient {
     /// uncommitted would go into its first commit, and a commit made in the middle of a merge or
     /// a rebase would conclude or extend that instead.
     public func obstacleToCommitting(in folder: URL) async -> String? {
-        for (marker, what) in [("MERGE_HEAD", "a merge"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"), ("CHERRY_PICK_HEAD", "a cherry-pick")] {
+        for (marker, what) in [("MERGE_HEAD", String(localized: "a merge")), ("rebase-merge", String(localized: "a rebase")), ("rebase-apply", String(localized: "a rebase")), ("CHERRY_PICK_HEAD", String(localized: "a cherry-pick"))] {
             guard let path = try? await run(["rev-parse", "--path-format=absolute", "--git-path", marker], in: folder) else { continue }
             if FileManager.default.fileExists(atPath: path.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                return "The worktree is in the middle of \(what)."
+                return String(localized: "The worktree is in the middle of \(what).")
             }
         }
         guard let status = try? await run(["status", "--porcelain=v1"], in: folder) else {
-            return "The state of the worktree could not be read."
+            return String(localized: "The state of the worktree couldn't be read.")
         }
-        return status.contains(where: { !$0.isWhitespace }) ? "The worktree has changes that are not committed." : nil
+        return status.contains(where: { !$0.isWhitespace }) ? String(localized: "The worktree has changes that aren't committed.") : nil
     }
 
     /// Removes every ref under `prefix`, such as a finished run's snapshots. The commits they kept

@@ -1,9 +1,20 @@
 import AppKit
+import UISupport
+
+/// The one piece of `FileActions` the app target reaches, so `UISupport` need not be linked there.
+public enum InspectorFileOpen {
+    @MainActor
+    public static func openOrReveal(_ urls: [URL]) {
+        ExternalFileOpen.openOrReveal(urls)
+    }
+}
 
 @MainActor
 enum FileActions {
+    /// Files that would run when opened, such as scripts, apps and installers, are shown in
+    /// Finder instead; the worktree may be a clone nobody has read.
     static func open(_ urls: [URL]) {
-        urls.forEach { NSWorkspace.shared.open($0) }
+        ExternalFileOpen.openOrReveal(urls)
     }
 
     static func reveal(_ urls: [URL]) {

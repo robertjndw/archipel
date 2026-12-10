@@ -64,9 +64,9 @@ enum ModelSearch {
             }
             // In the agent's order, so a favorite keeps its place when another is added.
             let starred = rows(all.map { $0.choice.value }.filter(favorites.contains), section: "favorites")
-            if !starred.isEmpty { sections.append(Section(id: "favorites", title: "Favorites", rows: starred)) }
+            if !starred.isEmpty { sections.append(Section(id: "favorites", title: String(localized: "Favorites"), rows: starred)) }
             let recents = rows(Array(recent.filter { !favorites.contains($0) }), section: "recent").prefix(recentLimit)
-            if !recents.isEmpty { sections.append(Section(id: "recent", title: "Recent", rows: Array(recents))) }
+            if !recents.isEmpty { sections.append(Section(id: "recent", title: String(localized: "Recent"), rows: Array(recents))) }
         }
         for (index, group) in groups.enumerated() {
             var seen = Set<String>()

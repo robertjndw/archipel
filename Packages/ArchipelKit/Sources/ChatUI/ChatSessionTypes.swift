@@ -159,22 +159,22 @@ public struct ChatFailure: Sendable, Equatable {
                 agentMethods: methods.filter { $0.type == .agent },
                 terminalMethods: methods.filter { $0.type == .terminal }
             ),
-            title: "Sign In to \(agentName)",
-            message: "\(agentName) needs you to sign in before it can answer."
+            title: String(localized: "Sign In to \(agentName)"),
+            message: String(localized: "\(agentName) needs you to sign in before it can answer.")
         )
     }
 
     /// The agent could not be prepared, started or initialized.
     static func couldNotStart(agentName: String, message: String, details: String? = nil) -> ChatFailure {
-        ChatFailure(reason: .couldNotStart, title: "Could Not Start \(agentName)", message: message, details: details)
+        ChatFailure(reason: .couldNotStart, title: String(localized: "Can't Start \(agentName)"), message: message, details: details)
     }
 
     /// The agent answered `initialize` with a protocol `version` this app does not speak.
     static func unsupportedProtocolVersion(_ version: Int, agentName: String) -> ChatFailure {
         ChatFailure(
             reason: .unsupportedProtocolVersion(version),
-            title: "This Version of \(agentName) Is Not Supported",
-            message: "\(agentName) uses chat protocol version \(version), but Archipel supports version \(ACPClient.protocolVersion). Updating Archipel or \(agentName) may help."
+            title: String(localized: "This Version of \(agentName) Is Not Supported"),
+            message: String(localized: "\(agentName) uses chat protocol version \(version), but Archipel supports version \(ACPClient.protocolVersion). Updating Archipel or \(agentName) may help.")
         )
     }
 }

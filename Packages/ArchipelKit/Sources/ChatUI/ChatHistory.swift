@@ -92,7 +92,7 @@ public final class ChatHistory {
         public var title: String { record.title ?? ChatHistory.untitled }
     }
 
-    public nonisolated static let untitled = "Untitled conversation"
+    public nonisolated static let untitled = String(localized: "Untitled conversation")
     /// How long a list is good for before opening the panel asks again.
     public static let freshness: Duration = .seconds(60)
     public static let defaultUndoWindow: Duration = .seconds(5)
@@ -278,7 +278,7 @@ public final class ChatHistory {
         if let error = error as? ChatSessionRequestError {
             switch error {
             case .unsupported: return .unsupported
-            case .timedOut: return .message("\(agentName) didn't respond.")
+            case .timedOut: return .message(String(localized: "\(agentName) didn't respond."))
             case .conversationIsOpen, .notATerminalMethod: return .message(error.localizedDescription)
             }
         }
@@ -296,13 +296,13 @@ public final class ChatHistory {
             if error.isAuthenticationRequired { return .message(signInMessage(agentName: agentName)) }
             if error.isCancelled { return .cancelled }
             if error.code == JSONRPCError.methodNotFound { return .unsupported }
-            if case .connectionClosed = error { return .message("\(agentName) quit unexpectedly.") }
+            if case .connectionClosed = error { return .message(String(localized: "\(agentName) quit unexpectedly.")) }
         }
         return .message(ChatSession.readableMessage(error))
     }
 
     private nonisolated static func signInMessage(agentName: String) -> String {
-        "Sign in to \(agentName) to see earlier conversations."
+        String(localized: "Sign in to \(agentName) to see earlier conversations.")
     }
 
     // MARK: Deleting

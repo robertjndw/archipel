@@ -7,9 +7,9 @@ import SwiftUI
 /// menus and Settings. One place, so a run is recognizable as the same thing everywhere.
 enum OrchestratorTab {
     static let symbolName = "point.3.filled.connected.trianglepath.dotted"
-    static let kindName = "Orchestrator"
+    static let kindName = String(localized: "Orchestrator")
     /// A run's title until it has a goal.
-    static let defaultTitle = "New Run"
+    static let defaultTitle = String(localized: "New Run")
 
     /// Below this width the outline gives its room to the detail, and the header picks the item.
     nonisolated static let compactWidth: CGFloat = 520
@@ -79,16 +79,16 @@ enum OrchestratorTab {
 
     /// Agents end their replies with a block of JSON for the app. In the chat each is one quiet line.
     static let foldedBlocks: [String: String] = [
-        StructuredReplyKind.plan.rawValue: "Plan proposed",
-        StructuredReplyKind.handoff.rawValue: "Handoff",
-        StructuredReplyKind.findings.rawValue: "Review findings",
+        StructuredReplyKind.plan.rawValue: String(localized: "Plan proposed"),
+        StructuredReplyKind.handoff.rawValue: String(localized: "Handoff"),
+        StructuredReplyKind.findings.rawValue: String(localized: "Review findings"),
     ]
 
     static func presentation(for role: RunRole) -> ChatPresentation {
         let placeholder = switch role {
-        case .planner: "Reply to the planner"
-        case .worker: "Message this task's agent"
-        case .reviewer: "Message the reviewer"
+        case .planner: String(localized: "Reply to the planner")
+        case .worker: String(localized: "Message this task's agent")
+        case .reviewer: String(localized: "Message the reviewer")
         }
         return ChatPresentation(welcomeTitle: nil, composerPlaceholder: placeholder, foldedBlocks: foldedBlocks)
     }
@@ -125,7 +125,7 @@ extension OrchestratorRun {
     }
 
     func milestoneTitle(_ id: String?) -> String {
-        guard let id else { return "The run" }
+        guard let id else { return String(localized: "The run") }
         guard let milestone = plan.milestones.first(where: { $0.id == id }) else { return id }
         return milestone.title.isEmpty ? milestone.id : milestone.title
     }
@@ -150,13 +150,13 @@ extension RunItemStatus {
     /// How a row's state is said: its accessibility value and the detail's status line.
     var word: String {
         switch self {
-        case .queued: "queued"
-        case .working: "working"
-        case .needsUser: "needs you"
-        case .done: "done"
-        case .failed: "failed"
-        case .blocked: "blocked"
-        case .interrupted: "interrupted"
+        case .queued: String(localized: "queued")
+        case .working: String(localized: "working")
+        case .needsUser: String(localized: "needs you")
+        case .done: String(localized: "done")
+        case .failed: String(localized: "failed")
+        case .blocked: String(localized: "blocked")
+        case .interrupted: String(localized: "interrupted")
         }
     }
 }
@@ -165,11 +165,11 @@ extension RunItemID {
     /// What kind of row this is, for VoiceOver.
     var kindName: String {
         switch self {
-        case .planner: "Planner"
-        case .task: "Task"
-        case .review: "Review"
-        case .revision: "Plan change"
-        case .summary: "Summary"
+        case .planner: String(localized: "Planner")
+        case .task: String(localized: "Task")
+        case .review: String(localized: "Review")
+        case .revision: String(localized: "Plan change")
+        case .summary: String(localized: "Summary")
         }
     }
 
@@ -186,20 +186,20 @@ extension RunAutonomy {
 
         var title: String {
             switch self {
-            case .startWithoutApproval: "Start Without Approval"
-            case .handsOff: "Approve Plan, Then Hands-Off"
-            case .milestoneSignOff: "Also Pause at Each Milestone"
-            case .askEverything: "Ask for Every Permission"
+            case .startWithoutApproval: String(localized: "Start Without Approval")
+            case .handsOff: String(localized: "Approve Plan, Then Hands-Off")
+            case .milestoneSignOff: String(localized: "Also Pause at Each Milestone")
+            case .askEverything: String(localized: "Ask for Every Permission")
             }
         }
 
         /// The header's short name for it.
         var shortTitle: String {
             switch self {
-            case .startWithoutApproval: "No Approval"
-            case .handsOff: "Hands-Off"
-            case .milestoneSignOff: "Milestone Sign-Off"
-            case .askEverything: "Ask Every Time"
+            case .startWithoutApproval: String(localized: "No Approval")
+            case .handsOff: String(localized: "Hands-Off")
+            case .milestoneSignOff: String(localized: "Milestone Sign-Off")
+            case .askEverything: String(localized: "Ask Every Time")
             }
         }
 
@@ -214,10 +214,10 @@ extension RunAutonomy {
 
         var subtitle: String {
             switch self {
-            case .startWithoutApproval: "The plan runs as soon as the planner has one."
-            case .handsOff: "You approve the plan; the run then works on its own."
-            case .milestoneSignOff: "The run waits for you after each milestone's review."
-            case .askEverything: "Every file change and command waits for your answer."
+            case .startWithoutApproval: String(localized: "The plan runs as soon as the planner has one.")
+            case .handsOff: String(localized: "You approve the plan; the run then works on its own.")
+            case .milestoneSignOff: String(localized: "The run waits for you after each milestone's review.")
+            case .askEverything: String(localized: "Every file change and command waits for your answer.")
             }
         }
 
@@ -251,9 +251,9 @@ extension RunAutonomy {
 extension RunEffort {
     var title: String {
         switch self {
-        case .economy: "Economy"
-        case .balanced: "Balanced"
-        case .thorough: "Thorough"
+        case .economy: String(localized: "Economy")
+        case .balanced: String(localized: "Balanced")
+        case .thorough: String(localized: "Thorough")
         }
     }
 }
@@ -261,9 +261,9 @@ extension RunEffort {
 extension RunRole {
     var title: String {
         switch self {
-        case .planner: "Planner"
-        case .worker: "Worker"
-        case .reviewer: "Reviewer"
+        case .planner: String(localized: "Planner")
+        case .worker: String(localized: "Worker")
+        case .reviewer: String(localized: "Reviewer")
         }
     }
 }

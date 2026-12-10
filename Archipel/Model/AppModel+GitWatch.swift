@@ -59,12 +59,7 @@ extension AppModel {
             return
         }
         gitWatch.synced = ids
-        for (id, watcher) in gitWatch.watchers where !ids.contains(id) {
-            watcher.stop()
-            gitWatch.watchers[id] = nil
-            gitWatch.flushes.removeValue(forKey: id)?.cancel()
-            gitWatch.pending[id] = nil
-        }
+        for id in gitWatch.watchers.keys where !ids.contains(id) { dropGitWatcher(of: id) }
         gitWatch.unwatchable.formIntersection(ids)
         let tracked = Set(workspace.allWorktrees.map(\.id))
         gitWatch.links = gitWatch.links.filter { tracked.contains($0.key) }
@@ -92,6 +87,14 @@ extension AppModel {
                 self.gitWatch.watchers[project.id] = watcher
             }
         }
+    }
+
+    /// Also used when a project's folder moves: the watcher is bound to the old `.git` path and
+    /// `syncGitWatchers` only creates watchers for projects that have none.
+    func dropGitWatcher(of id: Project.ID) {
+        gitWatch.watchers.removeValue(forKey: id)?.stop()
+        gitWatch.flushes.removeValue(forKey: id)?.cancel()
+        gitWatch.pending[id] = nil
     }
 
     private func receive(_ batch: GitMetadataWatcher.Batch, in project: Project.ID) {
@@ -190,8 +193,9 @@ extension AppModel {
         guard !worktrees.isEmpty else { return }
         let git = git
         Task { [weak self] in
+            guard let present = await self?.worktreesWithFolders(worktrees) else { return }
             for worktree in worktrees {
-                guard FileManager.default.fileExists(atPath: worktree.path.path) else { continue }
+                guard present.contains(worktree.id) else { continue }
                 let generation = self?.branchGenerations[worktree.id]
                 let branch = await git.currentBranch(in: worktree.path)
                 guard let self else { return }

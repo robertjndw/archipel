@@ -188,4 +188,26 @@ final class FileTreeModelTests {
         ]
         #expect(FileActions.outermost(urls).map(\.pathKey) == ["/tree/Sources", "/tree/SourcesExtra", "/tree/README.md"])
     }
+
+    @Test func aFileIsListedOnlyWhileEveryFolderAboveItIs() async throws {
+        let model = FileTreeModel(root: root)
+        let sources = root.appending(path: "Sources")
+        let app = sources.appending(path: "App")
+        let main = app.appending(path: "main.swift")
+        await model.refresh()
+        await model.load(sources)
+        await model.load(app)
+        #expect(model.isListed(main))
+        #expect(model.isListed(root.appending(path: "README.md")))
+        #expect(model.isListed(URL(filePath: app.path + "/")))
+        #expect(!model.isListed(app.appending(path: "missing.swift")))
+        #expect(!model.isListed(URL(filePath: "/elsewhere/main.swift")))
+
+        try FileManager.default.removeItem(at: root.appending(path: "README.md"))
+        // App's own listing is still cached; that Sources is gone from the root's is what counts.
+        try FileManager.default.moveItem(at: sources, to: root.appending(path: "Moved"))
+        await model.load(root)
+        #expect(!model.isListed(root.appending(path: "README.md")))
+        #expect(!model.isListed(main))
+    }
 }

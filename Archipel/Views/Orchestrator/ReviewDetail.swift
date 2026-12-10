@@ -23,12 +23,12 @@ struct ReviewDetail: View {
         VStack(spacing: 0) {
             RunDetailHeader(title: title, subtitle: subtitle) {
                 RunSegmentedSwitch(
-                    segments: [.init(title: "Findings", value: Mode.findings), .init(title: "Transcript", value: Mode.transcript)],
+                    segments: [.init(title: String(localized: "Findings"), value: Mode.findings), .init(title: String(localized: "Transcript"), value: Mode.transcript)],
                     selection: Binding(
                         get: { viewState.reviewShowsTranscript ? Mode.transcript : .findings },
                         set: { viewState.reviewShowsTranscript = $0 == .transcript }
                     ),
-                    label: "Show"
+                    label: String(localized: "Show")
                 )
                 .accessibilityIdentifier("orchestrator.detailMode")
             }
@@ -41,7 +41,7 @@ struct ReviewDetail: View {
                     worktreeID: worktreeID,
                     runID: run.id,
                     isRunActive: run.isActive,
-                    startingMessage: "Starting the reviewer"
+                    startingMessage: String(localized: "Starting the reviewer")
                 )
             } else {
                 findings
@@ -50,23 +50,27 @@ struct ReviewDetail: View {
     }
 
     private var title: String {
-        let scope = review.milestoneID == nil ? "Final Review" : "Review of \(run.milestoneTitle(review.milestoneID))"
-        return review.round > 1 ? "\(scope), Round \(review.round)" : scope
+        let scope = review.milestoneID == nil ? String(localized: "Final Review") : String(localized: "Review of \(run.milestoneTitle(review.milestoneID))")
+        return review.round > 1 ? String(localized: "\(scope), Round \(review.round)") : scope
     }
 
     private var subtitle: String {
         switch review.verdict {
-        case nil: status == .interrupted ? "Interrupted" : "Reviewing the changes"
-        case .pass: review.findings.isEmpty ? "Passed" : "Passed with notes"
+        case nil: status == .interrupted ? String(localized: "Interrupted") : String(localized: "Reviewing the changes")
+        case .pass: review.findings.isEmpty ? String(localized: "Passed") : String(localized: "Passed with notes")
         case .changesRequested:
-            "Changes requested · \(review.findings.count) \(review.findings.count == 1 ? "finding" : "findings")"
+            String(localized: "Changes requested · \(review.findings.count) \(review.findings.count == 1 ? String(localized: "finding") : String(localized: "findings"))")
         }
     }
 
     @ViewBuilder
     private var findings: some View {
         if review.verdict == nil {
-            RunQuietMessage("The reviewer is still looking over the changes.", systemImage: "checkmark.seal")
+            if status == .interrupted {
+                RunQuietMessage(String(localized: "The review stopped before the reviewer gave a verdict."), systemImage: "checkmark.seal")
+            } else {
+                RunQuietMessage(String(localized: "The reviewer is still looking over the changes."), systemImage: "checkmark.seal")
+            }
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -168,10 +172,10 @@ private struct FindingRow: View {
 
     private var severity: String {
         switch finding.severity {
-        case .blocker: "Blocker"
-        case .major: "Major"
-        case .minor: "Minor"
-        case .nit: "Nit"
+        case .blocker: String(localized: "Blocker")
+        case .major: String(localized: "Major")
+        case .minor: String(localized: "Minor")
+        case .nit: String(localized: "Nit")
         }
     }
 

@@ -86,6 +86,18 @@ extension AppModel {
 
     nonisolated private static let missingFolderQueue = DispatchQueue(label: "Archipel.missing-folder-check", qos: .utility)
 
+    /// The worktrees of `worktrees` whose folder exists, asked on the same queue as the missing
+    /// check: a stat on a dead network volume can hang for minutes and must not hold the main thread.
+    /// Worktrees already known missing are not asked again.
+    func worktreesWithFolders(_ worktrees: [Worktree]) async -> Set<Worktree.ID> {
+        let candidates = worktrees.filter { !missingWorktrees.contains($0.id) }.map { (id: $0.id, path: $0.path.path(percentEncoded: false)) }
+        return await withCheckedContinuation { continuation in
+            Self.missingFolderQueue.async {
+                continuation.resume(returning: Set(candidates.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.id)))
+            }
+        }
+    }
+
     /// A project whose repository folder is gone can only be located again or removed.
     func isPrimaryCheckoutMissing(of project: Project) -> Bool {
         project.worktrees.contains { $0.isMain && missingWorktrees.contains($0.id) }
@@ -163,10 +175,10 @@ extension AppModel {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "Locate"
+        panel.prompt = String(localized: "Locate")
         panel.message = worktree.isMain
-            ? "Choose the folder the repository \(worktree.path.lastPathComponent) was moved to."
-            : "Choose the folder the worktree \(worktree.displayName) was moved to."
+            ? String(localized: "Choose the folder the repository \(worktree.path.lastPathComponent) was moved to.")
+            : String(localized: "Choose the folder the worktree \(worktree.displayName) was moved to.")
         // A worktree renamed in Finder is usually right next to where it was.
         let moved = worktree.isMain ? nil : WorktreeLocation.movedWorktree(from: worktree.path)
         panel.directoryURL = moved ?? Self.nearestExistingFolder(above: worktree.path)
@@ -193,7 +205,7 @@ extension AppModel {
             self.problem = problem
             return
         case .unverified(let question, let detail):
-            guard await Self.confirm(question, detail: detail, action: "Use Folder") else { return }
+            guard await Self.confirm(question, detail: detail, action: String(localized: "Use Folder")) else { return }
         }
         // Checked again: git was asked in between, and the worktree may have changed or gone.
         guard workspace.worktree(id: id)?.path == worktree.path else { return }
@@ -220,6 +232,7 @@ extension AppModel {
         refreshBranches()
         refreshWorktreeDiscovery()
         refreshGitStatus(lookingUpPullRequests: true)
+        if worktree.isMain { dropGitWatcher(of: project.id) }
         syncGitWatchers(retryingUnwatchable: true)
     }
 
@@ -252,15 +265,15 @@ extension AppModel {
         case .same:
             return .fine
         case .differentHistory:
-            return .problem("\(name) is not the repository of \(project.name): it shares no history with it.")
+            return .problem(String(localized: "\(name) isn't the repository of \(project.name): it shares no history with it."))
         case .missingBranch(let branch):
-            return .problem("\(name) has no branch \(branch), so it is not the repository of \(project.name).")
+            return .problem(String(localized: "\(name) has no branch \(branch), so it isn't the repository of \(project.name)."))
         case .worktreesNotRegistered:
-            return .problem("\(name) is not the repository of \(project.name): its worktrees are not registered there.")
+            return .problem(String(localized: "\(name) isn't the repository of \(project.name): its worktrees aren't registered there."))
         case .unverified:
             return .unverified(
-                question: "Use \(name) for \(project.name)?",
-                detail: "Archipel could not verify that \(name) is the same repository as \(project.name). If it is another repository, the project's sessions, status and review comments move to it."
+                question: String(localized: "Use \(name) for \(project.name)?"),
+                detail: String(localized: "Archipel couldn't verify that \(name) is the same repository as \(project.name). If it is another repository, the project's sessions, status and review comments move to it.")
             )
         }
     }
@@ -271,7 +284,7 @@ extension AppModel {
         alert.messageText = question
         alert.informativeText = detail
         alert.addButton(withTitle: action)
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: String(localized: "Cancel"))
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else {
             return alert.runModal() == .alertFirstButtonReturn
         }
@@ -285,7 +298,7 @@ extension AppModel {
     private func relocationProblem(of worktree: Worktree, in project: Project, to folder: URL) async -> String? {
         let name = folder.lastPathComponent
         if workspace.allWorktrees.contains(where: { $0.id != worktree.id && WorktreeLocation.isSameFolder($0.path, folder) }) {
-            return "\(name) is already in the sidebar."
+            return String(localized: "\(name) is already in the sidebar.")
         }
         let linked = project.worktrees.filter { !$0.isMain }
         if worktree.isMain {
@@ -298,19 +311,19 @@ extension AppModel {
                 let wasRepository = worktree.branch != nil || !linked.isEmpty || project.rootCommits != nil
                 let isRepository = isGitAvailable ? await git.isRepository(folder) : false
                 if !wasRepository, !isRepository { return nil }
-                return "\(name) is not the main checkout of a git repository."
+                return String(localized: "\(name) isn't the main checkout of a git repository.")
             }
             // The linked worktrees stay where they are, so a repository that has them registered is
             // this one. Without any, `relocationCheck` goes by the history and the branch.
             if !linked.isEmpty {
                 let registered = WorktreeLocation.registeredWorktreeFolders(ofRepositoryAt: folder)
                 let isSame = linked.contains { worktree in registered.contains { WorktreeLocation.isSameFolder($0, worktree.path) } }
-                return isSame ? nil : "\(name) is not the repository of \(project.name): its worktrees are not registered there."
+                return isSame ? nil : String(localized: "\(name) isn't the repository of \(project.name): its worktrees aren't registered there.")
             }
             return nil
         }
         guard let recorded = WorktreeLocation.recordedFolder(ofWorktreeAt: folder) else {
-            return "\(name) is not a linked git worktree."
+            return String(localized: "\(name) isn't a linked git worktree.")
         }
         // Until it is repaired, a moved worktree's registration still names its old folder.
         if WorktreeLocation.isSameFolder(recorded, worktree.path) { return nil }
@@ -322,6 +335,6 @@ extension AppModel {
             guard let expected = worktree.branch else { return nil }
             if await git.currentBranch(in: folder) == expected { return nil }
         }
-        return "\(name) is a different worktree than \(worktree.displayName)."
+        return String(localized: "\(name) is a different worktree than \(worktree.displayName).")
     }
 }

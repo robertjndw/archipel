@@ -39,10 +39,14 @@ public struct GitClient: Sendable {
     }
 
     public func currentBranch(in folder: URL) async -> String? {
-        // symbolic-ref also answers on an unborn branch, unlike rev-parse --abbrev-ref.
-        guard let output = try? await run(["symbolic-ref", "--short", "-q", "HEAD"], in: folder) else { return nil }
-        let branch = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return branch.isEmpty ? nil : branch
+        // symbolic-ref also answers on an unborn branch, unlike rev-parse --abbrev-ref. The full name
+        // with its prefix cut off, because `--short` turns `v2` into `heads/v2` when a tag is called
+        // `v2` too, and that is no branch name to switch to or compare with.
+        let prefix = "refs/heads/"
+        guard let output = try? await run(["symbolic-ref", "-q", "HEAD"], in: folder) else { return nil }
+        let ref = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ref.hasPrefix(prefix), ref.count > prefix.count else { return nil }
+        return String(ref.dropFirst(prefix.count))
     }
 
     /// The git directory shared by the main checkout and all its linked worktrees, which is where
@@ -75,8 +79,11 @@ public struct GitClient: Sendable {
         GitParser.worktrees(try await run(["worktree", "list", "--porcelain", "-z"], in: repository))
     }
 
+    /// `lstrip=2` rather than `short` here and below: `short` disambiguates against every kind of
+    /// ref, so a branch named like a tag would come back as `heads/v2`, and `origin/x` as
+    /// `remotes/origin/x` beside a local branch named `origin/x`.
     public func localBranches(in repository: URL) async throws -> [String] {
-        try await run(["for-each-ref", "--format=%(refname:short)", "refs/heads/"], in: repository)
+        try await run(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"], in: repository)
             .split(separator: "\n")
             .map(String.init)
     }
@@ -84,7 +91,7 @@ public struct GitClient: Sendable {
     /// Remote-tracking branches as `origin/name`. The symbolic `origin/HEAD` is left out: it only
     /// points at one of the others, and switching to it would leave HEAD detached.
     public func remoteBranches(in repository: URL) async throws -> [String] {
-        try await run(["for-each-ref", "--format=%(refname:short)%09%(symref)", "refs/remotes/"], in: repository)
+        try await run(["for-each-ref", "--format=%(refname:lstrip=2)%09%(symref)", "refs/remotes/"], in: repository)
             .split(separator: "\n")
             .compactMap { line in
                 let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
@@ -105,9 +112,28 @@ public struct GitClient: Sendable {
         // --no-track for the same reason as in addWorktree: a remote base must not become the upstream.
         case .new(let branch, let base): ["switch", "-c", branch] + (base.map { ["--no-track", "--", $0] } ?? [])
         }
+        let before = await currentBranch(in: folder)
         let result = try await GitProcess.run(args, in: folder, readOnly: false)
         guard result.status != 0 else { return }
+        // A failing post-checkout hook makes git exit with its code after the switch is done. The
+        // branch was then switched all the same, and an error would leave the app believing
+        // otherwise. Already being on the branch proves nothing, so that case keeps the error.
+        if let expected = await switchedBranchName(for: target, in: folder), expected != before,
+           await currentBranch(in: folder) == expected {
+            return
+        }
         throw GitError(switchFailure: result)
+    }
+
+    /// The local branch `switchBranch` ends up on for `target`.
+    private func switchedBranchName(for target: GitSwitchTarget, in folder: URL) async -> String? {
+        switch target {
+        case .local(let branch), .new(let branch, _): return branch
+        case .remote(let remoteBranch):
+            // `--track` names the new branch after the part behind the remote, and remote names may contain slashes.
+            let remote = await remoteNames(in: folder).filter { remoteBranch.hasPrefix($0 + "/") }.max { $0.count < $1.count }
+            return remote.map { String(remoteBranch.dropFirst($0.count + 1)) }
+        }
     }
 
     /// `base` is the ref a new branch starts from; nil means HEAD. It is ignored for an existing branch.
@@ -117,9 +143,7 @@ public struct GitClient: Sendable {
         let args = createBranch
             ? ["worktree", "add", "-b", branch] + (base == nil ? [] : ["--no-track"]) + ["--", path.path] + (base.map { [$0] } ?? [])
             : ["worktree", "add", "--", path.path, branch]
-        let result = try await GitProcess.run(args, in: repository, readOnly: false)
-        guard result.status != 0 else { return }
-        throw GitError(worktreeAddFailure: result)
+        try await addWorktree(args, repository: repository, path: path, branch: branch, createsBranch: createBranch)
     }
 
     /// A worktree on a new local branch that starts at and tracks `remoteBranch` (`origin/feature`),
@@ -127,18 +151,50 @@ public struct GitClient: Sendable {
     /// remote branch is meant to be the upstream here. Fails when `branch` already exists locally.
     public func addWorktree(repository: URL, path: URL, branch: String, tracking remoteBranch: String) async throws {
         let args = ["worktree", "add", "--track", "-b", branch, "--", path.path, remoteBranch]
+        try await addWorktree(args, repository: repository, path: path, branch: branch, createsBranch: true)
+    }
+
+    /// git's exit code alone does not say whether the worktree is there. A failing post-checkout
+    /// hook fails the command after the worktree is complete and registered, and the caller would
+    /// then never list it while a retry fails because it exists. With `-b`, a checkout that fails
+    /// (a smudge filter, say) removes the folder again but keeps the new branch, which a retry
+    /// with the same name then runs into.
+    private func addWorktree(_ args: [String], repository: URL, path: URL, branch: String, createsBranch: Bool) async throws {
+        let branchRef = "refs/heads/\(branch)"
+        let branchExisted = createsBranch ? await refExists(branchRef, in: repository) : true
         let result = try await GitProcess.run(args, in: repository, readOnly: false)
         guard result.status != 0 else { return }
+        let target = Self.canonicalPath(path)
+        let entries = (try? await worktrees(of: repository)) ?? []
+        if let entry = entries.first(where: { Self.canonicalPath($0.path) == target }) {
+            // The hook's complaint has nowhere to go in this API, and the worktree is usable as it is.
+            if entry.branch == branch, !entry.isPrunable { return }
+        } else if !branchExisted, !entries.contains(where: { $0.branch == branch }), await refExists(branchRef, in: repository) {
+            // Only a branch this call created, which nothing can have built on yet. `-D` because a
+            // base other than HEAD makes it look unmerged; git still refuses it while checked out.
+            _ = try? await GitProcess.run(["branch", "-D", "--", branch], in: repository, readOnly: false)
+        }
         throw GitError(worktreeAddFailure: result)
+    }
+
+    /// git lists worktrees with symlinks resolved (`/private/var` for `/var`), so a path from
+    /// elsewhere is resolved the same way before comparing. A folder that is gone stays as it is.
+    private static func canonicalPath(_ url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     /// The remote's default branch as `origin/main`, read from the local `origin/HEAD`. Clones set
     /// that, but `git remote add` does not, so `origin/main` and `origin/master` are tried after it.
     /// Nil without such a branch, which includes having no origin at all. Never touches the network.
     public func remoteDefaultBranch(in repository: URL) async -> String? {
-        if let output = try? await run(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], in: repository) {
+        // Not `--short`, for the same reason as in `currentBranch`.
+        let prefix = "refs/remotes/"
+        if let output = try? await run(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], in: repository) {
             let ref = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !ref.isEmpty { return ref }
+            if ref.hasPrefix(prefix), ref.count > prefix.count { return String(ref.dropFirst(prefix.count)) }
         }
         for name in ["main", "master"] {
             if await refExists("refs/remotes/origin/\(name)", in: repository) { return "origin/\(name)" }
@@ -180,7 +236,7 @@ public struct GitClient: Sendable {
         }
         let timer = Task {
             try await Task.sleep(for: timeout)
-            outcome.yield(.failure(GitError(message: "Fetching \(branch) from \(remote) took too long.")))
+            outcome.yield(.failure(GitError(message: String(localized: "Fetching \(branch) from \(remote) took too long."))))
         }
         // Cancelling stops the git process, or keeps it from starting once its slot comes up.
         defer {
@@ -356,7 +412,7 @@ public struct GitClient: Sendable {
     public func push(in folder: URL) async throws {
         let summary = try await tracking(in: folder)
         guard summary.branch != nil else {
-            throw GitError(message: "HEAD is detached. Check out a branch before pushing.")
+            throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))
         }
         if summary.upstream != nil {
             try await runPush(["push"], in: folder)
@@ -365,8 +421,8 @@ public struct GitClient: Sendable {
         let remotes = try await run(["remote"], in: folder).split(whereSeparator: \.isNewline).map(String.init)
         guard let remote = Self.publishRemote(among: remotes, goneUpstream: summary.goneUpstream ?? summary.pendingUpstream) else {
             throw GitError(message: remotes.isEmpty
-                ? "This branch has no upstream and the repository has no remote."
-                : "This branch has no upstream, and none of the repository's remotes is named origin. Push from a terminal to choose one.")
+                ? String(localized: "This branch has no upstream and the repository has no remote.")
+                : String(localized: "This branch has no upstream, and none of the repository's remotes is named origin. Push from a terminal to choose one."))
         }
         // Also for a gone upstream: a plain push is refused under `push.default=simple` when the
         // old upstream had another name, and naming the remote and HEAD works either way.
@@ -429,13 +485,13 @@ public struct GitClient: Sendable {
     public func pull(in folder: URL) async throws {
         let before = try await tracking(in: folder)
         guard before.branch != nil else {
-            throw GitError(message: "HEAD is detached. Check out a branch before pulling.")
+            throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pulling."))
         }
         guard let upstream = before.upstream else {
             if let pending = before.pendingUpstream {
-                throw GitError(message: "\(pending) does not exist yet, so there is nothing to pull. Publish the branch first.")
+                throw GitError(message: String(localized: "\(pending) doesn't exist yet, so there is nothing to pull. Publish the branch first."))
             }
-            throw GitError(message: before.goneUpstream.map(Self.goneUpstreamMessage) ?? "This branch has no upstream to pull from.")
+            throw GitError(message: before.goneUpstream.map(Self.goneUpstreamMessage) ?? String(localized: "This branch has no upstream to pull from."))
         }
         // Only ever asked for by the user.
         try await fetch(in: folder, userInitiated: true)
@@ -445,13 +501,13 @@ public struct GitClient: Sendable {
         if let gone = after.goneUpstream { throw GitError(message: Self.goneUpstreamMessage(gone)) }
         guard after.behind > 0 else { return }
         guard after.ahead == 0 else {
-            throw GitError(message: "This branch and \(upstream) have diverged (\(after.ahead) ahead, \(after.behind) behind), so it cannot be fast-forwarded. Rebase or merge in a terminal.")
+            throw GitError(message: String(localized: "This branch and \(upstream) have diverged (\(after.ahead) ahead, \(after.behind) behind), so it can't be fast-forwarded. Rebase or merge in a terminal."))
         }
         try await run(["merge", "--ff-only", "@{upstream}"], in: folder, readOnly: false)
     }
 
     private static func goneUpstreamMessage(_ upstream: String) -> String {
-        "\(upstream) no longer exists, so there is nothing to pull. Publish the branch to push it again."
+        String(localized: "\(upstream) no longer exists, so there is nothing to pull. Publish the branch to push it again.")
     }
 
     /// Paths are relative to `folder`, not the repository root, and limited to it. Callers pass the
@@ -640,12 +696,12 @@ public struct GitClient: Sendable {
         func error(unstaged: Bool) -> GitError? {
             guard let first = paths.first else { return nil }
             let single = paths.count == 1
-            let subject = single ? (first as NSString).lastPathComponent : "\(paths.count) files"
-            let outcome = (single ? "was " : "were ") + (unstaged ? "unstaged and left in place" : "left in place")
+            let subject = single ? (first as NSString).lastPathComponent : String(localized: "\(paths.count) files")
+            let outcome = (single ? String(localized: "was ") : String(localized: "were ")) + (unstaged ? String(localized: "unstaged and left in place") : String(localized: "left in place"))
             guard let otherReason else {
-                return GitError(message: "\(subject) \(outcome) because this volume has no Trash.")
+                return GitError(message: String(localized: "\(subject) \(outcome) because this volume has no Trash."))
             }
-            return GitError(message: "\(subject) \(outcome) because \(single ? "it" : "they") could not be moved to the Trash: \(otherReason)")
+            return GitError(message: String(localized: "\(subject) \(outcome) because \(single ? String(localized: "it") : String(localized: "they")) couldn't be moved to the Trash: \(otherReason)"))
         }
     }
 
@@ -761,8 +817,8 @@ public struct GitClient: Sendable {
         let name = path.hasSuffix("/") ? String(path.dropLast()) : path
         let isRepository = FileManager.default.fileExists(atPath: folder.appending(path: ".git").path)
         throw GitError(message: isRepository
-            ? "\(name) is a nested Git repository. Open it as its own project to see its changes."
-            : "\(name) is a folder, not a file.")
+            ? String(localized: "\(name) is a nested Git repository. Open it as its own project to see its changes.")
+            : String(localized: "\(name) is a folder, not a file."))
     }
 
     /// The whole file as one hunk, for showing a full comparison, unless `contextLines` asks for less. Staged compares HEAD with the index,
@@ -878,7 +934,7 @@ extension GitError {
     /// git and gh explain themselves on stderr; the exit code is all that is left when they don't.
     init(command: String, output: GitProcess.Output) {
         let stderr = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.init(message: stderr.isEmpty ? "\(command) failed with exit code \(output.status)" : stderr)
+        self.init(message: stderr.isEmpty ? String(localized: "\(command) failed with exit code \(output.status)") : stderr)
     }
 
     /// `git worktree add` wraps its one useful line in progress output ("Preparing worktree…")
@@ -972,6 +1028,14 @@ enum GitProcess {
         try FileManager.default.moveItem(at: url, to: destination)
     }
 
+    /// How long a local command that only reads may run before it is stopped. Such a command holds
+    /// one of the few local slots until git exits, so a handful stuck on a dead network share or a
+    /// hung fsmonitor hook would otherwise starve every stage and commit in healthy repositories
+    /// too. Two minutes is far beyond a status or diff of even a very large repository on a cold
+    /// cache, which take seconds to tens of seconds. Commands that write get no limit: a long
+    /// commit hook or a big checkout is legitimate, and stopping one halfway is worse than waiting.
+    static let localReadTimeout: Duration = .seconds(120)
+
     /// `environment` is layered over the defaults below.
     static func run(
         _ arguments: [String],
@@ -980,6 +1044,7 @@ enum GitProcess {
         environment extra: [String: String] = [:],
         lane: Lane = .local,
         searchPATH: SearchPATH = GitProcess.searchPATH,
+        readTimeout: Duration = GitProcess.localReadTimeout,
         onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
         var environment = ["GIT_TERMINAL_PROMPT": "0"].merging(extra) { _, new in new }
@@ -994,11 +1059,21 @@ enum GitProcess {
             if readOnly { path = searchPATH.known } else { path = await searchPATH.value() }
             if let path { environment["PATH"] = path }
         }
-        // Without core.quotepath=false, diff headers escape non-ASCII file names as octal.
-        return try await run(
-            gitExecutable, ["-c", "core.quotepath=false"] + arguments, in: folder, environment: environment, lane: lane, onStderr: onStderr
-        )
+        let timeout = readOnly && lane == .local ? readTimeout : nil
+        do {
+            // Without core.quotepath=false, diff headers escape non-ASCII file names as octal.
+            return try await run(
+                gitExecutable, ["-c", "core.quotepath=false"] + arguments, in: folder, environment: environment, lane: lane,
+                timeout: timeout, onStderr: onStderr
+            )
+        } catch is TimedOut {
+            let seconds = Int(readTimeout.components.seconds)
+            throw GitError(message: String(localized: "git \(arguments.first ?? "") didn't finish within \(seconds) seconds and was stopped."))
+        }
     }
+
+    /// Thrown by `run` when its `timeout` ran out and the process was stopped.
+    struct TimedOut: Error {}
 
     /// Runs on a GCD thread so the blocking reads never tie up the caller or the cooperative pool.
     /// `environment` is layered over the app's own environment.
@@ -1012,6 +1087,10 @@ enum GitProcess {
     /// write to the repository, and the views that poll them are cancelled every time the app
     /// leaves the foreground, where a killed status or diff would only surface as an error.
     ///
+    /// A process still running `timeout` after it started is stopped, and the call throws
+    /// `TimedOut`. That is what frees the slot of a local read that hangs, which cancellation
+    /// does not do. The time spent waiting for a slot does not count.
+    ///
     /// `onStderr` sees each chunk as it is read, on the reading thread, for progress that has to
     /// show while the command runs. The returned output still holds all of stderr.
     static func run(
@@ -1020,6 +1099,7 @@ enum GitProcess {
         in folder: URL,
         environment: [String: String],
         lane: Lane = .local,
+        timeout: Duration? = nil,
         onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
         let limiter = lane.limiter
@@ -1028,7 +1108,9 @@ enum GitProcess {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let result = Result { try runBlocking(executable, arguments, in: folder, environment: environment, child: child, onStderr: onStderr) }
+                    let result = Result {
+                        try runBlocking(executable, arguments, in: folder, environment: environment, child: child, timeout: timeout, onStderr: onStderr)
+                    }
                     // Before resuming, so the slot is never held by a call whose caller is already running again.
                     limiter.release()
                     continuation.resume(with: result)
@@ -1045,6 +1127,7 @@ enum GitProcess {
         in folder: URL,
         environment overrides: [String: String],
         child: Child,
+        timeout: Duration?,
         onStderr: (@Sendable (Data) -> Void)?
     ) throws -> Output {
         let process = Process()
@@ -1068,9 +1151,22 @@ enum GitProcess {
         }
         child.started(process)
 
+        // DispatchTime does not count while the Mac sleeps, so waking up never reads as a hang.
+        let timer = timeout.map { timeout in
+            let (seconds, attoseconds) = timeout.components
+            let item = DispatchWorkItem { child.timeOut() }
+            let interval = DispatchTimeInterval.nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + interval, execute: item)
+            return item
+        }
         let (outputData, errorData) = collect(stdout.fileHandleForReading, stderr.fileHandleForReading, of: process, onStderr: onStderr)
         process.waitUntilExit()
-        if child.finished() { throw CancellationError() }
+        timer?.cancel()
+        switch child.finished() {
+        case .exited: break
+        case .cancelled: throw CancellationError()
+        case .timedOut: throw TimedOut()
+        }
 
         return Output(
             status: process.terminationStatus,
@@ -1125,13 +1221,14 @@ enum GitProcess {
         return (collected[0], collected[1])
     }
 
-    /// Lets the cancellation handler, which runs on whatever thread cancels the task, reach the
-    /// process that a GCD thread is running.
+    /// Lets the cancellation handler, which runs on whatever thread cancels the task, and the
+    /// timeout reach the process that a GCD thread is running.
     private final class Child: @unchecked Sendable {
         private let lock = NSLock()
         private var process: Process?
         private var cancelled = false
         private var terminated = false
+        private var timedOut = false
 
         var isCancelled: Bool { lock.withLock { cancelled } }
 
@@ -1150,19 +1247,32 @@ enum GitProcess {
             }
         }
 
+        func timeOut() {
+            lock.withLock {
+                guard let process, process.isRunning else { return }
+                terminate(process)
+                timedOut = true
+            }
+        }
+
         private func terminate(_ process: Process) {
             guard process.isRunning else { return }
             process.terminate()
             terminated = true
         }
 
-        /// True when the process was told to stop while it ran. Its output is then cut short and
-        /// not worth returning. A cancellation that only arrives once git has exited changes
-        /// nothing about what git did, and reporting it would turn a finished push into an error.
-        func finished() -> Bool {
+        enum Ending {
+            case exited, cancelled, timedOut
+        }
+
+        /// Anything but `exited` when the process was told to stop while it ran. Its output is then
+        /// cut short and not worth returning. A cancellation that only arrives once git has exited
+        /// changes nothing about what git did, and reporting it would turn a finished push into an error.
+        func finished() -> Ending {
             lock.withLock {
                 process = nil
-                return terminated
+                if timedOut { return .timedOut }
+                return terminated ? .cancelled : .exited
             }
         }
     }

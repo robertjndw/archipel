@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 /// so you can drop a file into a session that's in the background.
 struct TabDropTarget: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tab: ArchipelCore.Tab
     @State private var isTargeted = false
     @State private var springLoad: Task<Void, Never>?
@@ -27,7 +28,7 @@ struct TabDropTarget: ViewModifier {
                         .transition(.opacity)
                 }
             }
-            .animation(Motion.hover, value: isTargeted)
+            .animation(reduceMotion ? nil : Motion.hover, value: isTargeted)
             // A dragged tab also carries its id as text. This target used to grab it as text to
             // paste and then drop it, so the reorder container never got the tab. Passing no types
             // while a tab is dragged isn't enough, the target still swallows the drag, so it has

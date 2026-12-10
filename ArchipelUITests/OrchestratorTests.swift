@@ -312,7 +312,7 @@ final class OrchestratorTests: ArchipelUITestCase {
         XCTAssertTrue(revision.contains("called again to revise"), "The second planner prompt should be a revision.")
         // The last button of the bar, which is there however narrow the pane is.
         assertExists(orchestratorAction("retry"), "A task that keeps failing its checks should be held for the user.")
-        assertExists(staticText(containing: "did not pass its checks"), "The bar should say what failed.")
+        assertExists(staticText(containing: "didn't pass its checks"), "The bar should say what failed.")
 
         chooseRunAction("accept")
         finishRun()

@@ -12,6 +12,8 @@ struct RunBars: View, Equatable {
     let draftEdited: Bool
     let newerProposalAvailable: Bool
     let persistenceError: String?
+    /// Whether a planner session is open for the user to answer the planner in.
+    let plannerIsOpen: Bool
     /// The titles the messages name, looked up once so the bar does not hold the whole run.
     let names: [String: String]
     /// Rows asking for a permission that no other bar names, the first one's title with them.
@@ -28,7 +30,7 @@ struct RunBars: View, Equatable {
     nonisolated static func == (lhs: RunBars, rhs: RunBars) -> Bool {
         lhs.engine === rhs.engine && lhs.hold == rhs.hold && lhs.phase == rhs.phase && lhs.draftEdited == rhs.draftEdited
             && lhs.newerProposalAvailable == rhs.newerProposalAvailable && lhs.persistenceError == rhs.persistenceError
-            && lhs.names == rhs.names && lhs.waitingForPermission == rhs.waitingForPermission
+            && lhs.plannerIsOpen == rhs.plannerIsOpen && lhs.names == rhs.names && lhs.waitingForPermission == rhs.waitingForPermission
             && lhs.firstWaitingTitle == rhs.firstWaitingTitle && lhs.selection == rhs.selection
             && lhs.shownTranscript == rhs.shownTranscript
     }
@@ -39,28 +41,28 @@ struct RunBars: View, Equatable {
         VStack(spacing: 0) {
             if let persistenceError {
                 RunActionBar(
-                    message: "This run could not be saved, so it has stopped. \(persistenceError)",
+                    message: String(localized: "This run couldn't be saved, so it has stopped. \(persistenceError)"),
                     systemImage: "exclamationmark.triangle",
-                    actions: [RunBarAction("Try Again", id: "orchestrator.action.saveAgain", isProminent: true) { engine.retryPersistence() }]
+                    actions: [RunBarAction(String(localized: "Try Again"), id: "orchestrator.action.saveAgain", isProminent: true) { engine.retryPersistence() }]
                 )
                 .transition(.opacity)
             }
             if phase == .awaitingPlanApproval {
                 if newerProposalAvailable {
                     RunActionBar(
-                        message: "The planner proposed a newer plan after you made changes.",
+                        message: String(localized: "The planner proposed a newer plan after you made changes."),
                         systemImage: "arrow.triangle.2.circlepath",
                         actions: [
-                            RunBarAction("Keep My Edits", id: "orchestrator.action.keepEdits") { engine.keepDraftEdits() },
-                            RunBarAction("Use the New Plan", id: "orchestrator.action.useNewPlan", isProminent: true) { engine.revertDraft() },
+                            RunBarAction(String(localized: "Keep My Edits"), id: "orchestrator.action.keepEdits") { engine.keepDraftEdits() },
+                            RunBarAction(String(localized: "Use the New Plan"), id: "orchestrator.action.useNewPlan", isProminent: true) { engine.revertDraft() },
                         ]
                     )
                     .transition(.opacity)
                 } else if draftEdited {
                     RunActionBar(
-                        message: "You changed the planner's plan.",
+                        message: String(localized: "You changed the planner's plan."),
                         systemImage: "pencil",
-                        actions: [RunBarAction("Revert to Proposed Plan", id: "orchestrator.action.revert") { engine.revertDraft() }]
+                        actions: [RunBarAction(String(localized: "Revert to Proposed Plan"), id: "orchestrator.action.revert") { engine.revertDraft() }]
                     )
                     .transition(.opacity)
                 }
@@ -69,10 +71,10 @@ struct RunBars: View, Equatable {
                 let follow = follow
                 RunActionBar(
                     message: waitingForPermission.count == 1
-                        ? "\(firstWaitingTitle ?? "An item") is waiting for your permission."
-                        : "\(waitingForPermission.count) items are waiting for your permission.",
+                        ? String(localized: "\(firstWaitingTitle ?? String(localized: "An item")) is waiting for your permission.")
+                        : String(localized: "\(waitingForPermission.count) items are waiting for your permission."),
                     systemImage: "hand.raised",
-                    actions: [RunBarAction("Show", id: "orchestrator.action.showPermission", isProminent: true) { follow(first) }]
+                    actions: [RunBarAction(String(localized: "Show"), id: "orchestrator.action.showPermission", isProminent: true) { follow(first) }]
                 )
                 .transition(.opacity)
             }
@@ -82,6 +84,7 @@ struct RunBars: View, Equatable {
                     .transition(.opacity)
             }
         }
+        .animation(reduceMotion ? nil : Motion.disclosure, value: persistenceError != nil)
         .animation(reduceMotion ? nil : Motion.disclosure, value: hold.map(HoldKind.init))
         .animation(reduceMotion ? nil : Motion.disclosure, value: newerProposalAvailable)
         .animation(reduceMotion ? nil : Motion.disclosure, value: draftEdited)
@@ -91,41 +94,15 @@ struct RunBars: View, Equatable {
     // MARK: Holds
 
     private func task(_ id: String) -> String { names["task:" + id] ?? id }
-    private func milestone(_ id: String?) -> String { id.flatMap { names["milestone:" + $0] } ?? "The final review" }
+    private func milestone(_ id: String) -> String { names["milestone:" + id] ?? id }
 
     private func message(for hold: RunHold) -> String {
-        switch hold {
-        case .userPaused:
-            return "The run is paused."
-        case .interrupted:
-            return "This run was interrupted when Archipel quit."
-        case .blocker(let id, _):
-            return "\(task(id)) has a question for you. Answer it in the task's chat."
-        case .signOff(let id):
-            return "\(milestone(id)) is done. Look over the changes, then continue."
-        case .stalled(let id):
-            return id.isEmpty ? "The agent has gone quiet." : "\(task(id)) has gone quiet."
-        case .limit(let kind):
-            let what = switch kind {
-            case .sessions: "its limit of agent sessions"
-            case .replans: "its limit of plan revisions"
-            case .replansWithoutProgress: "its limit of plan revisions without progress"
-            case .tasks: "its limit of tasks"
-            }
-            return "The run reached \(what)."
-        case .reviewCapReached(let id):
-            let scope = id == nil ? "The final review" : "The review of \(milestone(id))"
-            return "\(scope) still finds problems after its last round. Continuing accepts the changes as they are."
-        case .checkFailed(let id):
-            return "\(task(id)) did not pass its checks."
-        case .checkpointFailed(let id, let message):
-            let subject = id.isEmpty ? "The run's starting point" : task(id)
-            return "\(subject) could not be recorded in git. \(message)"
-        case .agentUnavailable(let role, let message):
-            return message.isEmpty ? "The \(role.title.lowercased())'s agent is not available." : message
-        case .plannerNeedsUser(let question):
-            return question.isEmpty ? "The planner has a question for you." : "The planner asks: \(question)"
+        // Inside the run's tab the question itself is one click away in the task's chat, so the
+        // bar points there instead of quoting it the way announcements outside the tab do.
+        if case .blocker(let id, _) = hold {
+            return String(localized: "\(task(id)) has a question for you. Answer it in the task's chat.")
         }
+        return hold.message(taskTitle: task, milestoneTitle: milestone)
     }
 
     private func symbol(for hold: RunHold) -> String {
@@ -147,45 +124,51 @@ struct RunBars: View, Equatable {
             RunBarAction(title, id: "orchestrator.action.resume", isProminent: true) { engine.resume() }
         }
         let retry = { (id: String, prominent: Bool) in
-            RunBarAction("Retry Task", id: "orchestrator.action.retry", isProminent: prominent) { engine.retry(taskID: id) }
+            RunBarAction(String(localized: "Retry Task"), id: "orchestrator.action.retry", isProminent: prominent) { engine.retry(taskID: id) }
         }
-        let revise = RunBarAction("Ask Planner to Revise", id: "orchestrator.action.revise") { engine.askPlannerToRevise() }
+        let revise = RunBarAction(String(localized: "Ask Planner to Revise"), id: "orchestrator.action.revise") { engine.askPlannerToRevise() }
         switch hold {
+        case .limit(.sessions), .limit(.replans):
+            // Resume raises these limits for the run, so the button says what it does.
+            return [resume(String(localized: "Allow More"))]
         case .userPaused, .interrupted, .limit, .agentUnavailable:
-            return [resume("Resume")]
+            return [resume(String(localized: "Resume"))]
         case .blocker(let id, _):
             var actions = [revise, retry(id, false)]
             // Last, so it is the one that stays beside the menu when the bar is narrow.
             if shownTranscript != .task(id) {
                 let showTranscript = showTranscript
-                actions.append(RunBarAction("Answer", id: "orchestrator.action.answer", isProminent: true) { showTranscript(.task(id)) })
+                actions.append(RunBarAction(String(localized: "Answer"), id: "orchestrator.action.answer", isProminent: true) { showTranscript(.task(id)) })
             }
             return actions
         case .signOff:
             return [
-                RunBarAction("Show Changes", id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges() },
-                RunBarAction("Continue", id: "orchestrator.action.continue", isProminent: true) { engine.signOff() },
+                RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges() },
+                RunBarAction(String(localized: "Continue"), id: "orchestrator.action.continue", isProminent: true) { engine.signOff() },
             ]
         case .stalled(let id):
-            return (id.isEmpty ? [] : [retry(id, false)]) + [resume("Keep Waiting")]
+            return (id.isEmpty ? [] : [retry(id, false)]) + [resume(String(localized: "Keep Waiting"))]
         case .reviewCapReached:
             return [
-                RunBarAction("Show Changes", id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges() },
-                RunBarAction("Continue Anyway", id: "orchestrator.action.continue", isProminent: true) { engine.resume() },
+                RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges() },
+                RunBarAction(String(localized: "Continue Anyway"), id: "orchestrator.action.continue", isProminent: true) { engine.resume() },
             ]
         case .checkFailed(let id):
             return [
                 revise,
-                RunBarAction("Accept Anyway", id: "orchestrator.action.accept") { engine.accept(taskID: id) },
-                RunBarAction("Add Fix Task", id: "orchestrator.action.fix") { engine.addFixTask(for: id) },
+                RunBarAction(String(localized: "Accept Anyway"), id: "orchestrator.action.accept") { engine.accept(taskID: id) },
+                RunBarAction(String(localized: "Add Fix Task"), id: "orchestrator.action.fix") { engine.addFixTask(for: id) },
                 retry(id, true),
             ]
         case .checkpointFailed:
-            return [resume("Try Again")]
+            return [resume(String(localized: "Try Again"))]
         case .plannerNeedsUser:
+            // With the planner's chat gone (after a relaunch that could not reopen it, say) there
+            // is nowhere to answer; Resume reopens it or starts a fresh planner.
+            guard plannerIsOpen else { return [resume(String(localized: "Resume"))] }
             guard selection != .planner else { return [] }
             let select = select
-            return [RunBarAction("Show Planner", id: "orchestrator.action.show", isProminent: true) { select(.planner) }]
+            return [RunBarAction(String(localized: "Show Planner"), id: "orchestrator.action.show", isProminent: true) { select(.planner) }]
         }
     }
 
@@ -340,7 +323,7 @@ private struct RunBarsGallery: View {
         .userPaused, .interrupted, .blocker(taskID: "T2", question: "Keep the old column?"), .signOff(milestoneID: "M1"),
         .stalled(taskID: "T2"), .limit(.sessions), .reviewCapReached(milestoneID: "M1"), .checkFailed(taskID: "T2"),
         .checkpointFailed(taskID: "T2", message: "The index is locked."),
-        .agentUnavailable(role: .worker, message: "Claude Code is not installed."), .plannerNeedsUser(question: "Which database do you use in tests?"),
+        .agentUnavailable(role: .worker, message: "Claude Code isn't installed."), .plannerNeedsUser(question: "Which database do you use in tests?"),
     ]
 
     var body: some View {
@@ -349,14 +332,14 @@ private struct RunBarsGallery: View {
                 ForEach(Array(Self.holds.enumerated()), id: \.offset) { _, hold in
                     RunBars(
                         engine: engine, hold: hold, phase: .executing, draftEdited: false, newerProposalAvailable: false,
-                        persistenceError: nil, names: ["task:T2": "Queue writes made offline", "milestone:M1": "Local queue"],
+                        persistenceError: nil, plannerIsOpen: true, names: ["task:T2": "Queue writes made offline", "milestone:M1": "Local queue"],
                         waitingForPermission: [], firstWaitingTitle: nil, selection: .planner, shownTranscript: nil,
                         select: { _ in }, showTranscript: { _ in }, follow: { _ in }
                     )
                 }
                 RunBars(
                     engine: engine, hold: nil, phase: .awaitingPlanApproval, draftEdited: true, newerProposalAvailable: true,
-                    persistenceError: "The disk is full.", names: [:],
+                    persistenceError: "The disk is full.", plannerIsOpen: true, names: [:],
                     waitingForPermission: [.task("T4"), .planner], firstWaitingTitle: "Replay the queue on reconnect",
                     selection: .planner, shownTranscript: nil, select: { _ in }, showTranscript: { _ in }, follow: { _ in }
                 )

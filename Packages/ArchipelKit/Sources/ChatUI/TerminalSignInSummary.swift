@@ -23,9 +23,9 @@ public struct TerminalSignInSummary: Sendable, Equatable {
         let names = variableNames.joined(separator: ", ")
         switch (added.isEmpty, names.isEmpty) {
         case (true, true): return nil
-        case (false, true): return "Adds \(added)"
-        case (true, false): return "Sets \(names)"
-        case (false, false): return "Adds \(added) and sets \(names)"
+        case (false, true): return String(localized: "Adds \(added)")
+        case (true, false): return String(localized: "Sets \(names)")
+        case (false, false): return String(localized: "Adds \(added) and sets \(names)")
         }
     }
 }

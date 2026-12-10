@@ -61,7 +61,11 @@ struct RemoveWorktreesSheet: View {
     }
 
     private var title: String {
-        chosen.count == 1 ? "Remove 1 Worktree" : "Remove \(chosen.count) Worktrees"
+        switch chosen.count {
+        case 0: String(localized: "Remove Worktrees")
+        case 1: String(localized: "Remove 1 Worktree")
+        default: String(localized: "Remove \(chosen.count) Worktrees")
+        }
     }
 
     private var warnings: [String] {
@@ -69,32 +73,32 @@ struct RemoveWorktreesSheet: View {
         let busy = chosen.reduce(0) { $0 + model.busySessionCount(in: $1.id) }
         if busy > 0 {
             warnings.append(busy == 1
-                ? "An agent is working in one of these worktrees. Removing it stops that agent."
-                : "\(busy) agents are working in these worktrees. Removing them stops the agents.")
+                ? String(localized: "An agent is working in one of these worktrees. Removing it stops that agent.")
+                : String(localized: "\(busy) agents are working in these worktrees. Removing them stops the agents."))
         }
         let idle = chosen.reduce(0) { $0 + $1.sessions.count } - busy
         if idle > 0 {
-            let other = busy > 0 ? "other " : ""
-            warnings.append(idle == 1 ? "One \(other)session is closed too." : "\(idle) \(other)sessions are closed too.")
+            let other = busy > 0 ? String(localized: "other ") : ""
+            warnings.append(idle == 1 ? String(localized: "One \(other)session is closed too.") : String(localized: "\(idle) \(other)sessions are closed too."))
         }
         let detached = chosen.filter { $0.branch == nil && deletesFromDisk($0) }
         if !detached.isEmpty {
             let which = switch (detached.count, chosen.count) {
-            case (1, 1): "This worktree is"
-            case (1, _): "One of these worktrees is"
-            case (let count, _) where count == chosen.count: "These worktrees are"
-            case (let count, _): "\(count) of these worktrees are"
+            case (1, 1): String(localized: "This worktree is")
+            case (1, _): String(localized: "One of these worktrees is")
+            case (let count, _) where count == chosen.count: String(localized: "These worktrees are")
+            case (let count, _): String(localized: "\(count) of these worktrees are")
             }
-            let place = detached.count == 1 ? "there" : "in them"
-            let folders = detached.count == 1 ? "its folder is" : "their folders are"
-            warnings.append("\(which) on a detached HEAD. Commits made \(place) are not on any branch, and are only reachable through the reflog once \(folders) deleted.")
+            let place = detached.count == 1 ? String(localized: "there") : String(localized: "in them")
+            let folders = detached.count == 1 ? String(localized: "its folder is") : String(localized: "their folders are")
+            warnings.append(String(localized: "\(which) on a detached HEAD. Commits made \(place) aren't on any branch, and are only reachable through the reflog once \(folders) deleted."))
         }
         let unsaved = chosen.reduce(0) { $0 + model.unsavedDocuments(under: $1.path).count }
         if unsaved > 0 {
-            let count = unsaved == 1 ? "1 file has unsaved changes in the editor." : "\(unsaved) files have unsaved changes in the editor."
+            let count = unsaved == 1 ? String(localized: "1 file has unsaved changes in the editor.") : String(localized: "\(unsaved) files have unsaved changes in the editor.")
             let fate = deleteFolders
-                ? "Edits to files in deleted folders are discarded."
-                : "Their tabs close, but the changes are kept until you save them with Save All or quit."
+                ? String(localized: "Edits to files in deleted folders are discarded.")
+                : String(localized: "Their tabs close, but the changes are kept until you save them with Save All or quit.")
             warnings.append("\(count) \(fate)")
         }
         return warnings
@@ -206,10 +210,10 @@ struct RemoveWorktreesSheet: View {
         var details: [String] = []
         if spansProjects, let project = model.project(ofWorktree: worktree.id) { details.append(project.name) }
         if isMissing(worktree) {
-            details.append("Folder missing")
+            details.append(String(localized: "Folder missing"))
         } else if let count = changeCount(of: worktree), count > 0 {
-            let changes = count == 1 ? "1 uncommitted change" : "\(count) uncommitted changes"
-            details.append(lostChanges(in: worktree) > 0 ? "\(changes) will be lost" : changes)
+            let changes = count == 1 ? String(localized: "1 uncommitted change") : String(localized: "\(count) uncommitted changes")
+            details.append(lostChanges(in: worktree) > 0 ? String(localized: "\(changes) will be lost") : changes)
         }
         return details
     }
@@ -224,8 +228,8 @@ struct RemoveWorktreesSheet: View {
         }
         guard open > 0 else { return nil }
         return open == 1
-            ? "1 of these has a pull request that is still open."
-            : "\(open) of these have pull requests that are still open."
+            ? String(localized: "1 of these has a pull request that is still open.")
+            : String(localized: "\(open) of these have pull requests that are still open.")
     }
 
     private func inclusion(of worktree: Worktree) -> Binding<Bool> {
@@ -304,14 +308,14 @@ struct RemoveWorktreesSheet: View {
                 )
                 switch result {
                 case .keptUnmerged(let branch):
-                    notes.append("The branch \(branch) was kept because it has commits that are not merged or pushed.")
+                    notes.append(String(localized: "The branch \(branch) was kept because it has commits that aren't merged or pushed."))
                 case .failed(let branch, let message):
-                    notes.append("The branch \(branch) could not be deleted: \(message)")
+                    notes.append(String(localized: "The branch \(branch) couldn't be deleted: \(message)"))
                 case .notRequested, .deleted:
                     break
                 }
             } catch {
-                notes.append("\(worktree.displayName) was not removed: \(error.localizedDescription)")
+                notes.append(String(localized: "\(worktree.displayName) wasn't removed: \(error.localizedDescription)"))
             }
         }
         progress = nil
@@ -343,10 +347,10 @@ private struct PullRequestCapsule: View {
 extension PullRequestBadge.State {
     fileprivate var name: String {
         switch self {
-        case .open: "Open"
-        case .draft: "Draft"
-        case .merged: "Merged"
-        case .closed: "Closed"
+        case .open: String(localized: "Open", comment: "Pull request state")
+        case .draft: String(localized: "Draft", comment: "Pull request state")
+        case .merged: String(localized: "Merged", comment: "Pull request state")
+        case .closed: String(localized: "Closed", comment: "Pull request state")
         }
     }
 }

@@ -21,6 +21,14 @@ final class ChatViewState {
     /// the same item twice scrolls twice.
     private(set) var itemReveal: ItemReveal?
 
+    /// Counts the prompts the composer sent straight away, rather than queued. Each brings the
+    /// transcript back to its end; a prompt that leaves the queue on its own at a turn's end does
+    /// not pull a reader who scrolled up.
+    private(set) var composerSends = 0
+    /// The plan pill above the composer. Kept here since the pill gives way to every permission
+    /// or question card and comes back after it.
+    let plan = PlanPresentation()
+
     struct ItemReveal: Equatable {
         var itemID: String
         var number: Int
@@ -29,6 +37,10 @@ final class ChatViewState {
     /// Scrolls the transcript to the row of the item `itemID`, opening what hides it.
     func reveal(itemID: String) {
         itemReveal = ItemReveal(itemID: itemID, number: (itemReveal?.number ?? 0) + 1)
+    }
+
+    func composerSent() {
+        composerSends += 1
     }
 
     @ObservationIgnored private var isFollowing = false

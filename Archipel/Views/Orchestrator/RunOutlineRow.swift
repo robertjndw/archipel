@@ -80,7 +80,7 @@ struct RunOutlineSectionHeader: View {
     private static func spoken(_ progress: String) -> String {
         let parts = progress.split(separator: "/")
         guard parts.count == 2 else { return progress }
-        return "\(parts[0]) of \(parts[1]) done"
+        return String(localized: "\(parts[0]) of \(parts[1]) done")
     }
 }
 

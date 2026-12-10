@@ -75,7 +75,7 @@ struct ToolCallDetail: View {
             .accessibilityIdentifier("chat.subagent")
         } else {
             Label {
-                Text(verbatim: "Session: \(id)")
+                Text(verbatim: String(localized: "Session: \(id)"))
                     .lineLimit(1)
                     .truncationMode(.middle)
             } icon: {
@@ -127,7 +127,7 @@ struct ToolImageThumbnailView: View {
     @Environment(\.displayScale) private var displayScale
 
     private var name: String {
-        image.uri.flatMap(URL.init(string:))?.lastPathComponent.nilIfEmpty ?? "Image"
+        image.uri.flatMap(URL.init(string:))?.lastPathComponent.nilIfEmpty ?? String(localized: "Image")
     }
 
     var body: some View {

@@ -51,7 +51,7 @@ struct ReviewCommentsButton: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: count > 0)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: count > 0)
     }
 
     private var restoreSent: some View {
@@ -171,6 +171,7 @@ private struct ReviewCommentsList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Send") {}
+                .buttonStyle(.glassProminent)
                 .disabled(true)
                 .help("This worktree has no agent session to send comments to.")
         case 1:
@@ -191,6 +192,7 @@ private struct ReviewCommentsList: View {
                     }
                 }
             }
+            .buttonStyle(.glassProminent)
             .fixedSize()
         }
     }

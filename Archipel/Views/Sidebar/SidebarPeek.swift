@@ -311,7 +311,7 @@ struct SessionPeekView: View {
                     description: Text("This worktree has no sessions yet.")
                 )
             } else if let failure = session.flatMap({ model.launchFailures[$0.id] }) {
-                ContentUnavailableView("Could Not Start", systemImage: "exclamationmark.triangle", description: Text(failure))
+                ContentUnavailableView("Can't Start", systemImage: "exclamationmark.triangle", description: Text(failure))
             } else if let session, model.chats[session.id] != nil {
                 ContentUnavailableView(
                     "No Messages Yet",

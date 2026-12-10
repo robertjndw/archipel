@@ -147,6 +147,26 @@ final class MarkdownPathLinkerTests {
         #expect(SafeFileLookup.lookUp("/net/evil.example/a", refusing: SafeFileLookup.automountPrefixes) == nil)
     }
 
+    @Test func standardizesWithoutLookingAnythingUp() {
+        // Foundation would turn the first into `/etc/hosts` by checking that it exists.
+        #expect(SafeFileLookup.lexicallyStandardized("/private/etc/hosts") == "/private/etc/hosts")
+        #expect(SafeFileLookup.lexicallyStandardized("/private/net/evil.example/a") == "/private/net/evil.example/a")
+        #expect(SafeFileLookup.lexicallyStandardized("/a/./b//../c/") == "/a/c")
+        #expect(SafeFileLookup.lexicallyStandardized("/../../a") == "/a")
+        #expect(SafeFileLookup.lexicallyStandardized("/") == "/")
+        #expect(SafeFileLookup.lexicallyStandardized("../a/../../b") == "../../b")
+        #expect(SafeFileLookup.lexicallyStandardized("a/..") == ".")
+    }
+
+    @Test func theFoldersAboveAnAllowedOneArePassable() throws {
+        // Stands in for a project on `/Volumes`, with its parent refused.
+        let real = try #require(SafeFileLookup.lookUp(root, refusing: [])?.path)
+        let parent = (real as NSString).deletingLastPathComponent
+        #expect(SafeFileLookup.lookUp(real + "/README.md", refusing: [parent], allowing: [real])?.kind == .file)
+        #expect(SafeFileLookup.lookUp(real + "/README.md", refusing: [parent]) == nil)
+        #expect(SafeFileLookup.walk(real + "/../elsewhere/x", refusing: [parent], allowing: [real]) == .refused(parent + "/elsewhere/x"))
+    }
+
     @Test func rejectsControlCharacters() throws {
         #expect(try links(in: "[x](README.md%00.txt)").map(\.url) == [URL(string: "README.md%00.txt")])
     }

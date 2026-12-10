@@ -19,7 +19,7 @@ struct GitRunWorkspace: RunWorkspace {
         if mode == .commits, index == 0, let obstacle = await git.obstacleToCommitting(in: root) {
             // Committing stages everything, so whatever is uncommitted now would land in the
             // run's first commit under the run's name. The run waits until that is sorted out.
-            throw GitError(message: "\(obstacle) Commit or stash first, or let this run use snapshots instead of commits.")
+            throw GitError(message: String(localized: "\(obstacle) Commit or stash first, or let this run use snapshots instead of commits."))
         }
         if mode == .snapshots || index == 0 {
             return try await git.snapshotCheckpoint(ref: GitClient.checkpointRef(runID: runID, index: index), message: message, in: root)

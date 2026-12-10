@@ -30,6 +30,7 @@ struct RunDetail: View {
                     draftEdited: run.draftEdited,
                     newerProposalAvailable: run.newerProposalAvailable,
                     persistenceError: engine.persistenceError,
+                    plannerIsOpen: run.agentSessions.contains { $0.role == .planner && $0.endedAt == nil },
                     names: RunBars.names(in: run),
                     waitingForPermission: waitingForPermission,
                     firstWaitingTitle: waitingForPermission.first.flatMap { item in outline.allRows.first { $0.id == item }?.title },
@@ -130,7 +131,7 @@ struct RunDetail: View {
                 worktreeID: worktreeID,
                 runID: run.id,
                 isRunActive: run.isActive,
-                startingMessage: isReplanning ? "Starting the planner to revise the plan" : "Starting the planner"
+                startingMessage: isReplanning ? String(localized: "Starting the planner to revise the plan") : String(localized: "Starting the planner")
             )
         }
     }
@@ -143,14 +144,14 @@ struct PlannerRecap: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RunDetailHeader(title: "Planner", subtitle: subtitle) { EmptyView() }
+            RunDetailHeader(title: String(localized: "Planner"), subtitle: subtitle) { EmptyView() }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    part("Goal", run.goal)
-                    part("Plan", run.plan.summary)
-                    part("Context", run.plan.context)
-                    Label("The planner's conversation is not kept after a relaunch.", systemImage: "text.bubble")
+                    part(String(localized: "Goal"), run.goal)
+                    part(String(localized: "Plan"), run.plan.summary)
+                    part(String(localized: "Context"), run.plan.context)
+                    Label(note, systemImage: "text.bubble")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -161,11 +162,19 @@ struct PlannerRecap: View {
         }
     }
 
+    /// A planner session that never reported ready had no conversation for a relaunch to lose.
+    private var note: String {
+        let session = run.plannerSessionID.flatMap(run.agentSession)
+        return session?.isReady == false
+            ? String(localized: "The planner's session ended before it started.")
+            : String(localized: "The planner's conversation isn't kept after a relaunch.")
+    }
+
     private var subtitle: String {
         let milestones = run.plan.milestones.count
         let tasks = run.plan.allTasks.filter { $0.status != .dropped }.count
-        guard tasks > 0 else { return "No plan yet" }
-        return "\(milestones) \(milestones == 1 ? "milestone" : "milestones"), \(tasks) \(tasks == 1 ? "task" : "tasks")"
+        guard tasks > 0 else { return String(localized: "No plan yet") }
+        return String(localized: "\(milestones) \(milestones == 1 ? String(localized: "milestone") : String(localized: "milestones")), \(tasks) \(tasks == 1 ? String(localized: "task") : String(localized: "tasks"))")
     }
 
     @ViewBuilder

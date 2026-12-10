@@ -138,7 +138,8 @@ private struct DiffViewerContent: View {
                 Text("This file has merge conflicts, which can't be shown as a comparison. Open it in the editor to resolve them, then stage it.")
             } actions: {
                 if let openFile {
-                    Button("Open in Editor", action: openFile)
+                    Button("Open File", action: openFile)
+                        .buttonStyle(.glass)
                         .controlSize(.large)
                 }
             }
@@ -149,8 +150,10 @@ private struct DiffViewerContent: View {
                 Text("This version of the file is \(size.formatted(.byteCount(style: .file))). Changes to files over \(DiffViewerModel.maximumFileSize.formatted(.byteCount(style: .file))) aren't shown.")
             } actions: {
                 if model.fileExists {
-                    Button("Open in Default App") {
-                        NSWorkspace.shared.open(model.root.appending(path: model.path, directoryHint: .notDirectory))
+                    // Same rule as the editor's button: a file that would run is only shown.
+                    let file = model.root.appending(path: model.path, directoryHint: .notDirectory)
+                    Button(ExternalFileOpen.runsCodeWhenOpened(file) ? "Show in Finder" : "Open in Default App") {
+                        ExternalFileOpen.openOrReveal(file)
                     }
                     .buttonStyle(.glass)
                     .controlSize(.large)

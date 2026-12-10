@@ -41,7 +41,7 @@ struct QuestionController {
         case .chose:
             if let page = draft.currentPage, page.options.indices.contains(draft.highlight) {
                 let option = page.options[draft.highlight]
-                ChatAnnouncement.post("\(option.title), \(draft.isChosen(option, on: draft.page) ? "chosen" : "not chosen")")
+                ChatAnnouncement.post("\(option.title), \(draft.isChosen(option, on: draft.page) ? String(localized: "chosen") : String(localized: "not chosen"))")
             }
         case .focusOther:
             if let name = draft.currentPage?.custom?.name { store.requestFocus(name) }
@@ -60,11 +60,11 @@ struct QuestionController {
     /// the cursor stays in the composer, so nothing else would say where the selection went.
     static func rowAnnouncement(in draft: QuestionDraft) -> String? {
         guard let page = draft.currentPage else { return nil }
-        let place = "\(draft.highlight + 1) of \(page.rowCount)"
-        if draft.highlight == page.otherRow { return "Something else, text field, \(place)" }
+        let place = String(localized: "\(draft.highlight + 1) of \(page.rowCount)")
+        if draft.highlight == page.otherRow { return String(localized: "Something else, text field, \(place)") }
         guard page.options.indices.contains(draft.highlight) else { return nil }
         let option = page.options[draft.highlight]
-        let chosen = draft.isChosen(option, on: draft.page) ? ", chosen" : ""
+        let chosen = draft.isChosen(option, on: draft.page) ? String(localized: ", chosen") : ""
         return [option.title, option.description].compactMap(\.self).joined(separator: ", ") + chosen + ", " + place
     }
 
@@ -157,7 +157,7 @@ struct QuestionCard: View {
 
     private var message: String {
         let text = elicitation.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? "\(agentName) has a question" : text
+        return text.isEmpty ? String(localized: "\(agentName) has a question") : text
     }
 
     var body: some View {
@@ -345,7 +345,7 @@ struct QuestionCard: View {
         .onContinuousHover { phase in hover(phase, row: index) }
         .help([option.title, option.description].compactMap(\.self).joined(separator: "\n"))
         .accessibilityLabel([option.title, option.description].compactMap(\.self).joined(separator: ", "))
-        .accessibilityValue("\(isChosen ? "Chosen, " : "")\(index + 1) of \(page.rowCount)")
+        .accessibilityValue("\(isChosen ? String(localized: "Chosen, ") : "")\(index + 1) of \(page.rowCount)")
         .accessibilityAddTraits(isChosen ? .isSelected : [])
         .accessibilityIdentifier("chat.question.option.\(index + 1)")
     }
@@ -482,6 +482,7 @@ struct QuestionCard: View {
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .fixedSize()
+            .help("Skip This Question")
             .accessibilityIdentifier("chat.question.decline")
     }
 
@@ -553,7 +554,7 @@ struct QuestionCard: View {
         .controlSize(.large)
         .animation(reduceMotion ? nil : Motion.selection, value: state)
         .onChange(of: state) { _, state in
-            if state == .done { ChatAnnouncement.post("Done") }
+            if state == .done { ChatAnnouncement.post(String(localized: "Done")) }
         }
     }
 }

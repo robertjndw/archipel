@@ -35,9 +35,9 @@ enum FindKeys {
     /// saying it early would be wrong.
     static func status(query: String, currentIndex: Int?, count: Int, isUpToDate: Bool) -> String? {
         guard ChatFindSearch.isSearchable(query) else { return nil }
-        guard count > 0 else { return isUpToDate ? "Not Found" : nil }
+        guard count > 0 else { return isUpToDate ? String(localized: "Not Found") : nil }
         guard let currentIndex else { return "\(count)" }
-        return "\(currentIndex + 1) of \(count)"
+        return String(localized: "\(currentIndex + 1) of \(count)")
     }
 
     /// What VoiceOver is told when a search is answered or moves to another hit. The cursor stays in
@@ -61,9 +61,9 @@ enum FindKeys {
     /// The same for VoiceOver, which should not have to make sense of "3 of 17" on its own.
     static func spokenStatus(query: String, currentIndex: Int?, count: Int, isUpToDate: Bool) -> String? {
         guard ChatFindSearch.isSearchable(query) else { return nil }
-        guard count > 0 else { return isUpToDate ? "No matches" : nil }
-        guard let currentIndex else { return count == 1 ? "1 match" : "\(count) matches" }
-        return "Match \(currentIndex + 1) of \(count)"
+        guard count > 0 else { return isUpToDate ? String(localized: "No matches") : nil }
+        guard let currentIndex else { return count == 1 ? String(localized: "1 match") : String(localized: "\(count) matches") }
+        return String(localized: "Match \(currentIndex + 1) of \(count)")
     }
 }
 
@@ -107,25 +107,20 @@ struct ChatFindBar: View {
                 .accessibilityHidden(status == nil)
                 .accessibilityIdentifier("chat.find.count")
             HStack(spacing: 0) {
-                stepButton("Previous Match", symbol: "chevron.up", shortcut: "\u{21E7}\u{2318}G", identifier: "chat.find.previous") {
+                stepButton(String(localized: "Previous Match"), symbol: "chevron.up", shortcut: "\u{21E7}\u{2318}G", identifier: "chat.find.previous") {
                     find.step(forward: false)
                 }
-                stepButton("Next Match", symbol: "chevron.down", shortcut: "\u{2318}G", identifier: "chat.find.next") {
+                stepButton(String(localized: "Next Match"), symbol: "chevron.down", shortcut: "\u{2318}G", identifier: "chat.find.next") {
                     find.step(forward: true)
                 }
             }
             .disabled(!hasMatches)
-            Button("Done", action: close)
-                .buttonStyle(.borderless)
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 6)
-                .help("Close Find (Esc)")
-                .accessibilityIdentifier("chat.find.done")
+            stepButton(String(localized: "Close Find"), symbol: "xmark", shortcut: "Esc", identifier: "chat.find.done", action: close)
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
         .frame(height: Self.height)
-        .glassEffect(.regular, in: .rect(cornerRadius: ChatMetrics.surfaceRadius, style: .continuous))
+        .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Find")
         .accessibilityIdentifier("chat.find")
@@ -147,8 +142,8 @@ struct ChatFindBar: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)
-        // Neutral like Done and like the system's own find bars; the borderless style would
-        // draw them in the accent color, also while they are disabled.
+        // Neutral like the system's own find bars; the borderless style would draw them in the
+        // accent color, also while they are disabled.
         .foregroundStyle(.secondary)
         .help("\(title) (\(shortcut))")
         .accessibilityLabel(title)
@@ -176,12 +171,12 @@ private struct FindTextField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: NSFont.systemFontSize)
-        field.placeholderString = "Find"
+        field.placeholderString = String(localized: "Find")
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.lineBreakMode = .byTruncatingTail
         field.delegate = context.coordinator
-        field.setAccessibilityLabel("Find in Conversation")
+        field.setAccessibilityLabel(String(localized: "Find in Conversation"))
         field.setAccessibilityIdentifier("chat.find.field")
         return field
     }

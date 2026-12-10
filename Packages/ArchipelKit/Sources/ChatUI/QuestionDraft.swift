@@ -409,7 +409,7 @@ struct QuestionDraft: Equatable, Sendable {
         let pages = pages
         let title = pages.indices.contains(page) ? pages[page].field.title?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         if let title, !title.isEmpty { return title }
-        return "Question \(page + 1)"
+        return String(localized: "Question \(page + 1)")
     }
 
     /// The strip's steps: every question, then the review. Empty on a card with one question.
@@ -418,7 +418,7 @@ struct QuestionDraft: Equatable, Sendable {
         let questions = pages.indices.map { index in
             QuestionStep(id: index, title: stepTitle(of: index), isAnswered: isAnswered(index), isReview: false)
         }
-        return questions + [QuestionStep(id: pages.count, title: "Review", isAnswered: false, isReview: true)]
+        return questions + [QuestionStep(id: pages.count, title: String(localized: "Review"), isAnswered: false, isReview: true)]
     }
 
     /// Whether anything would be sent for the question.
@@ -620,51 +620,51 @@ enum QuestionWording {
         switch problem {
         case .required:
             switch field.kind {
-            case .singleChoice: return "Choose an option."
-            case .multipleChoice: return "Choose at least one option."
-            default: return "This is required."
+            case .singleChoice: return String(localized: "Choose an option.")
+            case .multipleChoice: return String(localized: "Choose at least one option.")
+            default: return String(localized: "This is required.")
             }
         case .wrongType:
             switch field.kind {
-            case .number: return "Enter a number."
-            case .integer: return "Enter a whole number."
-            default: return "This answer doesn't fit here."
+            case .number: return String(localized: "Enter a number.")
+            case .integer: return String(localized: "Enter a whole number.")
+            default: return String(localized: "This answer doesn't fit here.")
             }
         case let .tooShort(minimum):
-            return minimum == 1 ? "Enter at least 1 character." : "Enter at least \(minimum) characters."
+            return minimum == 1 ? String(localized: "Enter at least 1 character.") : String(localized: "Enter at least \(minimum) characters.")
         case let .tooLong(maximum):
-            return maximum == 1 ? "Enter at most 1 character." : "Enter at most \(maximum) characters."
+            return maximum == 1 ? String(localized: "Enter at most 1 character.") : String(localized: "Enter at most \(maximum) characters.")
         case .patternMismatch:
-            return "This isn't in the expected format."
+            return String(localized: "This isn't in the expected format.")
         case let .invalidFormat(format):
             switch format {
-            case .email: return "Enter an email address."
-            case .uri: return "Enter a full URL, such as https://example.com."
-            case .date: return "Enter a date."
-            case .dateTime: return "Enter a date and time."
-            case .unknown: return "This isn't in the expected format."
+            case .email: return String(localized: "Enter an email address.")
+            case .uri: return String(localized: "Enter a full URL, such as https://example.com.")
+            case .date: return String(localized: "Enter a date.")
+            case .dateTime: return String(localized: "Enter a date and time.")
+            case .unknown: return String(localized: "This isn't in the expected format.")
             }
         case .notAnOption:
-            return "Choose one of the options."
+            return String(localized: "Choose one of the options.")
         case .notAnInteger:
-            return "Enter a whole number."
+            return String(localized: "Enter a whole number.")
         case let .belowMinimum(minimum):
-            return "Enter \(number(minimum)) or more."
+            return String(localized: "Enter \(number(minimum)) or more.")
         case let .aboveMaximum(maximum):
-            return "Enter \(number(maximum)) or less."
+            return String(localized: "Enter \(number(maximum)) or less.")
         case let .tooFewItems(minimum):
-            return minimum == 1 ? "Choose at least one option." : "Choose at least \(minimum) options."
+            return minimum == 1 ? String(localized: "Choose at least one option.") : String(localized: "Choose at least \(minimum) options.")
         case let .tooManyItems(maximum):
-            return maximum == 1 ? "Choose only one option." : "Choose at most \(maximum) options."
+            return maximum == 1 ? String(localized: "Choose only one option.") : String(localized: "Choose at most \(maximum) options.")
         case .unsupported:
-            return "This can't be answered here."
+            return String(localized: "This can't be answered here.")
         }
     }
 
     /// "Database, question 1 of 3, answered", as VoiceOver reads a step of the strip.
     static func stepLabel(_ step: QuestionStep, of questions: Int) -> String {
-        if step.isReview { return "Review answers" }
-        return "\(step.title), question \(step.id + 1) of \(questions), \(step.isAnswered ? "answered" : "not answered")"
+        if step.isReview { return String(localized: "Review answers") }
+        return String(localized: "\(step.title), question \(step.id + 1) of \(questions), \(step.isAnswered ? String(localized: "answered") : String(localized: "not answered"))")
     }
 
     /// What VoiceOver hears when another page shows: the cursor stays in the composer, so
@@ -672,10 +672,10 @@ enum QuestionWording {
     static func pageAnnouncement(in draft: QuestionDraft) -> String? {
         if draft.isReviewing {
             let answered = draft.pages.indices.filter(draft.isAnswered).count
-            return "Review answers, \(answered) of \(draft.pages.count) answered"
+            return String(localized: "Review answers, \(answered) of \(draft.pages.count) answered")
         }
         guard let page = draft.currentPage else { return nil }
-        let place = "\(draft.stepTitle(of: draft.page)), question \(draft.page + 1) of \(draft.pages.count)"
+        let place = String(localized: "\(draft.stepTitle(of: draft.page)), question \(draft.page + 1) of \(draft.pages.count)")
         guard let prompt = page.prompt else { return place }
         return "\(place): \(prompt)"
     }
@@ -690,10 +690,10 @@ enum QuestionWording {
     static func outcome(of record: ChatQuestionRecord) -> String? {
         switch record.outcome {
         case .pending: nil
-        case let .answered(answers): answers.isEmpty ? "Answered" : answers.map(\.value).joined(separator: ", ")
-        case .declined: "Skipped"
-        case .cancelled: "Dismissed"
-        case .openedLink: "Opened link"
+        case let .answered(answers): answers.isEmpty ? String(localized: "Answered") : answers.map(\.value).joined(separator: ", ")
+        case .declined: String(localized: "Skipped")
+        case .cancelled: String(localized: "Dismissed")
+        case .openedLink: String(localized: "Opened link")
         }
     }
 
@@ -716,7 +716,10 @@ final class QuestionDrafts {
         var serial: Int
     }
 
-    private var drafts: [JSONRPCID: QuestionDraft] = [:]
+    /// By the agent's request id, with the question each was made for. An id says little on its
+    /// own: an agent that was started again numbers its requests from the start, so the id of an
+    /// old question can come back with another one.
+    private var drafts: [JSONRPCID: (asked: ChatElicitation, draft: QuestionDraft)] = [:]
     private(set) var focusRequest: FocusRequest?
     /// A page question the agent just said is done, shown as done for a moment before the card
     /// leaves.
@@ -729,15 +732,30 @@ final class QuestionDrafts {
     /// The draft for `elicitation`, fresh when nothing was given yet. Reading never stores, so
     /// it is safe in a view's body.
     func draft(for elicitation: ChatElicitation) -> QuestionDraft {
-        drafts[elicitation.id] ?? QuestionDraft(elicitation)
+        stored(for: elicitation) ?? QuestionDraft(elicitation)
     }
 
     @discardableResult
     func update<Result>(_ elicitation: ChatElicitation, _ body: (inout QuestionDraft) -> Result) -> Result {
-        var draft = draft(for: elicitation)
+        let stored = stored(for: elicitation)
+        var draft = stored ?? QuestionDraft(elicitation)
         let result = body(&draft)
-        if drafts[elicitation.id] != draft { drafts[elicitation.id] = draft }
+        if stored != draft { drafts[elicitation.id] = (elicitation, draft) }
         return result
+    }
+
+    /// The draft kept for `elicitation`, nil when there is none or it was made for another
+    /// question under the same id.
+    private func stored(for elicitation: ChatElicitation) -> QuestionDraft? {
+        guard let entry = drafts[elicitation.id], Self.isSameQuestion(entry.asked, elicitation) else { return nil }
+        return entry.draft
+    }
+
+    /// Whether `a` and `b` ask the same thing in the same place. What changes while a question is
+    /// open, such as waiting for a page to finish, does not count.
+    static func isSameQuestion(_ a: ChatElicitation, _ b: ChatElicitation) -> Bool {
+        a.id == b.id && a.message == b.message && a.content == b.content && a.sessionId == b.sessionId
+            && a.toolCallId == b.toolCallId && a.subagentID == b.subagentID
     }
 
     func requestFocus(_ field: String) {
@@ -749,6 +767,11 @@ final class QuestionDrafts {
     func keep(only ids: Set<JSONRPCID>) {
         let stale = drafts.keys.filter { !ids.contains($0) }
         for id in stale { drafts[id] = nil }
+    }
+
+    /// Drops every draft, for when the agent that asked is gone.
+    func removeAll() {
+        if !drafts.isEmpty { drafts = [:] }
     }
 
     func completed(_ elicitation: ChatElicitation) {

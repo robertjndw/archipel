@@ -27,7 +27,7 @@ struct WorktreeSheet: View {
     @State private var isRepository = true
     @State private var isWorking = false
     /// What the spinner is for, so a slow create does not look like a hang.
-    @State private var workingLabel = "Creating Worktree…"
+    @State private var workingLabel = String(localized: "Creating Worktree…")
     /// Held so Cancel and closing the sheet stop a create that is still running.
     @State private var addTask: Task<Void, Never>?
     /// Where a new branch starts when the project names no base branch. Nil means HEAD.
@@ -69,7 +69,7 @@ struct WorktreeSheet: View {
                     }
                 }
             } else {
-                Label("\(project.name) is not a git repository, so it cannot have worktrees.", systemImage: "exclamationmark.triangle")
+                Label("\(project.name) isn't a git repository, so it can't have worktrees.", systemImage: "exclamationmark.triangle")
             }
         }
         .formStyle(.grouped)
@@ -124,7 +124,7 @@ struct WorktreeSheet: View {
 
     private func searchField(rows: [Suggestion]) -> some View {
         SheetSearchField(
-            title: "Branch", prompt: filter.prompt, text: $query, isFocused: $queryFocused,
+            title: String(localized: "Branch"), prompt: filter.prompt, text: $query, isFocused: $queryFocused,
             onMove: { moveSelection($0, count: rows.count) }
         ) {
             if isWorking {
@@ -202,14 +202,14 @@ struct WorktreeSheet: View {
         if !isLoaded {
             ProgressView().controlSize(.small)
         } else {
-            Text(query.isEmpty ? filter.emptyMessage : "No \(filter.noun) match “\(query)”.")
+            Text(query.isEmpty ? filter.emptyMessage : String(localized: "No \(filter.noun) match “\(query)”."))
         }
     }
 
     // MARK: State
 
     private var baseBranch: String {
-        (model.workspace.project(id: project.id) ?? project).baseBranch ?? remoteDefaultBranch ?? "the current HEAD"
+        (model.workspace.project(id: project.id) ?? project).baseBranch ?? remoteDefaultBranch ?? String(localized: "the current HEAD")
     }
 
     private var selectedSuggestion: Suggestion? {
@@ -231,9 +231,9 @@ struct WorktreeSheet: View {
 
     private func actionTitle(for selected: Suggestion?) -> String {
         switch selected?.kind {
-        case .create, .placeholder: "Create"
-        case .open: "Open"
-        default: "Add"
+        case .create, .placeholder: String(localized: "Create")
+        case .open: String(localized: "Open")
+        default: String(localized: "Add")
         }
     }
 
@@ -276,26 +276,26 @@ struct WorktreeSheet: View {
                 Suggestion(
                     kind: .worktree(entry.path),
                     title: entry.branch ?? entry.path.lastPathComponent,
-                    detail: "Worktree on disk",
+                    detail: String(localized: "Worktree on disk"),
                     help: entry.path.abbreviatedPath
                 )
             }
         }
         if filter.includes(.branch) {
-            candidates += branches.map { Suggestion(kind: .branch, title: $0, detail: "Branch") }
+            candidates += branches.map { Suggestion(kind: .branch, title: $0, detail: String(localized: "Branch")) }
             candidates += remoteBranches.map { branch in
                 let name = Self.localName(ofRemoteBranch: branch) ?? branch
                 return Suggestion(
                     kind: .remoteBranch,
                     title: branch,
-                    detail: "Remote",
-                    help: "Creates \(name) tracking \(branch)"
+                    detail: String(localized: "Remote"),
+                    help: String(localized: "Creates \(name) tracking \(branch)")
                 )
             }
         }
         if filter.includes(.open) {
             candidates += current.worktrees.map {
-                Suggestion(kind: .open($0.id), title: $0.displayName, detail: "In the sidebar", help: $0.path.abbreviatedPath)
+                Suggestion(kind: .open($0.id), title: $0.displayName, detail: String(localized: "In the sidebar"), help: $0.path.abbreviatedPath)
             }
         }
 
@@ -310,9 +310,9 @@ struct WorktreeSheet: View {
         if showsPlaceholder {
             rows.insert(Suggestion(
                 kind: .placeholder,
-                title: "Start Without a Branch",
-                detail: "from \(baseBranch)",
-                help: "Creates a branch with a generated name from \(baseBranch). You choose the real name when you publish it."
+                title: String(localized: "Start Without a Branch"),
+                detail: String(localized: "from \(baseBranch)"),
+                help: String(localized: "Creates a branch with a generated name from \(baseBranch). You choose the real name when you publish it.")
             ), at: 0)
         }
         guard filter.includes(.create), let name = createName else { return rows }
@@ -320,8 +320,8 @@ struct WorktreeSheet: View {
         let create = Suggestion(
             kind: .create,
             title: name,
-            detail: "from \(baseBranch)",
-            help: "Creates \(name) from \(baseBranch) in \(model.worktreePath(for: current, branch: name).abbreviatedPath)"
+            detail: String(localized: "from \(baseBranch)"),
+            help: String(localized: "Creates \(name) from \(baseBranch) in \(model.worktreePath(for: current, branch: name).abbreviatedPath)")
         )
         // An exact hit beats creating; otherwise Return should do what was typed.
         if let first = rows.first, first.title.caseInsensitiveCompare(typed) == .orderedSame {
@@ -400,8 +400,8 @@ struct WorktreeSheet: View {
 
     private func add(_ suggestion: Suggestion, releasingLeftover: Bool = false) async {
         workingLabel = switch suggestion.kind {
-        case .create, .placeholder, .branch, .remoteBranch: "Creating Worktree…"
-        case .worktree, .open: "Adding Worktree…"
+        case .create, .placeholder, .branch, .remoteBranch: String(localized: "Creating Worktree…")
+        case .worktree, .open: String(localized: "Adding Worktree…")
         }
         defer { isWorking = false }
         do {
@@ -425,7 +425,7 @@ struct WorktreeSheet: View {
             }
             if let fetchFailure = creation?.baseFetchFailure {
                 // The worktree exists and is selected behind the sheet; this only says what it is based on.
-                note = "The worktree was created, but its starting point could not be fetched first, so it starts from what the last fetch brought.\n\n\(fetchFailure)"
+                note = String(localized: "The worktree was created, but its starting point couldn't be fetched first, so it starts from what the last fetch brought.\n\n\(fetchFailure)")
             } else {
                 dismiss()
             }
@@ -449,19 +449,19 @@ extension WorktreeSheet {
 
         var title: String {
             switch self {
-            case .all: "Everything"
-            case .branches: "Branches"
-            case .worktrees: "Worktrees on Disk"
-            case .sidebar: "In the Sidebar"
+            case .all: String(localized: "Everything")
+            case .branches: String(localized: "Branches")
+            case .worktrees: String(localized: "Worktrees on Disk")
+            case .sidebar: String(localized: "In the Sidebar")
             }
         }
 
         var noun: String {
             switch self {
-            case .all: "results"
-            case .branches: "branches"
-            case .worktrees: "worktrees"
-            case .sidebar: "sidebar items"
+            case .all: String(localized: "results")
+            case .branches: String(localized: "branches")
+            case .worktrees: String(localized: "worktrees")
+            case .sidebar: String(localized: "sidebar items")
             }
         }
 
@@ -476,18 +476,18 @@ extension WorktreeSheet {
 
         var prompt: String {
             switch self {
-            case .all: "Search branches or name a new one"
-            case .branches: "Search branches or name a new one"
-            case .worktrees: "Search worktrees on disk"
-            case .sidebar: "Search the sidebar"
+            case .all: String(localized: "Search branches or name a new one")
+            case .branches: String(localized: "Search branches or name a new one")
+            case .worktrees: String(localized: "Search worktrees on disk")
+            case .sidebar: String(localized: "Search the sidebar")
             }
         }
 
         var emptyMessage: String {
             switch self {
-            case .all, .branches: "Type a name to create a new branch."
-            case .worktrees: "This repository has no other worktrees."
-            case .sidebar: "Nothing from this project is in the sidebar."
+            case .all, .branches: String(localized: "Type a name to create a new branch.")
+            case .worktrees: String(localized: "This repository has no other worktrees.")
+            case .sidebar: String(localized: "Nothing from this project is in the sidebar.")
             }
         }
 
@@ -559,7 +559,7 @@ private struct SuggestionRow: View {
         SearchResultRow(
             symbol: suggestion.symbol,
             title: title,
-            detail: isInvalid ? "Not a valid branch name" : suggestion.detail,
+            detail: isInvalid ? String(localized: "Not a valid branch name") : suggestion.detail,
             detailIsWarning: isInvalid,
             isSelected: isSelected
         )
@@ -637,7 +637,7 @@ private let previewWorktrees = [
 #Preview("Created without fetching") {
     WorktreeSheet(
         previewing: PreviewFixtures.appProject,
-        note: "The worktree was created, but its starting point could not be fetched first, so it starts from what the last fetch brought.\n\nCould not resolve host: github.com"
+        note: "The worktree was created, but its starting point couldn't be fetched first, so it starts from what the last fetch brought.\n\nCould not resolve host: github.com"
     )
     .environment(AppModel.preview())
 }

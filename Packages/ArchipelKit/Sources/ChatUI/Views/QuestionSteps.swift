@@ -105,7 +105,7 @@ private struct QuestionStepLabel: View {
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
         .animation(reduceMotion ? nil : Motion.selection, value: step.isAnswered)
-        .help(step.isReview ? "Review Answers" : step.title)
+        .help(step.isReview ? String(localized: "Review Answers") : step.title)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
         .accessibilityIdentifier(step.isReview ? "chat.question.step.review" : "chat.question.step.\(step.id + 1)")
@@ -214,7 +214,7 @@ struct QuestionReview: View {
             }
         }
         .help("Change This Answer")
-        .accessibilityLabel("\(row.title): \(row.answer ?? "No answer")")
+        .accessibilityLabel("\(row.title): \(row.answer ?? String(localized: "No answer"))")
         .accessibilityValue("\(row.id + 1) of \(rows.count)")
         .accessibilityHint("Goes back to this question")
         .accessibilityIdentifier("chat.question.review.row.\(row.id + 1)")

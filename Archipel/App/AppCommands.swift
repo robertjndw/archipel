@@ -42,7 +42,7 @@ struct AppCommands: Commands {
         }
         CommandMenu("Go") { GoMenuItems(model: model, actions: actions) }
         CommandMenu("Project") { ProjectMenuItems(model: model, actions: actions) }
-        CommandMenu("Islands") { IslandMenuItems(model: model) }
+        CommandMenu("Islands") { IslandMenuItems(model: model, actions: actions) }
         CommandMenu("Tab") { TabMenuItems(model: model, actions: actions) }
         // The default item only leads to the system's "help isn't available" message.
         CommandGroup(replacing: .help) {
@@ -279,7 +279,7 @@ struct AppActions {
 
     var removeWorktreesTitle: String {
         let count = removableWorktrees.count
-        return count > 1 ? "Remove \(count) Worktrees…" : "Remove Worktree…"
+        return count > 1 ? String(localized: "Remove \(count) Worktrees…") : String(localized: "Remove Worktree…")
     }
 
     func removeSelectedWorktree() {
@@ -412,14 +412,14 @@ private struct FileMenuItems: View {
         // Every enabled agent gets an item, but only the first three get a shortcut: zipping with
         // the modifiers would drop the agents past the third from the menu altogether.
         ForEach(Array(model.agentsInMenuOrder.enumerated()), id: \.element.id) { index, agent in
-            Button("New \(agent.displayName) Session", symbol: agent.symbolName) {
+            Button(String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName) {
                 if let worktree { actions.inMainWindow { model.newSession(in: worktree.id, agent: agent) } }
             }
             .keyboardShortcut(index < Self.newSessionModifiers.count ? KeyboardShortcut("t", modifiers: Self.newSessionModifiers[index]) : nil)
             .disabled(worktree == nil || !model.canStartSession(with: agent))
         }
         PresetMenu(model: model, actions: actions, worktree: worktree?.id)
-        OpenInMenu(model: model, worktree: worktree?.id)
+        OpenInMenu(model: model, actions: actions, worktree: worktree?.id)
         if model.settings.orchestratorEnabled {
             // Control-Command, where the presets already are: the T keys with Command, Option and
             // Shift belong to the first three agents.
@@ -445,6 +445,7 @@ private struct FileMenuItems: View {
 /// alternate of them left to give.
 private struct OpenInMenu: View {
     let model: AppModel
+    let actions: AppActions
     let worktree: Worktree.ID?
 
     var body: some View {
@@ -453,8 +454,8 @@ private struct OpenInMenu: View {
             Menu("Open In", systemImage: "rectangle.on.rectangle") {
                 ForEach(agents, id: \.id) { agent in
                     let other = model.defaultInterface(for: agent).other
-                    Button("New \(agent.displayName) Session in \(other.title)", symbol: agent.symbolName) {
-                        if let worktree { model.newSession(in: worktree, agent: agent, interface: other) }
+                    Button(String(localized: "New \(agent.displayName) Session in \(other.title)"), symbol: agent.symbolName) {
+                        if let worktree { actions.inMainWindow { model.newSession(in: worktree, agent: agent, interface: other) } }
                     }
                     .disabled(worktree == nil || !model.canStartSession(with: agent))
                 }
@@ -626,17 +627,19 @@ private struct ProjectMenuItems: View {
     var body: some View {
         let worktree = model.selectedWorktree
         let project = model.project(ofWorktree: worktree?.id)
+        // A missing folder has nowhere to run, as for the New Session items.
+        let canRun = model.worktreeForNewSession(worktree?.id) != nil
         Button("Run", systemImage: "play") {
             if let worktree { actions.inMainWindow { model.runProject(in: worktree.id) } }
         }
         .keyboardShortcut("r")
-        .disabled(worktree == nil)
+        .disabled(!canRun)
         Button("Run Setup Script", systemImage: "wrench.and.screwdriver") {
-            if let worktree { model.startScript(.setup, in: worktree.id) }
+            if let worktree { actions.inMainWindow { model.startScript(.setup, in: worktree.id) } }
         }
-        .disabled(project?.scripts.setupCommand == nil)
+        .disabled(!canRun || project?.scripts.setupCommand == nil)
         Divider()
-        Button(model.preferredEditor.map { "Open in \($0.name)" } ?? "Open in Editor", systemImage: "chevron.left.forwardslash.chevron.right") {
+        Button(model.preferredEditor.map { String(localized: "Open in \($0.name)") } ?? String(localized: "Open in Editor"), systemImage: "chevron.left.forwardslash.chevron.right") {
             if let worktree { model.openInEditor(worktree.path) }
         }
         .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -688,6 +691,7 @@ private struct SyncMenuItems: View {
 
 private struct IslandMenuItems: View {
     let model: AppModel
+    let actions: AppActions
 
     var body: some View {
         let islands = model.workspace.islands
@@ -695,15 +699,15 @@ private struct IslandMenuItems: View {
             if model.readyForSheet() { model.isCreatingIsland = true }
         }
         Divider()
-        Button("Next Island", systemImage: "chevron.right") { model.selectAdjacentIsland(offset: 1) }
+        Button("Next Island", systemImage: "chevron.right") { actions.inMainWindow { model.selectAdjacentIsland(offset: 1) } }
             .keyboardShortcut("]", modifiers: [.command, .control])
             .disabled(islands.count < 2)
-        Button("Previous Island", systemImage: "chevron.left") { model.selectAdjacentIsland(offset: -1) }
+        Button("Previous Island", systemImage: "chevron.left") { actions.inMainWindow { model.selectAdjacentIsland(offset: -1) } }
             .keyboardShortcut("[", modifiers: [.command, .control])
             .disabled(islands.count < 2)
         Divider()
         ForEach(Array(islands.prefix(9).enumerated()), id: \.element.id) { index, island in
-            Button(island.name, systemImage: island.symbol) { model.selectIsland(at: index) }
+            Button(island.name, systemImage: island.symbol) { actions.inMainWindow { model.selectIsland(at: index) } }
                 // A key equivalent swallows the key even when its item does nothing. With a single
                 // island there is nowhere to switch to, and Ctrl-1 belongs to the terminal.
                 .keyboardShortcut(islands.count > 1 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .control) : nil)
@@ -761,14 +765,14 @@ private struct TabMenuItems: View {
                 let run = actions.focusedRun
                 let pause = run.flatMap { OrchestratorTab.pauseAction(for: $0.run) }
                 // Named even when disabled, so the item does not read as missing.
-                Button(pause?.title ?? "Pause Run", systemImage: pause?.symbol ?? "pause") {
+                Button(pause?.title ?? String(localized: "Pause Run"), systemImage: pause?.symbol ?? "pause") {
                     if let run, let pause { OrchestratorTab.perform(pause, on: run) }
                 }
                 .disabled(pause == nil)
             }
         }
         Divider()
-        Button("Next Session Needing Attention", systemImage: "bell.badge") { model.selectNextNeedingAttention() }
+        Button("Next Session Needing Attention", systemImage: "bell.badge") { actions.inMainWindow { model.selectNextNeedingAttention() } }
             .keyboardShortcut("u", modifiers: [.command, .shift])
         Button(model.needsMeFilterTitle, systemImage: model.needsMeFilterSymbol) { model.toggleNeedsMeFilter() }
             .keyboardShortcut("u", modifiers: [.command, .option])

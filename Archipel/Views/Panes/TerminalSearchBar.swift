@@ -37,9 +37,9 @@ private struct TerminalSearchField: View {
 
     private var count: String? {
         guard !needle.isEmpty, let total else { return nil }
-        if total == 0 { return "No matches" }
-        guard let selected else { return total == 1 ? "1 match" : "\(total) matches" }
-        return "\(selected + 1) of \(total)"
+        if total == 0 { return String(localized: "No matches") }
+        guard let selected else { return total == 1 ? String(localized: "1 match") : String(localized: "\(total) matches") }
+        return String(localized: "\(selected + 1) of \(total)")
     }
 
     var body: some View {
@@ -60,17 +60,20 @@ private struct TerminalSearchField: View {
                 .onExitCommand(perform: close)
             if let count {
                 Text(count)
-                    .font(.caption)
+                    .font(.callout)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
             Group {
                 Button("Previous Match", systemImage: "chevron.up", action: previous)
+                    .help("Previous Match (\u{21E7}\u{2318}G)")
                     .accessibilityIdentifier("terminal.search.previous")
                 Button("Next Match", systemImage: "chevron.down", action: next)
+                    .help("Next Match (\u{2318}G)")
                     .accessibilityIdentifier("terminal.search.next")
                 Button("Close Find", systemImage: "xmark", action: close)
+                    .help("Close Find (Esc)")
                     .accessibilityIdentifier("terminal.search.close")
             }
             .labelStyle(.iconOnly)

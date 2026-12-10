@@ -271,7 +271,7 @@ struct RootView: View {
 
     private var closingFileName: String {
         if case .file(let url)? = model.tabAwaitingCloseDecision?.content { return url.lastPathComponent }
-        return "this file"
+        return String(localized: "this file")
     }
 
     private var projectAddingWorktree: Binding<Project?> {

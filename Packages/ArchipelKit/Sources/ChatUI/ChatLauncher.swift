@@ -69,21 +69,21 @@ public enum ChatLaunchError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case let .cliNotInstalled(agentName):
-            "\(agentName) is not installed."
+            String(localized: "\(agentName) isn't installed.")
         case let .notInRegistry(agentName):
-            "\(agentName) isn't available as a chat right now."
+            String(localized: "\(agentName) isn't available as a chat right now.")
         case let .unsupportedDistribution(agentName):
-            "\(agentName) can't run as a chat on this Mac."
+            String(localized: "\(agentName) can't run as a chat on this Mac.")
         case let .nodeMissing(agentName):
-            "Node.js is required to run \(agentName) as a chat."
+            String(localized: "Node.js is required to run \(agentName) as a chat.")
         case let .commandNotFound(agentName, command):
-            "\(agentName) needs \"\(command)\" to run as a chat, but it wasn't found."
+            String(localized: "\(agentName) needs \"\(command)\" to run as a chat, but it wasn't found.")
         case let .installFailed(agentName, reason):
-            "Couldn't install \(agentName). \(reason)"
+            String(localized: "Couldn't install \(agentName). \(reason)")
         case .registryUnreachable:
-            "Couldn't reach the registry."
+            String(localized: "Couldn't reach the registry.")
         case let .adapterNotInstalled(agentName):
-            "The chat adapter for \(agentName) isn't installed yet."
+            String(localized: "The chat adapter for \(agentName) isn't installed yet.")
         }
     }
 }
@@ -359,7 +359,8 @@ public struct ChatLauncher: Sendable {
     /// The distribution as it was for `installed`, when the index describes `listed`.
     ///
     /// A binary's archive address only matters for downloading, which an existing install skips,
-    /// so it passes as is. An npm spec names its version, and the installer only recognises an
+    /// so it passes as is; how to run either kind comes from what the install recorded, except in
+    /// installs older than that record, which go by `distribution`. An npm spec names its version, and the installer only recognises an
     /// install made from the same spec, so the version in it is swapped; when the spec does not
     /// follow the registry's version there is no telling what it was, and nil sends the caller to
     /// a fresh install instead.

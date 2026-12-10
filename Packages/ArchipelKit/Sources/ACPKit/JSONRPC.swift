@@ -70,7 +70,7 @@ public struct JSONRPCError: Error, Sendable, Hashable, Codable, CustomStringConv
     public var isCancelled: Bool { code == Self.requestCancelled }
 
     public var description: String {
-        message.isEmpty ? "JSON-RPC error \(code)" : "\(message) (\(code))"
+        message.isEmpty ? String(localized: "JSON-RPC error \(code)") : "\(message) (\(code))"
     }
 }
 

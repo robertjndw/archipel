@@ -56,9 +56,9 @@ struct TaskEditor: View {
                         .onSubmit { commit() }
                         .accessibilityIdentifier("orchestrator.task.title")
                     RunSegmentedSwitch(
-                        segments: [.init(title: "Edits Code", value: TaskKind.write), .init(title: "Read-Only", value: TaskKind.readOnly)],
+                        segments: [.init(title: String(localized: "Edits Code"), value: TaskKind.write), .init(title: String(localized: "Read-Only"), value: TaskKind.readOnly)],
                         selection: $kind,
-                        label: "Kind"
+                        label: String(localized: "Kind")
                     )
                     .help("A read-only task may look but not change files, and can run next to other read-only tasks.")
                 }
@@ -66,7 +66,7 @@ struct TaskEditor: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 6) {
-                    RunSectionTitle("Instructions")
+                    RunSectionTitle(String(localized: "Instructions"))
                     TextEditor(text: $instructions)
                         .font(.body)
                         .scrollContentBackground(.hidden)
@@ -81,7 +81,7 @@ struct TaskEditor: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 8) {
-                    RunSectionTitle("Acceptance Checks")
+                    RunSectionTitle(String(localized: "Acceptance Checks"))
                     ForEach($checks) { $check in
                         checkRow($check)
                             .transition(.opacity)

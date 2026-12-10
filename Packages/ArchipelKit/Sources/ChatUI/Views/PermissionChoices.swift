@@ -57,10 +57,10 @@ struct PermissionChoices: Equatable, Sendable {
         }
 
         if let option = take(.allowOnce) {
-            primary = Self.choice(option, role: .allow, fallback: "Allow")
+            primary = Self.choice(option, role: .allow, fallback: String(localized: "Allow"))
         }
         if let option = take(.rejectOnce, .rejectAlways) {
-            reject = Self.choice(option, role: .reject, fallback: "Don't Allow")
+            reject = Self.choice(option, role: .reject, fallback: String(localized: "Don't Allow"))
         }
         for option in rest {
             let role: PermissionChoice.Role = switch option.kind {

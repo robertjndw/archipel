@@ -25,7 +25,7 @@ struct QuestionRecordRow: View {
             // Not `disabled`, which would dim the line: it is part of the record either way.
             .allowsHitTesting(canExpand)
             .help(record.message)
-            .accessibilityLabel(outcome.map { "Question: \(record.message), \($0)" } ?? "Question: \(record.message)")
+            .accessibilityLabel(outcome.map { String(localized: "Question: \(record.message), \($0)") } ?? String(localized: "Question: \(record.message)"))
             .accessibilityValue(canExpand ? (isExpanded ? "Expanded" : "Collapsed") : "")
             .accessibilityIdentifier("chat.questionRecord")
 

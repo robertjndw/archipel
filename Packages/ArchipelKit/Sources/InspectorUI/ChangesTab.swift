@@ -145,20 +145,26 @@ final class ChangesModel {
         perform { try await $0.unstage(paths, in: $1) }
     }
 
-    /// Everything except unmerged files. `git add -A` would mark those as resolved with their
-    /// conflict markers still in them, which is what `CommitControl` keeps Commit All from doing.
-    /// Staging one of them stays a deliberate click on its own row.
     func stageAll() {
         perform { git, root in
             // Asked now rather than read off the screen, where a merge an agent started a moment
             // ago may not have arrived yet.
-            let status = try await git.status(in: root)
-            guard status.unstaged.contains(where: { $0.kind == .conflicted }) else {
-                return try await git.stageAll(in: root)
-            }
-            let rest = status.unstaged.filter { $0.kind != .conflicted }
-            try await git.stage(rest.flatMap { [$0.path] + [$0.originalPath].compactMap(\.self) }, in: root)
+            let paths = Self.pathsToStageAll(try await git.status(in: root).unstaged)
+            guard !paths.isEmpty else { return }
+            try await git.stage(paths, in: root)
         }
+    }
+
+    /// What Stage All and Commit All stage: every unstaged entry except two kinds that
+    /// `git add -A` would get wrong. An unmerged file would be marked resolved with its conflict
+    /// markers still in it, which is what `CommitControl` keeps Commit All from doing. A folder
+    /// is a nested repository or linked worktree (see `isDiscardable`), and would go in as an
+    /// embedded repository that clones cannot check out. Staging either stays a deliberate click
+    /// on its own row.
+    nonisolated static func pathsToStageAll(_ unstaged: [GitFileChange]) -> [String] {
+        unstaged
+            .filter { $0.kind != .conflicted && !$0.isDirectory }
+            .flatMap { [$0.path] + [$0.originalPath].compactMap(\.self) }
     }
 
     func unstageAll() {
@@ -187,12 +193,12 @@ final class ChangesModel {
             // Otherwise the dialog closes and nothing says why the file is as it was.
             let name = (change.path as NSString).lastPathComponent
             if listed.contains(where: { $0.path == change.path }) {
-                actionError = "Nothing was discarded: \(name) changed while the question was open. Look at it again before you discard it."
+                actionError = String(localized: "Nothing was discarded: \(name) changed while the question was open. Look at it again before you discard it.")
             } else {
                 // Committed, staged or reverted behind the dialog, by an agent as a rule.
                 actionError = staged
-                    ? "Nothing was discarded: \(name) is no longer staged."
-                    : "Nothing was discarded: \(name) has no unstaged changes any more."
+                    ? String(localized: "Nothing was discarded: \(name) is no longer staged.")
+                    : String(localized: "Nothing was discarded: \(name) has no unstaged changes any more.")
             }
             return
         }
@@ -233,17 +239,17 @@ final class ChangesModel {
         guard skipped > 0 else { return nil }
         let single = skipped == 1
         let reason = if gone == 0 {
-            "changed while the question was open"
+            String(localized: "changed while the question was open")
         } else if changed == 0 {
-            single ? "has no unstaged changes any more" : "have no unstaged changes any more"
+            single ? String(localized: "has no unstaged changes any more") : String(localized: "have no unstaged changes any more")
         } else {
-            "changed or lost their unstaged changes while the question was open"
+            String(localized: "changed or lost their unstaged changes while the question was open")
         }
         if discardedAny {
-            return "\(single ? "1 file" : "\(skipped) files") \(reason) and \(single ? "was" : "were") not discarded."
+            return "\(single ? String(localized: "1 file") : String(localized: "\(skipped) files")) \(reason) " + (single ? String(localized: "and wasn't discarded.") : String(localized: "and weren't discarded."))
         }
-        let advice = changed == 0 ? "" : " Look at \(single ? "it" : "them") again before you discard \(single ? "it" : "them")."
-        return "Nothing was discarded: the \(single ? "file" : "files") \(reason).\(advice)"
+        let advice = changed == 0 ? "" : (single ? String(localized: " Look at it again before you discard it.") : String(localized: " Look at them again before you discard them."))
+        return String(localized: "Nothing was discarded: the \(single ? String(localized: "file") : String(localized: "files")) \(reason).") + advice
     }
 
     /// Whether the entry stands for a folder. A staged nested repository is listed without the
@@ -271,15 +277,15 @@ final class ChangesModel {
             // was staged, the agent has since committed or reset it, and staging everything now
             // would commit files the user never offered, untracked ones included.
             guard fresh.isEnabled, !(offered == .commit && fresh.mode == .commitAll) else {
-                throw GitError(message: "The changes are no longer what the list showed, so nothing was committed. Look at them again before you commit.")
+                throw GitError(message: String(localized: "The changes are no longer what the list showed, so nothing was committed. Look at them again before you commit."))
             }
             let stagesFirst = fresh.mode == .commitAll
-            if stagesFirst { try await git.stageAll(in: root) }
+            if stagesFirst { try await git.stage(Self.pathsToStageAll(status.unstaged), in: root) }
             do {
                 try await git.commit(message: text, in: root)
             } catch where stagesFirst {
                 // Without this the user would see only the hook output and not know the files moved to staged.
-                throw GitError(message: "All changes were staged, but the commit failed. They remain staged.\n\(error.localizedDescription)")
+                throw GitError(message: String(localized: "All changes were staged, but the commit failed. They remain staged.") + "\n\(error.localizedDescription)")
             }
         } onSuccess: { [self] in
             commitCompletions += 1
@@ -417,6 +423,12 @@ final class ChangesModel {
 
     func change(for id: ChangeID) -> GitFileChange? {
         (id.staged ? status.staged : status.unstaged).first { $0.path == id.path }
+    }
+
+    /// A row that went away, because it was staged, committed or reverted, would otherwise still
+    /// be the selection when it comes back, and its first click would then select nothing new.
+    func dropSelectionIfUnlisted() {
+        if let selection, change(for: selection) == nil { self.selection = nil }
     }
 
     func url(for change: GitFileChange) -> URL {
@@ -580,34 +592,34 @@ enum DiscardRequest: Equatable {
 
     var title: String {
         switch self {
-        case .file(let change, _, _): "Discard changes to \((change.path as NSString).lastPathComponent)?"
-        case .allUnstaged(let changes): "Discard all \(changes.count) unstaged changes?"
+        case .file(let change, _, _): String(localized: "Discard changes to \((change.path as NSString).lastPathComponent)?")
+        case .allUnstaged(let changes): String(localized: "Discard all \(changes.count) unstaged changes?")
         }
     }
 
     var message: String {
         switch self {
         case .file(let change, let staged, let isFolder):
-            if change.kind == .untracked { return "This file is not tracked by Git. It will be moved to the Trash." }
+            if change.kind == .untracked { return String(localized: "This file isn't tracked by Git. It will be moved to the Trash.") }
             if staged {
                 // Files no commit holds go to the Trash, see `GitClient.discardStaged`.
                 switch change.kind {
                 case .added, .copied:
                     // But never a folder: that is a repository of its own, which only loses its entry.
-                    if isFolder { return "This folder is a Git repository of its own. Its entry will be removed from the index. The folder and everything in it stay where they are." }
-                    return "This file has never been committed. It will be removed from the index and moved to the Trash."
+                    if isFolder { return String(localized: "This folder is a Git repository of its own. Its entry will be removed from the index. The folder and everything in it stay where they are.") }
+                    return String(localized: "This file has never been committed. It will be removed from the index and moved to the Trash.")
                 case .renamed:
-                    let original = change.originalPath.map { ($0 as NSString).lastPathComponent } ?? "The old name"
-                    return "\(original) comes back as it was last committed. This file, with any changes made since the rename, will be moved to the Trash."
+                    let original = change.originalPath.map { ($0 as NSString).lastPathComponent } ?? String(localized: "The old name")
+                    return String(localized: "\(original) comes back as it was last committed. This file, with any changes made since the rename, will be moved to the Trash.")
                 default:
-                    return "Staged and unstaged changes to this file will be lost. This can't be undone."
+                    return String(localized: "Staged and unstaged changes to this file will be lost. This can't be undone.")
                 }
             }
             // Unstaged and added means `git add -N`: git holds no content for it, so it is trashed like an untracked file.
-            if change.kind == .added { return "Git has no copy of this file yet. It will be moved to the Trash." }
-            return "This can't be undone."
+            if change.kind == .added { return String(localized: "Git has no copy of this file yet. It will be moved to the Trash.") }
+            return String(localized: "This can't be undone.")
         case .allUnstaged:
-            return "Untracked files will be moved to the Trash. Changes to tracked files can't be recovered. Staged changes are kept."
+            return String(localized: "Untracked files will be moved to the Trash. Changes to tracked files can't be recovered. Staged changes are kept.")
         }
     }
 }
@@ -649,6 +661,7 @@ struct ChangesTab: View {
         .task { await model.refreshRemoteInfo() }
         .onChange(of: model.status.branch) { refreshRemoteInfo() }
         .onChange(of: model.status.upstream) { refreshRemoteInfo() }
+        .onChange(of: model.status) { model.dropSelectionIfUnlisted() }
         .onAppActivation(perform: refreshRemoteInfo)
         .confirmationDialog(
             discardRequest?.title ?? "",
@@ -783,8 +796,8 @@ struct ChangesTab: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
                             .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
                             .accessibilityHidden(true)
                         Text(title)
@@ -792,7 +805,7 @@ struct ChangesTab: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .contentTransition(.numericText(value: Double(changes.count)))
-                            .animation(reduceMotion ? nil : .smooth, value: changes.count)
+                            .animation(reduceMotion ? nil : Motion.disclosure, value: changes.count)
                     }
                     .contentShape(.rect)
                 }
@@ -850,6 +863,7 @@ private struct ChangeRow: View {
     let model: ChangesModel
     let requestDiscard: () -> Void
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let name = (change.path as NSString).lastPathComponent
@@ -895,13 +909,17 @@ private struct ChangeRow: View {
         }
         .padding(.trailing, ScrollerGutter.row)
         .onHover { isHovered = $0 }
-        .animation(Motion.hover, value: isHovered)
+        .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
         .modifier(FileDragModifier(url: change.kind == .deleted ? nil : model.url(for: change)))
         .help(help)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(staged ? "changes.staged" : "changes.unstaged")
         .accessibilityAction(named: staged ? "Unstage" : "Stage", toggleStage)
-        .accessibilityAction(named: "Discard") { if change.isDiscardable { requestDiscard() } }
+        .accessibilityActions {
+            if change.isDiscardable {
+                Button("Discard", action: requestDiscard)
+            }
+        }
     }
 
     private var help: String {
@@ -990,7 +1008,7 @@ private struct ErrorBanner: View {
             }
         }
         .padding(8)
-        .background(.orange.opacity(0.12), in: .rect(cornerRadius: 10))
+        .background(.orange.opacity(0.12), in: .rect(cornerRadius: CornerRadius.control))
         .padding(.horizontal, 8)
         .padding(.bottom, 6)
     }

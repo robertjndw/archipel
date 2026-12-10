@@ -209,6 +209,8 @@ final class AppModel {
     /// Ids of the agents whose executable is on the login PATH, for dimming the ones that are not.
     /// Holds every agent until the PATH is known, so nothing is dimmed on a guess.
     private(set) var installedAgentIDs = Set(AgentRegistry.builtIn.adapters.map(\.id))
+    /// Lookups overlap (timer, activation, a changed executable path); only the latest may apply.
+    @ObservationIgnored private var agentAvailabilityGeneration = 0
     /// False on a Mac without Xcode or the Command Line Tools; see `DeveloperTools`. Nothing may
     /// start git then, or the system's install dialog comes up.
     private(set) var isGitAvailable = true
@@ -377,15 +379,15 @@ final class AppModel {
             let comments = support.appending(path: "review-comments.json")
             let name = "review-comments" + String(backup.lastPathComponent.dropFirst("workspace".count))
             try? FileManager.default.copyItem(at: comments, to: backup.deletingLastPathComponent().appending(path: name))
-            problems.append("The workspace file was damaged, so Archipel started with an empty workspace; the old file was kept at \(backup.path).")
+            problems.append(String(localized: "The workspace file was damaged, so Archipel started with an empty workspace; the old file was kept at \(backup.path)."))
         } catch WorkspaceStore.LoadError.newerSchema {
             workspace = Workspace()
             canSave = false
-            problems.append("The workspace was saved by a newer version of Archipel, so it is shown empty and nothing you change will be saved until you update Archipel.")
+            problems.append(String(localized: "The workspace was saved by a newer version of Archipel, so it is shown empty and nothing you change will be saved until you update Archipel."))
         } catch {
             workspace = Workspace()
             canSave = false
-            problems.append("The workspace could not be read (\(error.localizedDescription)), so it is shown empty and nothing you change will be saved.")
+            problems.append(String(localized: "The workspace couldn't be read (\(error.localizedDescription)), so it is shown empty and nothing you change will be saved."))
         }
         // Ghostty reads this once at startup to find its terminfo and shell integration.
         if let resources = Bundle.main.resourceURL?.appending(path: "ghostty").path {
@@ -395,13 +397,13 @@ final class AppModel {
             terminalApp = try TerminalApp()
         } catch {
             terminalApp = nil
-            problems.append("The terminal engine failed to start (\(error.localizedDescription)), so no session can run.")
+            problems.append(String(localized: "The terminal engine failed to start (\(error.localizedDescription)), so no session can run."))
         }
         do {
             try hookServer.start()
             ownsHookSocket = true
         } catch {
-            problems.append("Agent status reporting could not start (\(error)), so the sidebar cannot show whether agents are working, waiting or done.")
+            problems.append(String(localized: "Agent status reporting couldn't start (\(error)), so the sidebar can't show whether agents are working, waiting or done."))
         }
         // Before anything below starts git. A few milliseconds, once.
         isGitAvailable = DeveloperTools.isGitInstalled()
@@ -499,7 +501,7 @@ final class AppModel {
 
     // MARK: Problems
 
-    static let gitMissingMessage = "Git is not installed, so branches, changes, pull requests and new worktrees are unavailable until you install the Xcode Command Line Tools (run xcode-select --install in Terminal)."
+    static let gitMissingMessage = String(localized: "Git isn't installed, so branches, changes, pull requests and new worktrees are unavailable until you install the Xcode Command Line Tools (run xcode-select --install in Terminal).")
 
     /// Everything that went wrong while starting, as the one message the alert shows. Each problem
     /// is a sentence of its own that says what the user is left without.
@@ -507,7 +509,7 @@ final class AppModel {
         switch problems.count {
         case 0: nil
         case 1: problems[0]
-        default: "Archipel started with \(problems.count) problems:\n\n" + problems.map { "• \($0)" }.joined(separator: "\n\n")
+        default: String(localized: "Archipel started with \(problems.count) problems:\n\n") + problems.map { "• \($0)" }.joined(separator: "\n\n")
         }
     }
 
@@ -744,6 +746,8 @@ final class AppModel {
     /// Looks for each agent's executable once the login PATH is known. A missing agent is otherwise
     /// only found out when a session fails to start.
     func refreshAgentAvailability() {
+        agentAvailabilityGeneration += 1
+        let generation = agentAvailabilityGeneration
         Task { [weak self] in
             guard let path = await self?.loginPATH.value else { return }
             guard let self else { return }
@@ -754,6 +758,7 @@ final class AppModel {
                     Self.locateExecutable($0.agent, override: $0.override, inPATH: path).path != nil
                 }.map(\.agent.id))
             }.value
+            guard generation == self.agentAvailabilityGeneration else { return }
             if installed != self.installedAgentIDs { self.installedAgentIDs = installed }
             // Until the user picks one, the default is an agent that can actually start.
             if let first = agents.first(where: {
@@ -1050,10 +1055,10 @@ final class AppModel {
         guard isGitAvailable, let entries = try? await git.worktrees(of: project.folderURL) else { return }
         for entry in entries where entry.isPrunable && entry.branch == branch {
             if let moved = WorktreeLocation.movedWorktree(from: entry.path) {
-                throw GitError(message: "The branch \(branch) is checked out in a worktree that was moved from \(entry.path.abbreviatedPath) to \(moved.abbreviatedPath). Run \"git worktree repair\" in that folder so git finds it again, then add it from Add Worktree.")
+                throw GitError(message: String(localized: "The branch \(branch) is checked out in a worktree that was moved from \(entry.path.abbreviatedPath) to \(moved.abbreviatedPath). Run \"git worktree repair\" in that folder so git finds it again, then add it from Add Worktree."))
             }
             guard WorktreeLocation.isProvablyGone(entry.path) else {
-                throw GitError(message: "The branch \(branch) is checked out in the worktree at \(entry.path.abbreviatedPath), which cannot be reached right now. If it is on an external or network volume, connect that and try again.")
+                throw GitError(message: String(localized: "The branch \(branch) is checked out in the worktree at \(entry.path.abbreviatedPath), which can't be reached right now. If it is on an external or network volume, connect that and try again."))
             }
             guard confirmed else { throw LeftoverWorktreeError(branch: branch, path: entry.path.abbreviatedPath) }
             try? await git.removeWorktree(repository: project.folderURL, path: entry.path)
@@ -1068,12 +1073,12 @@ final class AppModel {
         var path: String
 
         var errorDescription: String? {
-            "The branch \(branch) is checked out in a worktree at \(path), whose folder is missing."
+            String(localized: "The branch \(branch) is checked out in a worktree at \(path), whose folder is missing.")
         }
 
         /// What the confirmation says. Shared so both sheets put the choice the same way.
         var question: String {
-            "git still has \(branch) checked out in a worktree at \(path), and that folder is missing. If you deleted it, release the branch to use it here.\n\nIf you moved or renamed the folder, cancel instead. Releasing the branch would leave the moved worktree broken. Run \"git worktree repair\" inside it so git finds it again."
+            String(localized: "git still has \(branch) checked out in a worktree at \(path), and that folder is missing. If you deleted it, release the branch to use it here.\n\nIf you moved or renamed the folder, cancel instead. Releasing the branch would leave the moved worktree broken. Run \"git worktree repair\" inside it so git finds it again.")
         }
     }
 
@@ -1098,7 +1103,7 @@ final class AppModel {
     func createWorktree(in project: Project, tracking remoteBranch: String) async throws -> WorktreeCreation {
         try requireGit()
         guard let tracking = await git.remoteTrackingBranch(remoteBranch, in: project.folderURL) else {
-            throw GitError(message: "\(remoteBranch) is not a remote branch any more, or a local branch has taken its name.")
+            throw GitError(message: String(localized: "\(remoteBranch) isn't a remote branch any more, or a local branch has taken its name."))
         }
         return try await createWorktree(in: project, branch: tracking.branch, from: .remoteBranch(tracking.remote))
     }
@@ -1122,7 +1127,7 @@ final class AppModel {
             let folder = parent.appending(path: words, directoryHint: .isDirectory)
             return registered.contains(Project.worktreeKey(folder)) || FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
         }
-        guard let branch = newBranchName(fromTyped: words) else { throw GitError(message: "No name could be generated for the branch.") }
+        guard let branch = newBranchName(fromTyped: words) else { throw GitError(message: String(localized: "No name could be generated for the branch.")) }
         return try await createWorktree(in: project, branch: branch, from: .newBranch, folderName: words, placeholder: true, fetchDeadline: fetchDeadline)
     }
 
@@ -1142,7 +1147,7 @@ final class AppModel {
             } catch is CancellationError {
                 // The project was removed while git worked.
             } catch {
-                problem = "The worktree could not be created. \(error.localizedDescription)"
+                problem = String(localized: "The worktree couldn't be created. \(error.localizedDescription)")
             }
         }
     }
@@ -1189,7 +1194,7 @@ final class AppModel {
         // git creates the new branch before it notices the folder is taken, leaving the branch behind
         // after a failed add, so the folder is checked first.
         if FileManager.default.fileExists(atPath: path.path) {
-            throw GitError(message: "The folder \(path.abbreviatedPath) already exists. Pick another branch name, or move or delete that folder.")
+            throw GitError(message: String(localized: "The folder \(path.abbreviatedPath) already exists. Pick another branch name, or move or delete that folder."))
         }
         var start: (name: String, fetchFailure: String?)?
         switch source {
@@ -1341,7 +1346,7 @@ final class AppModel {
         // The user confirmed the name shown in the sheet. If the worktree switched branches since,
         // that name is not what it had checked out, so nothing is deleted on a guess.
         guard checkedOut == branch else {
-            return .failed(branch, "the worktree no longer had it checked out.")
+            return .failed(branch, String(localized: "the worktree no longer had it checked out."))
         }
         do {
             return switch try await git.deleteBranch(branch, in: project.folderURL, mergedHead: mergedHead) {
@@ -1396,10 +1401,11 @@ final class AppModel {
         branchRefresh.inFlight = true
         let worktrees = workspace.allWorktrees
         Task {
+            let present = await worktreesWithFolders(worktrees)
             for worktree in worktrees {
                 // git answers nothing for a folder it cannot reach, the same as for a detached HEAD.
                 // The stored name of a worktree on a disk that is not mounted has to outlive that.
-                guard FileManager.default.fileExists(atPath: worktree.path.path) else { continue }
+                guard present.contains(worktree.id) else { continue }
                 let generation = branchGenerations[worktree.id]
                 let branch = await git.currentBranch(in: worktree.path)
                 // A switch made in the app while git was asked has written the newer name already.
@@ -1554,7 +1560,7 @@ final class AppModel {
             try documents.saveAll()
             return true
         } catch {
-            problem = "Not every file could be saved. \(error.localizedDescription)"
+            problem = String(localized: "Not every file could be saved. \(error.localizedDescription)")
             return false
         }
     }
@@ -1606,7 +1612,7 @@ final class AppModel {
             } catch {
                 // The tabs queued behind this one stay open with it.
                 queuedTabCloses = nil
-                problem = "The file could not be saved, so its tab was kept open. \(error.localizedDescription)"
+                problem = String(localized: "The file couldn't be saved, so its tab was kept open. \(error.localizedDescription)")
                 return
             }
         } else if isLastTab(tab, showing: url) {
@@ -1641,13 +1647,13 @@ final class AppModel {
     func split(tab id: Tab.ID) {
         let before = workspace.placement(ofTab: id)
         changingSelection { _ = $0.splitTab(id: id) }
-        registerMove(of: id, from: before, actionName: "Split Pane")
+        registerMove(of: id, from: before, actionName: String(localized: "Split Pane"))
     }
 
     func move(tab id: Tab.ID, toPane pane: Pane.ID, at index: Int? = nil) {
         let before = workspace.placement(ofTab: id)
         changingSelection { $0.moveTab(id: id, toPane: pane, at: index) }
-        registerMove(of: id, from: before, actionName: "Move Tab")
+        registerMove(of: id, from: before, actionName: String(localized: "Move Tab"))
     }
 
     struct SessionInterruption: Identifiable {
@@ -1667,10 +1673,10 @@ final class AppModel {
 
         var confirmLabel: String {
             switch action {
-            case .close: "Close Tab"
-            case .restart: "Restart"
-            case .switchInterface(.acp): "Switch to Chat"
-            case .switchInterface(.terminal): "Switch to Terminal"
+            case .close: String(localized: "Close Tab")
+            case .restart: String(localized: "Restart")
+            case .switchInterface(.acp): String(localized: "Switch to Chat")
+            case .switchInterface(.terminal): String(localized: "Switch to Terminal")
             }
         }
     }
@@ -1687,13 +1693,13 @@ final class AppModel {
         let activity = activities[id] ?? SessionActivity()
         let state: String
         if activity.needsUser {
-            state = "it is waiting for you"
+            state = String(localized: "it is waiting for you")
         } else if activity.isBusy {
-            state = "it is working"
+            state = String(localized: "it is working")
         } else if activity.backgroundTasks > 0 {
-            state = activity.backgroundTasks == 1 ? "it is running a background task" : "it is running background tasks"
+            state = activity.backgroundTasks == 1 ? String(localized: "it is running a background task") : String(localized: "it is running background tasks")
         } else if let command = foregroundCommand(of: id) {
-            state = "\(command) is running"
+            state = String(localized: "\(command) is running")
         } else {
             return nil
         }
@@ -1704,37 +1710,37 @@ final class AppModel {
         let message: String
         switch action {
         case .close:
-            title = "Close \"\(session.displayTitle)\" while \(state)?"
+            title = String(localized: "Close \"\(session.displayTitle)\" while \(state)?")
             message = if agent.isDetected {
                 // Archipel never resumes a hand-started Claude, so closing loses no conversation.
-                "\(agent.adapter.displayName) will be stopped."
+                String(localized: "\(agent.adapter.displayName) will be stopped.")
             } else if isAgent {
-                "The agent will be stopped. Closing the tab removes the session, so its conversation can no longer be resumed in Archipel."
+                String(localized: "The agent will be stopped. Closing the tab removes the session, so its conversation can no longer be resumed in Archipel.")
             } else {
-                "The running command will be stopped."
+                String(localized: "The running command will be stopped.")
             }
         case .restart(let fresh):
-            title = "Restart \"\(session.displayTitle)\" while \(state)?"
+            title = String(localized: "Restart \"\(session.displayTitle)\" while \(state)?")
             message = if agent.isDetected {
-                "\(agent.adapter.displayName) will be stopped and the shell starts again."
+                String(localized: "\(agent.adapter.displayName) will be stopped and the shell starts again.")
             } else if isPlainShell(session) {
                 // Restarting a shell brings back its prompt, not what was typed at it.
-                "The running command will be stopped and the shell starts again."
+                String(localized: "The running command will be stopped and the shell starts again.")
             } else if !isAgent {
-                "The running command will be stopped and started again."
+                String(localized: "The running command will be stopped and started again.")
             } else if fresh || session.agentSessionID == nil {
-                "The agent will be stopped and starts again with a new conversation."
+                String(localized: "The agent will be stopped and starts again with a new conversation.")
             } else {
-                "The agent will be stopped. Its conversation is kept and resumes when the session starts again."
+                String(localized: "The agent will be stopped. Its conversation is kept and resumes when the session starts again.")
             }
         case .switchInterface(let interface):
-            let place = interface == .acp ? "Chat" : "Terminal"
-            title = "Switch \"\(session.displayTitle)\" to \(place) while \(state)?"
+            let place = interface == .acp ? String(localized: "Chat") : String(localized: "Terminal")
+            title = String(localized: "Switch \"\(session.displayTitle)\" to \(place) while \(state)?")
             // Only agents that can carry the conversation over are offered the switch, unless there
             // is no conversation yet; see `canSwitchInterface`.
             message = session.agentSessionID == nil
-                ? "The agent will be stopped and starts again with a new conversation."
-                : "The agent will be stopped. Its conversation is kept and continues in the \(place.lowercased())."
+                ? String(localized: "The agent will be stopped and starts again with a new conversation.")
+                : String(localized: "The agent will be stopped. Its conversation is kept and continues in the \(place.lowercased()).")
         }
         return SessionInterruption(sessionID: id, action: action, title: title, message: message)
     }
@@ -1822,7 +1828,14 @@ final class AppModel {
         else { return }
         let isChat = session.effectiveInterface == .acp
         // A chat runs without the terminal engine, so it still works when Ghostty failed to start.
-        guard isChat ? chatAgents != nil : terminalApp != nil else { return }
+        guard isChat ? chatAgents != nil : terminalApp != nil else {
+            // Returning silently would leave the pane on its spinner for good.
+            if !isChat {
+                launchFailures[id] = String(localized: "The terminal engine failed to start, so this session can't run.")
+                apply(.processExited(code: 1), to: id)
+            }
+            return
+        }
         let adapter = session.agent.adapter
         let script = scriptSessions[id]
 
@@ -1853,7 +1866,7 @@ final class AppModel {
             // something else while we waited.
             guard launch == launchGenerations[id], terminals[id] == nil, workspace.session(id: id) != nil else { return }
             guard FileManager.default.fileExists(atPath: worktree.path.path) else {
-                launchFailures[id] = "The folder \(worktree.path.path) no longer exists."
+                launchFailures[id] = String(localized: "The folder \(worktree.path.path) no longer exists.")
                 apply(.processExited(code: 1), to: id)
                 return
             }
@@ -1880,12 +1893,12 @@ final class AppModel {
                 nil
             }
             if let chosen = chosenLocation?.unusableChosenPath {
-                launchFailures[id] = "The \(adapter.displayName) executable chosen in Settings, \(chosen), is missing or can't be run."
+                launchFailures[id] = String(localized: "The \(adapter.displayName) executable chosen in Settings, \(chosen), is missing or can't be run.")
                 apply(.processExited(code: 127), to: id)
                 return
             }
             guard let executable = chosenLocation?.path ?? LoginEnvironment.locate(command.executable, inPATH: path) else {
-                launchFailures[id] = "\(adapter.displayName) is not installed, or \"\(command.executable)\" is not on your PATH."
+                launchFailures[id] = String(localized: "\(adapter.displayName) isn't installed, or \"\(command.executable)\" isn't on your PATH.")
                 apply(.processExited(code: 127), to: id)
                 return
             }
@@ -2436,7 +2449,7 @@ final class AppModel {
         do {
             try store.save(workspace)
         } catch {
-            problem = "The workspace could not be saved. \(error.localizedDescription)"
+            problem = String(localized: "The workspace couldn't be saved. \(error.localizedDescription)")
         }
     }
 
@@ -2452,5 +2465,8 @@ final class AppModel {
         orchestrator.terminateAll()
         modelCatalogs.terminateAll()
         agentSuggestions.oneShots.terminateAll()
+        // Chats already let go of, by a restart, a switch or a closed tab, may still be waiting
+        // for their agent to exit.
+        ChatSession.terminateAllAgents()
     }
 }

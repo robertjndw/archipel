@@ -39,7 +39,7 @@ struct SuggestionsSettingsView: View {
                     let isSupported = kind.isSupported(by: settings.suggestionsProvider)
                     Toggle(isOn: $settings[dynamicMember: kind.isOn]) {
                         Text(title(of: kind))
-                        Text(isSupported ? description(of: kind) : "Needs Apple Intelligence. A banner cannot wait for an agent to start.")
+                        Text(isSupported ? description(of: kind) : String(localized: "Needs Apple Intelligence. A banner can't wait for an agent to start."))
                     }
                     .disabled(!isSupported)
                     .accessibilityIdentifier("settings.suggestions.\(kind.rawValue)")
@@ -56,9 +56,9 @@ struct SuggestionsSettingsView: View {
     private var providerCaption: String {
         switch model.settings.suggestionsProvider {
         case .appleIntelligence:
-            "Runs on this Mac. Nothing you work on leaves it."
+            String(localized: "Runs on this Mac. Nothing you work on leaves it.")
         case .agentModel:
-            "Uses the agent's own sign-in. Each suggestion takes a few seconds and sends the diff or prompt text to the agent's provider."
+            String(localized: "Uses the agent's own sign-in. Each suggestion takes a few seconds and sends the diff or prompt text to the agent's provider.")
         }
     }
 
@@ -74,17 +74,28 @@ struct SuggestionsSettingsView: View {
                 ForEach(agents, id: \.id) { agent in
                     Label(agent.displayName, symbol: agent.symbolName).tag(agent.id)
                 }
+                missingChoice(agentID.wrappedValue, among: agents)
             }
             .accessibilityIdentifier("settings.suggestions.agent")
 
             let agent = model.suggestionAgent ?? agents[0]
             LabeledContent("Model") {
                 AgentModelControl(
-                    agent: agent, catalog: model.modelCatalogs.catalogs[agent.id], title: "Model",
+                    agent: agent, catalog: model.modelCatalogs.catalogs[agent.id], title: String(localized: "Model"),
                     width: Self.modelWidth, selection: Bindable(model.settings).suggestionsModel
                 )
                 .accessibilityIdentifier("settings.suggestions.model")
             }
+        }
+    }
+
+    /// A stored agent that is no longer offered still has to show up, or the pop-up looks empty.
+    @ViewBuilder
+    private func missingChoice(_ id: String, among agents: [any AgentAdapter]) -> some View {
+        if id != Self.defaultAgentTag, !agents.contains(where: { $0.id == id }) {
+            let adapter = model.agentRegistry.adapter(id: id)
+            let reason = adapter == nil ? String(localized: "Not Installed") : model.settings.isEnabled(id) ? String(localized: "Unavailable") : String(localized: "Off")
+            Text("\(adapter?.displayName ?? id) (\(reason))").tag(id)
         }
     }
 
@@ -102,19 +113,19 @@ struct SuggestionsSettingsView: View {
 
     private func title(of kind: AppSettings.SuggestionKind) -> String {
         switch kind {
-        case .branchNames: "Branch names"
-        case .commitMessages: "Commit messages"
-        case .sessionTitles: "Session titles"
-        case .notificationText: "Notification text"
+        case .branchNames: String(localized: "Branch names")
+        case .commitMessages: String(localized: "Commit messages")
+        case .sessionTitles: String(localized: "Session titles")
+        case .notificationText: String(localized: "Notification text")
         }
     }
 
     private func description(of kind: AppSettings.SuggestionKind) -> String {
         switch kind {
-        case .branchNames: "Offers a name for a branch that still has its generated one when you publish or rename it."
-        case .commitMessages: "Writes a message for your changes when you ask for one in the commit field."
-        case .sessionTitles: "Titles a session from its first prompt when its agent does not name it, as with Codex."
-        case .notificationText: "Sums up what an agent did in one plain sentence instead of its raw last message."
+        case .branchNames: String(localized: "Offers a name for a branch that still has its generated one when you publish or rename it.")
+        case .commitMessages: String(localized: "Writes a message for your changes when you ask for one in the commit field.")
+        case .sessionTitles: String(localized: "Titles a session from its first prompt when its agent doesn't name it, as with Codex.")
+        case .notificationText: String(localized: "Sums up what an agent did in one plain sentence instead of its raw last message.")
         }
     }
 }

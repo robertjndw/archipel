@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AboutSettingsView: View {
     @Environment(Updater.self) private var updater
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var updater = updater
@@ -58,13 +59,13 @@ struct AboutSettingsView: View {
                 if !Updater.isEnabled {
                     Text(Updater.isDebugBuild
                         ? "Updates are turned off in debug builds."
-                        : "This copy was built from source and does not update itself. Run the install script again to update it.")
+                        : "This copy was built from source and doesn't update itself. Run the install script again to update it.")
                 }
             }
             .disabled(!Updater.isEnabled)
         }
         .formStyle(.grouped)
-        .animation(Motion.disclosure, value: updater.receivesBetaUpdates)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: updater.receivesBetaUpdates)
     }
 
     private static let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String

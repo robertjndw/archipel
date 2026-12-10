@@ -72,7 +72,8 @@ public enum TerminalLink: Sendable, Equatable {
     /// the session's directory, because Ghostty only does that itself when the
     /// program reported its pwd.
     init?(_ string: String, relativeTo base: URL?) {
-        self.init(string, relativeTo: base) { FileManager.default.fileExists(atPath: $0) }
+        let allowing = base.map { [SafeLookup.standardized($0.path(percentEncoded: false))] } ?? []
+        self.init(string, relativeTo: base) { SafeLookup.exists($0, allowing: allowing) }
     }
 
     init?(_ string: String, relativeTo base: URL?, fileExists: (String) -> Bool) {
@@ -88,8 +89,9 @@ public enum TerminalLink: Sendable, Equatable {
             case "mailto":
                 self = .mail(candidate)
             case "file":
-                guard fileExists(candidate.path(percentEncoded: false)) else { return nil }
-                self = .file(candidate.standardizedFileURL, position: nil)
+                let path = SafeLookup.standardized(candidate.path(percentEncoded: false))
+                guard fileExists(path) else { return nil }
+                self = .file(URL(filePath: path), position: nil)
             default:
                 return nil
             }
@@ -110,11 +112,12 @@ public enum TerminalLink: Sendable, Equatable {
 
     private static func resolve(_ path: String, relativeTo base: URL?) -> URL? {
         guard !path.isEmpty else { return nil }
-        let expanded = NSString(string: path).standardizingPath
+        // Standardized by the text alone; see `SafeLookup.standardized`.
+        let expanded = SafeLookup.standardized(NSString(string: path).expandingTildeInPath)
         if expanded.hasPrefix("/") || base == nil {
             return URL(filePath: expanded)
         }
-        return URL(filePath: expanded, relativeTo: base).standardizedFileURL
+        return URL(filePath: SafeLookup.standardized(URL(filePath: expanded, relativeTo: base).path(percentEncoded: false)))
     }
 
     private static func splitPosition(_ string: String) -> (String, Position)? {

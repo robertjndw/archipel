@@ -62,9 +62,9 @@ public struct HeldNotifications: Equatable, Sendable {
         /// E.g. "2 agents finished, 1 needs you".
         public var text: String {
             var parts: [String] = []
-            if finished > 0 { parts.append(finished == 1 ? "1 agent finished" : "\(finished) agents finished") }
-            if needYou > 0 { parts.append(needYou == 1 ? "1 needs you" : "\(needYou) need you") }
-            if ended > 0 { parts.append(ended == 1 ? "1 session ended" : "\(ended) sessions ended") }
+            if finished > 0 { parts.append(finished == 1 ? String(localized: "1 agent finished") : String(localized: "\(finished) agents finished")) }
+            if needYou > 0 { parts.append(needYou == 1 ? String(localized: "1 needs you") : String(localized: "\(needYou) need you")) }
+            if ended > 0 { parts.append(ended == 1 ? String(localized: "1 session ended") : String(localized: "\(ended) sessions ended")) }
             return parts.joined(separator: ", ")
         }
     }

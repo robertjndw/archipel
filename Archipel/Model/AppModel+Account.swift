@@ -25,7 +25,7 @@ extension AppModel {
         }?.value
         if let openChat {
             guard await openChat.signOut() else {
-                throw AccountError(message: openChat.notice ?? "Couldn't sign out of \(agent.displayName).")
+                throw AccountError(message: openChat.notice ?? String(localized: "Couldn't sign out of \(agent.displayName)."))
             }
             return
         }
@@ -45,7 +45,7 @@ extension AppModel {
         do {
             service = try chatOpener.service(for: .account, launcher: launcher)
         } catch {
-            return .failed("Couldn't sign out. \(error.localizedDescription)")
+            return .failed(String(localized: "Couldn't sign out. \(error.localizedDescription)"))
         }
         let patience = Self.signOutPatience
         let agentName = agent.displayName

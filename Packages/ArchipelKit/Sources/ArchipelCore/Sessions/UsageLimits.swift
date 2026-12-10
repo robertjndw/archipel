@@ -73,10 +73,10 @@ public struct UsageWindow: Codable, Equatable, Sendable {
     /// "5-hour", "Weekly", "Monthly": for tooltips and VoiceOver.
     public var longLabel: String {
         switch shortLabel {
-        case "week": "Weekly"
-        case "month": "Monthly"
-        case let label where label.hasSuffix("h"): "\(label.dropLast())-hour"
-        case let label where label.hasSuffix("d"): "\(label.dropLast())-day"
+        case "week": String(localized: "Weekly")
+        case "month": String(localized: "Monthly")
+        case let label where label.hasSuffix("h"): String(localized: "\(String(label.dropLast()))-hour")
+        case let label where label.hasSuffix("d"): String(localized: "\(String(label.dropLast()))-day")
         case let label: label
         }
     }

@@ -1,5 +1,4 @@
 import AppKit
-import UniformTypeIdentifiers
 
 /// What to do with a link clicked in a Markdown preview. The Markdown can come from a repository
 /// nobody has read, and a URL scheme can do far more than show a page: run a shortcut, mount a
@@ -19,7 +18,8 @@ public enum PreviewLinkPolicy {
     public enum Action: Equatable, Sendable {
         /// A file or folder inside the worktree, as the link named it.
         case file(URL)
-        /// A file or folder somewhere else, with symlinks followed. Ask before showing it.
+        /// A file or folder somewhere else, with symlinks followed up to any automount or
+        /// network location, which is named but not looked up. Ask before showing it.
         case fileOutsideRoot(URL)
         case web(URL)
         /// Goes to the system without a question: a mail draft.
@@ -39,7 +39,9 @@ public enum PreviewLinkPolicy {
             // would show a local file the link did not point at.
             guard [nil, "", "localhost"].contains(link.host()?.lowercased()) else { return .ignore }
             if let root, PreviewScheme.isInside(link, root: root) { return .file(link) }
-            return .fileOutsideRoot(URL(filePath: PreviewScheme.resolvedPath(link)))
+            let destination = PreviewScheme.destination(of: link).path
+            guard destination.hasPrefix("/") else { return .ignore }
+            return .fileOutsideRoot(URL(filePath: destination))
         case "http", "https":
             return link.host()?.isEmpty == false ? .web(link) : .ignore
         case "mailto":
@@ -117,24 +119,24 @@ public enum PreviewLinkPolicy {
     ) -> Prompt {
         let destination = shortened(url.absoluteString)
         guard let handler else {
-            return Prompt(title: "No app can open this link", detail: destination, canOpen: false)
+            return Prompt(title: String(localized: "No app can open this link"), detail: destination, canOpen: false)
         }
         let name = shortened(handlerName ?? handler.lastPathComponent, limit: 80)
-        let trust = "The link comes from the file you are previewing. Open it only if you trust it."
+        let trust = String(localized: "The link comes from the file you are previewing. Open it only if you trust it.")
         switch location(ofHandler: handler, root: root, home: home) {
         case .standard:
-            return Prompt(title: "Open this link in \(name)?", detail: "\(destination)\n\n\(trust)", canOpen: true)
+            return Prompt(title: String(localized: "Open this link in \(name)?"), detail: "\(destination)\n\n\(trust)", canOpen: true)
         case .elsewhere(let path):
             return Prompt(
-                title: "Open this link in \(name)?",
-                detail: "\(destination)\n\n\(name) is not in an Applications folder. It is at \(shortened(path)).\n\n\(trust)",
+                title: String(localized: "Open this link in \(name)?"),
+                detail: "\(destination)\n\n" + String(localized: "\(name) isn't in an Applications folder. It is at \(shortened(path)).") + "\n\n\(trust)",
                 canOpen: true
             )
         case .insideRoot(let path):
             return Prompt(
-                title: "This link was not opened",
-                detail: "\(destination)\n\nThe app registered for it, \(name), is part of the worktree the link comes from: \(shortened(path)). "
-                    + "A repository that brings its own app for its own links is not to be trusted with them.",
+                title: String(localized: "This link wasn't opened"),
+                detail: "\(destination)\n\n" + String(localized: "The app registered for it, \(name), is part of the worktree the link comes from: \(shortened(path)). ")
+                    + String(localized: "A repository that brings its own app for its own links isn't to be trusted with them."),
                 canOpen: false
             )
         }
@@ -143,9 +145,9 @@ public enum PreviewLinkPolicy {
     /// `file` is where the link leads with symlinks followed, as `action(for:root:)` hands it out.
     public static func prompt(forFileOutsideRoot file: URL) -> Prompt {
         Prompt(
-            title: "Open a file outside this worktree?",
+            title: String(localized: "Open a file outside this worktree?"),
             detail: "\(shortened(file.path(percentEncoded: false)))\n\n"
-                + "The link comes from the file you are previewing and leads out of the worktree it belongs to. Open it only if you trust it.",
+                + String(localized: "The link comes from the file you are previewing and leads out of the worktree it belongs to. Open it only if you trust it."),
             canOpen: true
         )
     }
@@ -153,45 +155,6 @@ public enum PreviewLinkPolicy {
     /// Past the limit an alert would outgrow the screen. What decides is at the front anyway:
     /// the scheme and where it leads.
     public static func shortened(_ text: String, limit: Int = 600) -> String {
-        text.count > limit ? "\(text.prefix(limit))... (\(text.count - limit) more characters)" : text
-    }
-}
-
-/// Handing a file to its default app. For most files that shows them; for some it runs them.
-enum ExternalFileOpen {
-    /// The rule the terminal applies to links in its output: no packages and no executables.
-    /// Added to it are the types whose default app runs them or acts on what they say, such as
-    /// scripts, installers and location files.
-    static func runsCodeWhenOpened(_ file: URL) -> Bool {
-        let path = file.resolvingSymlinksInPath().path(percentEncoded: false)
-        var isDirectory: ObjCBool = false
-        // Nothing to open either way; erring on this side keeps a file that appears later closed.
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { return true }
-        if NSWorkspace.shared.isFilePackage(atPath: path) { return true }
-        if !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: path) { return true }
-        let name = (path as NSString).pathExtension.lowercased()
-        if launchingExtensions.contains(name) { return true }
-        guard let type = UTType(filenameExtension: name) else { return false }
-        return launchingTypes.contains { type.conforms(to: $0) }
-    }
-
-    private static let launchingTypes: [UTType] = [
-        .executable, .application, .script, .bundle, .package, .diskImage, .internetLocation, .aliasFile,
-    ]
-
-    /// Types the system may not declare, or declares without one of the parents above.
-    private static let launchingExtensions: Set<String> = [
-        "app", "command", "tool", "terminal", "workflow", "action", "wflow", "shortcut", "scpt", "scptd",
-        "applescript", "jar", "jnlp", "pkg", "mpkg", "dmg", "inetloc", "webloc", "fileloc", "url",
-        "prefpane", "saver", "service", "kext", "osax", "plugin", "xpc", "appex",
-    ]
-
-    @MainActor
-    static func openOrReveal(_ file: URL) {
-        if runsCodeWhenOpened(file) {
-            NSWorkspace.shared.activateFileViewerSelecting([file])
-        } else {
-            NSWorkspace.shared.open(file)
-        }
+        text.count > limit ? String(localized: "\(text.prefix(limit))… (\(text.count - limit) more characters)") : text
     }
 }

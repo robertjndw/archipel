@@ -30,7 +30,7 @@ struct BackgroundTaskBadge: View {
     }
 
     static func description(_ count: Int) -> String {
-        count == 1 ? "1 background task running" : "\(count) background tasks running"
+        count == 1 ? String(localized: "1 background task running") : String(localized: "\(count) background tasks running")
     }
 }
 
