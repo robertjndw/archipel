@@ -97,7 +97,12 @@ struct RunBars: View, Equatable {
     private func milestone(_ id: String) -> String { names["milestone:" + id] ?? id }
 
     private func message(for hold: RunHold) -> String {
-        hold.message(taskTitle: task, milestoneTitle: milestone)
+        // Inside the run's tab the question itself is one click away in the task's chat, so the
+        // bar points there instead of quoting it the way announcements outside the tab do.
+        if case .blocker(let id, _) = hold {
+            return String(localized: "\(task(id)) has a question for you. Answer it in the task's chat.")
+        }
+        return hold.message(taskTitle: task, milestoneTitle: milestone)
     }
 
     private func symbol(for hold: RunHold) -> String {
