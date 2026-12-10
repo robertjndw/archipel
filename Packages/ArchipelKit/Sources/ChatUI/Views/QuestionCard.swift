@@ -169,6 +169,12 @@ struct QuestionCard: View {
         }
         .padding(14)
         .dockGlass(.ask, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
+        // On the card and not only its pages: a page of another height resizes the glass and
+        // moves the header, which would jump while the pages trade places.
+        .animation(reduceMotion ? nil : Motion.selection, value: draft.page)
+        // On the card as well, for the same reason: a caption coming or going moves the header.
+        // Outside the page animation, which wins when a failed submit also turns the page.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: draft.fieldsShowingProblems)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(agentName) asks: \(message)")
         .accessibilityIdentifier("chat.question")
@@ -275,7 +281,6 @@ struct QuestionCard: View {
                 .transition(pageTransition(direction: draft.direction))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(reduceMotion ? nil : Motion.selection, value: draft.page)
         case let .form(fields, hidden):
             QuestionForm(fields: fields, hidden: hidden, draft: draft, controller: controller, focus: $focus, leaveField: leaveField)
         case let .link(url):
@@ -682,10 +687,13 @@ struct QuestionCheck: View {
 struct QuestionRadio: View {
     let isOn: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Image(systemName: isOn ? "circle.inset.filled" : "circle")
             .zoomedFont(.body)
             .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+            .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
             .padding(.trailing, 8)
             .accessibilityHidden(true)
     }
@@ -705,12 +713,15 @@ struct QuestionChosenMark: View {
 struct ProblemCaption: View {
     let text: String
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Text(verbatim: text)
             .zoomedFont(.caption)
             .foregroundStyle(.red)
             .fixedSize(horizontal: false, vertical: true)
-            .transition(.opacity)
+            // The cards are docked at their bottom: what is above a caption rises to make room.
+            .transition(reduceMotion ? .opacity : .risingDisclosure)
     }
 }
 

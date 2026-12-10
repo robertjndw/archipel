@@ -98,6 +98,7 @@ struct OrchestratorHeader: View, Equatable {
             if let picker = summary.picker {
                 itemPicker(picker)
                     .layoutPriority(Priority.picker)
+                    .transition(.opacity)
             }
             if showsStart {
                 Button("Start Run", systemImage: "play.fill") {
@@ -130,9 +131,12 @@ struct OrchestratorHeader: View, Equatable {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .animation(reduceMotion ? nil : Motion.hover, value: showsStart)
+        // One spring for everything that comes and goes here: the rest of the line slides to make
+        // room, and the picker arrives with the outline sliding away under the header.
+        .animation(reduceMotion ? nil : Motion.page, value: showsStart)
         .animation(reduceMotion ? nil : Motion.page, value: summary.total > 0)
-        .animation(reduceMotion ? nil : Motion.hover, value: summary.isActive)
+        .animation(reduceMotion ? nil : Motion.page, value: summary.isActive)
+        .animation(reduceMotion ? nil : Motion.page, value: summary.picker != nil)
         .confirmationDialog("Stop this run?", isPresented: $confirmsStop) {
             Button("Stop Run", role: .destructive) { engine.stop() }
             Button("Cancel", role: .cancel) {}

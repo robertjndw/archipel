@@ -30,7 +30,7 @@ struct BackgroundWorkButton: View {
             // is not that, and is said in words that stand still.
             Text(verbatim: label)
                 .monospacedDigit()
-                .contentTransition(reduceMotion ? .identity : .interpolate)
+                .contentTransition(reduceMotion ? .identity : .numericText(value: Double(needingAnswer > 0 ? needingAnswer : work.count)))
                 // The shimmer sets the color, waiting or not.
                 .shimmer(isActive: BackgroundWorkLabel.isWorking(needingAnswer: needingAnswer), base: needingAnswer > 0 ? .primary : .secondary)
                 .barItemLabel()

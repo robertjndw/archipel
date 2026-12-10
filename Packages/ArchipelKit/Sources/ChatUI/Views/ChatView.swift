@@ -29,6 +29,35 @@ private struct DockAsk {
     var id: JSONRPCID? { permission?.id ?? question?.id }
 }
 
+/// Which of its three views the chat shows, which is what fades from one to the next.
+private enum PhaseKind: Equatable {
+    case starting, failed, conversation
+
+    init(_ phase: ChatSession.Phase) {
+        switch phase {
+        case .starting: self = .starting
+        case .failed: self = .failed
+        case .ready, .ended: self = .conversation
+        }
+    }
+}
+
+extension Transaction {
+    /// Set for the update that moves the chat from one `PhaseKind` to another.
+    @Entry var isChatPhaseChange: Bool = false
+}
+
+/// Keeps the phase change's animation to the fade of the conversation as a whole. The transcript
+/// is first laid out and scrolled to its end in that update, and inside an animated transaction
+/// that first layout and scroll could animate: the conversation would come up moving.
+private struct OutOfPhaseChange: ViewModifier {
+    func body(content: Content) -> some View {
+        content.transaction { transaction in
+            if transaction.isChatPhaseChange { transaction.animation = nil }
+        }
+    }
+}
+
 /// One chat session: its transcript, whatever state it is in, and the composer.
 public struct ChatView: View {
     private let session: ChatSession
@@ -62,6 +91,12 @@ public struct ChatView: View {
 
     public var body: some View {
         content
+            // Keyed on which view the phase shows, not on the step or failure it carries: the
+            // starting view moves through its steps on its own.
+            .transaction(value: PhaseKind(session.phase)) { transaction in
+                transaction.animation = reduceMotion ? nil : Motion.disclosure
+                transaction.isChatPhaseChange = true
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // What text without a font of its own is drawn in: the messages, most of all.
             .zoomedFont(.body)
@@ -99,8 +134,12 @@ public struct ChatView: View {
                 .transition(.opacity)
         case .ready:
             conversation(ending: nil)
+                .modifier(OutOfPhaseChange())
+                .transition(.opacity)
         case let .ended(ending):
             conversation(ending: ending)
+                .modifier(OutOfPhaseChange())
+                .transition(.opacity)
         }
     }
 

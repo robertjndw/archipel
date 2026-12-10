@@ -26,7 +26,11 @@ struct RootView: View {
     /// moment a toggle is asked for, and the split view follows through `sidebarSplit`, animated.
     @State private var columnVisibility: NavigationSplitViewVisibility =
         UserDefaults.standard.bool(forKey: LayoutDefaults.collapsesSidebar) ? .detailOnly : .all
-    @State private var sidebarSplit = SidebarSplit()
+    @State private var sidebarSplit = SplitColumn(behavior: .sidebar)
+    /// What the inspector's column shows, for the same reason as `columnVisibility`: the split
+    /// view item slides the column itself, and this follows once it has arrived.
+    @State private var isInspectorPresented = UserDefaults.standard.object(forKey: LayoutDefaults.showsInspector) as? Bool ?? true
+    @State private var inspectorSplit = SplitColumn(behavior: .inspector)
 
     var body: some View {
         @Bindable var model = model
@@ -141,7 +145,7 @@ struct RootView: View {
     private var layout: some View {
         if #available(macOS 27.2, *) {
             columns
-                .inspector(isPresented: $showInspector) {
+                .inspector(isPresented: $isInspectorPresented) {
                     inspector
                         .modifier(TopLineInset())
                         .inspectorColumnWidth(min: 220, ideal: RootView.inspectorWidth, max: 420)
@@ -149,6 +153,15 @@ struct RootView: View {
                         // The inspector already paints the window surface; its divider would be the
                         // only line between it and the content. Dragging still resizes the column.
                         .hidesSplitDivider(true)
+                }
+                .splitColumn(inspectorSplit) { isCollapsed in
+                    if showInspector == isCollapsed { showInspector = !isCollapsed }
+                }
+                // Every way to toggle the inspector writes the flag: the tab row's button, the
+                // menu bar and the palette.
+                .onChange(of: showInspector) { applyInspectorVisibility() }
+                .onChange(of: isInspectorPresented) {
+                    if !inspectorSplit.isAttached { showInspector = isInspectorPresented }
                 }
         } else {
             // No divider before the inspector: it sits on the same surface as the content, and the
@@ -200,7 +213,7 @@ struct RootView: View {
                 StatusBar()
             }
         }
-        .sidebarSplit(sidebarSplit) { isCollapsed in
+        .splitColumn(sidebarSplit) { isCollapsed in
             if isSidebarCollapsed != isCollapsed { isSidebarCollapsed = isCollapsed }
         }
         .overlay {
@@ -255,6 +268,17 @@ struct RootView: View {
     private func applySidebarVisibility() {
         if sidebarSplit.setCollapsed(isSidebarCollapsed, animated: !reduceMotion) { return }
         columnVisibility = isSidebarCollapsed ? .detailOnly : .all
+    }
+
+    /// Slides the inspector's column the way the sidebar's does. The binding is brought along once
+    /// the column has arrived: set earlier, SwiftUI would move the column itself, in one frame.
+    private func applyInspectorVisibility() {
+        let shows = showInspector
+        let didApply = inspectorSplit.setCollapsed(!shows, animated: !reduceMotion) {
+            // The flag as it is by now: another toggle may have turned the column around meanwhile.
+            isInspectorPresented = showInspector
+        }
+        if !didApply { isInspectorPresented = shows }
     }
 
     /// Not drawn anywhere in the window, but still what Mission Control and

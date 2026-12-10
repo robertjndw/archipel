@@ -150,8 +150,14 @@ struct ChatTranscriptView: View {
                 }
             }
             // The initial anchor alone leaves a transcript that is only a little taller than the pane
-            // at its top (seen on macOS 27.2), so the first position is set by hand as well.
-            .onAppear { position.scrollTo(edge: .bottom) }
+            // at its top (seen on macOS 27.2), so the first position is set by hand as well. Never
+            // animated, even when the transcript arrives inside an animated change such as the
+            // chat fading in from its starting view.
+            .onAppear {
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) { position.scrollTo(edge: .bottom) }
+            }
             // Sending from the composer brings the reader back to the conversation's end, wherever
             // they were. A prompt sent some other way, such as the queue's next one going out at a
             // turn's end, only does while the reader follows: one who scrolled up stays put.
@@ -195,7 +201,7 @@ struct ChatTranscriptView: View {
                     .accessibilityLabel("Jump to Latest")
                     .accessibilityIdentifier("chat.jumpToLatest")
                     .padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
             .animation(reduceMotion ? nil : Motion.hover, value: isFollowing)

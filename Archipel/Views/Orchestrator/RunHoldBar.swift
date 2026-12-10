@@ -36,8 +36,27 @@ struct RunBars: View, Equatable {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The height the bars take below the detail, which trails their own height while it animates.
+    @State private var shownHeight: CGFloat = 0
+    /// Nil until the bars are first measured, so bars already there when the detail appears do not
+    /// slide in.
+    @State private var measuredWidth: CGFloat?
 
     var body: some View {
+        bars
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                // A new width is the pane being resized, which can rewrap a message: the bars
+                // follow that at once rather than trail behind the window's edge.
+                let isResize = measuredWidth.map { abs($0 - size.width) >= 0.5 } ?? true
+                if measuredWidth != size.width { measuredWidth = size.width }
+                withAnimation(reduceMotion || isResize ? nil : Motion.disclosure) { shownHeight = size.height }
+            }
+            .modifier(BarsReveal(height: shownHeight, isMeasured: measuredWidth != nil))
+    }
+
+    private var bars: some View {
         VStack(spacing: 0) {
             if let persistenceError {
                 RunActionBar(
@@ -209,6 +228,36 @@ struct RunBars: View, Equatable {
             break
         }
         return names
+    }
+}
+
+/// Animates the height the bars take below the detail, with the bars hanging from the top of it
+/// and cut off at the bottom: a bar coming in slides up from the bottom edge and pushes the detail
+/// up with it.
+///
+/// The bars sit in a safe area inset, and the content above takes the inset's size at once. So
+/// animating only the bars makes that content jump by a bar's height. The cost of this way is
+/// that the detail, a chat included, lays out on every frame, as it does in a window resize.
+private struct BarsReveal: ViewModifier, Animatable {
+    var height: CGFloat
+    let isMeasured: Bool
+
+    var animatableData: CGFloat {
+        get { height }
+        set { height = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(height: isMeasured ? max(0, height) : nil, alignment: .top)
+            .clipShape(BottomEdgeClip())
+    }
+}
+
+/// Cuts off only below the bottom edge, so a glass button's shadow still reaches past the others.
+private nonisolated struct BottomEdgeClip: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX - 100, y: rect.minY - 100, width: rect.width + 200, height: rect.height + 100))
     }
 }
 

@@ -24,7 +24,14 @@ struct TerminalSearchBar: View {
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
         }
+        // Aligned in here rather than by the overlay outside, so that when the match count widens
+        // the bar, its leading edge moves inside the animation below instead of jumping.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .animation(reduceMotion ? nil : Motion.disclosure, value: search.isActive)
+        .animation(
+            reduceMotion ? nil : Motion.disclosure,
+            value: TerminalSearchField.count(needle: search.needle, total: search.total, selected: search.selected)
+        )
     }
 }
 
@@ -41,6 +48,10 @@ private struct TerminalSearchField: View {
     @FocusState private var isFocused: Bool
 
     private var count: String? {
+        Self.count(needle: needle, total: total, selected: selected)
+    }
+
+    static func count(needle: String, total: Int?, selected: Int?) -> String? {
         guard !needle.isEmpty, let total else { return nil }
         if total == 0 { return String(localized: "No matches") }
         guard let selected else { return total == 1 ? String(localized: "1 match") : String(localized: "\(total) matches") }
@@ -69,6 +80,7 @@ private struct TerminalSearchField: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .fixedSize()
+                    .contentTransition(.numericText())
             }
             Group {
                 Button("Previous Match", systemImage: "chevron.up", action: previous)

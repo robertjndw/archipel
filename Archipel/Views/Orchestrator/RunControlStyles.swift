@@ -65,7 +65,9 @@ struct RunSegmentedSwitch<Value: Hashable>: View {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 let isSelected = segment.value == selection
                 Button {
-                    withAnimation(reduceMotion ? nil : Motion.selection) { selection = segment.value }
+                    // No withAnimation: it would cross-fade the detail the switch swaps, a whole
+                    // chat. The fill below slides by itself.
+                    selection = segment.value
                 } label: {
                     Text(segment.title)
                         .font(.callout.weight(isSelected ? .semibold : .regular))
@@ -95,7 +97,6 @@ struct RunSegmentedSwitch<Value: Hashable>: View {
                         .fill(.tint.opacity(0.18))
                         .frame(width: rect.width, height: rect.height)
                         .offset(x: rect.minX, y: rect.minY)
-                        // A mouse click skips the button's withAnimation; this keeps the slide.
                         .animation(reduceMotion ? nil : Motion.selection, value: selection)
                 }
             }

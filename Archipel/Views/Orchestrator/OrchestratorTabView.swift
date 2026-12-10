@@ -74,6 +74,7 @@ private struct RunTabContent: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isCompact = false
+    @State private var hasMeasuredWidth = false
     /// The outline's width while its divider is dragged; the view state keeps it once let go.
     @State private var dragWidth: CGFloat?
     @State private var dragOrigin: CGFloat?
@@ -144,7 +145,18 @@ private struct RunTabContent: View {
         // moves as the bar folds its buttons; measuring it flipped the layout back and forth at
         // launch and could leave it compact in a wide pane.
         .frame(minWidth: 0, maxWidth: .infinity)
-        .onGeometryChange(for: Bool.self) { $0.size.width < OrchestratorTab.compactWidth } action: { isCompact = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < OrchestratorTab.compactWidth } action: { compact in
+            // The first measurement is how the tab opens, not a change. Animated, a narrow pane
+            // would slide the outline away every time it shows the run.
+            guard hasMeasuredWidth else {
+                hasMeasuredWidth = true
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { isCompact = compact }
+                return
+            }
+            isCompact = compact
+        }
         // While following, the selection goes where the work is.
         .onChange(of: active, initial: true) { _, active in
             guard viewState.followsActiveItem else { return }

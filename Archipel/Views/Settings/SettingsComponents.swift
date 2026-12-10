@@ -176,7 +176,13 @@ struct SettingsShelf<Content: View>: View {
                 width: geometry.containerSize.width
             )
         } action: { _, new in
-            withAnimation(reduceMotion ? nil : Motion.hover) { scroll = new }
+            // Only the fades and arrows animate, and they follow the two edge flags. Wrapping every
+            // scroll frame in an animation would only queue up transactions that change nothing.
+            if new.leading != scroll.leading || new.trailing != scroll.trailing {
+                withAnimation(reduceMotion ? nil : Motion.hover) { scroll = new }
+            } else {
+                scroll = new
+            }
         }
         // Masked instead of painted over: the form's row color changes with light, dark and
         // window tinting, so a gradient in a fixed color would show.

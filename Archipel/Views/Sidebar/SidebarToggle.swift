@@ -11,7 +11,7 @@ import SwiftUI
 struct SidebarToggle: View {
     @Environment(AppModel.self) private var model
     @Environment(\.showsWindowButtons) private var showsWindowButtons
-    let split: SidebarSplit
+    let split: SplitColumn
     let isCollapsed: Bool
     let action: () -> Void
 
@@ -59,7 +59,7 @@ private struct SidebarToggleButton: View {
 /// Moves the button in AppKit, whenever the sidebar's frame changes. A position that went through
 /// SwiftUI state would arrive a frame late, and the button would lag behind the edge.
 private struct SidebarToggleTrack: NSViewRepresentable {
-    let split: SidebarSplit
+    let split: SplitColumn
     let restingMinX: CGFloat
     let isCollapsed: Bool
     let action: () -> Void
@@ -77,11 +77,11 @@ private struct SidebarToggleTrack: NSViewRepresentable {
     final class Track: NSView {
         let button: NSHostingView<SidebarToggleButton>
         var restingMinX: CGFloat = 0
-        private let split: SidebarSplit
+        private let split: SplitColumn
         private weak var sidebar: NSView?
         private var observers: [NSObjectProtocol] = []
 
-        init(split: SidebarSplit, button: SidebarToggleButton) {
+        init(split: SplitColumn, button: SidebarToggleButton) {
             self.split = split
             self.button = NSHostingView(rootView: button)
             super.init(frame: .zero)
@@ -135,7 +135,7 @@ private struct SidebarToggleTrack: NSViewRepresentable {
         /// The split view may not exist yet when this view lands in the window, so every placement
         /// tries again until the sidebar is found.
         private func observeSidebar() {
-            guard sidebar == nil, let found = split.sidebarView else { return }
+            guard sidebar == nil, let found = split.columnView else { return }
             sidebar = found
             // The slide does not change the frame of the sidebar's own view. It moves a container
             // a few levels up, the one the split view arranges, so every view on the way is watched.

@@ -50,9 +50,43 @@ private struct TopSlice: Shape {
     }
 }
 
+/// `DisclosureReveal` for a stack pinned at its bottom, such as a card docked above a composer:
+/// opening a part of it pushes what is above upward and leaves what is below in place, so the
+/// part is clipped at its top edge, which rises with the content above it.
+private struct RisingDisclosureReveal: ViewModifier {
+    let share: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .clipShape(BottomSlice(share: share))
+            .opacity(share)
+    }
+}
+
+/// The bottom `share` of a rectangle; the mirror of `TopSlice`.
+private struct BottomSlice: Shape {
+    var share: CGFloat
+
+    var animatableData: CGFloat {
+        get { share }
+        set { share = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let height = rect.height * max(0, share)
+        return Path(CGRect(x: rect.minX - 100, y: rect.maxY - height, width: rect.width + 200, height: height))
+    }
+}
+
 public extension AnyTransition {
     /// Transition for the part of a row that opens in place; see `DisclosureReveal`.
     static var disclosure: AnyTransition {
         .modifier(active: DisclosureReveal(share: 0), identity: DisclosureReveal(share: 1))
+    }
+
+    /// Transition for the part of a bottom-pinned stack that opens in place; see
+    /// `RisingDisclosureReveal`. Where the content below moves down instead, use `disclosure`.
+    static var risingDisclosure: AnyTransition {
+        .modifier(active: RisingDisclosureReveal(share: 0), identity: RisingDisclosureReveal(share: 1))
     }
 }

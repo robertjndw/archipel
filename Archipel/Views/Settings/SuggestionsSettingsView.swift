@@ -7,6 +7,7 @@ import SwiftUI
 struct SuggestionsSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var unavailableReason: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The tag of "Default Agent" in the agent picker. No agent has an empty id.
     private static let defaultAgentTag = ""
@@ -47,6 +48,8 @@ struct SuggestionsSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: settings.suggestionsProvider)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: unavailableReason)
         .task { model.loadModelCatalogs() }
         .task(id: settings.suggestionsAvailabilityKey) {
             unavailableReason = await model.suggestionsUnavailableReason()

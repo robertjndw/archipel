@@ -34,12 +34,16 @@ struct PermissionCard: View {
                 }
             } else if hasPreview, showsPreview {
                 diffs
-                    .transition(.opacity)
+                    // The card is docked at its bottom, so the header rises as the preview opens.
+                    .transition(reduceMotion ? .opacity : .risingDisclosure)
             }
             PermissionButtons(choices: choices, respond: respond)
         }
         .padding(14)
         .dockGlass(.ask, in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
+        // Besides the `withAnimation` in the toggle: in some views here a real mouse click skips
+        // that transaction, and the preview would snap.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: showsPreview)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(agentName) \(call.kind.permissionPhrase)")
         .accessibilityIdentifier("chat.permission")

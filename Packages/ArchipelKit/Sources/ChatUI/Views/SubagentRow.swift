@@ -319,7 +319,10 @@ private struct SubagentSteps: View {
                 .zoomedFrame(height: ChatMetrics.activityRowHeight)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(step.accessibilityLabel(relativeTo: workingDirectory))
-                .transition(.opacity)
+                // A running subagent's window drops its oldest step as a new one comes, and the
+                // step below slides up into its place. A plain fade would leave the old one
+                // under that step's text.
+                .transition(.asymmetric(insertion: .opacity, removal: .disclosure))
             }
         }
         .zoomedFont(.callout)

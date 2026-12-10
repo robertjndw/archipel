@@ -122,7 +122,7 @@ final class SidebarDropController {
         // Once the project has folded and the rows are where they stay for the rest of the drag:
         // the list picks its row at the mouse-up, before anything here hears the drag is over.
         let lift = lifts, table = rows.table
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Motion.disclosureDuration) { [weak self] in
             guard let self, self.lifts == lift, self.reorder.lifted != nil else { return }
             self.selectionGuard.arm(table)
         }

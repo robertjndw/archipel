@@ -36,6 +36,7 @@ private struct FileEditorContent: View {
     let store: FileDocumentStore
     var root: URL?
     var onOpenLink: (URL) -> Void = { PreviewLinkPolicy.openByDefault($0) }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,21 +46,32 @@ private struct FileEditorContent: View {
             }
             if buffer.state == .text {
                 if let conflict = buffer.conflict {
-                    ConflictBar(conflict: conflict, buffer: buffer)
-                    Divider()
+                    VStack(spacing: 0) {
+                        ConflictBar(conflict: conflict, buffer: buffer)
+                        Divider()
+                    }
+                    .transition(.disclosure)
                 }
                 if let error = buffer.saveError {
-                    SaveErrorBar(
-                        message: error,
-                        // A failed attempt shows its own error in this bar.
-                        saveAsUTF8: buffer.saveFailedOnEncoding ? { try? buffer.saveAsUTF8() } : nil
-                    ) { buffer.saveError = nil }
-                    Divider()
+                    VStack(spacing: 0) {
+                        SaveErrorBar(
+                            message: error,
+                            // A failed attempt shows its own error in this bar.
+                            saveAsUTF8: buffer.saveFailedOnEncoding ? { try? buffer.saveAsUTF8() } : nil
+                        ) { buffer.saveError = nil }
+                        Divider()
+                    }
+                    .transition(.disclosure)
                 }
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        // The editor below changes height only, never width, so following the bar costs the text
+        // view a taller or shorter viewport each frame and no rewrapping. Keyed on the bars being
+        // there, not on their text, so a second save error replaces the first in place.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: buffer.conflict != nil)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: buffer.saveError != nil)
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear { buffer.beginWatching() }
         .onDisappear { buffer.endWatching() }

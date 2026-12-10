@@ -12,8 +12,6 @@ struct QuestionForm: View {
     let focus: FocusState<String?>.Binding
     let leaveField: @MainActor () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let description = draft.schema?.description, !description.isEmpty {
@@ -35,7 +33,6 @@ struct QuestionForm: View {
             }
         }
         .chatDetailIndent()
-        .animation(reduceMotion ? nil : Motion.hover, value: draft.showsAllProblems)
     }
 
     /// Return in a field: on to the next box, and from the last one the form is sent.

@@ -7,6 +7,34 @@ struct ChangeID: Hashable {
     var staged: Bool
 }
 
+/// Whether the Changes list should animate from one set of rows to the next. Staging or unstaging
+/// a file or two should fold the row out of one section and into the other, but a branch switch
+/// or an agent rewriting half the tree can change thousands of rows at once, and animating those
+/// in a List costs far more than it shows.
+enum ChangeListMotion {
+    /// Above this many rows, before or after, the list changes without animation.
+    static let maxRows = 200
+    /// Rows that appear or disappear, counting a file that moves between sections twice.
+    static let maxChangedRows = 10
+
+    /// `old` is nil before the list has shown anything, which never animates.
+    static func animates(from old: [ChangeID]?, to new: [ChangeID]) -> Bool {
+        guard let old, old.count <= maxRows, new.count <= maxRows else { return false }
+        return Set(old).symmetricDifference(new).count <= maxChangedRows
+    }
+
+    static func listing(of status: GitStatus) -> [ChangeID] {
+        status.staged.map { ChangeID(path: $0.path, staged: true) }
+            + status.unstaged.map { ChangeID(path: $0.path, staged: false) }
+    }
+}
+
+/// The rows the list last showed, for `ChangeListMotion` to compare the next ones against. A
+/// reference so that recording them does not invalidate the view a second time.
+private final class ShownListing {
+    var ids: [ChangeID]?
+}
+
 private struct ListedChange: Identifiable {
     var change: GitFileChange
     var staged: Bool
@@ -637,6 +665,7 @@ struct ChangesTab: View {
     @State private var discardRequest: DiscardRequest?
     /// The files of `discardRequest` as they were when the question was asked.
     @State private var discardStamps: [String: FileStamp] = [:]
+    @State private var shownListing = ShownListing()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -648,7 +677,7 @@ struct ChangesTab: View {
             }
             if let message = bannerMessage {
                 ErrorBanner(message: message, dismiss: model.actionError == nil ? nil : { model.actionError = nil })
-                    .transition(.opacity)
+                    .transition(.disclosure)
             }
             content
                 .frame(maxHeight: .infinity)
@@ -745,6 +774,7 @@ struct ChangesTab: View {
                 description: Text("The working tree is clean.")
             )
         case .ready:
+            let listing = ChangeListMotion.listing(of: model.status)
             List(selection: $model.selection) {
                 if !model.status.staged.isEmpty {
                     section("Staged Changes", changes: model.status.staged, staged: true, isExpanded: $showsStaged)
@@ -756,6 +786,17 @@ struct ChangesTab: View {
             .listStyle(.sidebar)
             .compactRows()
             .scrollEdgeFade()
+            // Each keyed on one value, so a section folds whether or not the header button's
+            // withAnimation took (a mouse click can skip it), and nothing else in the list animates.
+            .animation(reduceMotion ? nil : Motion.disclosure, value: showsStaged)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: showsUnstaged)
+            // Status arrives from the poll or right after a stage, outside any animation. The
+            // previous rows are still in `shownListing` while this body runs.
+            .animation(
+                !reduceMotion && ChangeListMotion.animates(from: shownListing.ids, to: listing) ? Motion.disclosure : nil,
+                value: listing
+            )
+            .onChange(of: listing, initial: true) { _, listing in shownListing.ids = listing }
             .contextMenu(forSelectionType: ChangeID.self) { ids in
                 if let id = ids.first, let change = model.change(for: id) {
                     ChangeContextMenu(change: change, staged: id.staged, model: model, actions: actions) {
@@ -803,6 +844,9 @@ struct ChangesTab: View {
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.tertiary)
                             .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
+                            // A mouse click can skip the button's withAnimation, as in the
+                            // inspector's tab switcher; the chevron would then snap round.
+                            .animation(reduceMotion ? nil : Motion.disclosure, value: isExpanded.wrappedValue)
                             .accessibilityHidden(true)
                         Text(title)
                         Text(changes.count, format: .number)

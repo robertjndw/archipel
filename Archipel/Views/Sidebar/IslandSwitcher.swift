@@ -72,7 +72,12 @@ struct IslandSwitcher: View {
                 }
                 // .hidden still shows a scroller when the system is set to always show them.
                 .scrollIndicators(.never)
-                .onChange(of: selectedID, initial: true) {
+                // At once when the row appears, which is at launch or when a narrowing sidebar
+                // swaps it in: animated, it would slide over from the first island every time.
+                .onAppear {
+                    if let selectedID { proxy.scrollTo(selectedID, anchor: .center) }
+                }
+                .onChange(of: selectedID) {
                     guard let selectedID else { return }
                     withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(selectedID, anchor: .center) }
                 }
@@ -281,13 +286,14 @@ private struct IslandButton: View {
                 // A slow pulse on an island you are not looking at says agents are busy there.
                 .symbolEffect(.pulse, options: .repeating, isActive: summary.working > 0 && !isSelected && appearsActive)
                 .symbolEffect(.bounce, options: .nonRepeating, value: summary.needsAttention)
-                // Small bounce on the island you switch to. Plain scale keyframes rather than
-                // .symbolEffect(.bounce) to stay clear of symbol effect rendering mid-reflow.
+                // A small dip and settle on the island you switch to: it happens on every switch, so
+                // it stays quiet. Plain scale keyframes rather than .symbolEffect(.bounce) to stay
+                // clear of symbol effect rendering mid-reflow.
                 .keyframeAnimator(initialValue: 1.0, trigger: arrivals) { content, scale in
                     content.scaleEffect(scale)
                 } keyframes: { _ in
-                    SpringKeyframe(0.78, duration: 0.12, spring: .snappy)
-                    SpringKeyframe(1.0, duration: 0.4, spring: .bouncy(extraBounce: 0.15))
+                    SpringKeyframe(0.88, duration: 0.1, spring: .snappy)
+                    SpringKeyframe(1.0, duration: 0.3, spring: .snappy(extraBounce: 0.1))
                 }
                 .frame(width: 16)
                 .statusSpot(pulse, diameter: 26)
@@ -432,6 +438,7 @@ private struct IslandPill: NSViewRepresentable {
                     let fade = CABasicAnimation(keyPath: "backgroundColor")
                     fade.fromValue = pill.presentation()?.backgroundColor ?? pill.backgroundColor
                     fade.duration = 0.2
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     pill.add(fade, forKey: "color")
                 }
                 pill.backgroundColor = resolved

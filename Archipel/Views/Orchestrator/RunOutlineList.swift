@@ -259,7 +259,9 @@ struct RunOutlineList: View, Equatable {
         if reduceMotion {
             engine.editDraft(plan)
         } else {
-            withAnimation(Motion.page) { engine.editDraft(plan) }
+            // The list's own animation keyed on the row ids takes over inside it, so anything
+            // else this edit moves has to use the same curve to stay in step with the rows.
+            withAnimation(Motion.disclosure) { engine.editDraft(plan) }
         }
     }
 }

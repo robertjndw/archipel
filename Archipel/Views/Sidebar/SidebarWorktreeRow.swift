@@ -59,6 +59,9 @@ struct SidebarWorktreeRow: View {
                 Spacer(minLength: 6)
                 if !density.showsSecondLine, !isMissing {
                     inlineMetadata
+                        // It gives way to the hover actions, so it fades with them rather than
+                        // vanishing a frame before they start to fade in.
+                        .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
                 }
                 // Only a fade, and only in here. The slot is not reserved (the buttons are wider than
                 // the glyph, and a compact row's metadata needs that room), so the layout still
