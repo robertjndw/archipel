@@ -44,6 +44,8 @@ struct SidebarWorktreeRow: View {
                     .padding(.trailing, 8)
                 VStack(alignment: .leading, spacing: density.lineSpacing) {
                     Text(content.title)
+                        .contentTransition(reduceMotion ? .identity : .interpolate)
+                        .animation(reduceMotion ? nil : Motion.hover, value: content.title)
                         .fontWeight(content.isUnread ? .semibold : .regular)
                         .truncationMode(.middle)
                         .lineLimit(1)
@@ -57,6 +59,9 @@ struct SidebarWorktreeRow: View {
                 Spacer(minLength: 6)
                 if !density.showsSecondLine, !isMissing {
                     inlineMetadata
+                        // It gives way to the hover actions, so it fades with them rather than
+                        // vanishing a frame before they start to fade in.
+                        .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
                 }
                 // Only a fade, and only in here. The slot is not reserved (the buttons are wider than
                 // the glyph, and a compact row's metadata needs that room), so the layout still
@@ -337,6 +342,8 @@ struct SidebarSessionRow: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 16)
                 Text(content.title)
+                    .contentTransition(reduceMotion ? .identity : .interpolate)
+                    .animation(reduceMotion ? nil : Motion.hover, value: content.title)
                     .font(.callout)
                     .fontWeight(isCurrent ? .medium : .regular)
                     .foregroundStyle(isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))

@@ -80,6 +80,9 @@ struct WelcomeView: View {
                     .clipped()
                     footer
                 }
+                // On top of the one in `go`. A real mouse click skips a Button's withAnimation for
+                // some views in this app, and the step would then swap in one frame.
+                .animation(stepAnimation, value: step)
                 .frame(width: 520)
                 .padding(.vertical, 32)
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height)
@@ -102,7 +105,11 @@ struct WelcomeView: View {
     private func go(_ delta: Int) {
         guard let next = Step(rawValue: step.rawValue + delta) else { return }
         goingForward = delta > 0
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { step = next }
+        withAnimation(stepAnimation) { step = next }
+    }
+
+    private var stepAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.35)
     }
 
     // MARK: - Steps
@@ -152,6 +159,9 @@ struct WelcomeView: View {
                         .contentTransition(.opacity)
                 }
             }
+            // The picker animates only its own tiles. Without this the summary's cross-fade never
+            // plays and the text swaps in one frame while the ring is still sliding.
+            .animation(reduceMotion ? nil : Motion.selection, value: interface)
 
         case .sidebar:
             StepLayout(symbol: "sidebar.left", title: String(localized: "Sidebar"), message: String(localized: "How much room each worktree gets, and what its row shows.")) {
@@ -170,6 +180,8 @@ struct WelcomeView: View {
                         .contentTransition(.opacity)
                 }
             }
+            // As for the interface step: the picker animates only its own tiles.
+            .animation(reduceMotion ? nil : Motion.selection, value: settings.paneStyle)
 
         case .ready:
             StepLayout(symbol: "folder.fill.badge.plus", title: String(localized: "Add Your First Project"), message: String(localized: "Choose a folder with a git repository. It becomes the first project on this island.")) {

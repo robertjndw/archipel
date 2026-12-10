@@ -17,13 +17,17 @@ struct SidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
+        // A ZStack, not a Group: while the two lists cross-fade both are there, and a Group would
+        // hand each of them its own copy of the header and the switcher below.
+        ZStack {
             if model.showsOnlyNeedsMe {
                 needsMeList
+                    .transition(listSwap)
             } else {
                 IslandPager(state: swipe) { island in
                     islandList(island)
                 }
+                .transition(listSwap)
             }
         }
         .environment(\.sidebarDensity, model.settings.sidebarDensity)
@@ -49,6 +53,7 @@ struct SidebarView: View {
                 IslandSwitcher(swipe: swipe)
                     .popoverTip(SidebarTips.group.currentTip as? IslandSwipeTip, arrowEdge: .top)
                     .tipViewStyle(CompactTipStyle())
+                    .transition(switcherSwap)
                     // Its tip has no place while the filter takes the switcher away.
                     .onAppear { SidebarTips.islandSwitcherVisibilityChanged(true) }
                     .onDisappear { SidebarTips.islandSwitcherVisibilityChanged(false) }
@@ -63,6 +68,19 @@ struct SidebarView: View {
         .sheet(item: $removing) { worktree in
             RemoveWorktreeSheet(worktree: worktree)
         }
+    }
+
+    /// The filter flips with no animation around it. Each transition brings its own, so only the
+    /// lists' and the switcher's opacity move; animating the change itself would also animate the
+    /// rows of the list coming in.
+    private var listSwap: AnyTransition {
+        reduceMotion ? .identity : .opacity.animation(Motion.crossfade)
+    }
+
+    /// The inset it leaves closes at once, under the cross-fading lists, while the switcher
+    /// sinks a little and fades.
+    private var switcherSwap: AnyTransition {
+        reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)).animation(Motion.crossfade)
     }
 
     /// One island's page of the pager. Its neighbours are drawn with it while the sidebar moves
@@ -92,6 +110,10 @@ struct SidebarView: View {
         // Here as well as on the sidebar: each page of the pager is a hosting view of its own,
         // which animations from outside do not reach.
         .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
+        // For Collapse and Expand All Projects, whose withAnimation stays in the header's hosting
+        // view. The collapsed set rather than every flag in order, so a reorder or a new project,
+        // which comes in expanded, is not animated by it.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: collapsedProjects(of: island))
         .accessibilityIdentifier("sidebar")
         .onDeleteCommand(perform: removeSelection)
         .overlay {
@@ -224,6 +246,10 @@ struct SidebarView: View {
         }
     }
 
+    private func collapsedProjects(of island: Island?) -> Set<Project.ID> {
+        Set((island?.projects ?? []).lazy.filter { !$0.isExpanded }.map(\.id))
+    }
+
     private func expansion(of project: Project) -> Binding<Bool> {
         Binding(
             // A project folds to its header for as long as it is dragged, so that what moves and
@@ -290,6 +316,7 @@ private struct ProjectsDisclosureButton: View {
 private struct SidebarHeader: View {
     @Environment(AppModel.self) private var model
     @Environment(\.showsWindowButtons) private var showsWindowButtons
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var isAddingProject: Bool
 
     /// Fixed slots, like toolbar items. Sized to their glyphs, the narrow collapse arrows and the
@@ -310,6 +337,9 @@ private struct SidebarHeader: View {
                     .contentTransition(.symbolEffect(.replace))
                     .foregroundStyle(model.showsOnlyNeedsMe ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     .symbolEffect(.bounce, options: .nonRepeating, value: waiting)
+                    // The toggle runs outside any animation, and a content transition only plays
+                    // inside one: without this the bell swaps and recolors in a single frame.
+                    .animation(reduceMotion ? nil : Motion.disclosure, value: model.showsOnlyNeedsMe)
                     // No dot while filtering: the list already shows what's waiting.
                     .overlay(alignment: .topTrailing) {
                         StatusDot(summary: model.showsOnlyNeedsMe ? .zero : attention)

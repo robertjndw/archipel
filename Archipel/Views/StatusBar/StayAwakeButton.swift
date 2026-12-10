@@ -8,6 +8,7 @@ import SwiftUI
 /// never go grey.
 struct StayAwakeButton: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let stayAwake = model.stayAwake
@@ -17,6 +18,9 @@ struct StayAwakeButton: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .contentTransition(.symbolEffect(.replace))
+        // The steam comes and goes with agents working, a model change with no animation of its
+        // own, and the replace only plays inside an animated transaction.
+        .animation(reduceMotion ? nil : Motion.hover, value: stayAwake.isHolding)
         // Colored whenever the feature is on, so "While Agents Are Working" does not look off while idle.
         // The steam on the icon is what says sleep is being held right now.
         .foregroundStyle(stayAwake.mode != .off ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))

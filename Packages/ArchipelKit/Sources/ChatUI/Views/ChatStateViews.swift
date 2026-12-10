@@ -133,6 +133,7 @@ struct ChatFailureView: View {
     let session: ChatSession
     let actions: ChatViewActions
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsDetails: Bool
 
     /// Previews pass `showsDetails` to start with the agent's error output open.
@@ -171,6 +172,9 @@ struct ChatFailureView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // On the whole state, which is centered and so moves up as the details open: a real
+        // mouse click can skip the toggle's `withAnimation`, and then everything would jump.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: showsDetails)
     }
 
     private var symbol: String {
@@ -277,10 +281,43 @@ private struct FailureDetails: View {
                 }
                 .background(.quinary, in: .rect(cornerRadius: ChatMetrics.blockRadius, style: .continuous))
                 .frame(maxWidth: 440)
-                .transition(.opacity)
+                .transition(reduceMotion ? .opacity : CenteredReveal.transition)
             }
         }
         .zoomedFont(.callout)
+    }
+}
+
+/// The failure state is centered, so opening the details lifts everything above them by half
+/// their height, and nothing is below them. Clipped from the middle out, the box's top edge rises
+/// with the button above it instead of being drawn under it.
+private struct CenteredReveal: ViewModifier {
+    let share: CGFloat
+
+    static var transition: AnyTransition {
+        .modifier(active: CenteredReveal(share: 0), identity: CenteredReveal(share: 1))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .clipShape(MiddleSlice(share: share))
+            .opacity(share)
+    }
+}
+
+/// The middle `share` of a rectangle's height. A shape rather than a scaled `Rectangle`, which
+/// runs a frame or two behind the layout it should follow; see `TopSlice` in UISupport.
+private struct MiddleSlice: Shape {
+    var share: CGFloat
+
+    var animatableData: CGFloat {
+        get { share }
+        set { share = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let height = rect.height * max(0, share)
+        return Path(CGRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height))
     }
 }
 

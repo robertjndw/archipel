@@ -173,11 +173,13 @@ struct ActivityFoldRow: View {
                     .contentTransition(reduceMotion ? .identity : .interpolate)
                     // Always applied, so the shimmer ending never rebuilds the text mid-change.
                     .shimmer(isActive: fold.isWorking)
-                    .animation(reduceMotion ? nil : Motion.selection, value: fold.summary)
                 // Always there, unlike a tool call's: nothing else says this line holds more.
                 DisclosureChevron(isExpanded: fold.isOpen)
                 Spacer(minLength: 0)
             }
+            // On the line rather than the text, so the chevron moves with a summary that changed
+            // width instead of jumping ahead of it.
+            .animation(reduceMotion ? nil : Motion.selection, value: fold.summary)
             .zoomedFont(.callout)
             .foregroundStyle(.secondary)
             .zoomedFrame(height: ChatMetrics.activityRowHeight)

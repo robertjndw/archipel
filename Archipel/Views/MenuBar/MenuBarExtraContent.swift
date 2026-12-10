@@ -271,7 +271,8 @@ private struct MenuBarRowStyle: ButtonStyle {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(
-                isHovering || configuration.isPressed ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear),
+                // One style at two opacities, which is sure to fade; two erased styles may just swap.
+                .quinary.opacity(isHovering || configuration.isPressed ? 1 : 0),
                 in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous)
             )
             .onHover { hovering in withAnimation(reduceMotion ? nil : Motion.hover) { isHovering = hovering } }

@@ -34,6 +34,9 @@ struct RunStatusGlyph: View {
         }
         .frame(width: 18)
         .animation(reduceMotion ? nil : Motion.selection, value: status)
+        // The header moves between resting symbols with no state, such as Your turn to Stopped.
+        // That swap needs an animation of its own to get the replace effect.
+        .animation(reduceMotion ? nil : Motion.selection, value: restingSymbol)
         .onChange(of: status) { old, new in
             if new == .done, old != .done, !reduceMotion { finishBounce += 1 }
         }

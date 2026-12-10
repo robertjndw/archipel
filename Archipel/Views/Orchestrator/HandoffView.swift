@@ -8,6 +8,11 @@ struct HandoffView: View {
     /// Opens a file the worker touched.
     let openFile: (String) -> Void
 
+    /// Kept here rather than in each row: the animation has to cover the rows below an opening
+    /// check as well, or they jump while it reveals.
+    @State private var expandedChecks: Set<Int> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -46,8 +51,8 @@ struct HandoffView: View {
                 }
                 if !handoff.checks.isEmpty {
                     part(String(localized: "Checks")) {
-                        ForEach(Array(handoff.checks.enumerated()), id: \.offset) { _, check in
-                            CheckResultRow(check: check)
+                        ForEach(Array(handoff.checks.enumerated()), id: \.offset) { index, check in
+                            CheckResultRow(check: check, isExpanded: expansion(of: index))
                         }
                     }
                 }
@@ -55,8 +60,17 @@ struct HandoffView: View {
             .padding(24)
             .frame(maxWidth: 720, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: expandedChecks)
         }
         .accessibilityIdentifier("orchestrator.handoff")
+    }
+
+    private func expansion(of index: Int) -> Binding<Bool> {
+        Binding {
+            expandedChecks.contains(index)
+        } set: { isExpanded in
+            if isExpanded { expandedChecks.insert(index) } else { expandedChecks.remove(index) }
+        }
     }
 
     private func part(_ title: String, @ViewBuilder content: () -> some View) -> some View {
@@ -110,33 +124,54 @@ private struct FileLink: View {
 /// until asked for.
 struct CheckResultRow: View {
     let check: CheckResult
-    @State private var isExpanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var isExpanded: Bool
 
     var body: some View {
         if hasDetail {
-            DisclosureGroup(isExpanded: $isExpanded.animation(reduceMotion ? nil : Motion.disclosure)) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let command = check.command, !command.isEmpty {
-                        Text(command)
-                            .font(.callout.monospaced())
-                            .textSelection(.enabled)
+            // Not a DisclosureGroup: its content only fades, so the checks below slide across the
+            // command while it opens and closes.
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    isExpanded.toggle()
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        labelContent
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        Spacer(minLength: 0)
                     }
-                    if let detail = check.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    .contentShape(.rect)
                 }
-                .padding(.leading, 24)
-                .padding(.top, 2)
-            } label: {
-                label
+                .buttonStyle(.plain)
+                .accessibilityLabel(check.check)
+                .accessibilityValue(isExpanded ? String(localized: "\(outcome), expanded") : String(localized: "\(outcome), collapsed"))
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let command = check.command, !command.isEmpty {
+                            Text(command)
+                                .font(.callout.monospaced())
+                                .textSelection(.enabled)
+                        }
+                        if let detail = check.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.leading, 24)
+                    .padding(.top, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.disclosure)
+                }
             }
         } else {
-            label
+            labelContent
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(outcome)
         }
     }
 
@@ -144,7 +179,7 @@ struct CheckResultRow: View {
         !(check.command ?? "").isEmpty || !(check.detail ?? "").isEmpty
     }
 
-    private var label: some View {
+    private var labelContent: some View {
         Label {
             Text(check.check)
                 .fixedSize(horizontal: false, vertical: true)
@@ -153,8 +188,6 @@ struct CheckResultRow: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(style)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(outcome)
     }
 
     private var symbol: String {

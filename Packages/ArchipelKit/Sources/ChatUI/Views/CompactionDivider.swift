@@ -78,6 +78,9 @@ struct CompactionDivider: View {
         .zoomedFont(.callout)
         .zoomedFrame(height: ChatMetrics.activityRowHeight)
         .contentShape(.rect)
+        // On the whole line: words of another width move the hairlines on both sides, which
+        // would otherwise jump while the words change.
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: compaction.status)
     }
 
     private var words: some View {
@@ -97,7 +100,6 @@ struct CompactionDivider: View {
             }
         }
         .fixedSize()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: compaction.status)
     }
 }
 

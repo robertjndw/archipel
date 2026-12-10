@@ -218,6 +218,9 @@ private struct DiffHeader: View {
                 .buttonStyle(.borderless)
                 .labelStyle(.iconOnly)
                 .contentTransition(.symbolEffect(.replace))
+                // The toggle flips outside any animation, and the replace only plays inside one.
+                // Scoped to the button: the diff below must re-lay out at once, not animate.
+                .animation(reduceMotion ? nil : Motion.disclosure, value: showsAllLines)
                 .help(showsAllLines ? "Collapse Unchanged Lines" : "Show Unchanged Lines")
 
                 Picker("Presentation", selection: $presentation) {
@@ -278,8 +281,8 @@ private struct DiffHeader: View {
             }
         }
         .monospacedDigit()
-        .animation(reduceMotion ? nil : .smooth, value: document.additions)
-        .animation(reduceMotion ? nil : .smooth, value: document.deletions)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: document.additions)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: document.deletions)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(document.additions) lines added, \(document.deletions) lines removed")
     }

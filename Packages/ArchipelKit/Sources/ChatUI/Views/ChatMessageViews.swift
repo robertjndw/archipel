@@ -107,7 +107,9 @@ struct AgentMessageView: View {
         // The glyph has room inside its hit area; pull it back so it lines up with the text.
         .padding(.leading, -4)
         .opacity(isHovered || copied ? 1 : 0)
-        .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
+        // Keyed on both: with the pointer gone, the checkmark fades when its time is up rather
+        // than blinking out.
+        .animation(reduceMotion ? nil : Motion.hover, value: isHovered || copied)
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(1.5))
@@ -234,7 +236,8 @@ struct WorkingStatusLine: View {
         .zoomedFont(.callout)
         .zoomedFrame(height: ChatMetrics.activityRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: shown)
+        // A spring, since a phrase of another length moves the time beside it.
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: shown)
         .task(id: phrase) {
             guard phrase != shown else { return }
             // Stopping is the answer to a click, so it shows at once.

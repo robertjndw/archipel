@@ -348,6 +348,8 @@ struct MarkdownCodeBlock: View {
         return Button(action: copy) {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                // `copied` changes outside any animation, and the replace only plays inside one.
+                .animation(reduceMotion ? nil : Motion.hover, value: copied)
                 .zoomedFrame(width: 22, height: 22)
                 .contentShape(.rect)
         }
@@ -362,7 +364,9 @@ struct MarkdownCodeBlock: View {
         .glassEffect(floating ? .regular : .identity, in: .capsule)
         .opacity(isShown ? 1 : 0)
         .allowsHitTesting(isShown)
-        .animation(reduceMotion ? nil : Motion.hover, value: isHovering || isCopyFocused)
+        // Keyed on `isShown` rather than hover and focus alone: once the pointer has left, the end
+        // of `copied` is what hides a floating button, and it would vanish in one frame.
+        .animation(reduceMotion ? nil : Motion.hover, value: isShown)
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(1.5))

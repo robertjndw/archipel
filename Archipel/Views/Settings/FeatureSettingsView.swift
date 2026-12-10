@@ -144,7 +144,7 @@ private struct FeatureCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if isOn, let unavailableReason {
                         FeatureUnavailableNote(reason: unavailableReason)
-                            .transition(.opacity)
+                            .transition(.disclosure)
                     }
                     if isOn, feature.hasOptions {
                         Button("Options…", action: showOptions)

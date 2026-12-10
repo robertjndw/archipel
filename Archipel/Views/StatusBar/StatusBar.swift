@@ -39,9 +39,28 @@ struct StatusBar: View {
             openSettings()
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: settings.hiddenStatusBarItems)
+        .modifier(StatusBarItemMotion())
         // Reaches up into the cards' bottom gap, so the items sit on the bottom line. The gap is
         // window surface like the bar, so nothing shows the overlap.
         .padding(.top, -Chrome.paneGap(for: model.settings.paneStyle))
+    }
+}
+
+/// The trailing items grow toward the leading side, so an item that gains or loses text moves the
+/// ones before it. Animated over the whole strip so they move together: an animation inside the
+/// item only reaches the item, and its neighbours jump to their new places.
+///
+/// A modifier of its own, so a change in these values re-runs this and nothing else of the bar.
+private struct StatusBarItemMotion: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let agents = model.workspaceAttention
+        content
+            .animation(reduceMotion ? nil : Motion.disclosure, value: agents.working)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: agents.needsAttention)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: model.resources.alerts.count)
     }
 }
 
@@ -415,6 +434,7 @@ struct AgentsLabel: View {
             if summary.working == 0, summary.needsAttention == 0 {
                 Text("No agents working")
                     .foregroundStyle(.tertiary)
+                    .transition(swap)
             }
             if summary.working > 0 {
                 HStack(spacing: 4) {
@@ -427,6 +447,7 @@ struct AgentsLabel: View {
                         .animation(reduceMotion ? nil : Motion.disclosure, value: summary.working)
                 }
                 .foregroundStyle(.secondary)
+                .transition(swap)
             }
             if summary.needsAttention > 0 {
                 HStack(spacing: 4) {
@@ -437,10 +458,17 @@ struct AgentsLabel: View {
                         .contentTransition(.numericText(value: Double(summary.needsAttention)))
                         .animation(reduceMotion ? nil : Motion.disclosure, value: summary.needsAttention)
                 }
+                .transition(swap)
             }
         }
         .lineLimit(1)
         .fixedSize()
+    }
+
+    /// "No agents working" and "1 working" take the same spot, so a plain fade shows both texts
+    /// over each other for a moment.
+    private var swap: AnyTransition {
+        reduceMotion ? .opacity : AnyTransition(.blurReplace)
     }
 }
 

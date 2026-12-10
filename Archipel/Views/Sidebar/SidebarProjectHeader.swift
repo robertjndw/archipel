@@ -156,6 +156,8 @@ struct SidebarProjectHeader: View {
                 // into the title's label ("fixture, Add Worktree"). The header's action covers it.
                 .accessibilityHidden(true)
         }
+        // Creating starts and ends with no animation around it, from the menu or from git.
+        .animation(reduceMotion ? nil : Motion.hover, value: isCreatingWorktree)
     }
 
     @ViewBuilder

@@ -570,6 +570,8 @@ private struct TabButtonContent: View, Equatable {
     private var title: some View {
         HStack(spacing: 5) {
             Text(label.title)
+                .contentTransition(reduceMotion ? .identity : .interpolate)
+                .animation(reduceMotion ? nil : Motion.hover, value: label.title)
                 .italic(tab.isPreview)
                 // Not semibold for unread: bold text is wider, so the title would shift every time
                 // unread toggles.

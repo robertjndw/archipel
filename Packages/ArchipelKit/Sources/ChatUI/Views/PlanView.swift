@@ -71,9 +71,10 @@ struct PlanView: View {
                     .id(plan.id)
                     .padding(.top, 2)
                     .padding(.bottom, 10)
-                    // Clipped at the glass edge while it grows: the steps are laid out in full at
-                    // once, and with a plain fade they show below the pill.
-                    .transition(.disclosure)
+                    // The steps are laid out in full at once. The pill is docked at its bottom, so
+                    // the header rises as they open, and they are clipped at an edge that rises
+                    // with it rather than drawn under it.
+                    .transition(reduceMotion ? .opacity : .risingDisclosure)
             }
         }
         .padding(.horizontal, 12)
@@ -87,9 +88,16 @@ struct PlanView: View {
         // The panel radius rather than a capsule: closed, it is more than half the pill's height,
         // so the pill is round at the ends anyway; open, a capsule would keep rounding the whole
         // side as the checklist grows.
-        .glassEffect(.regular, in: .rect(cornerRadius: CornerRadius.panel))
+        .dockGlass(.plan, in: .rect(cornerRadius: CornerRadius.panel))
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : Motion.selection, value: plan.id)
+        // The toggle above animates with `withAnimation` too, but in some views here a real mouse
+        // click skips that transaction, and then the pill would snap open.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: isExpanded)
+        // The agent ticks steps off with no animation of its own. Without this the ring, the
+        // count and the pill's width all jump; Markdown plans are left out, since they change
+        // as they are written.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: Self.entries(of: plan))
         .onChange(of: plans.map(\.id)) { old, new in
             // The plan paged to was taken away: stay where it was, on the plan that moved up
             // into its place, or the one before it at the end.
@@ -99,6 +107,10 @@ struct PlanView: View {
     }
 
     static let pillHeight: CGFloat = 30
+
+    private static func entries(of plan: ChatPlan) -> [PlanEntry]? {
+        if case let .entries(entries) = plan.content { entries } else { nil }
+    }
 }
 
 /// Whether the plan pill is open, and which plan it is paged to. Outlives the pill, which gives
@@ -129,6 +141,8 @@ private struct PlanHeader: View {
     let plan: ChatPlan
     let isExpanded: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack(spacing: 8) {
             switch plan.content {
@@ -139,6 +153,7 @@ private struct PlanHeader: View {
                 Text("\(progress.completed) of \(entries.count)")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .contentTransition(reduceMotion ? .identity : .numericText(value: Double(progress.completed)))
                 title(isExpanded ? String(localized: "Plan") : progress.current?.content ?? String(localized: "Plan complete"))
             case let .markdown(markdown, _):
                 Image(systemName: "doc.text")
@@ -234,6 +249,8 @@ private struct PlanBody: View {
 private struct PlanSteps: View {
     let entries: [PlanEntry]
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     /// A step is known by what it says, and by how often the same words came before it in the
     /// plan, so a step inserted in the middle does not take over the rows below it.
     private var keyed: [(key: String, entry: PlanEntry)] {
@@ -251,6 +268,7 @@ private struct PlanSteps: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: symbol(for: entry.status))
                         .foregroundStyle(entry.status == .inProgress ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                         .zoomedFrame(width: 14)
                     Text(verbatim: entry.content)
                         .fontWeight(entry.status == .inProgress ? .medium : .regular)

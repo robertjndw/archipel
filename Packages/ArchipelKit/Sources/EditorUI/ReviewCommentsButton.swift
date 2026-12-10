@@ -34,7 +34,7 @@ struct ReviewCommentsButton: View {
                             .symbolEffect(.bounce, value: reduceMotion ? 0 : count)
                     }
                     .labelStyle(.titleAndIcon)
-                    .animation(reduceMotion ? nil : .smooth, value: count)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: count)
                 }
                 // The only glass control in the diff header, so the comments stand out.
                 .buttonStyle(.glass)

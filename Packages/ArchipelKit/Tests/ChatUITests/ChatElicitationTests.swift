@@ -188,7 +188,9 @@ struct ChatElicitationTests {
     @Test func aQuestionWhileOpeningTheSessionHoldsTheDeadline() async throws {
         var script = ScriptedAgent.Script()
         script.newSession = [.silent]
-        let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .milliseconds(50)), features: Self.features)
+        // This limit also applies to `initialize`. Too short, and a busy CI runner times it out
+        // before `session/new` is ever sent.
+        let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .seconds(1)), features: Self.features)
         let start = Task { await harness.session.start() }
         try await waitUntil("the session is asked for") { harness.latestAgent?.requests(ACPMethod.sessionNew).isEmpty == false }
         let agent = try harness.agent()

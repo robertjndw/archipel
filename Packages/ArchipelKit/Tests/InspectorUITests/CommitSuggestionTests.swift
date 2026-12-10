@@ -48,6 +48,17 @@ struct CommitSuggestionTests {
         gate.answer("  fix login crash\n")
         await settle(model)
         #expect(model.message == "fix login crash")
+        #expect(model.suggestionArrivals == 1)
+    }
+
+    @Test func onlyAnAcceptedAnswerCountsAsAnArrival() async {
+        let model = model()
+        model.message = "typed"
+        #expect(model.suggestionArrivals == 0)
+        await start(model)
+        gate.answer(nil)
+        await settle(model)
+        #expect(model.suggestionArrivals == 0)
     }
 
     @Test func theAnswerReplacesWhatTheFieldHeldWhenPressed() async {

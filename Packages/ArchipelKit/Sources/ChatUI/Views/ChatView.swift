@@ -29,6 +29,35 @@ private struct DockAsk {
     var id: JSONRPCID? { permission?.id ?? question?.id }
 }
 
+/// Which of its three views the chat shows, which is what fades from one to the next.
+private enum PhaseKind: Equatable {
+    case starting, failed, conversation
+
+    init(_ phase: ChatSession.Phase) {
+        switch phase {
+        case .starting: self = .starting
+        case .failed: self = .failed
+        case .ready, .ended: self = .conversation
+        }
+    }
+}
+
+extension Transaction {
+    /// Set for the update that moves the chat from one `PhaseKind` to another.
+    @Entry var isChatPhaseChange: Bool = false
+}
+
+/// Keeps the phase change's animation to the fade of the conversation as a whole. The transcript
+/// is first laid out and scrolled to its end in that update, and inside an animated transaction
+/// that first layout and scroll could animate: the conversation would come up moving.
+private struct OutOfPhaseChange: ViewModifier {
+    func body(content: Content) -> some View {
+        content.transaction { transaction in
+            if transaction.isChatPhaseChange { transaction.animation = nil }
+        }
+    }
+}
+
 /// One chat session: its transcript, whatever state it is in, and the composer.
 public struct ChatView: View {
     private let session: ChatSession
@@ -41,6 +70,9 @@ public struct ChatView: View {
     /// The gutter and not the width it follows from: the width changes on every frame of a resize,
     /// and state that changed with it would evaluate the whole chat again each time.
     @State private var gutter = ChatMetrics.gutter(forPaneWidth: 900)
+    @State private var isDropTargeted = false
+    @Environment(\.chatDockGlassMorph) private var morphsDockGlass
+    @Namespace private var dockGlass
 
     /// `agentSymbol` is the agent's logo, shown before the first message and while the agent is
     /// being set up. The app owns the artwork, so it passes the image in. `zoom` is how large the
@@ -59,6 +91,12 @@ public struct ChatView: View {
 
     public var body: some View {
         content
+            // Keyed on which view the phase shows, not on the step or failure it carries: the
+            // starting view moves through its steps on its own.
+            .transaction(value: PhaseKind(session.phase)) { transaction in
+                transaction.animation = reduceMotion ? nil : Motion.disclosure
+                transaction.isChatPhaseChange = true
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // What text without a font of its own is drawn in: the messages, most of all.
             .zoomedFont(.body)
@@ -96,8 +134,12 @@ public struct ChatView: View {
                 .transition(.opacity)
         case .ready:
             conversation(ending: nil)
+                .modifier(OutOfPhaseChange())
+                .transition(.opacity)
         case let .ended(ending):
             conversation(ending: ending)
+                .modifier(OutOfPhaseChange())
+                .transition(.opacity)
         }
     }
 
@@ -149,13 +191,25 @@ public struct ChatView: View {
             session.addAttachments(files)
             session.requestComposerFocus()
             return true
+        } isTargeted: { isTargeted in
+            // The hover cannot see what is dragged, so only an ended chat is ruled out here.
+            isDropTargeted = isTargeted && ending == nil
         }
     }
 
     /// The composer and what is docked on top of it: a passing notice, then the agent's oldest
     /// open request, a permission or a question, or, when nothing is being asked, the plan. One
     /// thing at a time above the composer keeps the bottom of the pane calm.
-    private var dock: some View {
+    @ViewBuilder private var dock: some View {
+        if morphsDockGlass {
+            GlassEffectContainer(spacing: DockGlassMorph.containerSpacing) { dockStack }
+                .environment(\.chatDockGlassNamespace, dockGlass)
+        } else {
+            dockStack
+        }
+    }
+
+    private var dockStack: some View {
         let ask = DockAsk(session: session)
         let permission = ask.permission
         let choices = permission.map { PermissionChoices(options: $0.options) }
@@ -180,14 +234,14 @@ public struct ChatView: View {
                 // A new card for each request, so the next one in the queue does not inherit the
                 // collapsed preview of the one before.
                 .id(permission.id)
-                .transition(askTransition)
+                .transition(dockAskTransition)
             } else if let question {
                 QuestionCard(
                     controller: question, agentName: session.agentName, queued: max(session.pendingRequestCount, 1), isDone: ask.isDone,
                     subagentTitle: session.transcript.attributionTitle(ofSubagent: question.elicitation.subagentID)
                 )
                     .id(question.elicitation.id)
-                    .transition(askTransition)
+                    .transition(dockAskTransition)
             } else if !session.transcript.plans.isEmpty {
                 PlanView(plans: session.transcript.plans, activeID: session.transcript.activePlanID, state: session.viewState.plan)
                     .transition(.opacity)
@@ -197,7 +251,8 @@ public struct ChatView: View {
                 actions: actions,
                 allowPermission: answer(permission, with: choices?.primary),
                 rejectPermission: answer(permission, with: choices?.reject),
-                question: ask.isDone ? nil : question
+                question: ask.isDone ? nil : question,
+                isDropTargeted: isDropTargeted
             )
         }
         .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
@@ -208,6 +263,12 @@ public struct ChatView: View {
 
     private var askTransition: AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 12))
+    }
+
+    /// With the glass morphing, the container moves and reshapes the glass, and only the card's
+    /// content fades. A scale or offset of its own would pull it away from the glass under it.
+    private var dockAskTransition: AnyTransition {
+        morphsDockGlass ? .opacity : askTransition
     }
 
     @ViewBuilder private var startingQuestion: some View {

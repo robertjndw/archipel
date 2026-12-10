@@ -7,21 +7,34 @@ struct CommandPalette: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack(alignment: .top) {
-            if palette.isPresented {
-                // Swallows clicks so they never reach the terminal underneath.
-                // Clear, like Spotlight: the panel's glass carries the focus.
-                Color.clear
-                    .contentShape(.rect)
-                    .onTapGesture { palette.dismiss() }
-                    .ignoresSafeArea()
-                PalettePanel()
-                    .frame(width: 600)
-                    .padding(.top, 80)
-                    .transition(transition)
+        GeometryReader { geometry in
+            ZStack(alignment: .top) {
+                if palette.isPresented {
+                    // Swallows clicks so they never reach the terminal underneath.
+                    // Clear, like Spotlight: the panel's glass carries the focus.
+                    Color.clear
+                        .contentShape(.rect)
+                        .onTapGesture { palette.dismiss() }
+                        .ignoresSafeArea()
+                    PalettePanel()
+                        .frame(width: 600)
+                        .padding(.top, Self.topInset(in: geometry.size.height, safeAreaTop: geometry.safeAreaInsets.top))
+                        .transition(transition)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22), value: palette.isPresented)
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22), value: palette.isPresented)
+    }
+
+    /// Where the panel's top edge goes: the place that centers it at its tallest. Centering the
+    /// panel itself would move the field with every keystroke as the result count changes, so the
+    /// field stays put and the list grows down from it, like Spotlight.
+    ///
+    /// The overlay starts below the title bar's safe area, and the middle meant here is the
+    /// window's, so half of that inset comes off again.
+    static func topInset(in height: CGFloat, safeAreaTop: CGFloat) -> CGFloat {
+        max(40, (height - safeAreaTop - PalettePanel.tallestHeight) / 2)
     }
 
     private var transition: AnyTransition {
@@ -52,10 +65,18 @@ private struct PalettePanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pointer = PointerMovement()
 
-    private let rowHeight: CGFloat = 36
-    private let maxVisibleRows = 10
+    private static let rowHeight: CGFloat = 36
+    private static let maxVisibleRows = 10
     /// Rows are inset by this much from the panel edge; their radius follows.
-    private let rowInset: CGFloat = 8
+    private static let rowInset: CGFloat = 8
+    private var rowHeight: CGFloat { Self.rowHeight }
+    private var maxVisibleRows: Int { Self.maxVisibleRows }
+    private var rowInset: CGFloat { Self.rowInset }
+
+    /// The panel with a full list: the field's row (28pt field in 14pt padding), the divider, ten
+    /// rows in their inset, and the footer line. Only used to place the panel, so the footer's
+    /// text height is an estimate.
+    static let tallestHeight: CGFloat = 56 + 1 + CGFloat(maxVisibleRows) * rowHeight + rowInset * 2 + 26
 
     var body: some View {
         VStack(spacing: 0) {
@@ -129,12 +150,20 @@ private struct PalettePanel: View {
                                 }
                         }
                     }
-                    .padding(rowInset)
+                    .padding(.horizontal, rowInset)
                     // Only the panel height animates when the result count changes. Every keystroke
                     // brings different rows, so animating them makes rows cross each other, and the
                     // removed ones fade out below the panel as it shrinks.
                     .transaction { $0.animation = nil }
                 }
+                // No scroll bar, like Spotlight: the system's knob is near black in light mode and
+                // sits heavy on the glass, and the selection already shows where in the list you are.
+                // `.hidden` would still show it for anyone whose scroll bars are always on.
+                .scrollIndicators(.never)
+                // Margins and not padding on the rows: the arrow keys scroll the selected row to
+                // the edge, and this keeps it clear of the fade there.
+                .contentMargins(.vertical, rowInset, for: .scrollContent)
+                .paletteEdgeFade()
                 .frame(height: min(CGFloat(palette.rows.count), CGFloat(maxVisibleRows)) * rowHeight + rowInset * 2)
                 .onChange(of: palette.selection) { _, selection in
                     guard palette.rows.indices.contains(selection) else { return }
@@ -156,6 +185,50 @@ private struct PalettePanel: View {
         if palette.isLoadingFiles { return String(localized: "Loading files…") }
         if palette.mode == .openFile, palette.query.isEmpty { return String(localized: "No files in this worktree") }
         return String(localized: "No results")
+    }
+}
+
+/// Fades the rows out at an edge while more of them are cut off there, which is what says the list
+/// goes on now that it has no scroll bar.
+///
+/// A mask, where the inspector's lists and the tab row lay their background color over the edge:
+/// the panel is glass, so there is no one color to fade into.
+private struct PaletteEdgeFade: ViewModifier {
+    @State private var clipped = ClippedEdges()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let height: CGFloat = 24
+
+    struct ClippedEdges: Equatable {
+        var top = false
+        var bottom = false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: ClippedEdges.self) { geometry in
+                // Half a point of slack so rubber-banding and rounding do not flicker the fade.
+                let top = geometry.contentOffset.y + geometry.contentInsets.top > 0.5
+                let bottom = geometry.visibleRect.maxY < geometry.contentSize.height - 0.5
+                return ClippedEdges(top: top, bottom: bottom)
+            } action: { _, edges in
+                withAnimation(reduceMotion ? nil : Motion.hover) { clipped = edges }
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(clipped.top ? 0 : 1), .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.height)
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(clipped.bottom ? 0 : 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.height)
+                }
+            }
+    }
+}
+
+private extension View {
+    func paletteEdgeFade() -> some View {
+        modifier(PaletteEdgeFade())
     }
 }
 

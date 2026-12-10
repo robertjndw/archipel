@@ -1,6 +1,7 @@
 import AppKit
 import GitKit
 import SwiftUI
+import UISupport
 
 /// What the primary button says and whether it can be pressed.
 struct CommitControl: Equatable {
@@ -174,6 +175,29 @@ private struct PrimaryActionStyle: ViewModifier {
     }
 }
 
+/// How far a suggested message has come into focus in the field.
+private struct SuggestionReveal {
+    var blur: CGFloat
+    var opacity: Double
+
+    static let settled = SuggestionReveal(blur: 0, opacity: 1)
+}
+
+private struct SuggestionArrival: Equatable {
+    var model: ObjectIdentifier
+    var count: Int
+}
+
+/// Clips the message field at the bottom of the glass, which is `inset` below the field. Nowhere
+/// else, so the suggestion's blur still spreads past the field's other edges.
+private struct BottomEdge: Shape {
+    var inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX - 50, y: rect.minY - 50, width: rect.width + 100, height: rect.height + 50 + inset))
+    }
+}
+
 /// Pinned under the file list: message, the primary action and the pull request control.
 struct CommitArea: View {
     @Bindable var model: ChangesModel
@@ -187,6 +211,9 @@ struct CommitArea: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Push and pull get their flying arrow; a commit gets a brief checkmark in place of the spinner.
     @State private var showsCommitDone = false
+    @State private var suggestionReveals = 0
+    /// The message field's own height, see the frame around it. Nil until it is first measured.
+    @State private var fieldHeight: CGFloat?
 
     var body: some View {
         let action = model.primaryAction
@@ -196,10 +223,40 @@ struct CommitArea: View {
                 TextField("Commit message", text: $model.message, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
+                    // Its own height whatever the frame below offers, so the text is laid out
+                    // once at the new size and never squeezed while that frame animates.
+                    .fixedSize(horizontal: false, vertical: true)
                     .focused($messageFocused)
                     .accessibilityIdentifier("changes.commitMessage")
+                    // Only visual modifiers inside, so the field keeps its identity, focus and caret.
+                    .keyframeAnimator(initialValue: SuggestionReveal.settled, trigger: suggestionReveals) { field, reveal in
+                        field
+                            .blur(radius: reveal.blur)
+                            .opacity(reveal.opacity)
+                    } keyframes: { _ in
+                        KeyframeTrack(\.blur) {
+                            LinearKeyframe(reduceMotion ? 0 : 3.5, duration: 0.01)
+                            CubicKeyframe(0, duration: 0.35)
+                        }
+                        KeyframeTrack(\.opacity) {
+                            LinearKeyframe(0.3, duration: 0.01)
+                            CubicKeyframe(1, duration: reduceMotion ? 0.2 : 0.35)
+                        }
+                    }
+                    // The field takes a new line at once and the room for it follows, clipped below.
+                    // In a transaction after the keystroke's, so the text itself never animates.
+                    // Not an `.animation` here: that would leave the list above to jump.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        let animation: Animation? = fieldHeight == nil || reduceMotion ? nil : Motion.disclosure
+                        withAnimation(animation) { fieldHeight = height }
+                    }
+                    .frame(height: fieldHeight, alignment: .top)
+                    .clipShape(BottomEdge(inset: 7))
                 if let suggestMessage, model.commitControl.hasChanges {
                     suggestButton(suggestMessage)
+                        // Its own animation, as `hasChanges` flips with the poll. The field's width
+                        // jumps rather than following: a narrowing field rewraps its text every frame.
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.6)).animation(Motion.hover))
                 }
             }
             .padding(.horizontal, 10)
@@ -218,6 +275,11 @@ struct CommitArea: View {
             // Typing is the answer to the question the suggestion was asked for.
             .onChange(of: model.message) {
                 if model.isSuggestingMessage { model.cancelSuggestion() }
+            }
+            // The view outlives its model: switching worktrees hands it a new one whose count starts
+            // over, which would set off the reveal on a restored draft if the count were the trigger.
+            .onChange(of: SuggestionArrival(model: ObjectIdentifier(model), count: model.suggestionArrivals)) { old, new in
+                if old.model == new.model, new.count > old.count { suggestionReveals += 1 }
             }
 
             // Same row and control size, otherwise the PR button ends up with a smaller radius.
@@ -241,10 +303,13 @@ struct CommitArea: View {
             model.suggestMessage(using: suggest)
         } label: {
             ZStack {
-                if model.isSuggestingMessage {
+                // Under Reduce Motion the sparkles would only sit there, which reads as idle; the
+                // system spinner is the one sign of work that stays.
+                if model.isSuggestingMessage && reduceMotion {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: "sparkles")
+                        .symbolEffect(.variableColor.iterative, options: .repeat(.continuous), isActive: model.isSuggestingMessage)
                         .symbolEffect(.wiggle, value: reduceMotion ? 0 : model.suggestionMisses)
                 }
             }
@@ -409,10 +474,16 @@ struct SyncMenu: View {
         ZStack {
             if let activity = remoteActivity {
                 ActivitySymbol(activity: activity, completion: model.syncCompletion)
-                    // No removal animation, a sent-off arrow is already gone at this point.
-                    .transition(.identity)
+                    // Fades out rather than vanishing. A sent-off arrow is already invisible, but the
+                    // fetch symbol and the arrow of a push or pull that failed are not, and would
+                    // leave the label empty until the delayed idle label comes in.
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
             } else {
                 idleLabel(sync)
+                    // Around both of its branches, so the first commit ahead (or the last one
+                    // pushed) crossfades between the counts and the plain icon instead of swapping
+                    // them in one frame.
+                    .animation(reduceMotion ? nil : .smooth, value: sync)
                     // Delayed so it doesn't overlap the arrow flying off.
                     .transition(reduceMotion ? .identity : .asymmetric(
                         insertion: .opacity.combined(with: .scale(scale: 0.8)).animation(.smooth(duration: 0.3).delay(0.15)),
@@ -431,7 +502,6 @@ struct SyncMenu: View {
             }
             .labelStyle(SyncCountLabelStyle())
             .contentTransition(.numericText())
-            .animation(reduceMotion ? nil : .smooth, value: sync)
         } else {
             Image(systemName: "arrow.up.arrow.down")
         }

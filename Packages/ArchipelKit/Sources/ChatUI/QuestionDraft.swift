@@ -569,6 +569,11 @@ struct QuestionDraft: Equatable, Sendable {
         return allProblems[field.name]
     }
 
+    /// The fields whose problem shows; what changes when a caption comes or goes.
+    var fieldsShowingProblems: Set<String> {
+        Set(allProblems.keys.filter { showsAllProblems || touched.contains($0) })
+    }
+
     /// After a submit that found problems: shows them all, and for choices goes to the first
     /// page with one. Returns the first field with a problem, in the form's order.
     @discardableResult

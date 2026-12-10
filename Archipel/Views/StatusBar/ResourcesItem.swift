@@ -30,7 +30,8 @@ struct ResourcesItem: View {
             .fixedSize()
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
-            .animation(reduceMotion ? nil : Motion.hover, value: alerts.isEmpty)
+            // The status bar moves its neighbours on this same curve, see StatusBarItemMotion.
+            .animation(reduceMotion ? nil : Motion.disclosure, value: alerts.isEmpty)
         }
         .buttonStyle(.plain)
         .help(alerts.isEmpty ? String(localized: "CPU and memory of your tabs") : alerts.map(ResourceFormat.detail).joined(separator: "\n"))
@@ -85,6 +86,7 @@ private struct ResourcesPopover: View {
     @AppStorage("resources.sort") private var sort: ResourceSort = .memory
     /// Rows toggled away from their default state, keyed by project, worktree, tab or leftover id.
     @State private var collapsed: Set<UUID> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let projects = projectGroups
@@ -95,7 +97,9 @@ private struct ResourcesPopover: View {
             columnHeader
             Divider()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // Not lazy: a lazy stack reports a height change in steps, so the popover and the
+                // rows below an opening section would stutter. A few dozen rows is all it ever holds.
+                VStack(alignment: .leading, spacing: 0) {
                     if !leftovers.isEmpty {
                         LeftoversRows(leftovers: leftovers, isExpanded: binding(for: Self.leftoversID, expandedByDefault: false))
                         Divider()
@@ -124,6 +128,9 @@ private struct ResourcesPopover: View {
         .frame(width: 400)
         .font(.callout)
         .monospacedDigit()
+        // Here rather than in the chevron's action: mouse clicks can skip a withAnimation in a
+        // Button action. Covers the chevron's rotation and the rows below sliding too.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: collapsed)
         .onAppear { model.resources.isWatched = true }
         .onDisappear { model.resources.isWatched = false }
     }
@@ -191,9 +198,12 @@ private struct ResourcesPopover: View {
             MetricPair(cpu: project.cpu, memory: project.memory)
         }
         if isExpanded.wrappedValue {
-            ForEach(project.worktrees) { worktree in
-                worktreeRows(worktree)
+            VStack(spacing: 0) {
+                ForEach(project.worktrees) { worktree in
+                    worktreeRows(worktree)
+                }
             }
+            .transition(.disclosure)
         }
         Divider()
     }
@@ -210,9 +220,12 @@ private struct ResourcesPopover: View {
         }
         .help("Show this worktree")
         if isExpanded.wrappedValue {
-            ForEach(group.sessions) { entry in
-                sessionRows(entry)
+            VStack(spacing: 0) {
+                ForEach(group.sessions) { entry in
+                    sessionRows(entry)
+                }
             }
+            .transition(.disclosure)
         }
     }
 
@@ -239,9 +252,12 @@ private struct ResourcesPopover: View {
         }
         .help("Show this tab")
         if isExpanded.wrappedValue {
-            ForEach(sorted(entry.usage.processes)) { process in
-                ProcessRowView(row: process, level: 3, confirmsQuit: process.isForeground, owner: entry.session.displayTitle)
+            VStack(spacing: 0) {
+                ForEach(sorted(entry.usage.processes)) { process in
+                    ProcessRowView(row: process, level: 3, confirmsQuit: process.isForeground, owner: entry.session.displayTitle)
+                }
             }
+            .transition(.disclosure)
         }
     }
 
@@ -336,7 +352,7 @@ private struct ResourceRow<Label: View, Metrics: View, Trailing: View>: View {
             HStack(spacing: 4) {
                 if let isExpanded {
                     Button {
-                        withAnimation(reduceMotion ? nil : Motion.disclosure) { isExpanded.wrappedValue.toggle() }
+                        isExpanded.wrappedValue.toggle()
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
@@ -365,7 +381,8 @@ private struct ResourceRow<Label: View, Metrics: View, Trailing: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
-        .background(isHovered && action != nil ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear))
+        // One style at two opacities, which is sure to fade; two erased styles may just swap.
+        .background(.quinary.opacity(isHovered && action != nil ? 1 : 0))
         .contentShape(.rect)
         .onHover { hovering in withAnimation(reduceMotion ? nil : Motion.hover) { isHovered = hovering } }
     }
@@ -416,20 +433,23 @@ private struct LeftoversRows: View {
                 Text("They are asked to stop, and killed if they don't.")
             }
             if isExpanded {
-                ForEach(leftovers) { leftover in
-                    ResourceRow(level: 1) {
-                        Text(leftover.origin)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } metrics: {
-                        MetricPair(cpu: leftover.usage.cpu, memory: leftover.usage.memory)
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(leftover.usage.processes) { process in
-                        ProcessRowView(row: process, level: 2, confirmsQuit: false, owner: leftover.origin,
-                                       onIgnore: { model.resources.ignore([process.id]) })
+                VStack(spacing: 0) {
+                    ForEach(leftovers) { leftover in
+                        ResourceRow(level: 1) {
+                            Text(leftover.origin)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } metrics: {
+                            MetricPair(cpu: leftover.usage.cpu, memory: leftover.usage.memory)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(leftover.usage.processes) { process in
+                            ProcessRowView(row: process, level: 2, confirmsQuit: false, owner: leftover.origin,
+                                           onIgnore: { model.resources.ignore([process.id]) })
+                        }
                     }
                 }
+                .transition(.disclosure)
             }
         }
         .background(.orange.opacity(0.12))

@@ -17,6 +17,7 @@ struct ChatControlsBar: View {
     let select: @MainActor (_ controlID: String, _ value: String) async -> Void
     let setToggle: @MainActor (_ controlID: String, _ isOn: Bool) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsSettings = false
     /// How many of `inline` the row that fits is showing. The rest is in the popover.
     @State private var shownCount: Int?
@@ -50,6 +51,9 @@ struct ChatControlsBar: View {
             }
         }
         .coordinateSpace(.named(Self.space))
+        // On the bar, not only on the label that changed: a mode or level of another width moves
+        // the hover fill and the items after it, which would otherwise jump while the words morph.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: controls.map(\.barLabel))
         // On the bar and not on the button: each row above is a view of its own, and a popover
         // on one row's button closes when a longer label makes the bar change rows, which is
         // what moving the effort slider inside that popover does.
@@ -125,7 +129,7 @@ private struct SettingsLabel: View {
                     .lineLimit(1)
                     .contentTransition(reduceMotion ? .identity : .interpolate)
             }
-            .animation(reduceMotion ? nil : Motion.hover, value: fraction)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: fraction)
             .animation(reduceMotion ? nil : Motion.hover, value: marksSwitch)
         } else {
             Image(systemName: "slider.horizontal.3")
@@ -346,7 +350,7 @@ private struct ChoiceLabel: View {
         }
         // Only a mode that lets the agent do anything unasked gets a color.
         .foregroundStyle(mode?.isUnrestricted == true ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-        .animation(reduceMotion ? nil : Motion.hover, value: control.barLabel)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: control.barLabel)
     }
 }
 
