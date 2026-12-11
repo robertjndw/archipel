@@ -390,23 +390,36 @@ private struct PaneView: View {
             } description: {
                 Text("Start an agent or a shell in \(worktree.displayName), or open a file from the inspector.")
             } actions: {
-                GlassEffectContainer {
-                    HStack(spacing: 8) {
-                        ForEach(model.enabledAgents, id: \.id) { agent in
-                            let canStart = model.canStartSession(with: agent)
-                            Button(agent.displayName, symbol: agent.symbolName) {
-                                // ⌥-click opens the other interface, the way ⌥ flips where a link opens.
-                                let flips = agent.acp != nil && NSEvent.modifierFlags.contains(.option)
-                                let interface = flips ? model.defaultInterface(for: agent).other : nil
-                                model.newSession(in: worktree.id, agent: agent, pane: pane.id, interface: interface)
+                // One view, stacked: the actions of an unavailable view are laid out in a row, where
+                // the link would sit beside the buttons and squeeze their names.
+                VStack(spacing: 14) {
+                    GlassEffectContainer {
+                        HStack(spacing: 8) {
+                            ForEach(model.enabledAgents, id: \.id) { agent in
+                                let canStart = model.canStartSession(with: agent)
+                                Button(agent.displayName, symbol: agent.symbolName) {
+                                    // ⌥-click opens the other interface, the way ⌥ flips where a link opens.
+                                    let flips = agent.acp != nil && NSEvent.modifierFlags.contains(.option)
+                                    let interface = flips ? model.defaultInterface(for: agent).other : nil
+                                    model.newSession(in: worktree.id, agent: agent, pane: pane.id, interface: interface)
+                                }
+                                .disabled(!canStart)
+                                .help(canStart ? startHelp(for: agent) : agent.missingCommandHint)
                             }
-                            .disabled(!canStart)
-                            .help(canStart ? startHelp(for: agent) : agent.missingCommandHint)
                         }
                     }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    // An unavailable view offers its actions the width of its text column. Four
+                    // agents do not fit in that, and their names would be cut short with room to spare.
+                    .fixedSize(horizontal: true, vertical: false)
+                    if model.canShowHistory {
+                        Button("Show History") { model.showHistory() }
+                            .buttonStyle(.link)
+                            .help("Earlier conversations in \(worktree.displayName) (⌘Y)")
+                            .accessibilityIdentifier("noTabs.history")
+                    }
                 }
-                .buttonStyle(.glass)
-                .controlSize(.large)
             }
         }
     }

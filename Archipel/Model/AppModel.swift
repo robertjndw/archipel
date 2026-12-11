@@ -221,6 +221,9 @@ final class AppModel {
     /// main window, so a click on one lands inside a pane's frame without being meant for it. Set
     /// by the app, which owns their models.
     @ObservationIgnored var isOverlayPresented: (() -> Bool)?
+    /// Opens History in the command palette, for the views that offer it. Set by the app, which
+    /// owns the palette and the actions the menu bar uses for it.
+    @ObservationIgnored var presentHistory: (() -> Void)?
 
     /// The script a session runs instead of its agent. Not persisted, unlike `Session.script`: after
     /// a relaunch a script tab is a plain shell until the user runs the script again, so a setup

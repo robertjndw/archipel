@@ -111,6 +111,8 @@ public struct ClaudeAdapter: AgentAdapter {
 
     public var transcriptReader: (any TranscriptReader)? { ClaudeTranscript() }
 
+    public var localConversations: LocalConversations? { ClaudeConversations.reader }
+
     public func launchCommand(for context: LaunchContext) -> LaunchCommand {
         // Without a preset id Claude picks its own; the SessionStart hook reports it. The id is
         // attached to its option here and for a resume, so it can never be read as one itself.

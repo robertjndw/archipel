@@ -30,6 +30,7 @@ struct AppCommands: Commands {
             isAddingProject: $isAddingProject,
             openSettings: { [openSettings] in openSettings() }
         )
+        let _ = model.presentHistory = { [actions] in actions.present(.history) }
         SidebarCommands()
         CommandGroup(after: .appInfo) { UpdateMenuItem(updater: updater) }
         CommandGroup(replacing: .newItem) { FileMenuItems(model: model, actions: actions) }
@@ -140,16 +141,16 @@ struct AppActions {
         if let id = model.focusedSessionID { model.restartSession(id, fresh: fresh) }
     }
 
-    /// Whether Conversation History… can open in the focused tab: a ready chat whose agent lists
-    /// its conversations.
-    var canShowFocusedHistory: Bool {
-        guard AppModel.isMainWindow(NSApp.keyWindow), let id = model.focusedSessionID else { return false }
-        return model.canShowHistory(for: id)
-    }
-
-    func showFocusedHistory() {
-        guard canShowFocusedHistory, let id = model.focusedSessionID else { return }
-        model.showHistory(for: id)
+    /// History… and Command-Y. A ready chat with the keyboard shows its own panel; see
+    /// `AppModel.showHistory()`. With the palette up the key belongs to the palette, which closes
+    /// its History on it or switches to it, and from another window there is no focused tab to
+    /// speak of.
+    func showHistory() {
+        if palette.isPresented || !AppModel.isMainWindow(NSApp.keyWindow) {
+            present(.history)
+        } else {
+            model.showHistory()
+        }
     }
 
     /// What Switch to Chat or Switch to Terminal would move the focused session to. Nil when there
@@ -609,6 +610,10 @@ private struct GoMenuItems: View {
         Button("Open Quickly…", systemImage: "doc.text.magnifyingglass") { actions.present(.openFile) }
             .keyboardShortcut("p")
             .disabled(model.selectedWorktree == nil)
+        // Safari's key for its history.
+        Button("History…", systemImage: "clock.arrow.circlepath") { actions.showHistory() }
+            .keyboardShortcut("y")
+            .disabled(!model.canShowHistory)
         Divider()
         // The shortcut is shown for discoverability only; the key monitor takes Ctrl-Tab
         // first so it can keep the panel up while Control is held.
@@ -750,9 +755,6 @@ private struct TabMenuItems: View {
             // Without a conversation there is nothing a plain restart would resume.
             Button("Restart with a New Conversation", systemImage: "plus.bubble") { actions.restartFocusedSession(fresh: true) }
                 .disabled(session?.agentSessionID == nil)
-            Button("Conversation History…", systemImage: "clock.arrow.circlepath") { actions.showFocusedHistory() }
-                .keyboardShortcut("y", modifiers: .command)
-                .disabled(!actions.canShowFocusedHistory)
             // Named after where it goes even when disabled, so the item does not read as missing.
             let target = actions.focusedSessionSwitchTarget ?? session?.effectiveInterface.other ?? .acp
             Button("Switch to \(target.title)", systemImage: target.symbolName) { actions.switchFocusedSessionInterface() }

@@ -47,6 +47,9 @@ public protocol AgentAdapter: Sendable {
     /// Reads what the agent writes to its transcript that no hook reports. Nil when the app has no
     /// reader for it.
     var transcriptReader: (any TranscriptReader)? { get }
+    /// Lists the agent's conversations from its own files, for when no chat adapter is there to
+    /// ask. Nil when the app has no reader for them.
+    var localConversations: LocalConversations? { get }
     /// The model the launch arguments ask for, as typed, or nil when they leave it to the agent.
     /// Defaults to the last `--model X`, `--model=X` or `-m X`.
     func launchedModel(in arguments: [String]) -> String?
@@ -86,6 +89,7 @@ extension AgentAdapter {
     public var fallbackHookSources: Set<String> { [] }
     public var acp: ACPSupport? { nil }
     public var transcriptReader: (any TranscriptReader)? { nil }
+    public var localConversations: LocalConversations? { nil }
     public var userSettingsHooks: UserSettingsHooks? { nil }
     public var processLabels: Set<String> { [] }
     public var installURL: URL? { nil }
