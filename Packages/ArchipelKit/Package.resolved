@@ -1,13 +1,13 @@
 {
-  "originHash" : "bd247af505b0595978a4227bfee7cb5f25f57d9717508d386e6a21f39b9af92f",
+  "originHash" : "4d0e657f0c4e2612710286b8db78fd1455f5d1f3a1bd978e30c39a226d559ea8",
   "pins" : [
     {
       "identity" : "highlighterswift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/smittytone/HighlighterSwift.git",
       "state" : {
-        "revision" : "fe7aae9c9b31d3b296fd3d2dd575e1a207bb29e0",
-        "version" : "3.1.0"
+        "revision" : "1c8db80d7f75dabebf1c24d3984aba3c50aff877",
+        "version" : "4.0.0"
       }
     },
     {

@@ -18,7 +18,7 @@ let package = Package(
     ],
     dependencies: [
         // highlight.js 11 grammars; EditorUI runs its script directly to get token scopes.
-        .package(url: "https://github.com/smittytone/HighlighterSwift.git", exact: "3.1.0"),
+        .package(url: "https://github.com/smittytone/HighlighterSwift.git", exact: "4.0.0"),
         // CommonMark plus GitHub's extensions (tables, task lists, strikethrough) for the Markdown preview.
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
     ],
