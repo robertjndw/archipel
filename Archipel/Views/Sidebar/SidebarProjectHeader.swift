@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// A project's section header: its icon in the project color, its name, and at the trailing edge either
 /// the add button (on hover) or, while collapsed, whatever its hidden rows would be signalling.
@@ -133,7 +134,7 @@ struct SidebarProjectHeader: View {
             // New Worktree has no sheet to show its progress, and git can take a few seconds to
             // fetch the base, so the slot the add button lives in says that it is coming.
             if isCreatingWorktree {
-                ProgressView()
+                OrbitIndicator()
                     .controlSize(.mini)
                     .padding(.trailing, 4)
                     .help("Creating a worktree in \(project.name)")

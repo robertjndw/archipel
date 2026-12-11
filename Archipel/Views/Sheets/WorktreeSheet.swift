@@ -1,6 +1,7 @@
 import ArchipelCore
 import GitKit
 import SwiftUI
+import UISupport
 
 /// Adds a worktree to a project from one search field: it finds existing branches, local and
 /// remote, and worktrees as you type, and offers to create a new branch from whatever was typed.
@@ -131,7 +132,7 @@ struct WorktreeSheet: View {
                 Text(workingLabel)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                ProgressView().controlSize(.small)
+                OrbitIndicator().controlSize(.small)
             }
             filterMenu
         }
@@ -200,7 +201,7 @@ struct WorktreeSheet: View {
     @ViewBuilder
     private var emptyState: some View {
         if !isLoaded {
-            ProgressView().controlSize(.small)
+            OrbitIndicator().controlSize(.small)
         } else {
             Text(query.isEmpty ? filter.emptyMessage : String(localized: "No \(filter.noun) match “\(query)”."))
         }

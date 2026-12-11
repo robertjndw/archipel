@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import GitKit
 import SwiftUI
+import UISupport
 
 /// Clones a repository and adds it as a project, modeled on Xcode's Clone window: one field that
 /// searches the user's GitHub repositories or takes a URL, and where the clone goes below it.
@@ -169,7 +170,7 @@ struct CloneRepositorySheet: View {
         } else {
             switch model.gitHubAccess {
             case .unknown:
-                ProgressView().controlSize(.small)
+                OrbitIndicator().controlSize(.small)
             case .turnedOff:
                 Text("Enter a repository URL. Turn on pull requests in Settings to list your GitHub repositories here.")
             case .notInstalled:

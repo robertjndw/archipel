@@ -760,7 +760,7 @@ struct ChangesTab: View {
                 description: Text("Archipel tries again every few seconds while this tab is open.")
             )
         case .loading:
-            ProgressView()
+            OrbitIndicator()
         case .notRepository:
             ContentUnavailableView(
                 "Not a Git Repository",

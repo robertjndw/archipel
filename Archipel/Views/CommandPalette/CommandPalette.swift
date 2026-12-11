@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The floating "Go to…" / "Open Quickly…" panel. Attach it as an overlay on the window content.
 struct CommandPalette: View {
@@ -95,7 +96,7 @@ private struct PalettePanel: View {
                 )
                 .frame(height: 28)
                 if palette.isLoadingFiles {
-                    ProgressView().controlSize(.small)
+                    OrbitIndicator().controlSize(.small)
                 }
             }
             .padding(.horizontal, 18)

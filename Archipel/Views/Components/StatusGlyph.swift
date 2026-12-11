@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 extension SessionStatus {
     /// How a session's state is worded wherever it is spelled out: tooltips, the peek, notifications.
@@ -33,7 +34,7 @@ struct StatusGlyph: View {
                 // subagents still running. The result isn't final until they stop, and a checkmark
                 // would look done too early.
                 let label = activity.status == .starting || activity.status == .working ? String(localized: "Working") : String(localized: "Subagents running")
-                ProgressView()
+                OrbitIndicator()
                     .controlSize(.small)
                     .accessibilityLabel(label)
                     .help(label)

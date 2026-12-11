@@ -3,6 +3,7 @@ import ArchipelCore
 import ChatUI
 import EditorUI
 import SwiftUI
+import UISupport
 
 /// One of the run's agent sessions as a chat: the planner's conversation, a task's attempt or a
 /// review. Finding the chat is here; showing it is `RunChatPane`.
@@ -40,7 +41,7 @@ struct RunChatSlot: View {
             RunQuietMessage(String(localized: "This part of the run never started."), systemImage: "text.bubble")
         } else {
             VStack(spacing: 10) {
-                ProgressView()
+                OrbitIndicator()
                     .controlSize(.small)
                 Text(startingMessage)
                     .foregroundStyle(.secondary)

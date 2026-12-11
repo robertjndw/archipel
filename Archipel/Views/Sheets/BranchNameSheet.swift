@@ -1,6 +1,7 @@
 import ArchipelCore
 import GitKit
 import SwiftUI
+import UISupport
 
 /// Names a worktree's branch before it is published: Rename Branch… for any unpublished branch,
 /// and Publish for one that still has the name the app made up. Not the shared rename alert, which
@@ -71,7 +72,7 @@ struct BranchNameSheet: View {
                     .accessibilityIdentifier("branchName.confirm")
             }
             if isWorking {
-                ToolbarItem(placement: .status) { ProgressView().controlSize(.small) }
+                ToolbarItem(placement: .status) { OrbitIndicator().controlSize(.small) }
             }
         }
         .sheetButtons()

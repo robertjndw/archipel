@@ -3,6 +3,7 @@ import AppKit
 import ArchipelCore
 import GitKit
 import SwiftUI
+import UISupport
 
 /// What a newcomer sees in place of the panes until the first project is added: a short tour that
 /// checks the tools, asks the few choices worth making up front and ends at Add Project. What it
@@ -314,7 +315,7 @@ struct WelcomeView: View {
             Spacer(minLength: 12)
             switch installed {
             case nil:
-                ProgressView().controlSize(.small)
+                OrbitIndicator().controlSize(.small)
             case true?:
                 badge(String(localized: "Installed"))
             case false?:

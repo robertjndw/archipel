@@ -61,7 +61,7 @@ struct ChatStartingView: View {
     private func progress(_ label: LocalizedStringKey) -> some View {
         VStack(spacing: 16) {
             VStack(spacing: 10) {
-                ProgressView()
+                OrbitIndicator()
                     .controlSize(.small)
                 Text(label)
                     .zoomedFont(.callout)

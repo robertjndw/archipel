@@ -1,4 +1,5 @@
 import SwiftUI
+import UISupport
 
 /// "+3" next to a session's status while its agent has subagents running. Styled after the count
 /// badges in Mail's sidebar.
@@ -36,7 +37,7 @@ struct SubagentBadge: View {
                 Text(count == 0 ? "0 (hidden)" : "\(count)").foregroundStyle(.secondary)
                 HStack(spacing: 4) {
                     SubagentBadge(count: count)
-                    ProgressView().controlSize(.mini)
+                    OrbitIndicator().controlSize(.mini)
                 }
             }
         }

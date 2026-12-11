@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "EditorUI", targets: ["EditorUI"]),
         .library(name: "ChatUI", targets: ["ChatUI"]),
         .library(name: "SuggestionKit", targets: ["SuggestionKit"]),
+        .library(name: "UISupport", targets: ["UISupport"]),
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
     ],
     dependencies: [
@@ -31,7 +32,7 @@ let package = Package(
         // Short text suggestions (branch names, commit messages, titles) from a small language model.
         // No other target, so the app, the inspector and the tests can all reach it.
         .target(name: "SuggestionKit"),
-        // SwiftUI helpers shared by the inspector and the editor; not a product of its own.
+        // SwiftUI helpers shared by the inspector, the editor, the chat and the app.
         .target(name: "UISupport"),
         .target(name: "InspectorUI", dependencies: ["GitKit", "UISupport"]),
         .target(
@@ -54,6 +55,7 @@ let package = Package(
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "UISupportTests", dependencies: ["UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "TestSupport"]),
         .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "TestSupport"]),

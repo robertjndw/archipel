@@ -304,9 +304,9 @@ struct CommitArea: View {
         } label: {
             ZStack {
                 // Under Reduce Motion the sparkles would only sit there, which reads as idle; the
-                // system spinner is the one sign of work that stays.
+                // indicator's moons still brighten in turn, which reads as work.
                 if model.isSuggestingMessage && reduceMotion {
-                    ProgressView().controlSize(.small)
+                    OrbitIndicator().controlSize(.small)
                 } else {
                     Image(systemName: "sparkles")
                         .symbolEffect(.variableColor.iterative, options: .repeat(.continuous), isActive: model.isSuggestingMessage)
@@ -345,7 +345,7 @@ struct CommitArea: View {
                     )
                     .contentTransition(.symbolEffect(.replace))
                 } else if model.activity == action.activity {
-                    ProgressView().controlSize(.small)
+                    OrbitIndicator().controlSize(.small)
                 }
                 if showsCommitDone {
                     // The button already describes the next step by now ("Push 1 Commit"), and a

@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The state of a row in the run's outline, or of the run as a whole in its header.
 ///
@@ -18,7 +19,7 @@ struct RunStatusGlyph: View {
     var body: some View {
         ZStack {
             if status == .working {
-                ProgressView()
+                OrbitIndicator()
                     .controlSize(.small)
                     .transition(.opacity)
             } else {
