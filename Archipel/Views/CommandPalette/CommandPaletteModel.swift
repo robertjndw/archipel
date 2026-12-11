@@ -254,7 +254,7 @@ struct PaletteCommand: Identifiable {
                 symbol: "clock.arrow.circlepath",
                 shortcutHint: "⌘Y",
                 isAvailable: model.canShowHistory,
-                // The Tab menu item's old name, and what people look for when they want one back.
+                // The menu item's old name, and what people look for when they want one back.
                 alias: "Conversation History Past Sessions Resume",
                 opensMode: .history
             ) {},

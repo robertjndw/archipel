@@ -34,7 +34,7 @@ struct AgentInterfaceSection: View {
                 AgentAccountRow(agent: agent)
             }
         } footer: {
-            Text("Chat shows the conversation as messages instead of a terminal, and talks to the agent over the Agent Client Protocol. Presets always open in a terminal. A session can switch later from the Tab menu.")
+            Text("Chat shows the conversation as messages instead of a terminal, and talks to the agent over the Agent Client Protocol. Presets always open in a terminal. A session can switch later from the Session menu.")
         }
     }
 

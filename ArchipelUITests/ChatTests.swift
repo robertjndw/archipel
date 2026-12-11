@@ -193,7 +193,7 @@ final class ChatTests: ArchipelUITestCase {
         }
         waitUntilTheTurnHasEnded()
 
-        chooseMenu("Tab", "Switch to Terminal")
+        chooseMenu("Session", "Switch to Terminal")
         // The second launch of the stub overall: the chat's, then the terminal's.
         let terminal = try waitForLaunch(2, recordedIn: stub.launches)
         XCTAssertEqual(terminal.argument(after: "--session"), "ses_stub1", "The terminal should resume the chat's conversation: \(terminal.arguments)")
@@ -203,7 +203,7 @@ final class ChatTests: ArchipelUITestCase {
             try sandbox.savedWorkspace().allSessions.map(\.interface) == [.terminal]
         }
 
-        chooseMenu("Tab", "Switch to Chat")
+        chooseMenu("Session", "Switch to Chat")
         try waitForChatLaunch(2, of: stub)
         assertExists(chatUserMessage("before the switch"), "Switching back should show the earlier prompt again.")
         assertExists(chatAgentMessage(containing: "Echo: before the switch"), "Switching back should show the earlier reply again.")
@@ -238,9 +238,9 @@ final class ChatTests: ArchipelUITestCase {
         XCTAssertTrue(terminal.argument(after: "--session")?.hasPrefix("ses_") == true, "OpenCode is given its conversation id up front: \(terminal.arguments)")
         XCTAssertFalse(chatComposer.exists, "A terminal session has no composer.")
 
-        chooseSubmenu("File", "Open In", "New OpenCode Session in Chat")
+        chooseSubmenu("File", "New Session In", "OpenCode in Chat")
         try waitForChatLaunch(1, of: stub)
-        assertExists(chatComposer, "Open In should start the other interface, the chat.")
+        assertExists(chatComposer, "New Session In should start the other interface, the chat.")
         waitUntil("both sessions are saved with their interfaces") {
             try sandbox.savedWorkspace().allSessions.map(\.interface) == [.terminal, .acp]
         }

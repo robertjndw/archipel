@@ -55,7 +55,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
             try sandbox.savedWorkspace().allSessions.first?.agentSessionID == thread
         }
 
-        chooseMenu("Tab", "Restart Session")
+        chooseMenu("Session", "Restart Session")
         let resumed = try waitForLaunch(2, recordedIn: stub.launches)
         XCTAssertEqual(resumed.arguments.first, "resume", "A restart should resume the Codex thread: \(resumed.arguments)")
         XCTAssertEqual(resumed.arguments.last, thread, "Codex takes the thread to resume as its last argument.")
@@ -73,7 +73,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         waitUntil("the window shows Codex idle") { self.agentsStatus == "None working" }
 
         // Nothing was sent yet, so a restart has nothing to ask about.
-        chooseMenu("Tab", "Restart Session")
+        chooseMenu("Session", "Restart Session")
         let restarted = try waitForLaunch(2, recordedIn: stub.launches)
         XCTAssertFalse(sheet.exists, "Restarting an agent that was given nothing should not ask.")
         waitUntil("the window shows Codex idle again") { self.agentsStatus == "None working" }
@@ -154,7 +154,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         // A finished turn has nothing in flight, so the restart should not ask first.
         waitUntil("the window shows the turn has ended") { !self.agentsStatus.contains("working") }
 
-        chooseMenu("Tab", "Restart Session")
+        chooseMenu("Session", "Restart Session")
         let resumed = try waitForLaunch(2, recordedIn: stub.launches)
         XCTAssertEqual(resumed.sessionID, first.sessionID, "A restart is the same session, so its hooks must keep finding it.")
         XCTAssertEqual(resumed.argument(after: "--resume"), conversation, "Restart Session should resume the conversation: \(resumed.arguments)")
@@ -163,7 +163,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         // A turn in flight is what a restart would throw away, so this time the app asks first.
         try sendHook(["hook_event_name": "UserPromptSubmit", "session_id": conversation], hook: hook, launch: resumed)
         waitUntil("the window shows the agent working") { self.agentsStatus.contains("1 agent working") }
-        chooseMenu("Tab", "Restart with a New Conversation")
+        chooseMenu("Session", "Restart with a New Conversation", holding: .option)
         let confirm = sheet.buttons["Restart"]
         assertExists(confirm, "Restarting a working agent should ask first.")
         confirm.click()
@@ -195,7 +195,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         waitUntil("the window shows a session waiting for the user") { self.agentsStatus.contains("1 waiting for you") }
         XCTAssertTrue(mainWindow(titled: "fixture - main").exists, "A request must not move the selection by itself.")
 
-        chooseMenu("Tab", "Next Session Needing Attention")
+        chooseMenu("Go", "Next Session Needing Attention")
         assertExists(mainWindow(titled: "fixture - feature"), "The command should switch to the worktree of the waiting session.")
         assertExists(tab("Claude Code"), "The waiting session's tab should be shown.")
         waitUntil("the waiting session's tab is selected") { self.tab("Claude Code").isSelected }

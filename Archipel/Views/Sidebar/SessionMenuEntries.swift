@@ -31,7 +31,7 @@ enum SessionMenuEntries {
         }
         if model.canSwitchInterface(id) {
             let target = session.effectiveInterface.other
-            // The words of the Tab menu and the command palette. "Open in" is for what leaves
+            // The words of the Session menu and the command palette. "Open in" is for what leaves
             // the tab where it is and shows it somewhere else.
             entries.append(.button(SidebarMenuButton(title: String(localized: "Switch to \(target.title)"), symbol: target.symbolName) {
                 model.requestInterfaceSwitch(target, for: id)

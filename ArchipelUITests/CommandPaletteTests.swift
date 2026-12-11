@@ -131,7 +131,7 @@ final class CommandPaletteTests: ArchipelUITestCase {
         try launch(with: repository.workspace(sessions: [.shell()]))
         assertExists(tab("Shell"), "The seeded session should have a tab.")
 
-        chooseMenu("Tab", "Rename Session…")
+        chooseMenu("Session", "Rename Session…")
         assertExists(sheet.textFields.element(boundBy: 0), "The rename alert did not come up.")
         app.typeKey("k", modifierFlags: .command)
         sheet.buttons["Cancel"].click()

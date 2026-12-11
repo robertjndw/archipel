@@ -146,14 +146,19 @@ class ArchipelUITestCase: XCTestCase {
 
     /// Picks a command from the menu bar. Menus are where every action of the app is reachable
     /// without depending on hover states or the layout of the window.
-    func chooseMenu(_ menu: String, _ item: String, file: StaticString = #filePath, line: UInt = #line) {
+    ///
+    /// Pass `modifiers` for an item that only shows with a key held, like an Option alternate.
+    /// The keys go down before the lookup, or the item would not be there to find.
+    func chooseMenu(_ menu: String, _ item: String, holding modifiers: XCUIElement.KeyModifierFlags = [], file: StaticString = #filePath, line: UInt = #line) {
         let bar = app.menuBars.menuBarItems[menu]
         assertExists(bar, "No \(menu) menu.", file: file, line: line)
         bar.click()
-        let entry = bar.menuItems[item]
-        assertExists(entry, "No \(item) in the \(menu) menu.", file: file, line: line)
-        XCTAssertTrue(entry.isEnabled, "\(menu) > \(item) is disabled.", file: file, line: line)
-        entry.click()
+        XCUIElement.perform(withKeyModifiers: modifiers) {
+            let entry = bar.menuItems[item]
+            assertExists(entry, "No \(item) in the \(menu) menu.", file: file, line: line)
+            XCTAssertTrue(entry.isEnabled, "\(menu) > \(item) is disabled.", file: file, line: line)
+            entry.click()
+        }
     }
 
     /// Edit > Undo and Redo. By their plain titles: the menu does not name the action in this

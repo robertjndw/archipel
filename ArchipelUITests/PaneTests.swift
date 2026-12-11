@@ -51,7 +51,7 @@ final class PaneTests: ArchipelUITestCase {
         let repository = try sandbox.makeRepository(named: "fixture")
         let workspace = try launchSplitIntoFolders(repository)
 
-        chooseMenu("Tab", "Focus Next Pane")
+        chooseMenu("Go", "Focus Next Pane")
         waitForFocus(onPane: 1, of: workspace)
         XCTAssertEqual(shellThatRuns("nextprobe", in: repository), right, "After Focus Next Pane typing should reach the right pane's shell.")
 
@@ -63,7 +63,7 @@ final class PaneTests: ArchipelUITestCase {
         // Two panes, so either direction wraps around to the other one.
         app.typeKey("]", modifierFlags: .command)
         waitForFocus(onPane: 1, of: workspace)
-        chooseMenu("Tab", "Focus Previous Pane")
+        chooseMenu("Go", "Focus Previous Pane")
         waitForFocus(onPane: 0, of: workspace)
         XCTAssertEqual(shellThatRuns("backprobe", in: repository), left)
     }
@@ -73,9 +73,9 @@ final class PaneTests: ArchipelUITestCase {
         try launch(with: repository.workspace(sessions: [.shell()]))
         assertExists(tab("Shell"), "The seeded session should have a tab.")
 
-        app.menuBars.menuBarItems["Tab"].click()
-        XCTAssertFalse(menuItem("Tab", "Focus Next Pane").isEnabled, "A single pane has nowhere to move the focus to.")
-        XCTAssertFalse(menuItem("Tab", "Focus Previous Pane").isEnabled)
+        app.menuBars.menuBarItems["Go"].click()
+        XCTAssertFalse(menuItem("Go", "Focus Next Pane").isEnabled, "A single pane has nowhere to move the focus to.")
+        XCTAssertFalse(menuItem("Go", "Focus Previous Pane").isEnabled)
         app.typeKey(.escape, modifierFlags: [])
     }
 
