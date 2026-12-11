@@ -3,6 +3,7 @@ import ArchipelCore
 import EditorUI
 import SwiftUI
 import TerminalKit
+import UISupport
 
 /// The narrowest a pane gets when the divider next to it is dragged.
 private let minimumPaneWidth: CGFloat = 260
@@ -533,7 +534,7 @@ private struct SessionContent: View {
                     .controlSize(.large)
                 }
             } else {
-                ProgressView()
+                OrbitIndicator()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

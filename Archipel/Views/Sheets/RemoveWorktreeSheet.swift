@@ -2,6 +2,7 @@ import ArchipelCore
 import EditorUI
 import GitKit
 import SwiftUI
+import UISupport
 
 /// Takes a worktree out of the sidebar, optionally deleting its folder and branch. A sheet rather than
 /// a confirmation dialog because the choices are checkboxes.
@@ -121,7 +122,7 @@ struct RemoveWorktreeSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) { confirmButton }
                 if isWorking {
-                    ToolbarItem(placement: .status) { ProgressView().controlSize(.small) }
+                    ToolbarItem(placement: .status) { OrbitIndicator().controlSize(.small) }
                 }
             }
         }

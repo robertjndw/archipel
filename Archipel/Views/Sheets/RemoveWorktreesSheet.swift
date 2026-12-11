@@ -2,6 +2,7 @@ import ArchipelCore
 import EditorUI
 import GitKit
 import SwiftUI
+import UISupport
 
 /// Removes several worktrees picked together in the sidebar, with the same choices as
 /// `RemoveWorktreeSheet` applied to all of them. Mostly used to clean up after pull requests were
@@ -151,7 +152,7 @@ struct RemoveWorktreesSheet: View {
                 if let progress {
                     ToolbarItem(placement: .status) {
                         HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
+                            OrbitIndicator().controlSize(.small)
                             Text("\(min(progress + 1, chosen.count)) of \(chosen.count)")
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)

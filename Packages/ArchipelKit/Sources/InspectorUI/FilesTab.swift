@@ -307,7 +307,7 @@ private struct FileTreeRows: View {
                 }
             }
         } else if directory != model.root {
-            ProgressView()
+            OrbitIndicator()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

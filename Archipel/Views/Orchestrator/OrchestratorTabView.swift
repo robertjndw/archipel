@@ -1,6 +1,7 @@
 import ArchipelCore
 import ChatUI
 import SwiftUI
+import UISupport
 
 /// An orchestrator run in a tab: one header over the outline and the detail. The same structure
 /// in every phase, also before the goal is sent, so a new run does not look like a chat and
@@ -39,7 +40,7 @@ struct OrchestratorTabView: View {
                     )
                 }
             } else {
-                ProgressView()
+                OrbitIndicator()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

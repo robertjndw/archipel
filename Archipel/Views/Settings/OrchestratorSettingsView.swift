@@ -2,6 +2,7 @@ import AgentKit
 import ArchipelCore
 import ChatUI
 import SwiftUI
+import UISupport
 
 /// What a new orchestrator run starts with, shown from the orchestrator's card in Features. Each of
 /// these can be changed for one run in its tab, so this only sets where runs begin.
@@ -105,7 +106,7 @@ struct OrchestratorSettingsView: View {
                     HStack(spacing: 6) {
                         Text("\(agent.displayName) Models")
                         // Faded and not removed, so the header keeps its height when the answer is in.
-                        ProgressView()
+                        OrbitIndicator()
                             .controlSize(.small)
                             .opacity(isAsking ? 1 : 0)
                             .animation(reduceMotion ? nil : Motion.disclosure, value: isAsking)

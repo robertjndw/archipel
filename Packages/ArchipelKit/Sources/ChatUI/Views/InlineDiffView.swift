@@ -28,7 +28,7 @@ struct InlineDiffView: View, Equatable {
             if let analysis = entry.analysis {
                 diff(analysis)
             } else {
-                ProgressView()
+                OrbitIndicator()
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
                     .frame(height: min(placeholderHeight, maximumHeight * zoom))

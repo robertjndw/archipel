@@ -1,6 +1,7 @@
 import ArchipelCore
 import GitKit
 import SwiftUI
+import UISupport
 
 /// Checks out another branch in a worktree's own folder. Works like the Add Worktree sheet: type to
 /// find a local or remote branch, or name a new one.
@@ -122,7 +123,7 @@ struct SwitchBranchSheet: View {
             onMove: { moveSelection($0, count: rows.count) }
         ) {
             if isWorking {
-                ProgressView().controlSize(.small)
+                OrbitIndicator().controlSize(.small)
             }
         }
         .onChange(of: query) {
@@ -168,7 +169,7 @@ struct SwitchBranchSheet: View {
     @ViewBuilder
     private var emptyState: some View {
         if !isLoaded {
-            ProgressView().controlSize(.small)
+            OrbitIndicator().controlSize(.small)
         } else {
             Text(query.isEmpty ? "This repository has no other branches." : "No branches match “\(query)”.")
         }

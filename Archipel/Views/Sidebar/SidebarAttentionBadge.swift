@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The strongest signal of a group of sessions, in the space of a small glyph: an orange count while
 /// something waits for the user, a green dot for unread results, a small spinner while agents work.
@@ -25,7 +26,7 @@ struct SidebarAttentionBadge: View {
                     .fill(StatusPulse.finished.color)
                     .frame(width: 7, height: 7)
             case .working:
-                ProgressView()
+                OrbitIndicator()
                     .controlSize(.mini)
             }
         }
