@@ -138,7 +138,7 @@ struct ChatHistoryTests {
         #expect(ChatHistory.failure(for: ACPError.rpc(JSONRPCError(code: JSONRPCError.methodNotFound, message: "nope")), agentName: name) == .unsupported)
         #expect(ChatHistory.failure(for: CancellationError(), agentName: name) == .cancelled)
         #expect(ChatHistory.failure(for: ChatAgentServiceError.cancelled, agentName: name) == .cancelled)
-        #expect(ChatHistory.failure(for: ChatAgentServiceError.notInstalled, agentName: name) == .nothingToList)
+        #expect(ChatHistory.failure(for: ChatAgentServiceError.notInstalled, agentName: name) == .adapterMissing)
         let signIn = ChatHistory.LoadFailure.message("Sign in to Claude Code to see earlier conversations.")
         #expect(ChatHistory.failure(for: ACPError.rpc(JSONRPCError(code: JSONRPCError.authenticationRequired, message: "auth")), agentName: name) == signIn)
         #expect(ChatHistory.failure(for: ChatAgentServiceError.signInRequired(.signInRequired(agentName: name, methods: [])), agentName: name) == signIn)
@@ -155,6 +155,19 @@ struct ChatHistoryTests {
         #expect(history.phase == .failed("Broke."))
         history.fail(.unsupported)
         #expect(!history.isSupported)
+    }
+
+    @Test func aMissingAdapterIsAnEmptyListThatAsksForTheAdapterUntilAListArrives() {
+        let history = ChatHistory()
+        history.beginLoading()
+        history.fail(.adapterMissing)
+        #expect(history.hasLoaded && history.records.isEmpty && history.phase == .idle)
+        #expect(history.needsAdapter)
+        history.beginLoading()
+        #expect(!history.needsAdapter)
+        history.fail(.adapterMissing)
+        history.receive([ChatHistory.Record(id: "a", title: "A", updatedAt: nil)], hasMore: false, replacing: true, at: .now)
+        #expect(!history.needsAdapter)
     }
 
     // MARK: The blank chat rule

@@ -22,17 +22,16 @@ enum SessionMenuEntries {
                 model.restartSession(id, fresh: true)
             }))
         }
-        if session.effectiveInterface == .acp, model.chats[id] != nil {
-            entries.append(.button(SidebarMenuButton(
-                title: String(localized: "Conversation History…"), symbol: "clock.arrow.circlepath", isEnabled: model.canShowHistory(for: id)
-            ) {
+        if model.isHistoryAgent(session.agent.adapter) {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "History…"), symbol: "clock.arrow.circlepath") {
+                // History lists the selected worktree's, which showing the session makes this one's.
                 show()
-                model.showHistory(for: id)
+                model.showHistory()
             }))
         }
         if model.canSwitchInterface(id) {
             let target = session.effectiveInterface.other
-            // The words of the Tab menu and the command palette. "Open in" is for what leaves
+            // The words of the Session menu and the command palette. "Open in" is for what leaves
             // the tab where it is and shows it somewhere else.
             entries.append(.button(SidebarMenuButton(title: String(localized: "Switch to \(target.title)"), symbol: target.symbolName) {
                 model.requestInterfaceSwitch(target, for: id)

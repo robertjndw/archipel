@@ -50,20 +50,70 @@ extension AppModel {
     /// to list. Its cursors end with its process, so these are all the list can show.
     static let historyServicePageLimit = 5
 
+    /// One agent's list in History, with what is needed to fetch and open from it.
+    struct HistorySource {
+        let agent: any AgentAdapter
+        let key: ChatHistories.Key
+        let model: ChatHistory
+    }
+
     // MARK: Lists
 
-    /// The list the chat tab of `sessionID` shows, made on first use. Nil for a session that is
-    /// not a chat of an agent with chat support.
+    /// The agents History lists: enabled ones that speak ACP, since the list comes from their
+    /// chat adapter, and whose CLI is installed. Not `canStartSession`, which lets the default
+    /// agent through so its key is never dead; a list would only fail for it.
+    var historyAgents: [any AgentAdapter] {
+        agentsInMenuOrder.filter { $0.acp != nil && isInstalled($0) }
+    }
+
+    func isHistoryAgent(_ agent: any AgentAdapter) -> Bool {
+        historyAgents.contains { $0.id == agent.id }
+    }
+
+    /// Whether History has anything to look at: a selected worktree and an agent to ask.
+    var canShowHistory: Bool {
+        selectedWorktree != nil && !historyAgents.isEmpty
+    }
+
+    /// Opens History where it fits the focused tab: a ready chat shows its own agent's
+    /// conversations in the panel over its composer, where the conversation is. Anything else,
+    /// a terminal included, has no such place, so the command palette lists every agent's.
+    func showHistory() {
+        if let id = focusedSessionID, canShowChatHistory(for: id) {
+            chats[id]?.showHistory()
+        } else {
+            presentHistory?()
+        }
+    }
+
+    /// Whether the session's own history panel can open: a chat on screen whose agent lists its
+    /// conversations.
+    func canShowChatHistory(for sessionID: Session.ID) -> Bool {
+        guard workspace.session(id: sessionID)?.effectiveInterface == .acp,
+              let chat = chats[sessionID], chat.canShowHistory, chat.canListSessions,
+              let history = chatHistory(forSession: sessionID)
+        else { return false }
+        return history.isSupported
+    }
+
+    /// The list the chat tab of `sessionID` shows, made on first use. Nil for a session of an
+    /// agent without chat support.
     func chatHistory(forSession sessionID: Session.ID) -> ChatHistory? {
         guard let key = historyKey(for: sessionID) else { return nil }
         return historyEntry(for: key).model
     }
 
+    /// Any interface: a terminal session's conversations are listed by the agent's chat adapter
+    /// as well, for agents that share conversation ids between the two.
     private func historyKey(for sessionID: Session.ID) -> ChatHistories.Key? {
-        guard let session = workspace.session(id: sessionID), session.effectiveInterface == .acp,
-              session.agent.adapter.acp != nil, let worktree = workspace.worktree(containing: sessionID)
+        guard let session = workspace.session(id: sessionID), session.agent.adapter.acp != nil,
+              let worktree = workspace.worktree(containing: sessionID)
         else { return nil }
-        return ChatHistories.Key(agentID: session.agent.rawValue, path: Self.historyPath(worktree.path))
+        return historyKey(agent: session.agent.adapter, worktree: worktree)
+    }
+
+    func historyKey(agent: any AgentAdapter, worktree: Worktree) -> ChatHistories.Key {
+        ChatHistories.Key(agentID: agent.id, path: Self.historyPath(worktree.path))
     }
 
     private static func historyPath(_ url: URL) -> String {
@@ -81,6 +131,19 @@ extension AppModel {
         }
     }
 
+    /// Every list History shows for the worktree, made on first use, each told which of its
+    /// conversations a tab holds. Nothing is fetched here.
+    func historySources(in worktreeID: Worktree.ID) -> [HistorySource] {
+        guard let worktree = workspace.worktree(id: worktreeID) else { return [] }
+        return historyAgents.map { agent in
+            let key = historyKey(agent: agent, worktree: worktree)
+            let model = historyEntry(for: key).model
+            // Cheap, and tabs open and close between looks.
+            model.openConversations = openConversations(ofAgent: key.agentID)
+            return HistorySource(agent: agent, key: key, model: model)
+        }
+    }
+
     /// The bundle a chat view gets to show and act on its list.
     func historyActions(for history: ChatHistory, sessionID: Session.ID) -> ChatViewActions.History {
         ChatViewActions.History(
@@ -89,20 +152,6 @@ extension AppModel {
             loadMore: { [weak self] in self?.loadMoreHistory(for: sessionID) },
             open: { [weak self] entry in self?.openConversation(entry, from: sessionID) }
         )
-    }
-
-    /// Whether Conversation History… can open for the session: a chat on screen whose agent lists
-    /// its conversations.
-    func canShowHistory(for sessionID: Session.ID) -> Bool {
-        guard let chat = chats[sessionID], chat.canShowHistory, chat.canListSessions,
-              let history = chatHistory(forSession: sessionID)
-        else { return false }
-        return history.isSupported
-    }
-
-    func showHistory(for sessionID: Session.ID) {
-        guard canShowHistory(for: sessionID) else { return }
-        chats[sessionID]?.showHistory()
     }
 
     /// The conversation ids held by sessions of the agent, in the workspace or in a chat that has
@@ -126,21 +175,34 @@ extension AppModel {
 
     // MARK: Fetching
 
+    /// The chat tab's list, for its welcome.
+    func refreshHistory(for sessionID: Session.ID, trigger: ChatHistory.Trigger) {
+        guard let key = historyKey(for: sessionID), let worktree = workspace.worktree(containing: sessionID) else { return }
+        refreshHistory(for: key, in: worktree, preferring: sessionID, trigger: trigger)
+    }
+
+    /// Every list of the worktree at once. Each fetch runs on its own, so a slow agent does not
+    /// hold up the others.
+    func refreshHistory(in worktreeID: Worktree.ID, trigger: ChatHistory.Trigger) {
+        guard let worktree = workspace.worktree(id: worktreeID) else { return }
+        for source in historySources(in: worktreeID) {
+            refreshHistory(for: source.key, in: worktree, trigger: trigger)
+        }
+    }
+
     /// Fetches the list unless the one held is fresh or a fetch is already under way. A welcome
     /// only ever asks a chat that is connected, so a new tab never starts a second agent process
-    /// for its list; the panel may start one, without installing anything, when no chat of the
+    /// for its list; History may start one, without installing anything, when no chat of the
     /// agent is ready to ask.
-    func refreshHistory(for sessionID: Session.ID, trigger: ChatHistory.Trigger) {
-        guard let key = historyKey(for: sessionID), let session = workspace.session(id: sessionID),
-              let worktree = workspace.worktree(containing: sessionID)
-        else { return }
+    func refreshHistory(for key: ChatHistories.Key, in worktree: Worktree, preferring sessionID: Session.ID? = nil, trigger: ChatHistory.Trigger) {
         let entry = historyEntry(for: key)
         let history = entry.model
         // Cheap, and tabs open and close between fetches.
         history.openConversations = openConversations(ofAgent: key.agentID)
         guard entry.task == nil, history.isSupported, history.needsRefresh(for: trigger, at: .now) else { return }
         let cwd = ChatHistory.agentFolder(worktree.path.path(percentEncoded: false))
-        let agentName = session.agent.adapter.displayName
+        let adapter = AgentKind(rawValue: key.agentID).adapter
+        let agentName = adapter.displayName
         let live = liveHistoryChat(for: key, preferring: sessionID)
         if live == nil, trigger == .welcome { return }
         history.beginLoading()
@@ -152,8 +214,14 @@ extension AppModel {
                     history.canDelete = live.canDeleteSessions
                     entry.cursor = page.nextCursor.map { (live, $0) }
                     history.receive(ChatHistory.records(from: page.sessions, in: cwd), hasMore: entry.cursor != nil, replacing: true, at: .now)
+                } else if let found = await self?.localConversations(of: adapter, in: cwd) {
+                    entry.cursor = nil
+                    // Listing took no adapter, but deleting is still the agent's to do.
+                    history.canDelete = await self?.hasHistoryAdapter(adapter) ?? false
+                    let records = found.map { ChatHistory.Record(id: $0.id, title: $0.title, updatedAt: $0.updatedAt) }
+                    history.receive(records, hasMore: false, replacing: true, at: .now)
                 } else {
-                    guard let self, let service = await self.historyService(for: session.agent.adapter) else {
+                    guard let self, let service = await self.historyService(for: adapter) else {
                         history.fail(.unsupported)
                         return
                     }
@@ -169,19 +237,22 @@ extension AppModel {
         }
     }
 
+    func loadMoreHistory(for sessionID: Session.ID) {
+        guard let key = historyKey(for: sessionID), let worktree = workspace.worktree(containing: sessionID) else { return }
+        loadMoreHistory(for: key, in: worktree)
+    }
+
     /// The next page, through the chat that handed out the cursor. A chat that has since been
     /// replaced or restarted cannot continue it, so the list starts over.
-    func loadMoreHistory(for sessionID: Session.ID) {
-        guard let key = historyKey(for: sessionID), let entry = chatHistories.existing(key), entry.task == nil,
-              let worktree = workspace.worktree(containing: sessionID),
-              let agentName = workspace.session(id: sessionID)?.agent.adapter.displayName
-        else { return }
+    func loadMoreHistory(for key: ChatHistories.Key, in worktree: Worktree) {
+        guard let entry = chatHistories.existing(key), entry.task == nil else { return }
+        let agentName = AgentKind(rawValue: key.agentID).adapter.displayName
         let history = entry.model
         guard history.hasMore, let cursor = entry.cursor else { return }
         let isLive = chats.values.contains { $0 === cursor.chat } && cursor.chat.phase.isReady && cursor.chat.canListSessions
         guard isLive else {
             entry.cursor = nil
-            refreshHistory(for: sessionID, trigger: .retry)
+            refreshHistory(for: key, in: worktree, trigger: .retry)
             return
         }
         let cwd = ChatHistory.agentFolder(worktree.path.path(percentEncoded: false))
@@ -199,12 +270,46 @@ extension AppModel {
         }
     }
 
+    /// The agent's conversations in the folder as its CLI's own files list them, which starts
+    /// nothing and needs nothing installed. Nil for an agent without such files to read, or when
+    /// they cannot say.
+    private func localConversations(of adapter: any AgentAdapter, in folder: String) async -> [LocalConversation]? {
+        guard let reader = adapter.localConversations else { return nil }
+        let environment = await LoginEnvironment.resolvedEnvironment()
+        // The CLI finds its files through HOME, which a login shell or a test can point elsewhere.
+        let home = environment["HOME"].flatMap { $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        return await Task.detached { reader.list(folder, environment, home) }.value
+    }
+
+    /// Whether the agent can be started to list or delete without installing anything first.
+    private func hasHistoryAdapter(_ adapter: any AgentAdapter) async -> Bool {
+        guard let launcher = await chatLauncher(for: adapter) else { return false }
+        return await ChatOpener.missingPart(of: launcher) == nil
+    }
+
     /// A connection to the agent for when no chat of it is ready. Starts the adapter that is
     /// installed already in a folder of its own: the worktree goes in the request as `cwd`, so
     /// nothing needs to start where the user's project and its agent instructions are.
     private func historyService(for adapter: any AgentAdapter) async -> ChatAgentService? {
         guard let launcher = await chatLauncher(for: adapter) else { return nil }
         return try? chatOpener.service(for: .history, launcher: launcher)
+    }
+
+    /// Installs the agent's chat adapter, which History offers when the agent's list could not be
+    /// asked for without it, and then asks again. Only ever on the user's word: nothing else
+    /// downloads it outside a chat.
+    func installHistoryAdapter(for key: ChatHistories.Key, in worktreeID: Worktree.ID) async {
+        let adapter = AgentKind(rawValue: key.agentID).adapter
+        guard let launcher = await chatLauncher(for: adapter) else { return }
+        do {
+            try await launcher.update()
+        } catch {
+            historyEntry(for: key).model.fail(.message(error.localizedDescription))
+            return
+        }
+        guard let worktree = workspace.worktree(id: worktreeID) else { return }
+        refreshHistory(for: key, in: worktree, trigger: .retry)
     }
 
     /// Asks the agent to delete a conversation; returns what to tell the user when it could not.
@@ -229,7 +334,7 @@ extension AppModel {
             case .unsupported:
                 chatHistories.existing(key)?.model.canDelete = false
                 return String(localized: "\(adapter.displayName) can't delete conversations.")
-            case .cancelled, .nothingToList:
+            case .cancelled, .nothingToList, .adapterMissing:
                 return String(localized: "The conversation couldn't be deleted.")
             case let .message(text):
                 return text
@@ -248,24 +353,61 @@ extension AppModel {
 
     // MARK: Opening
 
+    /// Where a conversation from History can open: chat when there is a chat engine, terminal
+    /// when there is a terminal and the agent's CLI can resume this very id. The id becomes a word
+    /// on the command line, so one the adapter does not accept never opens there.
+    func historyInterfaces(for conversationID: String, agent: any AgentAdapter) -> Set<SessionInterface> {
+        guard let support = agent.acp else { return [] }
+        var interfaces: Set<SessionInterface> = []
+        if chatAgents != nil { interfaces.insert(.acp) }
+        // The context only has to exist for the adapter to say whether it would resume; nothing
+        // is launched from it.
+        let probe = LaunchContext(
+            archipelSessionID: UUID(), agentSessionID: conversationID,
+            hookExecutableURL: URL(filePath: "/"), socketURL: URL(filePath: "/")
+        )
+        if hasTerminalEngine, support.sharesConversationIDs, agent.acceptsSessionID(conversationID),
+           agent.resumeCommand(for: probe, agentSessionID: conversationID) != nil {
+            interfaces.insert(.terminal)
+        }
+        return interfaces
+    }
+
     /// Shows a conversation from the history: the tab that has it already, else this chat when it
     /// has nothing to lose, else a new chat tab beside this one. A conversation the agent no longer
     /// has opens as a new one, saying the earlier messages are not available.
     func openConversation(_ entry: ChatHistory.Entry, from sessionID: Session.ID) {
         guard let session = workspace.session(id: sessionID), let worktree = workspace.worktree(containing: sessionID) else { return }
-        if let holder = workspace.session(agent: session.agent, agentSessionID: entry.id, preferring: worktree.id) {
+        openConversation(entry, agent: session.agent.adapter, in: worktree, interface: .acp, beside: sessionID)
+    }
+
+    /// Shows a conversation from History in the worktree: the tab that has it already, else the
+    /// focused tab when it is a blank chat of the agent and the conversation opens as a chat, else
+    /// a new tab after the focused one. `interface` nil is the agent's usual one.
+    func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktreeID: Worktree.ID, interface: SessionInterface? = nil) {
+        guard let worktree = workspace.worktree(id: worktreeID) else { return }
+        var focused: Session.ID?
+        if case .session(let id)? = worktree.focusedPane?.selectedTab?.content { focused = id }
+        openConversation(entry, agent: agent, in: worktree, interface: interface ?? defaultInterface(for: agent), beside: focused)
+    }
+
+    private func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktree: Worktree, interface: SessionInterface, beside sessionID: Session.ID?) {
+        let kind = AgentKind(rawValue: agent.id)
+        if let holder = workspace.session(agent: kind, agentSessionID: entry.id, preferring: worktree.id) {
             changingSelection { $0.selectSession(holder.id) }
             return
         }
         // A chat that has not confirmed its conversation yet is in no session record.
         if let holder = chats.first(where: { id, chat in
-            chat.agentSessionID == entry.id && workspace.session(id: id)?.agent == session.agent
+            chat.agentSessionID == entry.id && workspace.session(id: id)?.agent == kind
         })?.key {
             changingSelection { $0.selectSession(holder) }
             return
         }
+        guard historyInterfaces(for: entry.id, agent: agent).contains(interface) else { return }
         let title = entry.hasTitle ? entry.title : nil
-        if let chat = chats[sessionID], chat.isBlankForHistory {
+        if interface == .acp, let sessionID, workspace.session(id: sessionID)?.agent == kind,
+           let chat = chats[sessionID], chat.isBlankForHistory {
             mutate {
                 $0.updateSession(id: sessionID) {
                     $0.agentSessionID = entry.id
@@ -279,17 +421,16 @@ extension AppModel {
             restartSessionNow(sessionID)
             return
         }
-        let adapter = session.agent.adapter
-        let siblings = worktree.sessions.filter { $0.agent == session.agent }
+        let siblings = worktree.sessions.filter { $0.agent == kind }
         let opened = Session(
-            title: Session.numberedTitle(adapter.displayName, among: siblings),
+            title: Session.numberedTitle(agent.displayName, among: siblings),
             agentTitle: title,
-            agent: session.agent,
+            agent: kind,
             agentSessionID: entry.id,
-            interface: .acp
+            interface: interface
         )
-        let current = workspace.tab(showing: sessionID)
-        let pane = current.flatMap { workspace.pane(containingTab: $0.id) }
+        let current = sessionID.flatMap { workspace.tab(showing: $0) }
+        let pane = current.flatMap { workspace.pane(containingTab: $0.id) } ?? worktree.focusedPane
         changingSelection {
             _ = $0.addSession(opened, to: worktree.id, pane: pane?.id)
             // Next to the tab it was opened from, not at the end of the pane.

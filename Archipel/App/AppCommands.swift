@@ -30,20 +30,23 @@ struct AppCommands: Commands {
             isAddingProject: $isAddingProject,
             openSettings: { [openSettings] in openSettings() }
         )
+        let _ = model.presentHistory = { [actions] in actions.present(.history) }
         SidebarCommands()
         CommandGroup(after: .appInfo) { UpdateMenuItem(updater: updater) }
         CommandGroup(replacing: .newItem) { FileMenuItems(model: model, actions: actions) }
         CommandGroup(replacing: .saveItem) { SaveMenuItems(model: model, actions: actions) }
         CommandGroup(after: .pasteboard) { FindMenu(model: model, actions: actions) }
         CommandGroup(after: .sidebar) {
+            SidebarFilterMenuItem(model: model)
             InspectorMenuItems(actions: actions)
+            Divider()
+            SplitMenuItem(model: model, actions: actions)
             Divider()
             ZoomMenuItems(model: model, actions: actions)
         }
         CommandMenu("Go") { GoMenuItems(model: model, actions: actions) }
         CommandMenu("Project") { ProjectMenuItems(model: model, actions: actions) }
-        CommandMenu("Islands") { IslandMenuItems(model: model, actions: actions) }
-        CommandMenu("Tab") { TabMenuItems(model: model, actions: actions) }
+        CommandMenu("Session") { SessionMenuItems(model: model, actions: actions) }
         // The default item only leads to the system's "help isn't available" message.
         CommandGroup(replacing: .help) {
             Button("Archipel Help", systemImage: "questionmark.circle") { NSWorkspace.shared.open(AppActions.helpURL) }
@@ -140,16 +143,16 @@ struct AppActions {
         if let id = model.focusedSessionID { model.restartSession(id, fresh: fresh) }
     }
 
-    /// Whether Conversation History… can open in the focused tab: a ready chat whose agent lists
-    /// its conversations.
-    var canShowFocusedHistory: Bool {
-        guard AppModel.isMainWindow(NSApp.keyWindow), let id = model.focusedSessionID else { return false }
-        return model.canShowHistory(for: id)
-    }
-
-    func showFocusedHistory() {
-        guard canShowFocusedHistory, let id = model.focusedSessionID else { return }
-        model.showHistory(for: id)
+    /// History… and Command-Y. A ready chat with the keyboard shows its own panel; see
+    /// `AppModel.showHistory()`. With the palette up the key belongs to the palette, which closes
+    /// its History on it or switches to it, and from another window there is no focused tab to
+    /// speak of.
+    func showHistory() {
+        if palette.isPresented || !AppModel.isMainWindow(NSApp.keyWindow) {
+            present(.history)
+        } else {
+            model.showHistory()
+        }
     }
 
     /// What Switch to Chat or Switch to Terminal would move the focused session to. Nil when there
@@ -419,7 +422,7 @@ private struct FileMenuItems: View {
             .disabled(worktree == nil || !model.canStartSession(with: agent))
         }
         PresetMenu(model: model, actions: actions, worktree: worktree?.id)
-        OpenInMenu(model: model, actions: actions, worktree: worktree?.id)
+        NewSessionInMenu(model: model, actions: actions, worktree: worktree?.id)
         if model.settings.orchestratorEnabled {
             // Control-Command, where the presets already are: the T keys with Command, Option and
             // Shift belong to the first three agents.
@@ -434,6 +437,9 @@ private struct FileMenuItems: View {
             .keyboardShortcut("o", modifiers: [.command, .shift])
         Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square") { actions.cloneRepository() }
             .keyboardShortcut("o", modifiers: [.command, .option, .shift])
+        Button("New Island…", systemImage: "plus.square.on.square") {
+            if model.readyForSheet() { model.isCreatingIsland = true }
+        }
         Divider()
         Button(model.focusedTab == nil ? "Close" : "Close Tab", systemImage: "xmark") { actions.closeTabOrWindow() }
             .keyboardShortcut("w")
@@ -443,7 +449,7 @@ private struct FileMenuItems: View {
 /// Each agent that can run either way, in the interface its plain item above does not open. No
 /// shortcuts: ⌘T, ⌥⌘T and ⇧⌘T already belong to the first three agents, so there is no Option
 /// alternate of them left to give.
-private struct OpenInMenu: View {
+private struct NewSessionInMenu: View {
     let model: AppModel
     let actions: AppActions
     let worktree: Worktree.ID?
@@ -451,10 +457,10 @@ private struct OpenInMenu: View {
     var body: some View {
         let agents = model.agentsInMenuOrder.filter { $0.acp != nil }
         if !agents.isEmpty {
-            Menu("Open In", systemImage: "rectangle.on.rectangle") {
+            Menu("New Session In", systemImage: "rectangle.on.rectangle") {
                 ForEach(agents, id: \.id) { agent in
                     let other = model.defaultInterface(for: agent).other
-                    Button(String(localized: "New \(agent.displayName) Session in \(other.title)"), symbol: agent.symbolName) {
+                    Button(String(localized: "\(agent.displayName) in \(other.title)"), symbol: agent.symbolName) {
                         if let worktree { actions.inMainWindow { model.newSession(in: worktree, agent: agent, interface: other) } }
                     }
                     .disabled(worktree == nil || !model.canStartSession(with: agent))
@@ -562,6 +568,29 @@ private struct FindMenu: View {
     }
 }
 
+/// Sits right below Show Sidebar, since it filters what the sidebar lists.
+private struct SidebarFilterMenuItem: View {
+    let model: AppModel
+
+    var body: some View {
+        Button(model.needsMeFilterTitle, systemImage: model.needsMeFilterSymbol) { model.toggleNeedsMeFilter() }
+            .keyboardShortcut("u", modifiers: [.command, .option])
+    }
+}
+
+private struct SplitMenuItem: View {
+    let model: AppModel
+    let actions: AppActions
+
+    var body: some View {
+        Button("Split Right", systemImage: "rectangle.split.2x1") {
+            if let tab = model.focusedTab { actions.inMainWindow { model.split(tab: tab.id) } }
+        }
+        .keyboardShortcut("\\")
+        .disabled((model.selectedWorktree?.focusedPane?.tabs.count ?? 0) < 2)
+    }
+}
+
 private struct InspectorMenuItems: View {
     let actions: AppActions
     @AppStorage(LayoutDefaults.showsInspector) private var showInspector = true
@@ -599,17 +628,28 @@ private struct ZoomMenuItems: View {
     }
 }
 
+/// All navigation in one menu: the palette's pickers, tabs, panes and islands.
 private struct GoMenuItems: View {
     let model: AppModel
     let actions: AppActions
 
     var body: some View {
+        let hasOtherPane = (model.selectedWorktree?.panes.count ?? 0) > 1
+        let islands = model.workspace.islands
         Button("Go to…", systemImage: "arrow.right.circle") { actions.present(.goTo) }
             .keyboardShortcut("k")
         Button("Open Quickly…", systemImage: "doc.text.magnifyingglass") { actions.present(.openFile) }
             .keyboardShortcut("p")
             .disabled(model.selectedWorktree == nil)
+        // Safari's key for its history.
+        Button("History…", systemImage: "clock.arrow.circlepath") { actions.showHistory() }
+            .keyboardShortcut("y")
+            .disabled(!model.canShowHistory)
         Divider()
+        Button("Next Tab", systemImage: "chevron.right") { actions.inMainWindow { model.selectAdjacentTab(offset: 1) } }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+        Button("Previous Tab", systemImage: "chevron.left") { actions.inMainWindow { model.selectAdjacentTab(offset: -1) } }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
         // The shortcut is shown for discoverability only; the key monitor takes Ctrl-Tab
         // first so it can keep the panel up while Control is held.
         Button("Switch to Recent Tab", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
@@ -617,6 +657,30 @@ private struct GoMenuItems: View {
             actions.switcher.commit()
         }
         .keyboardShortcut(.tab, modifiers: .control)
+        Divider()
+        // The keys Ghostty and Terminal use for moving between splits.
+        Button("Focus Next Pane", systemImage: "arrow.right.square") { actions.inMainWindow { model.focusAdjacentPane(offset: 1) } }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(!hasOtherPane)
+        Button("Focus Previous Pane", systemImage: "arrow.left.square") { actions.inMainWindow { model.focusAdjacentPane(offset: -1) } }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(!hasOtherPane)
+        Divider()
+        Button("Next Session Needing Attention", systemImage: "bell.badge") { actions.inMainWindow { model.selectNextNeedingAttention() } }
+            .keyboardShortcut("u", modifiers: [.command, .shift])
+        Divider()
+        Button("Next Island", systemImage: "chevron.right") { actions.inMainWindow { model.selectAdjacentIsland(offset: 1) } }
+            .keyboardShortcut("]", modifiers: [.command, .control])
+            .disabled(islands.count < 2)
+        Button("Previous Island", systemImage: "chevron.left") { actions.inMainWindow { model.selectAdjacentIsland(offset: -1) } }
+            .keyboardShortcut("[", modifiers: [.command, .control])
+            .disabled(islands.count < 2)
+        ForEach(Array(islands.prefix(9).enumerated()), id: \.element.id) { index, island in
+            Button(island.name, systemImage: island.symbol) { actions.inMainWindow { model.selectIsland(at: index) } }
+                // A key equivalent swallows the key even when its item does nothing. With a single
+                // island there is nowhere to switch to, and Ctrl-1 belongs to the terminal.
+                .keyboardShortcut(islands.count > 1 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .control) : nil)
+        }
     }
 }
 
@@ -666,6 +730,7 @@ private struct ProjectMenuItems: View {
         Divider()
         Button("Mark as Read", systemImage: "envelope.open") { actions.markSelectedWorktreeRead() }
             .disabled(!actions.selectedWorktreeHasUnread)
+        Divider()
         Button("Project Settings…", systemImage: "gearshape") {
             if let project { model.openProjectSettings(project.id) }
         }
@@ -689,76 +754,26 @@ private struct SyncMenuItems: View {
     }
 }
 
-private struct IslandMenuItems: View {
-    let model: AppModel
-    let actions: AppActions
-
-    var body: some View {
-        let islands = model.workspace.islands
-        Button("New Island…", systemImage: "plus.square.on.square") {
-            if model.readyForSheet() { model.isCreatingIsland = true }
-        }
-        Divider()
-        Button("Next Island", systemImage: "chevron.right") { actions.inMainWindow { model.selectAdjacentIsland(offset: 1) } }
-            .keyboardShortcut("]", modifiers: [.command, .control])
-            .disabled(islands.count < 2)
-        Button("Previous Island", systemImage: "chevron.left") { actions.inMainWindow { model.selectAdjacentIsland(offset: -1) } }
-            .keyboardShortcut("[", modifiers: [.command, .control])
-            .disabled(islands.count < 2)
-        Divider()
-        ForEach(Array(islands.prefix(9).enumerated()), id: \.element.id) { index, island in
-            Button(island.name, systemImage: island.symbol) { actions.inMainWindow { model.selectIsland(at: index) } }
-                // A key equivalent swallows the key even when its item does nothing. With a single
-                // island there is nowhere to switch to, and Ctrl-1 belongs to the terminal.
-                .keyboardShortcut(islands.count > 1 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .control) : nil)
-        }
-    }
-}
-
-private struct TabMenuItems: View {
+private struct SessionMenuItems: View {
     let model: AppModel
     let actions: AppActions
 
     var body: some View {
         let session = actions.focusedSession
-        let hasOtherPane = (model.selectedWorktree?.panes.count ?? 0) > 1
-        Button("Next Tab", systemImage: "chevron.right") { actions.inMainWindow { model.selectAdjacentTab(offset: 1) } }
-            .keyboardShortcut("]", modifiers: [.command, .shift])
-        Button("Previous Tab", systemImage: "chevron.left") { actions.inMainWindow { model.selectAdjacentTab(offset: -1) } }
-            .keyboardShortcut("[", modifiers: [.command, .shift])
-        Divider()
-        Button("Split Right", systemImage: "rectangle.split.2x1") {
-            if let tab = model.focusedTab { actions.inMainWindow { model.split(tab: tab.id) } }
-        }
-        .keyboardShortcut("\\")
-        .disabled((model.selectedWorktree?.focusedPane?.tabs.count ?? 0) < 2)
-        // The keys Ghostty and Terminal use for moving between splits.
-        Button("Focus Next Pane", systemImage: "arrow.right.square") { actions.inMainWindow { model.focusAdjacentPane(offset: 1) } }
-            .keyboardShortcut("]", modifiers: .command)
-            .disabled(!hasOtherPane)
-        Button("Focus Previous Pane", systemImage: "arrow.left.square") { actions.inMainWindow { model.focusAdjacentPane(offset: -1) } }
-            .keyboardShortcut("[", modifiers: .command)
-            .disabled(!hasOtherPane)
-        Button("Reload Page", systemImage: "arrow.clockwise") { actions.reloadFocusedPage() }
-            .disabled(actions.focusedWebTab == nil)
-        Divider()
-        Section("Session") {
-            Button("Rename Session…", systemImage: "pencil") { actions.renameFocusedSession() }
-                .disabled(session == nil)
-            Button("Restart Session", systemImage: "arrow.clockwise") { actions.restartFocusedSession() }
-                .disabled(session == nil)
-            // Without a conversation there is nothing a plain restart would resume.
-            Button("Restart with a New Conversation", systemImage: "plus.bubble") { actions.restartFocusedSession(fresh: true) }
-                .disabled(session?.agentSessionID == nil)
-            Button("Conversation History…", systemImage: "clock.arrow.circlepath") { actions.showFocusedHistory() }
-                .keyboardShortcut("y", modifiers: .command)
-                .disabled(!actions.canShowFocusedHistory)
-            // Named after where it goes even when disabled, so the item does not read as missing.
-            let target = actions.focusedSessionSwitchTarget ?? session?.effectiveInterface.other ?? .acp
-            Button("Switch to \(target.title)", systemImage: target.symbolName) { actions.switchFocusedSessionInterface() }
-                .keyboardShortcut("c", modifiers: [.command, .control])
-                .disabled(actions.focusedSessionSwitchTarget == nil)
-        }
+        Button("Rename Session…", systemImage: "pencil") { actions.renameFocusedSession() }
+            .disabled(session == nil)
+        Button("Restart Session", systemImage: "arrow.clockwise") { actions.restartFocusedSession() }
+            .disabled(session == nil)
+            .modifierKeyAlternate(.option) {
+                // Without a conversation there is nothing a plain restart would resume.
+                Button("Restart with a New Conversation", systemImage: "plus.bubble") { actions.restartFocusedSession(fresh: true) }
+                    .disabled(session?.agentSessionID == nil)
+            }
+        // Named after where it goes even when disabled, so the item does not read as missing.
+        let target = actions.focusedSessionSwitchTarget ?? session?.effectiveInterface.other ?? .acp
+        Button("Switch to \(target.title)", systemImage: target.symbolName) { actions.switchFocusedSessionInterface() }
+            .keyboardShortcut("c", modifiers: [.command, .control])
+            .disabled(actions.focusedSessionSwitchTarget == nil)
         // A run left in a tab from when the orchestrator was on can still be paused.
         if model.settings.orchestratorEnabled || actions.focusedRun != nil {
             Section("Run") {
@@ -772,9 +787,7 @@ private struct TabMenuItems: View {
             }
         }
         Divider()
-        Button("Next Session Needing Attention", systemImage: "bell.badge") { actions.inMainWindow { model.selectNextNeedingAttention() } }
-            .keyboardShortcut("u", modifiers: [.command, .shift])
-        Button(model.needsMeFilterTitle, systemImage: model.needsMeFilterSymbol) { model.toggleNeedsMeFilter() }
-            .keyboardShortcut("u", modifiers: [.command, .option])
+        Button("Reload Page", systemImage: "arrow.clockwise") { actions.reloadFocusedPage() }
+            .disabled(actions.focusedWebTab == nil)
     }
 }

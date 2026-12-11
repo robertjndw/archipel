@@ -3,7 +3,8 @@ import Foundation
 import Observation
 
 /// An agent's earlier conversations in one worktree, as the chat views show them: the recent ones
-/// under the welcome and all of them in the history panel.
+/// under the welcome and all of them in the history panel. The host may show them in a list of
+/// its own as well, next to other agents'.
 ///
 /// The app owns it and fills it, from a chat's connection or a `ChatAgentService`, and shares one
 /// between the chat tabs of the same agent and worktree. The views only read it and ask through
@@ -11,8 +12,8 @@ import Observation
 /// `entries(current:)` takes that from the view.
 ///
 /// Deleting is undoable for `undoWindow`: the row goes at once, and the agent is only asked once
-/// the window has passed or `commitPendingDeletion()` is called, which the panel does as it
-/// closes.
+/// the window has passed or `commitPendingDeletion()` is called, which whoever shows the
+/// list does as it closes.
 @MainActor @Observable
 public final class ChatHistory {
     /// One conversation as the agent listed it.
@@ -67,7 +68,7 @@ public final class ChatHistory {
         /// The welcome of a ready chat appeared. Only a connection that is open already is asked,
         /// since a welcome is no reason to start an agent.
         case welcome
-        /// The user opened the panel.
+        /// The user opened the panel, or the host's own list.
         case panel
         /// The user asked again after a failure. Ignores the cache.
         case retry
@@ -79,9 +80,11 @@ public final class ChatHistory {
         case unsupported
         /// Nobody waits for the answer any more.
         case cancelled
-        /// There cannot be anything to list, such as for an agent whose chat adapter was never
-        /// installed.
+        /// There cannot be anything to list.
         case nothingToList
+        /// The agent's chat adapter was never installed, so there is no way to ask it. The host can
+        /// offer to install it.
+        case adapterMissing
         case message(String)
     }
 
@@ -107,6 +110,8 @@ public final class ChatHistory {
     public private(set) var hasMore = false
     /// Whether a list ever came back. Until then the views show the loading state, not "empty".
     public private(set) var hasLoaded = false
+    /// The last load found no chat adapter to ask. Cleared by the next list that arrives.
+    public private(set) var needsAdapter = false
     /// Whether the agent lists conversations. The views hide every way in while this is false.
     public var isSupported: Bool
     public var canDelete: Bool
@@ -246,6 +251,7 @@ public final class ChatHistory {
 
     public func beginLoading() {
         phase = .loading
+        needsAdapter = false
     }
 
     /// A page arrived. `replacing` for a first page, which drops what an earlier list held.
@@ -253,6 +259,7 @@ public final class ChatHistory {
         records = replacing ? Self.sorted(page) : Self.merging(page, into: records)
         self.hasMore = hasMore
         hasLoaded = true
+        needsAdapter = false
         phase = .idle
         if replacing { loadedAt = now }
     }
@@ -266,6 +273,9 @@ public final class ChatHistory {
             phase = .idle
         case .nothingToList:
             receive([], hasMore: false, replacing: true, at: .now)
+        case .adapterMissing:
+            receive([], hasMore: false, replacing: true, at: .now)
+            needsAdapter = true
         case let .message(text):
             phase = .failed(text)
         }
@@ -286,7 +296,7 @@ public final class ChatHistory {
             switch error {
             case .unsupported: return .unsupported
             case .cancelled: return .cancelled
-            case .notInstalled: return .nothingToList
+            case .notInstalled: return .adapterMissing
             case .signInRequired: return .message(signInMessage(agentName: agentName))
             case let .couldNotStart(failure): return .message(failure.message)
             case let .failed(message): return .message(message)

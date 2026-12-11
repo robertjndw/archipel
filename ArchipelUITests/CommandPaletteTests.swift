@@ -21,6 +21,24 @@ final class CommandPaletteTests: ArchipelUITestCase {
         assertExists(tab("Shell"), "The command should have started a shell session.")
     }
 
+    func testHistoryOpensFromTheGoMenuAndTogglesWithCommandY() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        // The stub is an `opencode` on the sandbox's PATH, which is what makes OpenCode count as installed.
+        _ = try sandbox.installChatAgentStub()
+        try sandbox.seedChatConversation(id: "ses_seed1", cwd: repository.url, prompts: ["alpha question"])
+        try launch(with: repository.workspace(), defaultAgent: "opencode")
+        XCTAssertEqual(tabs.count, 0, "The test starts without a tab: History does not need one.")
+
+        chooseMenu("Go", "History…")
+        assertExists(paletteField, "Go > History… should open the palette.")
+        assertExists(historyRow("ses_seed1"), "The seeded conversation should be listed once the agent answered.")
+
+        app.typeKey("y", modifierFlags: .command)
+        assertGone(paletteField, "Command-Y should close History again.")
+        app.typeKey("y", modifierFlags: .command)
+        assertExists(paletteField, "Command-Y should open it.")
+    }
+
     func testEscapeDismissesWithoutRunningAnything() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         try launch(with: repository.workspace())
@@ -113,7 +131,7 @@ final class CommandPaletteTests: ArchipelUITestCase {
         try launch(with: repository.workspace(sessions: [.shell()]))
         assertExists(tab("Shell"), "The seeded session should have a tab.")
 
-        chooseMenu("Tab", "Rename Session…")
+        chooseMenu("Session", "Rename Session…")
         assertExists(sheet.textFields.element(boundBy: 0), "The rename alert did not come up.")
         app.typeKey("k", modifierFlags: .command)
         sheet.buttons["Cancel"].click()

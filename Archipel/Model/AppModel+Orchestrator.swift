@@ -338,7 +338,7 @@ extension AppModel {
     }
 }
 
-/// What the menus say and do about a run, in one place so the tab's menu, the Tab menu and the
+/// What the menus say and do about a run, in one place so the tab's menu, the Session menu and the
 /// palette cannot drift apart.
 extension OrchestratorTab {
     static let unavailableHint = String(localized: "A run needs an agent that can chat. Enable one in Settings.")

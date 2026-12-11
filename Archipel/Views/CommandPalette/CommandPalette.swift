@@ -1,7 +1,8 @@
 import ArchipelCore
+import ChatUI
 import SwiftUI
 
-/// The floating "Go to…" / "Open Quickly…" panel. Attach it as an overlay on the window content.
+/// The floating "Go to…" / "Open Quickly…" / "History…" panel. Attach it as an overlay on the window content.
 struct CommandPalette: View {
     @Environment(CommandPaletteModel.self) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -86,12 +87,16 @@ private struct PalettePanel: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 PaletteField(
-                    placeholder: palette.mode == .goTo ? String(localized: "Go to…") : String(localized: "Open file…"),
+                    placeholder: placeholder,
                     text: palette.query,
                     onChange: { palette.setQuery($0) },
                     onMove: { palette.move($0) },
                     onSubmit: { palette.activateSelection() },
-                    onCancel: { palette.dismiss() }
+                    onCancel: { palette.dismiss() },
+                    onAlternateSubmit: isHistory ? { palette.activateAlternate() } : nil,
+                    onDelete: isHistory ? { palette.deleteSelection() } : nil,
+                    undo: { palette.undoDeletion() },
+                    canUndo: isHistory && palette.pendingDeletion != nil
                 )
                 .frame(height: 28)
                 if palette.isLoadingFiles {
@@ -115,23 +120,40 @@ private struct PalettePanel: View {
         .onTapGesture {}
     }
 
-    /// Only keys that are not obvious from the field itself.
+    private var isHistory: Bool { palette.mode == .history }
+
+    private var placeholder: String {
+        switch palette.mode {
+        case .goTo: String(localized: "Go to…")
+        case .openFile: String(localized: "Open file…")
+        case .history: String(localized: "Search history…")
+        }
+    }
+
     private var footer: some View {
-        Text("↩ to open  ·  ↑ ↓ or ⌃N ⌃P to move  ·  > for commands only")
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, rowInset)
-            .padding(.bottom, 8)
-            .padding(.top, 2)
+        Group {
+            if isHistory {
+                HistoryFooterLine(footer: palette.historyFooter)
+            } else {
+                // Only keys that are not obvious from the field itself.
+                Text("↩ to open  ·  ↑ ↓ or ⌃N ⌃P to move  ·  > for commands only")
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, rowInset)
+        .padding(.bottom, 8)
+        .padding(.top, 2)
     }
 
     @ViewBuilder
     private var results: some View {
         if palette.rows.isEmpty {
-            Text(emptyMessage)
+            emptyText
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 64)
+                .accessibilityIdentifier("palette.empty")
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -142,9 +164,9 @@ private struct PalettePanel: View {
                                 .contentShape(.rect)
                                 .onTapGesture { palette.activate(index) }
                                 .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(row.subtitle.map { "\(row.title), \($0)" } ?? row.title)
+                                .accessibilityLabel([row.title, row.subtitle, row.trailingText].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: ", "))
                                 .accessibilityAddTraits(index == palette.selection ? [.isButton, .isSelected] : .isButton)
-                                .accessibilityIdentifier("palette.row")
+                                .accessibilityIdentifier(row.accessibilityIdentifier)
                                 .onContinuousHover { phase in
                                     if case .active = phase, pointer.hasMoved(), palette.selection != index { palette.selection = index }
                                 }
@@ -169,10 +191,7 @@ private struct PalettePanel: View {
                     guard palette.rows.indices.contains(selection) else { return }
                     proxy.scrollTo(palette.rows[selection].id)
                     // Rows are not focusable, so VoiceOver would not hear the arrow keys otherwise.
-                    NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-                        .announcement: palette.rows[selection].title,
-                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
-                    ])
+                    CommandPaletteModel.announce(palette.rows[selection].title)
                 }
                 .onChange(of: palette.rows.first?.id) {
                     if let first = palette.rows.first { proxy.scrollTo(first.id, anchor: .top) }
@@ -181,10 +200,89 @@ private struct PalettePanel: View {
         }
     }
 
+    @ViewBuilder
+    private var emptyText: some View {
+        if isHistory {
+            if palette.isLoadingHistory {
+                Text("Loading conversations")
+                    .shimmer()
+            } else if palette.query.allSatisfy(\.isWhitespace) {
+                Text("No earlier conversations in this worktree")
+            } else {
+                Text("No conversations match \u{201C}\(palette.query)\u{201D}")
+            }
+        } else {
+            Text(emptyMessage)
+        }
+    }
+
     private var emptyMessage: String {
         if palette.isLoadingFiles { return String(localized: "Loading files…") }
         if palette.mode == .openFile, palette.query.isEmpty { return String(localized: "No files in this worktree") }
         return String(localized: "No results")
+    }
+}
+
+/// History's line under the list: the keys, or a deletion Undo can take back, or what went wrong
+/// with what to do about it. Always one line, so the panel does not jump.
+private struct HistoryFooterLine: View {
+    @Environment(CommandPaletteModel.self) private var palette
+    let footer: CommandPaletteModel.HistoryFooter
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            switch footer {
+            case let .hint(alternate):
+                if let alternate {
+                    Text("↩ to open  ·  ⌥↩ in \(alternate)  ·  ⌘⌫ to delete")
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Text("↩ to open  ·  ⌘⌫ to delete")
+                        .foregroundStyle(.tertiary)
+                }
+            case let .deleted(title):
+                Text("Deleted \u{201C}\(title)\u{201D}")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                Button("Undo") { palette.undoDeletion() }
+                    .buttonStyle(.link)
+                    .help("Undo (\u{2318}Z)")
+                    .accessibilityIdentifier("palette.history.undo")
+            case let .deletionFailed(message):
+                Text(verbatim: message)
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+            case let .loadFailed(message, agentID):
+                Text(verbatim: message)
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                Button("Try Again") { palette.retryHistory(agentID: agentID) }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("palette.history.retry")
+            case let .needsAdapter(agentName, agentID, isInstalling):
+                Text("Install \(agentName)’s chat adapter to see its earlier conversations")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                if isInstalling {
+                    Text("Installing…")
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Button("Install") { palette.installAdapter(agentID: agentID) }
+                        .buttonStyle(.link)
+                        .accessibilityIdentifier("palette.history.install")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("palette.history.footer")
+        .onChange(of: footer) { _, footer in
+            switch footer {
+            case let .deletionFailed(message), let .loadFailed(message, _): CommandPaletteModel.announce(message)
+            default: break
+            }
+        }
     }
 }
 
@@ -256,6 +354,13 @@ private struct PaletteRowView: View {
             if let activity = row.activity {
                 StatusGlyph(activity: activity)
             }
+            if let trailing = row.trailingText {
+                Text(verbatim: trailing)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
             if let hint = row.shortcutHint {
                 ShortcutHint(hint)
             }
@@ -306,6 +411,14 @@ private struct PaletteField: NSViewRepresentable {
     let onMove: (Int) -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
+    /// Option-Return. Nil leaves it to the field.
+    var onAlternateSubmit: (() -> Void)? = nil
+    /// Command-Delete. Nil leaves it to the field, which deletes to the start of the line.
+    var onDelete: (() -> Void)? = nil
+    /// Brings back the deletion Command-Z is for.
+    var undo: () -> Void = {}
+    /// A deletion is waiting out its undo window, so Command-Z has something to undo.
+    var canUndo = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -323,16 +436,44 @@ private struct PaletteField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: FocusingTextField, context: Context) {
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        coordinator.field = field
         field.placeholderString = placeholder
         let isComposing = (field.currentEditor() as? NSTextView)?.hasMarkedText() == true
         if field.stringValue != text, !isComposing { field.stringValue = text }
+        coordinator.offerUndo(canUndo)
+    }
+
+    static func dismantleNSView(_ field: FocusingTextField, coordinator: Coordinator) {
+        coordinator.offerUndo(false)
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: PaletteField
+        weak var field: NSTextField?
+        /// The undo manager the deletion was registered with, to take it off again.
+        private weak var registeredWith: UndoManager?
 
         init(_ parent: PaletteField) { self.parent = parent }
+
+        /// Command-Z goes to the field editor, which hands it to the window's undo manager. The
+        /// pending deletion is put there for as long as it can be undone, on top of whatever was
+        /// typed into the field or done to the tabs before, so Undo takes back the latest thing.
+        func offerUndo(_ isOffered: Bool) {
+            if isOffered {
+                guard registeredWith == nil, let manager = field?.window?.undoManager else { return }
+                manager.registerUndo(withTarget: self) { coordinator in
+                    coordinator.registeredWith = nil
+                    coordinator.parent.undo()
+                }
+                manager.setActionName(String(localized: "Delete Conversation"))
+                registeredWith = manager
+            } else if let manager = registeredWith {
+                manager.removeAllActions(withTarget: self)
+                registeredWith = nil
+            }
+        }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
@@ -344,6 +485,12 @@ private struct PaletteField: NSViewRepresentable {
             switch selector {
             case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
             case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
+            // Option-Return arrives as either, depending on the key bindings.
+            case #selector(NSResponder.insertNewline(_:)) where NSApp.currentEvent?.modifierFlags.contains(.option) == true && parent.onAlternateSubmit != nil,
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) where parent.onAlternateSubmit != nil:
+                parent.onAlternateSubmit?()
+            case #selector(NSResponder.deleteToBeginningOfLine(_:)) where parent.onDelete != nil:
+                parent.onDelete?()
             case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
             case #selector(NSResponder.cancelOperation(_:)): parent.onCancel()
             // Tab would move first responder out of the field, and Escape would stop reaching it.

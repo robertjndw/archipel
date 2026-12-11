@@ -231,6 +231,17 @@ extension ArchipelUITestCase {
         mainWindow.descendants(matching: .any).matching(identifier: "chat.history.undo").element(boundBy: 0)
     }
 
+    /// A row of the palette's History mode, by the agent's id of the conversation. Its label reads
+    /// as the title, the agent's name and, last, "Open" or a relative time.
+    func historyRow(_ conversationID: String) -> XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "palette.history.row.\(conversationID)").element(boundBy: 0)
+    }
+
+    /// The Undo of the footer that shows for five seconds after a deletion.
+    var historyUndo: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "palette.history.undo").element(boundBy: 0)
+    }
+
     // MARK: Settings
 
     /// A control of a Settings window by its identifier, as the MCP Servers pane and its sheet

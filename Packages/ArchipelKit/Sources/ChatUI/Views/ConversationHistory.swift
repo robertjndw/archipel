@@ -4,8 +4,8 @@ import UISupport
 
 /// When a conversation last changed, as the history shows it: "Just now", "5 minutes ago",
 /// "Yesterday". Nothing for a conversation the agent gave no time for.
-enum HistoryTime {
-    static func text(for date: Date?, now: Date = .now) -> String {
+public enum HistoryTime {
+    public static func text(for date: Date?, now: Date = .now) -> String {
         guard let date else { return "" }
         if now.timeIntervalSince(date) < 60 { return String(localized: "Just now") }
         let text = date.formatted(.relative(presentation: .named, unitsStyle: .wide))

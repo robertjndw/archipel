@@ -31,7 +31,7 @@ final class LaunchTests: ArchipelUITestCase {
 
         chooseMenu("File", "New Shell Session")
         assertExists(tab("Shell 2"), "The second session should get a tab.")
-        chooseMenu("Tab", "Rename Session…")
+        chooseMenu("Session", "Rename Session…")
         let alert = mainWindow.sheets.element(boundBy: 0)
         assertExists(alert.textFields.element(boundBy: 0), "The rename alert did not come up.")
         replaceText(with: "Build")

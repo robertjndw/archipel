@@ -28,12 +28,12 @@ final class TabTests: ArchipelUITestCase {
 
         tab("Shell").click()
         waitUntil("the clicked tab is selected") { self.tab("Shell").isSelected }
-        chooseMenu("Tab", "Next Tab")
+        chooseMenu("Go", "Next Tab")
         waitUntil("Next Tab moves on") { self.tab("Shell 2").isSelected }
         // Wraps around at the end of the row.
-        chooseMenu("Tab", "Next Tab")
+        chooseMenu("Go", "Next Tab")
         waitUntil("Next Tab wraps around") { self.tab("Shell").isSelected }
-        chooseMenu("Tab", "Previous Tab")
+        chooseMenu("Go", "Previous Tab")
         waitUntil("Previous Tab wraps around") { self.tab("Shell 2").isSelected }
 
         chooseMenu("File", "Close Tab")
@@ -56,7 +56,7 @@ final class TabTests: ArchipelUITestCase {
         XCTAssertEqual(panes.count, 1)
         tab("Two").click()
         waitUntil("the tab to split off is selected") { self.tab("Two").isSelected }
-        chooseMenu("Tab", "Split Right")
+        chooseMenu("View", "Split Right")
 
         waitUntil("there are two panes") { self.panes.count == 2 }
         // Before 27.2 the panes are laid out by hand, without a split view, and always start out equal.
@@ -72,8 +72,8 @@ final class TabTests: ArchipelUITestCase {
         }
 
         // A pane with a single tab has nothing left to split off.
-        app.menuBars.menuBarItems["Tab"].click()
-        XCTAssertFalse(menuItem("Tab", "Split Right").isEnabled)
+        app.menuBars.menuBarItems["View"].click()
+        XCTAssertFalse(menuItem("View", "Split Right").isEnabled)
         app.typeKey(.escape, modifierFlags: [])
 
         // The new pane has the focus, so closing its only tab closes the pane with it.
@@ -110,7 +110,7 @@ final class TabTests: ArchipelUITestCase {
 
         tab("Three").click()
         waitUntil("the tab to split off is selected") { self.tab("Three").isSelected }
-        chooseMenu("Tab", "Split Right")
+        chooseMenu("View", "Split Right")
         waitUntil("there are two panes") { self.panes.count == 2 }
         undo()
         waitUntil("the split is undone") { self.panes.count == 1 }

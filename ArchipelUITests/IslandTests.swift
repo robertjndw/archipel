@@ -7,7 +7,7 @@ final class IslandTests: ArchipelUITestCase {
         try launch(with: repository.workspace())
         assertExists(sidebarProject("fixture"), "The seeded project should be in the first island.")
 
-        chooseMenu("Islands", "New Island…")
+        chooseMenu("File", "New Island…")
         let name = sheet.textFields.element(boundBy: 0)
         assertExists(name, "The island editor did not come up.")
         name.click()
@@ -44,9 +44,9 @@ final class IslandTests: ArchipelUITestCase {
         }
         assertExists(sidebarProject("repo24"), "Scrolling should reach the last project.")
 
-        chooseMenu("Islands", "Work")
+        chooseMenu("Go", "Work")
         assertExists(sidebarProject("other"), "The second island's project should be listed.")
-        chooseMenu("Islands", "Personal")
+        chooseMenu("Go", "Personal")
         assertExists(sidebarProject("repo24"), "The first island's projects should be back.")
         waitUntil("the list is back where it was scrolled to") { sidebarProject("repo24").isHittable }
         XCTAssertFalse(sidebarProject("repo01").isHittable, "The list should not jump back to the top.")
@@ -54,11 +54,11 @@ final class IslandTests: ArchipelUITestCase {
         // The same once the first island's list is gone and has to be built again. Only the shown
         // island, its neighbours and the one visited last keep their lists, and from the third
         // island the first is none of these.
-        chooseMenu("Islands", "Work")
+        chooseMenu("Go", "Work")
         assertExists(sidebarProject("other"), "The second island's project should be listed.")
-        chooseMenu("Islands", "Play")
+        chooseMenu("Go", "Play")
         assertExists(sidebarProject("third"), "The third island's project should be listed.")
-        chooseMenu("Islands", "Personal")
+        chooseMenu("Go", "Personal")
         assertExists(sidebarProject("repo24"), "The first island's projects should be back.")
         waitUntil("a rebuilt list is back where it was scrolled to") { sidebarProject("repo24").isHittable }
         XCTAssertFalse(sidebarProject("repo01").isHittable, "A rebuilt list should not start at the top.")
@@ -72,21 +72,21 @@ final class IslandTests: ArchipelUITestCase {
         let islands = workspace.islands.map(\.id)
         assertExists(mainWindow(titled: "alpha - main"), "The first island should be selected at launch.")
 
-        chooseMenu("Islands", "Next Island")
+        chooseMenu("Go", "Next Island")
         assertExists(mainWindow(titled: "beta - main"), "Next Island should show the second island's worktree.")
         assertExists(sidebarProject("beta"), "The second island lists its own projects.")
         XCTAssertFalse(sidebarProject("alpha").exists, "Projects belong to the island they were added to.")
         waitUntil("the selected island is saved") { try sandbox.savedWorkspace().selectedIslandID == islands[1] }
 
         // Wraps around at the end of the row.
-        chooseMenu("Islands", "Next Island")
+        chooseMenu("Go", "Next Island")
         assertExists(mainWindow(titled: "alpha - main"), "Next Island should wrap around to the first island.")
-        chooseMenu("Islands", "Previous Island")
+        chooseMenu("Go", "Previous Island")
         assertExists(mainWindow(titled: "beta - main"), "Previous Island should wrap around to the last island.")
 
         // The menu lists the islands by name, each with the Control-digit shortcut. The key itself is
         // left alone: macOS can bind Control-digit to Mission Control desktops and swallow it.
-        chooseMenu("Islands", "Personal")
+        chooseMenu("Go", "Personal")
         assertExists(mainWindow(titled: "alpha - main"), "Choosing an island by name should switch to it.")
         waitUntil("the first island is selected again in the saved workspace") {
             try sandbox.savedWorkspace().selectedIslandID == islands[0]
@@ -98,9 +98,9 @@ final class IslandTests: ArchipelUITestCase {
         try launch(with: repository.workspace())
 
         assertExists(mainWindow(titled: "fixture - main"), "The seeded worktree should be selected.")
-        app.menuBars.menuBarItems["Islands"].click()
-        XCTAssertFalse(menuItem("Islands", "Next Island").isEnabled, "There is nowhere to go with one island.")
-        XCTAssertFalse(menuItem("Islands", "Previous Island").isEnabled)
+        app.menuBars.menuBarItems["Go"].click()
+        XCTAssertFalse(menuItem("Go", "Next Island").isEnabled, "There is nowhere to go with one island.")
+        XCTAssertFalse(menuItem("Go", "Previous Island").isEnabled)
         app.typeKey(.escape, modifierFlags: [])
     }
 
@@ -187,7 +187,7 @@ final class IslandTests: ArchipelUITestCase {
         chooseContextMenu("Move Left")
         waitUntil("the new order is saved") { try sandbox.savedWorkspace().islands.map(\.name) == ["Work", "Personal"] }
 
-        chooseMenu("Islands", "Personal")
+        chooseMenu("Go", "Personal")
         assertExists(sidebarProject("alpha"), "Personal should still open.")
         app.typeKey("1", modifierFlags: .control)
         assertExists(sidebarProject("beta"), "⌃1 should follow the island that is now first.")
@@ -259,7 +259,7 @@ final class IslandTests: ArchipelUITestCase {
             try sandbox.savedWorkspace().islands.map { $0.projects.map(\.name) } == [["alpha"], ["beta", "gamma"]]
         }
 
-        chooseMenu("Islands", "Personal")
+        chooseMenu("Go", "Personal")
         assertExists(sidebarProject("alpha"), "The other project stays where it was.")
         XCTAssertFalse(sidebarProject("gamma").exists, "The moved project should be gone from its old island.")
     }
@@ -281,7 +281,7 @@ final class IslandTests: ArchipelUITestCase {
         assertExists(mainWindow(titled: "alpha - main"), "The moved worktree should stay selected.")
 
         // Like removing a selected worktree, which falls back to the project's main checkout.
-        chooseMenu("Islands", "Personal")
+        chooseMenu("Go", "Personal")
         assertExists(sidebarProject("gamma"), "The other project stays.")
         assertExists(mainWindow(titled: "gamma - main"), "A worktree of the island's remaining project should be selected.")
     }

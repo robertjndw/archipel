@@ -20,7 +20,7 @@ final class LaunchPresetTests: ArchipelUITestCase {
         assertExists(tab("Two"), "Both seeded sessions should have tabs.")
         tab("Two").click()
         waitUntil("the tab to split off is selected") { self.tab("Two").isSelected }
-        chooseMenu("Tab", "Split Right")
+        chooseMenu("View", "Split Right")
         waitUntil("there are two panes") { self.panes.count == 2 }
 
         // The new pane on the right has the focus, so the left one only gets the session if the
@@ -86,7 +86,7 @@ final class LaunchPresetTests: ArchipelUITestCase {
 
         tab(opus.tabTitle).click()
         waitUntil("the first session is selected") { self.tab(self.opus.tabTitle).isSelected }
-        chooseMenu("Tab", "Restart Session")
+        chooseMenu("Session", "Restart Session")
         let restarted = try waitForLaunch(3, recordedIn: stub.launches)
         XCTAssertEqual(restarted.sessionID, first.sessionID, "Restart Session should restart the focused session.")
         XCTAssertEqual(restarted.argument(after: "--model"), "opus",

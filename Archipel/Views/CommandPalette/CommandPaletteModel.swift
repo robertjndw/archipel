@@ -1,6 +1,7 @@
 import AgentKit
 import AppKit
 import ArchipelCore
+import ChatUI
 import EditorUI
 import Foundation
 import Observation
@@ -20,6 +21,8 @@ struct PaletteCommand: Identifiable {
     var refocusesTab = true
     /// Words the command is also found by but does not show, such as the name it used to have.
     var alias: String? = nil
+    /// Set for a command that turns the palette into another of its lists instead of closing it.
+    var opensMode: CommandPaletteModel.Mode? = nil
     let perform: @MainActor () -> Void
 
     /// What a query is matched against. The alias comes last, so the positions of a title match
@@ -247,12 +250,14 @@ struct PaletteCommand: Identifiable {
             ) { actions.restartFocusedSession(fresh: true) },
             PaletteCommand(
                 id: "conversation-history",
-                title: String(localized: "Conversation History…"),
+                title: String(localized: "History…"),
                 symbol: "clock.arrow.circlepath",
                 shortcutHint: "⌘Y",
-                isAvailable: model.focusedSessionID.map(model.canShowHistory(for:)) ?? false,
-                refocusesTab: false
-            ) { if let id = model.focusedSessionID { model.showHistory(for: id) } },
+                isAvailable: model.canShowHistory,
+                // The menu item's old name, and what people look for when they want one back.
+                alias: "Conversation History Past Sessions Resume",
+                opensMode: .history
+            ) {},
             PaletteCommand(
                 id: "switch-interface",
                 title: String(localized: "Switch to \(switchTarget.title)"),
@@ -400,6 +405,17 @@ struct PaletteRow: Identifiable {
     let activity: SessionActivity?
     let shortcutHint: String?
     var refocusesTab = true
+    /// Quiet text at the trailing edge, such as when a conversation last changed.
+    var trailingText: String? = nil
+    var accessibilityIdentifier = "palette.row"
+    /// The palette switches to this list instead of running `perform`.
+    var opensMode: CommandPaletteModel.Mode? = nil
+    /// What Option-Return does, and the name of where it goes for the key hint. Nil: the same as
+    /// Return.
+    var alternatePerform: (@MainActor () -> Void)? = nil
+    var alternateTitle: String? = nil
+    /// What Command-Delete does. Nil where nothing can be deleted.
+    var delete: (@MainActor () -> Void)? = nil
     let perform: @MainActor () -> Void
 }
 
@@ -408,6 +424,21 @@ final class CommandPaletteModel {
     enum Mode {
         case goTo
         case openFile
+        /// The selected worktree's earlier conversations, of every agent that lists them.
+        case history
+    }
+
+    /// The one line under History's list.
+    enum HistoryFooter: Equatable {
+        /// The keys, with where Option-Return opens the selected conversation.
+        case hint(alternate: String?)
+        /// A deletion that Undo can still take back.
+        case deleted(title: String)
+        case deletionFailed(String)
+        /// An agent's list could not be fetched; Try Again asks that agent again.
+        case loadFailed(String, agentID: String)
+        /// An agent's chat adapter, which lists its conversations, was never installed.
+        case needsAdapter(agentName: String, agentID: String, isInstalling: Bool)
     }
 
     private(set) var isPresented = false
@@ -416,6 +447,10 @@ final class CommandPaletteModel {
     private(set) var rows: [PaletteRow] = []
     private(set) var isLoadingFiles = false
     var selection = 0
+    /// The lists History shows, in the agents' menu order.
+    private(set) var historySources: [AppModel.HistorySource] = []
+    /// Agents whose chat adapter History is installing.
+    private(set) var installingAdapters: Set<String> = []
 
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private var commands: [PaletteCommand] = []
@@ -433,6 +468,10 @@ final class CommandPaletteModel {
     /// query, so they are played again on the new rows once those arrive.
     @ObservationIgnored private var movesWhileRanking = 0
     @ObservationIgnored private weak var previousResponder: NSResponder?
+    @ObservationIgnored private var historyWorktreeID: Worktree.ID?
+    /// Bumped whenever History's rows are rebuilt or History closes, so only the latest
+    /// observation of its lists rebuilds them.
+    @ObservationIgnored private var historyGeneration = 0
 
     private static let destinationLimit = 200
     nonisolated private static let fileLimit = 60
@@ -448,10 +487,18 @@ final class CommandPaletteModel {
                 return
             }
         } else {
+            // Nothing to list without a worktree; the menu item is disabled then.
+            if mode == .history, app.selectedWorktree == nil { return }
             previousResponder = NSApp.keyWindow?.firstResponder
         }
+        show(mode, app: app, commands: commands.filter(\.isAvailable))
+    }
+
+    /// Fills the palette for `mode`, whether it was closed or showing another list.
+    private func show(_ mode: Mode, app: AppModel, commands: [PaletteCommand]) {
+        if self.mode == .history { leaveHistory() }
         self.app = app
-        self.commands = commands.filter(\.isAvailable)
+        self.commands = commands
         destinations = app.workspace.destinationEntries()
         self.mode = mode
         query = ""
@@ -463,12 +510,14 @@ final class CommandPaletteModel {
         isLoadingFiles = false
         isPresented = true
         if mode == .openFile { loadFiles(for: app) }
+        if mode == .history { enterHistory(app: app) }
         refresh()
     }
 
     func dismiss(restoringFocus: Bool = true) {
         guard isPresented else { return }
         isPresented = false
+        if mode == .history { leaveHistory() }
         loadTask?.cancel()
         rankTask?.cancel()
         generation += 1
@@ -482,13 +531,23 @@ final class CommandPaletteModel {
         if restoringFocus { restoreFocus() }
     }
 
-    func activate(_ index: Int) {
+    func activate(_ index: Int, alternate: Bool = false) {
         guard rows.indices.contains(index) else { return }
         let row = rows[index]
+        if let mode = row.opensMode, let app {
+            // The field stays where it is, and so does what had the keyboard before the palette.
+            show(mode, app: app, commands: commands)
+            return
+        }
         // Dismiss first so the action sees a window without the palette's text field in it.
         dismiss(restoringFocus: false)
-        row.perform()
+        if alternate, let perform = row.alternatePerform { perform() } else { row.perform() }
         if row.refocusesTab { focusFocusedSession() }
+    }
+
+    /// Option-Return.
+    func activateAlternate() {
+        activate(selection, alternate: true)
     }
 
     func activateSelection() {
@@ -540,6 +599,11 @@ final class CommandPaletteModel {
         isRanking = false
         activatesWhenRanked = false
         movesWhileRanking = 0
+        if mode == .history {
+            // Back to the top match, which is what Return should open after typing.
+            rebuildHistoryRows(keepingSelection: false)
+            return
+        }
         let restrictsToCommands = query.hasPrefix(">")
         let text = restrictsToCommands ? String(query.dropFirst()) : query
 
@@ -604,6 +668,7 @@ final class CommandPaletteModel {
             activity: nil,
             shortcutHint: command.shortcutHint,
             refocusesTab: command.refocusesTab,
+            opensMode: command.opensMode,
             perform: command.perform
         )
     }
@@ -646,6 +711,204 @@ final class CommandPaletteModel {
             shortcutHint: nil,
             perform: perform
         )
+    }
+
+    // MARK: History
+
+    private func enterHistory(app: AppModel) {
+        guard let worktreeID = app.selectedWorktree?.id else { return }
+        historyWorktreeID = worktreeID
+        // Also tells each list which conversations a tab holds now, for the "Open" marks.
+        historySources = app.historySources(in: worktreeID)
+        app.refreshHistory(in: worktreeID, trigger: .panel)
+    }
+
+    /// Sends what is waiting out its undo window, as closing the list always has, and stops
+    /// following the lists.
+    private func leaveHistory() {
+        historyGeneration += 1
+        for source in historySources {
+            source.model.commitPendingDeletion()
+            source.model.dismissDeletionError()
+        }
+        historySources = []
+        historyWorktreeID = nil
+    }
+
+    /// The rows for the query, rebuilt again whenever a list they come from changes: lists
+    /// arrive one agent at a time while the panel is open, and deletions come and go.
+    private func rebuildHistoryRows(keepingSelection: Bool) {
+        guard isPresented, mode == .history else { return }
+        let selectedID = rows.indices.contains(selection) ? rows[selection].id : nil
+        let previous = selection
+        historyGeneration += 1
+        let current = historyGeneration
+        let text = query
+        rows = withObservationTracking {
+            historyRows(matching: text)
+        } onChange: { [weak self] in
+            // Called before the change is made, so the rows are built once it is.
+            Task { @MainActor [weak self] in
+                guard let self, self.historyGeneration == current else { return }
+                self.rebuildHistoryRows(keepingSelection: true)
+            }
+        }
+        if keepingSelection, let selectedID, let index = rows.firstIndex(where: { $0.id == selectedID }) {
+            selection = index
+        } else if keepingSelection {
+            // A deleted row's place goes to the one that moves up into it.
+            selection = rows.isEmpty ? 0 : min(previous, rows.count - 1)
+        } else {
+            selection = 0
+        }
+        loadMoreWhileSearching()
+    }
+
+    /// Only the loaded pages are searched, so a match further back would otherwise never show.
+    private func loadMoreWhileSearching() {
+        guard let app, let worktree = historyWorktreeID.flatMap({ app.workspace.worktree(id: $0) }) else { return }
+        for source in historySources where source.model.shouldLoadMore(forQuery: query) {
+            app.loadMoreHistory(for: source.key, in: worktree)
+        }
+    }
+
+    private func historyRows(matching text: String) -> [PaletteRow] {
+        guard let app, let worktreeID = historyWorktreeID else { return [] }
+        let lists = historySources.map { source in
+            source.model.entries(current: nil).map { (source: source, entry: $0) }
+        }
+        let merged = HistoryMerge.merge(lists) { $0.entry.updatedAt }
+        if text.allSatisfy(\.isWhitespace) {
+            return merged.map { historyRow(for: $0.entry, from: $0.source, matches: [], app: app, worktreeID: worktreeID) }
+        }
+        // An untitled conversation has only a placeholder to match, which says nothing about it.
+        let titled = merged.filter(\.entry.hasTitle)
+        return FuzzyMatcher.rank(titled, query: text, limit: titled.count) { $0.entry.title }.map { item, match in
+            historyRow(for: item.entry, from: item.source, matches: Set(match.positions), app: app, worktreeID: worktreeID)
+        }
+    }
+
+    private func historyRow(
+        for entry: ChatHistory.Entry, from source: AppModel.HistorySource, matches: Set<Int>, app: AppModel, worktreeID: Worktree.ID
+    ) -> PaletteRow {
+        let agent = source.agent
+        let model = source.model
+        let interfaces = app.historyInterfaces(for: entry.id, agent: agent)
+        let preferred = app.defaultInterface(for: agent)
+        // Return opens where the agent usually runs, or the one place this conversation can.
+        let primary = interfaces.contains(preferred) ? preferred : interfaces.first
+        let alternate: SessionInterface? = !entry.isOpen && primary == preferred && interfaces.contains(preferred.other) ? preferred.other : nil
+        var openAlternate: (@MainActor () -> Void)?
+        if let alternate {
+            openAlternate = { app.openConversation(entry, agent: agent, in: worktreeID, interface: alternate) }
+        }
+        var delete: (@MainActor () -> Void)?
+        if model.canDelete, !entry.isOpen {
+            delete = { model.delete(entry.id) }
+        }
+        return PaletteRow(
+            id: "history:\(agent.id):\(entry.id)",
+            symbol: agent.symbolName,
+            title: entry.title,
+            titleMatches: matches,
+            subtitle: agent.displayName,
+            subtitleMatches: [],
+            activity: nil,
+            shortcutHint: nil,
+            trailingText: entry.isOpen ? String(localized: "Open") : HistoryTime.text(for: entry.updatedAt),
+            accessibilityIdentifier: "palette.history.row.\(entry.id)",
+            alternatePerform: openAlternate,
+            alternateTitle: alternate?.title,
+            delete: delete
+        ) {
+            // A conversation open in a tab only needs its tab selected, whatever it runs in.
+            guard entry.isOpen || primary != nil else { return NSSound.beep() }
+            app.openConversation(entry, agent: agent, in: worktreeID, interface: primary)
+        }
+    }
+
+    /// Command-Delete. Nothing at all for a row that cannot go: no deletion, and no beep either.
+    func deleteSelection() {
+        guard mode == .history, rows.indices.contains(selection), let delete = rows[selection].delete else { return }
+        delete()
+        if let title = pendingDeletion?.title { Self.announce(String(localized: "Deleted \(title)")) }
+    }
+
+    /// The deletion Undo would take back, of whichever list holds it.
+    var pendingDeletion: ChatHistory.PendingDeletion? {
+        historySources.lazy.compactMap(\.model.pendingDeletion).first
+    }
+
+    /// Command-Z or the Undo link while a deletion waits.
+    func undoDeletion() {
+        for source in historySources {
+            guard let pending = source.model.pendingDeletion else { continue }
+            source.model.undoDelete()
+            Self.announce(String(localized: "Restored \(pending.title)"))
+            return
+        }
+    }
+
+    func retryHistory(agentID: String) {
+        guard let app, let worktree = historyWorktreeID.flatMap({ app.workspace.worktree(id: $0) }),
+              let source = historySources.first(where: { $0.agent.id == agentID })
+        else { return }
+        app.refreshHistory(for: source.key, in: worktree, trigger: .retry)
+    }
+
+    /// Only ever on the user's click: History downloads nothing by itself.
+    func installAdapter(agentID: String) {
+        guard let app, let worktreeID = historyWorktreeID, !installingAdapters.contains(agentID),
+              let source = historySources.first(where: { $0.agent.id == agentID })
+        else { return }
+        installingAdapters.insert(agentID)
+        Task { [weak self] in
+            await app.installHistoryAdapter(for: source.key, in: worktreeID)
+            self?.installingAdapters.remove(agentID)
+        }
+    }
+
+    var historyFooter: HistoryFooter {
+        for source in historySources {
+            if let pending = source.model.pendingDeletion { return .deleted(title: pending.title) }
+        }
+        for source in historySources {
+            if let error = source.model.deletionError { return .deletionFailed(error) }
+        }
+        for source in historySources {
+            if case let .failed(message) = source.model.phase { return .loadFailed(message, agentID: source.agent.id) }
+        }
+        for source in historySources where source.model.needsAdapter || installingAdapters.contains(source.agent.id) {
+            return .needsAdapter(
+                agentName: source.agent.displayName, agentID: source.agent.id,
+                isInstalling: installingAdapters.contains(source.agent.id)
+            )
+        }
+        let selected = rows.indices.contains(selection) ? rows[selection] : nil
+        return .hint(alternate: selected?.alternateTitle)
+    }
+
+    /// Some list is still on its way, so an empty one may not stay empty.
+    var isLoadingHistory: Bool {
+        // A list that just arrived is in its model a moment before it is in the rows, and saying
+        // "none" for that moment would flash by under the rows as they come in.
+        if rows.isEmpty, query.allSatisfy(\.isWhitespace),
+           historySources.contains(where: { !$0.model.entries(current: nil).isEmpty }) { return true }
+        return historySources.contains { source in
+            let model = source.model
+            guard model.isSupported else { return false }
+            if model.phase == .loading || installingAdapters.contains(source.agent.id) { return true }
+            if case .failed = model.phase { return false }
+            return !model.hasLoaded || model.shouldLoadMore(forQuery: query)
+        }
+    }
+
+    /// Rows are not focusable, so VoiceOver hears about what changed under the keyboard this way.
+    static func announce(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: text,
+            .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
     }
 
     // MARK: Files

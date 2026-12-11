@@ -148,7 +148,7 @@ struct WelcomeView: View {
             }
 
         case .interface:
-            StepLayout(symbol: "bubble.left.and.text.bubble.right.fill", title: String(localized: "Chat or Terminal"), message: String(localized: "How new agent sessions open. Each session can switch later from the Tab menu.")) {
+            StepLayout(symbol: "bubble.left.and.text.bubble.right.fill", title: String(localized: "Chat or Terminal"), message: String(localized: "How new agent sessions open. Each session can switch later from the Session menu.")) {
                 VStack(spacing: 14) {
                     TilePicker(selection: $interface, options: SessionInterface.allCases, title: \.title, previewRadius: Chrome.controlRadius) {
                         InterfacePreview(interface: $0)

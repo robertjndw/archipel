@@ -51,7 +51,7 @@ final class NeedsMeTests: ArchipelUITestCase {
         XCTAssertTrue(sidebarProject("beta").exists, "The selected worktree should stay listed under the pointer.")
 
         // The menu command turns the filter off again, and the switcher comes back.
-        chooseMenu("Tab", "Show All in Sidebar")
+        chooseMenu("View", "Show All in Sidebar")
         assertExists(mainWindow.buttons["Personal"], "The island switcher should return with the full sidebar.")
         assertExists(sidebarProject("beta"), "The selected island's projects should be listed again.")
 
@@ -118,7 +118,7 @@ final class NeedsMeTests: ArchipelUITestCase {
         assertExists(peekTitle("Gamma Agent"), "Down should step to the next listed row, past the filtered-out beta.")
         XCTAssertTrue(mainWindow(titled: "fixture - \(shown)").exists, "Browsing the peek must not change the selection.")
 
-        chooseMenu("Tab", "Show All in Sidebar")
+        chooseMenu("View", "Show All in Sidebar")
         assertExists(sidebarWorktree("beta"), "The full list should be back.")
         assertGone(peekTitle, "A peek at a row of the filtered list should not outlive it.")
 
