@@ -1,0 +1,32 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # "/" picks up Sparkle from the Xcode project. TerminalKit has no remote
+  # packages, just the local GhosttyKit binary.
+  - package-ecosystem: swift
+    directories:
+      - /
+      - /Packages/ArchipelKit
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      # Major bumps get their own PR so a breaking release doesn't hold up the rest.
+      swift-packages:
+        update-types:
+          - minor
+          - patch
