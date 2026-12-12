@@ -150,12 +150,20 @@ private struct ResourcesPopover: View {
     private func summary(projects: [ProjectGroup], leftovers: [ResourceMonitor.Leftover]) -> some View {
         let memory = projects.reduce(0) { $0 + $1.memory } + leftovers.reduce(0) { $0 + $1.usage.memory }
         let cpu = projects.reduce(0) { $0 + $1.cpu } + leftovers.reduce(0) { $0 + $1.usage.cpu }
-        return HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text("\(ResourceFormat.cpu(cpu)) CPU")
-                .fontWeight(.medium)
-            Text("\(Text(ResourceFormat.memory(memory)).fontWeight(.medium)) \(Text("of \(ResourceFormat.memory(ProcessInfo.processInfo.physicalMemory))").foregroundStyle(.secondary))")
+        return HStack(alignment: .firstTextBaseline, spacing: 16) {
+            SummaryMetric(symbol: "cpu", label: "CPU") {
+                Text(ResourceFormat.cpu(cpu))
+                    .fontWeight(.medium)
+                    .contentTransition(.numericText(value: cpu))
+            }
+            SummaryMetric(symbol: "memorychip", label: "Memory") {
+                Text("\(Text(ResourceFormat.memory(memory)).fontWeight(.medium)) \(Text("of \(ResourceFormat.memory(ProcessInfo.processInfo.physicalMemory))").foregroundStyle(.secondary))")
+                    .contentTransition(.numericText(value: Double(memory)))
+            }
             Spacer()
         }
+        .animation(reduceMotion ? nil : Motion.disclosure, value: cpu)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: memory)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .help("Memory is the footprint Activity Monitor shows. CPU above 100% means more than one core is busy.")
@@ -343,6 +351,23 @@ private struct SessionGroup: Identifiable {
 
 /// Room for a row's quit button, kept on every row so the metric columns line up.
 private let resourceRowGutter: CGFloat = 16
+
+/// A number in the summary line with its symbol in front. VoiceOver reads it as "CPU, 12%".
+private struct SummaryMetric<Value: View>: View {
+    var symbol: String
+    var label: LocalizedStringKey
+    @ViewBuilder var value: Value
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: symbol)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Text(label))
+            value
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
 
 /// A fixed height that is laid out again on every animation frame. A plain `frame(height:)` only
 /// animates the drawing, so the popover window would jump to its new size while the rows still slide.
