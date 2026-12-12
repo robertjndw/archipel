@@ -50,8 +50,9 @@ public enum AgentEvent: Equatable, Sendable {
     /// `backgroundTasks` is how many shells, monitors and the like the agent left running, or nil
     /// when the agent does not say. Subagents are not among them: they report themselves.
     /// `subagents` are the ids of those still running when the turn ends, or nil when the agent
-    /// does not say.
-    case turnFinished(message: String?, backgroundTasks: Int? = nil, subagents: [String]? = nil)
+    /// does not say. `tasks` are the ids of the shells and the like that `backgroundTasks` counts,
+    /// or nil when the agent does not name them.
+    case turnFinished(message: String?, backgroundTasks: Int? = nil, subagents: [String]? = nil, tasks: [String]? = nil)
     /// How many shells and the like the agent has running in the background changed, between
     /// turns as well. From an agent that reports each one as it starts and ends.
     case backgroundTasksChanged(Int)
@@ -67,7 +68,12 @@ public enum AgentEvent: Equatable, Sendable {
     case agentLeft
     /// Claude started a subagent. Ids are Claude's `agent_id`.
     case subagentStarted(id: String)
-    /// A hook fired from inside a subagent, such as one of its tool calls.
-    case subagentActivity(id: String)
-    case subagentFinished(id: String)
+    /// A hook fired from inside a subagent, such as one of its tool calls. `startedTask` is the id
+    /// of the shell or the like that call left running in the background, if it did.
+    case subagentActivity(id: String, startedTask: String? = nil)
+    /// The subagent stopped responding. That is not always its end: one that stops while a task
+    /// it started is still running is only waiting for it, and Claude resumes it under the same
+    /// id when the task ends. `runningTasks` are the ids of the shells and the like the session
+    /// still has running, or nil when the agent does not say.
+    case subagentFinished(id: String, runningTasks: [String]? = nil)
 }

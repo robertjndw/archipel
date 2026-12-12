@@ -151,12 +151,12 @@ public struct SessionActivity: Equatable, Sendable {
         case .subagentStarted:
             // Only the roster changes.
             break
-        case .subagentFinished(let id):
+        case .subagentFinished(let id, _):
             // The last subagent of an ended turn leaving is when that turn's result is finally
             // ready, which the check below picks up. A subagent that leaves also takes its
             // request with it.
             settleRequests { $0 == .subagent(id) }
-        case .subagentActivity(let id):
+        case .subagentActivity(let id, _):
             // A background subagent keeps calling tools after the main turn has ended, and that
             // must not reopen the turn. The one status it does change is its own request: a
             // subagent's permission prompt is reported as the session's, and that subagent's next
@@ -196,7 +196,7 @@ public struct SessionActivity: Equatable, Sendable {
                 status = .needsAttention(reason)
                 lastMessage = message ?? lastMessage
             }
-        case .turnFinished(let message, let backgroundTasks, _):
+        case .turnFinished(let message, let backgroundTasks, _, _):
             status = .finished
             completedTurn = true
             awaitsTurnEnd = false

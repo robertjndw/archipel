@@ -143,4 +143,60 @@ struct StatusPulseTests {
         #expect(pulse(&activity, .turnFinished(message: nil), at: 5) == nil)
         #expect(activity.subagents.count == 1)
     }
+
+    /// A subagent that has only a background shell left to wait for stops, and Claude tells the
+    /// main agent, which ends a short turn of its own while the shell is still running.
+    @Test func aSubagentWaitingOnItsOwnShellHoldsTheGlowBack() {
+        var activity = working(subagents: ["a"])
+        #expect(pulse(&activity, .turnFinished(message: nil, backgroundTasks: 0, subagents: ["a"], tasks: []), at: 1) == nil)
+        #expect(pulse(&activity, .subagentActivity(id: "a", startedTask: "shell"), at: 10) == nil)
+        #expect(pulse(&activity, .subagentFinished(id: "a", runningTasks: ["shell"]), at: 20) == nil)
+        #expect(activity.subagents.count == 1)
+        #expect(pulse(&activity, .promptSubmitted, at: 21) == nil)
+        #expect(pulse(&activity, .turnFinished(message: "Still waiting", backgroundTasks: 1, subagents: [], tasks: ["shell"]), at: 22) == nil)
+        #expect(activity.showsProgress)
+        #expect(!activity.unread)
+
+        // The shell ends, Claude starts the subagent again, and it reports for good.
+        #expect(pulse(&activity, .subagentStarted(id: "a"), at: 60) == nil)
+        #expect(pulse(&activity, .subagentFinished(id: "a", runningTasks: []), at: 70) == nil)
+        #expect(activity.subagents.count == 0)
+        #expect(pulse(&activity, .promptSubmitted, at: 71) == nil)
+        #expect(pulse(&activity, .turnFinished(message: "Done", backgroundTasks: 0, subagents: [], tasks: []), at: 80) == .finished)
+    }
+
+    @Test func aSubagentStoppingBesideSomeoneElsesShellIsDone() {
+        var activity = working(subagents: ["a"])
+        #expect(pulse(&activity, .subagentFinished(id: "a", runningTasks: ["dev-server"]), at: 10) == nil)
+        #expect(activity.subagents.count == 0)
+        #expect(pulse(&activity, .turnFinished(message: nil, backgroundTasks: 1, subagents: [], tasks: ["dev-server"]), at: 20) == .finished)
+    }
+
+    @Test func aWaitingSubagentWhoseShellIsGoneAtTheTurnEndIsDropped() {
+        var activity = working(subagents: ["a"])
+        activity.apply(.subagentActivity(id: "a", startedTask: "shell"), isBeingViewed: false, at: Self.start)
+        activity.apply(.subagentFinished(id: "a", runningTasks: ["shell"]), isBeingViewed: false, at: Self.start)
+        #expect(pulse(&activity, .turnFinished(message: nil, backgroundTasks: 0, subagents: [], tasks: []), at: 5) == .finished)
+        #expect(activity.subagents.count == 0)
+    }
+
+    /// What it left running may be a dev server, which never ends.
+    @Test func aWaitingSubagentExpiresLikeAnyOther() {
+        var activity = working(subagents: ["a"])
+        activity.apply(.subagentActivity(id: "a", startedTask: "shell"), isBeingViewed: false, at: Self.start)
+        activity.apply(.subagentFinished(id: "a", runningTasks: ["shell"]), isBeingViewed: false, at: Self.start)
+        // Turn ends in between do not keep it alive.
+        #expect(pulse(&activity, .turnFinished(message: nil, backgroundTasks: 1, subagents: [], tasks: ["shell"]), at: 9 * 60) == nil)
+        #expect(pulse(&activity, .promptSubmitted, at: 11 * 60) == nil)
+        #expect(activity.subagents.count == 0)
+        #expect(pulse(&activity, .turnFinished(message: nil, backgroundTasks: 1, subagents: [], tasks: ["shell"]), at: 11 * 60 + 1) == .finished)
+    }
+
+    @Test func aStopWithoutAListKeepsASubagentThatStartedATask() {
+        var activity = working(subagents: ["a", "b"])
+        activity.apply(.subagentActivity(id: "a", startedTask: "shell"), isBeingViewed: false, at: Self.start)
+        activity.apply(.subagentFinished(id: "a"), isBeingViewed: false, at: Self.start)
+        activity.apply(.subagentFinished(id: "b"), isBeingViewed: false, at: Self.start)
+        #expect(activity.subagents.count == 1)
+    }
 }
