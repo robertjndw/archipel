@@ -43,7 +43,7 @@ struct ClaudeHookDecodingTests {
         (Fixtures.notification("elicitation_dialog"), .attentionRequested(.question, message: "Claude needs your permission")),
         (Fixtures.notification("elicitation_url_dialog"), .attentionRequested(.question, message: "Claude needs your permission")),
         (Fixtures.notification("agent_needs_input"), .attentionRequested(.question, message: "Claude needs your permission")),
-        (Fixtures.stop, .turnFinished(message: "I've completed the refactoring.", backgroundTasks: 0, subagents: [])),
+        (Fixtures.stop, .turnFinished(message: "I've completed the refactoring.", backgroundTasks: 0, subagents: [], tasks: [])),
         (Fixtures.stopFailure, .turnFinished(message: "API Error: Rate limit reached")),
     ])
     func claudeEvents(json: String, expected: AgentEvent) throws {
@@ -88,7 +88,31 @@ struct ClaudeHookDecodingTests {
             {"id": "a1", "type": "subagent", "status": "running", "description": "explore", "agent_type": "Explore"}
         ]}
         """#)
-        #expect(result.event == .turnFinished(message: nil, backgroundTasks: 2, subagents: ["a1"]))
+        #expect(result.event == .turnFinished(message: nil, backgroundTasks: 2, subagents: ["a1"], tasks: ["b1", "m1"]))
+    }
+
+    @Test func aSubagentsBackgroundCommandIsToldFromItsOtherToolCalls() throws {
+        let started = try claude(#"""
+        {"session_id": "abc", "hook_event_name": "PostToolUse", "agent_id": "a1", "tool_name": "Bash",
+         "tool_input": {"command": "make test", "run_in_background": true},
+         "tool_response": {"stdout": "", "stderr": "", "interrupted": false, "backgroundTaskId": "b1"}}
+        """#)
+        #expect(started.event == .subagentActivity(id: "a1", startedTask: "b1"))
+        let plain = try claude(#"""
+        {"session_id": "abc", "hook_event_name": "PostToolUse", "agent_id": "a1", "tool_name": "Bash",
+         "tool_response": {"stdout": "ok", "stderr": "", "interrupted": false}}
+        """#)
+        #expect(plain.event == .subagentActivity(id: "a1"))
+    }
+
+    @Test func aSubagentStopSaysWhatTheSessionStillRuns() throws {
+        let result = try claude(#"""
+        {"session_id": "abc", "hook_event_name": "SubagentStop", "agent_id": "a1", "agent_type": "general-purpose", "background_tasks": [
+            {"id": "b1", "type": "shell", "status": "running", "description": "tests", "command": "make test"},
+            {"id": "a2", "type": "subagent", "status": "running", "description": "explore", "agent_type": "Explore"}
+        ]}
+        """#)
+        #expect(result.event == .subagentFinished(id: "a1", runningTasks: ["b1"]))
     }
 
     @Test(arguments: [

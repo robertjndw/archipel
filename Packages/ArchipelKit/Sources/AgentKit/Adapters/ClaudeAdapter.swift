@@ -194,8 +194,15 @@ public struct ClaudeAdapter: AgentAdapter {
         if let agentID {
             switch payload["hook_event_name"] as? String {
             case "SubagentStart": return .subagentStarted(id: agentID)
-            case "SubagentStop", "StopFailure", "Stop": return .subagentFinished(id: agentID)
-            case "PreToolUse", "PostToolUse": return .subagentActivity(id: agentID)
+            case "SubagentStop", "StopFailure", "Stop":
+                return .subagentFinished(id: agentID, runningTasks: runningTasks(payload)?.tasks)
+            case "PreToolUse":
+                return .subagentActivity(id: agentID)
+            case "PostToolUse":
+                // Set for a command that was sent to the background, or moved there when it ran
+                // into its timeout.
+                let response = payload["tool_response"] as? [String: Any]
+                return .subagentActivity(id: agentID, startedTask: HookDecoder.nonEmptyString(response?["backgroundTaskId"]))
             default: break
             }
         }
@@ -236,11 +243,12 @@ public struct ClaudeAdapter: AgentAdapter {
         case "Stop", "StopFailure":
             // StopFailure and older versions of Claude send no list. Both values are nil then,
             // and what an earlier Stop reported is kept.
-            let tasks = payload["background_tasks"] as? [[String: Any]]
+            let running = runningTasks(payload)
             return .turnFinished(
                 message: HookDecoder.nonEmptyString(payload["last_assistant_message"]),
-                backgroundTasks: tasks?.count { !isSubagent($0) },
-                subagents: tasks?.filter(isSubagent).compactMap { HookDecoder.nonEmptyString($0["id"]) }
+                backgroundTasks: running?.tasks.count,
+                subagents: running?.subagents,
+                tasks: running?.tasks
             )
         default:
             // SessionEnd included: the terminal reports the process exit with its real code.
@@ -252,6 +260,17 @@ public struct ClaudeAdapter: AgentAdapter {
     /// `agent_id` SubagentStart and SubagentStop report, and unlike a dev server they do end.
     private static func isSubagent(_ task: [String: Any]) -> Bool {
         task["type"] as? String == "subagent"
+    }
+
+    /// The ids in `background_tasks`, which Claude sends with Stop and SubagentStop alike and
+    /// which covers the whole session either way. Nil when the payload has no list.
+    private static func runningTasks(_ payload: [String: Any]) -> (subagents: [String], tasks: [String])? {
+        guard let listed = payload["background_tasks"] as? [[String: Any]] else { return nil }
+        // A task without an id still counts as one left running.
+        return (
+            listed.filter(isSubagent).compactMap { HookDecoder.nonEmptyString($0["id"]) },
+            listed.filter { !isSubagent($0) }.map { HookDecoder.nonEmptyString($0["id"]) ?? "" }
+        )
     }
 
     /// Claude hook events we subscribe to. PostToolUse and StopFailure are there so a session
