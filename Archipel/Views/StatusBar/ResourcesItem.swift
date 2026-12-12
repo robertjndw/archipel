@@ -79,13 +79,14 @@ private enum ResourceSort: String {
     case name, cpu, memory
 }
 
-/// Usage per project, worktree and tab. Processes are collapsed under their tab by default since
-/// the per-tab numbers are usually enough.
+/// Usage per project, worktree and tab. Rows start collapsed, so the popover opens with one line
+/// per project and you expand the ones you want to look at.
 private struct ResourcesPopover: View {
     @Environment(AppModel.self) private var model
     @AppStorage("resources.sort") private var sort: ResourceSort = .memory
-    /// Rows toggled away from their default state, keyed by project, worktree, tab or leftover id.
-    @State private var collapsed: Set<UUID> = []
+    /// Expanded rows, keyed by project, worktree, tab or leftover id.
+    @State private var expanded: Set<UUID> = []
+    @State private var rowsHeight: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -101,7 +102,7 @@ private struct ResourcesPopover: View {
                 // rows below an opening section would stutter. A few dozen rows is all it ever holds.
                 VStack(alignment: .leading, spacing: 0) {
                     if !leftovers.isEmpty {
-                        LeftoversRows(leftovers: leftovers, isExpanded: binding(for: Self.leftoversID, expandedByDefault: false))
+                        LeftoversRows(leftovers: leftovers, isExpanded: binding(for: Self.leftoversID))
                         Divider()
                     }
                     if projects.isEmpty, leftovers.isEmpty {
@@ -114,9 +115,17 @@ private struct ResourcesPopover: View {
                         projectRows(project)
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    // The first measurement lands before the popover is shown and must not animate,
+                    // or it would open at the cap and shrink.
+                    let animation = rowsHeight == nil || reduceMotion ? nil : Motion.disclosure
+                    withTransaction(Transaction(animation: animation)) { rowsHeight = height }
+                }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 420)
+            // A scroll view takes all the height it is offered, so give it the rows' height or the
+            // popover never shrinks. Past the cap it scrolls.
+            .modifier(AnimatedHeight(height: min(rowsHeight ?? Self.maxRowsHeight, Self.maxRowsHeight)))
             Divider()
             ResourceRow(level: 0) {
                 Text("Archipel and its terminals")
@@ -130,12 +139,13 @@ private struct ResourcesPopover: View {
         .monospacedDigit()
         // Here rather than in the chevron's action: mouse clicks can skip a withAnimation in a
         // Button action. Covers the chevron's rotation and the rows below sliding too.
-        .animation(reduceMotion ? nil : Motion.disclosure, value: collapsed)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: expanded)
         .onAppear { model.resources.isWatched = true }
         .onDisappear { model.resources.isWatched = false }
     }
 
     private static let leftoversID = UUID()
+    private static let maxRowsHeight: CGFloat = 420
 
     private func summary(projects: [ProjectGroup], leftovers: [ResourceMonitor.Leftover]) -> some View {
         let memory = projects.reduce(0) { $0 + $1.memory } + leftovers.reduce(0) { $0 + $1.usage.memory }
@@ -188,7 +198,7 @@ private struct ResourcesPopover: View {
     }
 
     @ViewBuilder private func projectRows(_ project: ProjectGroup) -> some View {
-        let isExpanded = binding(for: project.id, expandedByDefault: true)
+        let isExpanded = binding(for: project.id)
         ResourceRow(level: 0, isExpanded: isExpanded) {
             Text(project.name)
                 .font(.subheadline.weight(.semibold))
@@ -209,7 +219,7 @@ private struct ResourcesPopover: View {
     }
 
     @ViewBuilder private func worktreeRows(_ group: WorktreeGroup) -> some View {
-        let isExpanded = binding(for: group.id, expandedByDefault: true)
+        let isExpanded = binding(for: group.id)
         ResourceRow(level: 1, isExpanded: isExpanded, action: { model.select(worktree: group.id) }) {
             Text(group.worktree.displayName)
                 .lineLimit(1)
@@ -230,7 +240,7 @@ private struct ResourcesPopover: View {
     }
 
     @ViewBuilder private func sessionRows(_ entry: SessionGroup) -> some View {
-        let isExpanded = binding(for: entry.id, expandedByDefault: false)
+        let isExpanded = binding(for: entry.id)
         ResourceRow(
             level: 2,
             isExpanded: entry.usage.processes.isEmpty ? nil : isExpanded,
@@ -261,11 +271,10 @@ private struct ResourcesPopover: View {
         }
     }
 
-    private func binding(for id: UUID, expandedByDefault: Bool) -> Binding<Bool> {
-        // Only deviations from the default are stored, so new rows start out in their default state.
+    private func binding(for id: UUID) -> Binding<Bool> {
         Binding(
-            get: { collapsed.contains(id) != expandedByDefault },
-            set: { if $0 == expandedByDefault { collapsed.remove(id) } else { collapsed.insert(id) } }
+            get: { expanded.contains(id) },
+            set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } }
         )
     }
 
@@ -334,6 +343,21 @@ private struct SessionGroup: Identifiable {
 
 /// Room for a row's quit button, kept on every row so the metric columns line up.
 private let resourceRowGutter: CGFloat = 16
+
+/// A fixed height that is laid out again on every animation frame. A plain `frame(height:)` only
+/// animates the drawing, so the popover window would jump to its new size while the rows still slide.
+private struct AnimatedHeight: ViewModifier, Animatable {
+    var height: CGFloat
+
+    var animatableData: CGFloat {
+        get { height }
+        set { height = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(height: height)
+    }
+}
 
 /// One line of the tree: indent, an optional disclosure chevron, the name, then the metric columns.
 /// `action` makes the name clickable; the chevron always only folds.
