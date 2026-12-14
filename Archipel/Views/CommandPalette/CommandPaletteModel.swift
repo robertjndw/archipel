@@ -491,7 +491,7 @@ final class CommandPaletteModel {
     /// The branch a switch is under way to. The list stays up until git is done.
     private(set) var switchingToBranch: String?
     /// Why git refused the last switch, shown under the list until the query changes.
-    private(set) var branchSwitchFailure: String?
+    private(set) var branchSwitchFailure: BranchSwitchRefusal?
     /// The worktree the branch list switches. Not always the selected one: the sidebar's menu
     /// asks for the row it was opened on.
     @ObservationIgnored private var branchWorktreeID: Worktree.ID?
@@ -1120,8 +1120,9 @@ final class CommandPaletteModel {
             case .refused(let message):
                 // The list stays, so another branch is one keystroke away.
                 switchingToBranch = nil
-                branchSwitchFailure = message
-                Self.announce(message)
+                let refusal = BranchSwitchRefusal(branch: suggestion.title, message: message)
+                branchSwitchFailure = refusal
+                Self.announce(refusal.spokenSummary)
             }
         }
     }
@@ -1176,7 +1177,7 @@ final class CommandPaletteModel {
         self.query = query
         rebuildBranchRows(keepingSelection: false)
         switchingToBranch = switchingTo
-        branchSwitchFailure = failure
+        branchSwitchFailure = failure.map { BranchSwitchRefusal(branch: query, message: $0) }
     }
     #endif
 

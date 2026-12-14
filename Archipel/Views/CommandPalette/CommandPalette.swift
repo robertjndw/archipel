@@ -109,9 +109,21 @@ private struct PalettePanel: View {
             Divider()
                 .padding(.horizontal, rowInset)
             results
+            if palette.mode == .branches, let refusal = palette.branchSwitchFailure {
+                VStack(spacing: 0) {
+                    Divider()
+                    // Same inset as a row's content, so the symbol and text line up with the rows above.
+                    BranchRefusalNotice(refusal: refusal)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 12)
+                }
+                .padding(.horizontal, rowInset)
+                .transition(.opacity)
+            }
             footer
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: palette.rows.count)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: palette.branchSwitchFailure)
         // Over a busy terminal, clear glass lets the text behind compete with the rows. A tinted
         // backing fixes that, in light and dark mode.
         .background(.background.opacity(0.5), in: .rect(cornerRadius: Chrome.panelRadius))
@@ -141,15 +153,6 @@ private struct PalettePanel: View {
         Group {
             if isHistory {
                 HistoryFooterLine(footer: palette.historyFooter)
-            } else if palette.mode == .branches, let failure = palette.branchSwitchFailure {
-                // git's own words, which name the files in the way, so they get the lines they need.
-                SheetFailureLabel(failure)
-                    .lineLimit(6)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("palette.branches.failure")
             } else if palette.mode == .branches {
                 Text(verbatim: palette.branchFooter)
                     .lineLimit(1)
@@ -257,6 +260,65 @@ private struct PalettePanel: View {
         if palette.isLoadingFiles { return String(localized: "Loading files…") }
         if palette.mode == .openFile, palette.query.isEmpty { return String(localized: "No files in this worktree") }
         return String(localized: "No results")
+    }
+}
+
+/// A refused switch, shown under the branch list: a title, the reason, and the files in the way.
+private struct BranchRefusalNotice: View {
+    let refusal: BranchSwitchRefusal
+
+    /// Past this many files the rest are only counted, to keep the panel short.
+    private static let listedFiles = 3
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.multicolor)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: refusal.title)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(verbatim: refusal.explanation)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !refusal.files.isEmpty {
+                    files
+                        .padding(.top, 4)
+                }
+            }
+            .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("palette.branches.failure")
+    }
+
+    private var files: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            // git names a path once, so the path is a stable identity.
+            ForEach(refusal.files.prefix(Self.listedFiles), id: \.self) { path in
+                Label {
+                    Text(verbatim: path)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } icon: {
+                    Image(systemName: "doc")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            let more = refusal.files.count - Self.listedFiles
+            if more > 0 {
+                Text("and \(more) more")
+                    .foregroundStyle(.secondary)
+                    .help(refusal.files.dropFirst(Self.listedFiles).joined(separator: "\n"))
+            }
+        }
+        .font(.callout)
     }
 }
 
@@ -630,6 +692,18 @@ private func previewBranches(_ query: String = "", switchingTo: String? = nil, f
         "main",
         failure: "Your local changes to the following files would be overwritten by checkout:\n\tSources/App/Sync.swift\nPlease commit your changes or stash them before you switch branches."
     )
+}
+
+#Preview("Branches, Refused, Many Files") {
+    previewBranches(
+        "main",
+        failure: "Your local changes to the following files would be overwritten by checkout:\n    Sources/App/Sync.swift\n    Sources/App/Offline/Queue.swift\n    Sources/App/Offline/Store.swift\n    README.md\n    Package.swift\nPlease commit your changes or stash them before you switch branches."
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Branches, Refused, Other Reason") {
+    previewBranches("release/2.0", failure: "Invalid reference: release/2.0")
 }
 
 #Preview("Branches, Switching") {
