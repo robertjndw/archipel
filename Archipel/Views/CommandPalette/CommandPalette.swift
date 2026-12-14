@@ -3,7 +3,7 @@ import ChatUI
 import SwiftUI
 import UISupport
 
-/// The floating "Go to…" / "Open Quickly…" / "History…" panel. Attach it as an overlay on the window content.
+/// The floating "Go to…" / "Open Quickly…" / "History…" / "Switch Branch…" panel. Attach it as an overlay on the window content.
 struct CommandPalette: View {
     @Environment(CommandPaletteModel.self) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -100,7 +100,7 @@ private struct PalettePanel: View {
                     canUndo: isHistory && palette.pendingDeletion != nil
                 )
                 .frame(height: 28)
-                if palette.isLoadingFiles {
+                if palette.isLoadingFiles || palette.switchingToBranch != nil {
                     OrbitIndicator().controlSize(.small)
                 }
             }
@@ -128,6 +128,12 @@ private struct PalettePanel: View {
         case .goTo: String(localized: "Go to…")
         case .openFile: String(localized: "Open file…")
         case .history: String(localized: "Search history…")
+        case .branches:
+            if let name = palette.branchWorktreeName {
+                String(localized: "Switch branch in \(name)…")
+            } else {
+                String(localized: "Switch to branch…")
+            }
         }
     }
 
@@ -135,6 +141,11 @@ private struct PalettePanel: View {
         Group {
             if isHistory {
                 HistoryFooterLine(footer: palette.historyFooter)
+            } else if palette.mode == .branches {
+                Text(verbatim: palette.branchFooter)
+                    .lineLimit(1)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityIdentifier("palette.branches.footer")
             } else {
                 // Only keys that are not obvious from the field itself.
                 Text("↩ to open  ·  ↑ ↓ or ⌃N ⌃P to move  ·  > for commands only")
@@ -162,6 +173,8 @@ private struct PalettePanel: View {
                         ForEach(Array(palette.rows.enumerated()), id: \.element.id) { index, row in
                             PaletteRowView(row: row, isSelected: index == palette.selection, cornerRadius: Chrome.panelRadius - rowInset)
                                 .frame(height: rowHeight)
+                                .opacity(row.isEnabled ? 1 : 0.5)
+                                .help(row.help ?? "")
                                 .contentShape(.rect)
                                 .onTapGesture { palette.activate(index) }
                                 .accessibilityElement(children: .ignore)
@@ -211,6 +224,20 @@ private struct PalettePanel: View {
                 Text("No earlier conversations in this worktree")
             } else {
                 Text("No conversations match \u{201C}\(palette.query)\u{201D}")
+            }
+        } else if palette.mode == .branches {
+            if let failure = palette.branchLoadFailure {
+                Text(verbatim: failure)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+            } else if palette.isLoadingBranches {
+                Text("Loading branches")
+                    .shimmer()
+            } else if palette.query.allSatisfy(\.isWhitespace) {
+                Text("This repository has no branches yet")
+            } else {
+                Text("No branches match \u{201C}\(palette.query)\u{201D}")
             }
         } else {
             Text(emptyMessage)
@@ -562,5 +589,35 @@ private func previewPalette(_ query: String) -> some View {
 
 #Preview("No Results") {
     previewPalette("qwxz")
+}
+
+private func previewBranches(_ query: String = "", switchingTo: String? = nil) -> some View {
+    let palette = CommandPaletteModel()
+    palette.previewBranches(
+        BranchList(
+            current: "feat/offline-mode",
+            local: ["main", "feat/offline-mode", "fix/login-crash", "release/2.0"],
+            remote: ["origin/main", "origin/feat/sync-status", "origin/release/2.0"],
+            elsewhere: ["fix/login-crash": PreviewFixtures.fixWorktree.path]
+        ),
+        app: AppModel.preview(), query: query, switchingTo: switchingTo
+    )
+    return CommandPalette()
+        .environment(palette)
+        .frame(width: 900, height: 600, alignment: .top)
+        .background(.windowBackground)
+}
+
+#Preview("Branches") {
+    previewBranches()
+}
+
+#Preview("Branches, Typing") {
+    previewBranches("sync")
+}
+
+#Preview("Branches, Switching") {
+    previewBranches("rel", switchingTo: "release/2.0")
+        .preferredColorScheme(.dark)
 }
 #endif

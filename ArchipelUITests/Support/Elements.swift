@@ -310,7 +310,7 @@ extension ArchipelUITestCase {
 
     var sheet: XCUIElement { mainWindow.sheets.element(boundBy: 0) }
 
-    /// The search field of the Add Worktree and Switch Branch sheets.
+    /// The search field of the Add Worktree sheet.
     var branchField: XCUIElement { sheet.textFields["Branch"] }
 
     /// The first row of the Add Worktree sheet while its field is empty.

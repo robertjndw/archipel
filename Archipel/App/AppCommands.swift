@@ -31,6 +31,7 @@ struct AppCommands: Commands {
             openSettings: { [openSettings] in openSettings() }
         )
         let _ = model.presentHistory = { [actions] in actions.present(.history) }
+        let _ = model.presentBranches = { [actions] id in actions.present(.branches, worktree: id) }
         SidebarCommands()
         CommandGroup(after: .appInfo) { UpdateMenuItem(updater: updater) }
         CommandGroup(replacing: .newItem) { FileMenuItems(model: model, actions: actions) }
@@ -85,14 +86,15 @@ struct AppActions {
 
     // MARK: Palette
 
-    func present(_ mode: CommandPaletteModel.Mode) {
+    /// `worktree` is the one the branch list switches; without it that is the selected one.
+    func present(_ mode: CommandPaletteModel.Mode, worktree: Worktree.ID? = nil) {
         // The palette is drawn over the main window. With that closed, or behind Settings, it
         // would come up where nobody sees it and take the keyboard along.
         let key = NSApp.keyWindow
         // A sheet covers the main window's content, so the palette would open behind it.
         if AppModel.isMainWindow(key?.sheetParent) || (AppModel.isMainWindow(key) && key?.attachedSheet != nil) { return }
         if !AppModel.isMainWindow(key) { model.showMainWindow() }
-        palette.present(mode, app: model, commands: PaletteCommand.standard(model: model, actions: self))
+        palette.present(mode, app: model, commands: PaletteCommand.standard(model: model, actions: self), worktree: worktree)
     }
 
     // MARK: Tabs and files
@@ -341,7 +343,7 @@ struct AppActions {
     }
 
     func switchBranch() {
-        if let worktree = worktreeForBranchSwitch, model.readyForSheet() { model.switchBranchWorktreeID = worktree.id }
+        if let worktree = worktreeForBranchSwitch { present(.branches, worktree: worktree.id) }
     }
 
     func sync(_ action: SyncAction) {

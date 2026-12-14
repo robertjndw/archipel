@@ -39,6 +39,58 @@ final class CommandPaletteTests: ArchipelUITestCase {
         assertExists(paletteField, "Command-Y should open it.")
     }
 
+    func testCheckingOutABranchFromThePalette() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.git("branch", "release")
+        try launch(with: repository.workspace())
+
+        app.typeKey("k", modifierFlags: .command)
+        assertExists(paletteField, "⌘K should open the palette.")
+        // Found by git's word for it too.
+        app.typeText("checkout")
+        let command = paletteRow(startingWith: "Switch Branch")
+        assertExists(command, "Switch Branch should be offered for a worktree of a repository.")
+        waitUntil("the command is selected") { command.isSelected }
+        app.typeKey(.return, modifierFlags: [])
+
+        assertExists(paletteRow(startingWith: "main, Current"), "The palette should stay up and list the branches, the current one marked.")
+        XCTAssertEqual(paletteField.value as? String, "", "The branch list starts with an empty field.")
+        let release = paletteRow(startingWith: "release")
+        assertExists(release, "The other branch should be listed.")
+        app.typeText("rel")
+        waitUntil("the match is selected") { release.isSelected }
+        app.typeKey(.return, modifierFlags: [])
+
+        assertGone(paletteField, "The palette should close once the branch is checked out.")
+        waitUntil("release is checked out") { try repository.currentBranch == "release" }
+        assertExists(sidebarWorktree("release"), "The sidebar should show the branch that is checked out now.")
+    }
+
+    func testARefusedCheckoutSaysWhy() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.git("switch", "--quiet", "-c", "release")
+        _ = try repository.commit("notes.txt", "from release\n", message: "change notes on release")
+        try repository.git("switch", "--quiet", "main")
+        try repository.write("notes.txt", "uncommitted on main\n")
+        try launch(with: repository.workspace())
+
+        chooseMenu("Project", "Switch Branch…")
+        assertExists(paletteField, "The branch list did not come up.")
+        app.typeText("release")
+        let release = paletteRow(startingWith: "release")
+        waitUntil("the match is selected") { release.isSelected }
+        app.typeKey(.return, modifierFlags: [])
+
+        assertGone(paletteField, "The branch list should make way for the alert.")
+        let message = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "The switch failed.", "The switch failed.")
+        ).element(boundBy: 0)
+        assertExists(message, "git's refusal should be shown.")
+        XCTAssertEqual(try repository.currentBranch, "main")
+        // OK is the alert's default button.
+        app.typeKey(.return, modifierFlags: [])
+    }
+
     func testEscapeDismissesWithoutRunningAnything() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         try launch(with: repository.workspace())

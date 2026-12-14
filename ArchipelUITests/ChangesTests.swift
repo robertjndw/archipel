@@ -2,13 +2,14 @@ import ArchipelCore
 import XCTest
 
 final class ChangesTests: ArchipelUITestCase {
-    /// Opens the Switch Branch sheet from the branch name in the Changes header, the way a person
-    /// would, and not through the menu.
-    private func openSwitchBranchSheet(from branch: String) {
+    /// Opens the palette's branch list from the branch name in the Changes header, the way a
+    /// person would, and not through the menu.
+    private func openBranchList(from branch: String) {
         let title = mainWindow.buttons.matching(NSPredicate(format: "label CONTAINS %@", branch)).element(boundBy: 0)
         assertExists(title, "The Changes header should show the branch as a button.")
         title.click()
-        assertExists(branchField, "Clicking the branch name should open the Switch Branch sheet.")
+        assertExists(paletteField, "Clicking the branch name should open the branch list.")
+        assertExists(paletteRow(startingWith: branch), "The branch list should show the current branch.")
     }
 
     /// The confirmation of a discard is a dialog attached to the window, with the one destructive
@@ -114,12 +115,13 @@ final class ChangesTests: ArchipelUITestCase {
         try launch(with: repository.workspace())
         showChanges()
 
-        openSwitchBranchSheet(from: "main")
+        openBranchList(from: "main")
         app.typeText("release")
-        assertExists(sheet.buttons["Switch"], "An existing branch should be switched to, not created.")
-        sheet.buttons["Cancel"].click()
+        assertExists(paletteRow(startingWith: "release"), "An existing branch should be offered.")
+        XCTAssertFalse(paletteRow(startingWith: "Create Branch").exists, "An existing branch should be switched to, not created.")
+        app.typeKey(.escape, modifierFlags: [])
 
-        assertGone(sheet, "Cancel should close the sheet.")
+        assertGone(paletteField, "Escape should close the branch list.")
         XCTAssertEqual(try repository.currentBranch, "main")
     }
 
@@ -132,13 +134,14 @@ final class ChangesTests: ArchipelUITestCase {
         showChanges()
         assertExists(unstagedChange("notes.txt"), "The modified file should be listed before the switch.")
 
-        openSwitchBranchSheet(from: "main")
+        openBranchList(from: "main")
         app.typeText("release")
-        let switchButton = sheet.buttons["Switch"]
-        assertExists(switchButton, "An exact match should be switched to, not created.")
-        switchButton.click()
+        let row = paletteRow(startingWith: "release")
+        assertExists(row, "An existing branch should be offered.")
+        waitUntil("the exact match is selected") { row.isSelected }
+        app.typeKey(.return, modifierFlags: [])
 
-        assertGone(sheet, "The sheet should close once the branch is checked out.")
+        assertGone(paletteField, "The branch list should close once the branch is checked out.")
         waitUntil("release is checked out") { try repository.currentBranch == "release" }
         XCTAssertEqual(try String(contentsOf: repository.url.appending(path: "notes.txt"), encoding: .utf8), "first line\nsecond line\n",
                        "The edit should come along to the new branch.")
@@ -150,19 +153,19 @@ final class ChangesTests: ArchipelUITestCase {
         }
     }
 
-    func testCreatingABranchFromTheSwitchBranchSheet() throws {
+    func testCreatingABranchFromTheBranchList() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         try launch(with: repository.workspace())
         showChanges()
 
-        openSwitchBranchSheet(from: "main")
+        openBranchList(from: "main")
         app.typeText("feature-login")
-        assertExists(sheet.buttons["Create Branch “feature-login”"], "Typing an unknown name should offer to create that branch.")
-        let create = sheet.buttons["Create and Switch"]
-        waitUntil("the name has been checked") { create.isEnabled }
-        create.click()
+        let create = paletteRow(startingWith: "Create Branch “feature-login”")
+        assertExists(create, "Typing an unknown name should offer to create that branch.")
+        waitUntil("the offer to create is selected") { create.isSelected }
+        app.typeKey(.return, modifierFlags: [])
 
-        assertGone(sheet, "The sheet should close once the branch is checked out.")
+        assertGone(paletteField, "The branch list should close once the branch is checked out.")
         waitUntil("the new branch is checked out") { try repository.currentBranch == "feature-login" }
         XCTAssertEqual(try repository.branches.sorted(), ["feature-login", "main"])
         // Still the main checkout: no second worktree was made.

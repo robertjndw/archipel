@@ -375,17 +375,15 @@ final class WorktreeTests: ArchipelUITestCase {
         try launch(with: repository.workspace())
 
         chooseMenu("Project", "Switch Branch…")
-        assertExists(branchField, "The Switch Branch sheet did not come up.")
+        assertExists(paletteField, "The branch list did not come up.")
         app.typeText("from-elsewhere")
-        let row = sheet.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "origin/from-elsewhere")).element(boundBy: 0)
+        let row = paletteRow(startingWith: "origin/from-elsewhere")
         assertExists(row, "The remote branch should be offered.")
         // A name the remote has means that branch, not a new one off main.
-        XCTAssertFalse(sheet.buttons["Create Branch “from-elsewhere”"].exists, "Typing a remote branch's name must not offer to create it.")
-        let confirm = sheet.buttons["Switch"]
-        waitUntil("the remote branch can be switched to") { confirm.isEnabled }
-        confirm.click()
+        XCTAssertFalse(paletteRow(startingWith: "Create Branch").exists, "Typing a remote branch's name must not offer to create it.")
+        row.click()
 
-        assertGone(sheet, "The sheet should close after the switch.")
+        assertGone(paletteField, "The branch list should close after the switch.")
         waitUntil("the repository is on the remote branch") { try repository.currentBranch == "from-elsewhere" }
         XCTAssertEqual(try repository.upstream(of: "from-elsewhere"), "origin/from-elsewhere", "The new branch should track the remote one.")
         XCTAssertEqual(try repository.sha(of: "HEAD"), pushed, "The branch should start where the remote one is.")
@@ -408,13 +406,13 @@ final class WorktreeTests: ArchipelUITestCase {
         try launch(with: repository.workspace())
 
         chooseMenu("Project", "Switch Branch…")
-        assertExists(branchField, "The Switch Branch sheet did not come up.")
+        assertExists(paletteField, "The branch list did not come up.")
         app.typeText("release")
-        let confirm = sheet.buttons["Switch"]
-        waitUntil("the branch can be switched to") { confirm.isEnabled }
-        confirm.click()
+        let row = paletteRow(startingWith: "release")
+        assertExists(row, "The other branch should be offered.")
+        row.click()
 
-        assertGone(sheet, "The sheet should close after the switch.")
+        assertGone(paletteField, "The branch list should close after the switch.")
         waitUntil("the repository is on the new branch") { try repository.currentBranch == "release" }
         assertExists(sidebarWorktree("release"), "The sidebar should show the branch that is checked out now.")
         waitUntil("the new branch is saved") { try sandbox.savedWorkspace().allWorktrees.map(\.branch) == ["release"] }

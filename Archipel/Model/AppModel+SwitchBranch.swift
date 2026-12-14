@@ -8,7 +8,7 @@ extension AppModel {
     /// uncommitted changes would be overwritten or the branch is checked out in another worktree.
     ///
     /// `releasingLeftover` is the user's word that a missing worktree holding the branch was
-    /// deleted; without it that case throws `LeftoverWorktreeError` for the sheet to ask about.
+    /// deleted; without it that case throws `LeftoverWorktreeError` for the caller to ask about.
     func switchBranch(of id: Worktree.ID, to target: GitSwitchTarget, releasingLeftover: Bool = false) async throws {
         guard let worktree = workspace.worktree(id: id) else { return }
         try requireGit()
@@ -38,6 +38,42 @@ extension AppModel {
         mutate { $0.updateWorktree(id: id) { $0.branch = branch } }
         // The old branch's counts and pull request would otherwise linger until the next poll.
         refreshGitStatus(of: [id], lookingUpPullRequests: true, minimumPullRequestAge: .zero)
+    }
+
+    /// Opens the branch list of the command palette for a worktree, which need not be the selected
+    /// one: the sidebar's menu asks for the row it was opened on.
+    func showBranches(of id: Worktree.ID) {
+        presentBranches?(id)
+    }
+
+    /// A switch started from the branch list. A failure goes to the problem alert, and a branch
+    /// held by a missing worktree asks whether to release it first. Returns whether the worktree
+    /// is on the branch now.
+    @discardableResult
+    func performBranchSwitch(of id: Worktree.ID, to target: GitSwitchTarget, releasingLeftover: Bool = false) async -> Bool {
+        do {
+            try await switchBranch(of: id, to: target, releasingLeftover: releasingLeftover)
+            return true
+        } catch let error as LeftoverWorktreeError {
+            branchReleaseRequest = BranchReleaseRequest(worktreeID: id, target: target, error: error)
+        } catch is CancellationError {
+            // Nobody is waiting for an answer any more.
+        } catch {
+            problem = String(localized: "The switch failed. \(error.localizedDescription)")
+        }
+        return false
+    }
+
+    /// The user said the missing worktree was deleted.
+    func resolve(_ request: BranchReleaseRequest) {
+        Task { await performBranchSwitch(of: request.worktreeID, to: request.target, releasingLeftover: true) }
+    }
+
+    struct BranchReleaseRequest: Identifiable {
+        let id = UUID()
+        var worktreeID: Worktree.ID
+        var target: GitSwitchTarget
+        var error: LeftoverWorktreeError
     }
 
     /// How long a switch waits for news of the remote branch before it goes ahead without.
@@ -72,8 +108,8 @@ extension AppModel {
     }
 
     /// Sessions in the worktree with an agent in the middle of something, which includes one that
-    /// is waiting for an answer. The sheets warn about these since a switch changes files under
-    /// them and a removal stops them.
+    /// is waiting for an answer. The branch list and the removal sheets warn about these since a
+    /// switch changes files under them and a removal stops them.
     func busySessionCount(in id: Worktree.ID) -> Int {
         // A run counts as one, however many agents it has going: it is one thing to interrupt.
         workspace.worktree(id: id)?.attentionIDs.count { activity(for: $0).hasWorkInFlight } ?? 0

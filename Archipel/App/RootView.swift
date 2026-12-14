@@ -84,9 +84,6 @@ struct RootView: View {
         .sheet(item: projectAddingWorktree) { project in
             WorktreeSheet(project: project)
         }
-        .sheet(item: worktreeSwitchingBranch) { worktree in
-            SwitchBranchSheet(worktree: worktree)
-        }
         .sheet(item: branchNaming) { naming in
             BranchNameSheet(worktree: naming.worktree, purpose: naming.purpose)
         }
@@ -116,6 +113,11 @@ struct RootView: View {
             Button("Remove Project", role: .destructive) { model.removeProject(project) }
         } message: { project in
             Text(model.removalMessage(for: project))
+        }
+        .confirmationDialog("Release \(model.branchReleaseRequest?.error.branch ?? "")?", item: $model.branchReleaseRequest) { request in
+            Button("Release Branch", role: .destructive) { model.resolve(request) }
+        } message: { request in
+            Text(request.error.question)
         }
         .renameAlert($model.renameRequest)
         // A sidebar tip with a hidden sidebar has nowhere to show, and would keep every tip
@@ -238,7 +240,7 @@ struct RootView: View {
                 onOpenFile: { url, preview in model.openFile(url, preview: preview) },
                 onOpenDiff: { path, staged, preview in model.openDiff(path: path, staged: staged, preview: preview) },
                 onSwitchBranch: {
-                    if let worktree = model.selectedWorktree { model.switchBranchWorktreeID = worktree.id }
+                    if let worktree = model.selectedWorktree { model.showBranches(of: worktree.id) }
                 },
                 // Only while the branch has its generated name. The inspector calls it in place of
                 // publishing, and only for a branch without an upstream, which is `needsBranchName`.
@@ -302,13 +304,6 @@ struct RootView: View {
         Binding(
             get: { model.addWorktreeProjectID.flatMap { model.workspace.project(id: $0) } },
             set: { model.addWorktreeProjectID = $0?.id }
-        )
-    }
-
-    private var worktreeSwitchingBranch: Binding<Worktree?> {
-        Binding(
-            get: { model.switchBranchWorktreeID.flatMap { model.workspace.worktree(id: $0) } },
-            set: { model.switchBranchWorktreeID = $0?.id }
         )
     }
 
