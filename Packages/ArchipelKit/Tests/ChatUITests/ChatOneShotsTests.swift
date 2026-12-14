@@ -116,7 +116,8 @@ struct ChatOneShotsTests {
         await #expect(throws: ChatOneShotError.timedOut) { _ = try await asking.value }
         #expect(ContinuousClock.now - started < .seconds(5))
         #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
-        #expect(!agent.notifications(ACPMethod.sessionCancel).isEmpty)
+        // The fake agent reads on its own task, so the cancel can still be on its way to it.
+        try await waitUntil("the turn is cancelled") { !agent.notifications(ACPMethod.sessionCancel).isEmpty }
         #expect(box.chats.allSatisfy { $0.phase.ending != nil })
     }
 

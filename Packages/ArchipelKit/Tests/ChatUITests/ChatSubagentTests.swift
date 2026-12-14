@@ -152,7 +152,9 @@ struct ChatSubagentTests {
         try announce(agent, "c1", #","capabilities":{"cancel":{}}"#)
         try await waitUntil("it may be cancelled") { harness.session.subagents.first?.canCancel == true }
         await harness.session.cancelSubagent("c1")
-        try await waitUntil("the cancel arrives") { !agent.notifications(ACPMethod.sessionCancel).isEmpty }
+        try await waitUntil("the cancel and the answer arrive") {
+            !agent.notifications(ACPMethod.sessionCancel).isEmpty && agent.response(to: .int(2)) != nil
+        }
         #expect(agent.notifications(ACPMethod.sessionCancel).map { $0["sessionId"] } == ["c1"])
         #expect(outcome(agent, .int(2)) == "cancelled")
         #expect(harness.session.permissionRequests.isEmpty)
