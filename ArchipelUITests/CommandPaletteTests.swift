@@ -81,14 +81,13 @@ final class CommandPaletteTests: ArchipelUITestCase {
         waitUntil("the match is selected") { release.isSelected }
         app.typeKey(.return, modifierFlags: [])
 
-        assertGone(paletteField, "The branch list should make way for the alert.")
-        let message = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "The switch failed.", "The switch failed.")
-        ).element(boundBy: 0)
-        assertExists(message, "git's refusal should be shown.")
+        let refusal = mainWindow.descendants(matching: .any).matching(identifier: "palette.branches.failure").element(boundBy: 0)
+        assertExists(refusal, "git's refusal should be shown under the list.")
+        XCTAssertTrue(paletteField.exists, "The list should stay up, so another branch can be chosen.")
         XCTAssertEqual(try repository.currentBranch, "main")
-        // OK is the alert's default button.
-        app.typeKey(.return, modifierFlags: [])
+
+        app.typeKey(.delete, modifierFlags: [])
+        assertGone(refusal, "Typing on should clear the refusal.")
     }
 
     func testEscapeDismissesWithoutRunningAnything() throws {

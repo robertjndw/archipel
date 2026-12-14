@@ -141,6 +141,15 @@ private struct PalettePanel: View {
         Group {
             if isHistory {
                 HistoryFooterLine(footer: palette.historyFooter)
+            } else if palette.mode == .branches, let failure = palette.branchSwitchFailure {
+                // git's own words, which name the files in the way, so they get the lines they need.
+                SheetFailureLabel(failure)
+                    .lineLimit(6)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("palette.branches.failure")
             } else if palette.mode == .branches {
                 Text(verbatim: palette.branchFooter)
                     .lineLimit(1)
@@ -591,7 +600,7 @@ private func previewPalette(_ query: String) -> some View {
     previewPalette("qwxz")
 }
 
-private func previewBranches(_ query: String = "", switchingTo: String? = nil) -> some View {
+private func previewBranches(_ query: String = "", switchingTo: String? = nil, failure: String? = nil) -> some View {
     let palette = CommandPaletteModel()
     palette.previewBranches(
         BranchList(
@@ -600,7 +609,7 @@ private func previewBranches(_ query: String = "", switchingTo: String? = nil) -
             remote: ["origin/main", "origin/feat/sync-status", "origin/release/2.0"],
             elsewhere: ["fix/login-crash": PreviewFixtures.fixWorktree.path]
         ),
-        app: AppModel.preview(), query: query, switchingTo: switchingTo
+        app: AppModel.preview(), query: query, switchingTo: switchingTo, failure: failure
     )
     return CommandPalette()
         .environment(palette)
@@ -614,6 +623,13 @@ private func previewBranches(_ query: String = "", switchingTo: String? = nil) -
 
 #Preview("Branches, Typing") {
     previewBranches("sync")
+}
+
+#Preview("Branches, Refused") {
+    previewBranches(
+        "main",
+        failure: "Your local changes to the following files would be overwritten by checkout:\n\tSources/App/Sync.swift\nPlease commit your changes or stash them before you switch branches."
+    )
 }
 
 #Preview("Branches, Switching") {

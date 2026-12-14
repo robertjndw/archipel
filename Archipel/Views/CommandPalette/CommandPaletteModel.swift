@@ -490,6 +490,8 @@ final class CommandPaletteModel {
     private(set) var branchLoadFailure: String?
     /// The branch a switch is under way to. The list stays up until git is done.
     private(set) var switchingToBranch: String?
+    /// Why git refused the last switch, shown under the list until the query changes.
+    private(set) var branchSwitchFailure: String?
     /// The worktree the branch list switches. Not always the selected one: the sidebar's menu
     /// asks for the row it was opened on.
     @ObservationIgnored private var branchWorktreeID: Worktree.ID?
@@ -610,6 +612,7 @@ final class CommandPaletteModel {
     func setQuery(_ text: String) {
         guard text != query else { return }
         query = text
+        branchSwitchFailure = nil
         refresh()
     }
 
@@ -1004,6 +1007,7 @@ final class CommandPaletteModel {
         isLoadingBranches = false
         branchLoadFailure = nil
         switchingToBranch = nil
+        branchSwitchFailure = nil
     }
 
     /// What typing would create. Nil until git has answered: the name may belong to a branch that
@@ -1099,13 +1103,26 @@ final class CommandPaletteModel {
         }
         switchingToBranch = suggestion.title
         let generation = branchGeneration
+        branchSwitchFailure = nil
         Task { [weak self] in
-            // Not tied to the palette: a checkout that has started runs to its end, and what goes
-            // wrong is said in an alert, whether or not the palette was closed meanwhile.
-            let switched = await app.performBranchSwitch(of: id, to: target)
-            guard let self, branchGeneration == generation else { return }
-            // After a failure the alert has the keyboard.
-            dismiss(restoringFocus: switched)
+            // Not tied to the palette: a checkout that has started runs to its end.
+            let outcome = await app.attemptBranchSwitch(of: id, to: target)
+            guard let self, branchGeneration == generation else {
+                // The list was closed meanwhile, so an alert is the only place left to say it.
+                if case .refused(let message) = outcome { app.reportBranchSwitchRefusal(message) }
+                return
+            }
+            switch outcome {
+            case .switched: dismiss()
+            // The question has the keyboard now.
+            case .awaitingRelease: dismiss(restoringFocus: false)
+            case .cancelled: switchingToBranch = nil
+            case .refused(let message):
+                // The list stays, so another branch is one keystroke away.
+                switchingToBranch = nil
+                branchSwitchFailure = message
+                Self.announce(message)
+            }
         }
     }
 
@@ -1150,7 +1167,7 @@ final class CommandPaletteModel {
 
     #if DEBUG
     /// The branch list filled in by hand, for previews, which have no repository to ask.
-    func previewBranches(_ list: BranchList, app: AppModel, query: String = "", switchingTo: String? = nil) {
+    func previewBranches(_ list: BranchList, app: AppModel, query: String = "", switchingTo: String? = nil, failure: String? = nil) {
         self.app = app
         mode = .branches
         isPresented = true
@@ -1159,6 +1176,7 @@ final class CommandPaletteModel {
         self.query = query
         rebuildBranchRows(keepingSelection: false)
         switchingToBranch = switchingTo
+        branchSwitchFailure = failure
     }
     #endif
 

@@ -46,27 +46,43 @@ extension AppModel {
         presentBranches?(id)
     }
 
-    /// A switch started from the branch list. A failure goes to the problem alert, and a branch
-    /// held by a missing worktree asks whether to release it first. Returns whether the worktree
-    /// is on the branch now.
-    @discardableResult
-    func performBranchSwitch(of id: Worktree.ID, to target: GitSwitchTarget, releasingLeftover: Bool = false) async -> Bool {
+    enum BranchSwitchOutcome {
+        case switched
+        /// The question whether to release the branch is up, and the switch goes on from the answer.
+        case awaitingRelease
+        case cancelled
+        /// With git's explanation, for the caller to show.
+        case refused(String)
+    }
+
+    /// A switch started from the branch list. A branch held by a missing worktree asks whether
+    /// to release it first.
+    func attemptBranchSwitch(of id: Worktree.ID, to target: GitSwitchTarget, releasingLeftover: Bool = false) async -> BranchSwitchOutcome {
         do {
             try await switchBranch(of: id, to: target, releasingLeftover: releasingLeftover)
-            return true
+            return .switched
         } catch let error as LeftoverWorktreeError {
             branchReleaseRequest = BranchReleaseRequest(worktreeID: id, target: target, error: error)
+            return .awaitingRelease
         } catch is CancellationError {
-            // Nobody is waiting for an answer any more.
+            return .cancelled
         } catch {
-            problem = String(localized: "The switch failed. \(error.localizedDescription)")
+            return .refused(error.localizedDescription)
         }
-        return false
+    }
+
+    /// For a refusal that arrives when the branch list is no longer there to show it.
+    func reportBranchSwitchRefusal(_ message: String) {
+        problem = String(localized: "The switch failed. \(message)")
     }
 
     /// The user said the missing worktree was deleted.
     func resolve(_ request: BranchReleaseRequest) {
-        Task { await performBranchSwitch(of: request.worktreeID, to: request.target, releasingLeftover: true) }
+        Task {
+            if case .refused(let message) = await attemptBranchSwitch(of: request.worktreeID, to: request.target, releasingLeftover: true) {
+                reportBranchSwitchRefusal(message)
+            }
+        }
     }
 
     struct BranchReleaseRequest: Identifiable {
