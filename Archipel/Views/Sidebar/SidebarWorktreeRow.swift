@@ -437,6 +437,12 @@ struct SidebarWorktreeMenu: View {
                 model.copyToPasteboard(branch)
             }))
         }
+        // Same source as the row's badge, so the item shows exactly when the badge does.
+        if let pullRequest = model.gitState(for: worktree.id)?.pullRequest {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Open Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
+                model.openWebLink(pullRequest.url, in: worktree.id)
+            }))
+        }
         if model.hasUnread(in: worktree) {
             entries.append(.divider)
             entries.append(.button(SidebarMenuButton(title: String(localized: "Mark as Read"), symbol: "envelope.open") {
