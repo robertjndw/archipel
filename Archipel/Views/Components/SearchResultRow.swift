@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One result in a type-to-search sheet such as Add Worktree or Switch Branch.
+/// One result in a type-to-search sheet such as Add Worktree.
 struct SearchResultRow: View {
     let symbol: String
     let title: Text

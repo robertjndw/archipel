@@ -423,7 +423,7 @@ struct SidebarWorktreeMenu: View {
             entries.append(.button(SidebarMenuButton(
                 title: String(localized: "Switch Branch…"), symbol: "arrow.triangle.swap", isEnabled: model.isGitAvailable && !isMissing
             ) {
-                model.switchBranchWorktreeID = worktree.id
+                model.showBranches(of: worktree.id)
             }))
             // Never possible in the primary checkout, so it is left out there rather than shown dimmed for good.
             if !worktree.isMain {

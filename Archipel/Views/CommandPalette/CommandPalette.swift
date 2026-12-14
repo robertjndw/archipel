@@ -3,7 +3,7 @@ import ChatUI
 import SwiftUI
 import UISupport
 
-/// The floating "Go to…" / "Open Quickly…" / "History…" panel. Attach it as an overlay on the window content.
+/// The floating "Go to…" / "Open Quickly…" / "History…" / "Switch Branch…" panel. Attach it as an overlay on the window content.
 struct CommandPalette: View {
     @Environment(CommandPaletteModel.self) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -100,7 +100,7 @@ private struct PalettePanel: View {
                     canUndo: isHistory && palette.pendingDeletion != nil
                 )
                 .frame(height: 28)
-                if palette.isLoadingFiles {
+                if palette.isLoadingFiles || palette.switchingToBranch != nil {
                     OrbitIndicator().controlSize(.small)
                 }
             }
@@ -109,9 +109,21 @@ private struct PalettePanel: View {
             Divider()
                 .padding(.horizontal, rowInset)
             results
+            if palette.mode == .branches, let refusal = palette.branchSwitchFailure {
+                VStack(spacing: 0) {
+                    Divider()
+                    // Same inset as a row's content, so the symbol and text line up with the rows above.
+                    BranchRefusalNotice(refusal: refusal)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 12)
+                }
+                .padding(.horizontal, rowInset)
+                .transition(.opacity)
+            }
             footer
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: palette.rows.count)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: palette.branchSwitchFailure)
         // Over a busy terminal, clear glass lets the text behind compete with the rows. A tinted
         // backing fixes that, in light and dark mode.
         .background(.background.opacity(0.5), in: .rect(cornerRadius: Chrome.panelRadius))
@@ -128,6 +140,12 @@ private struct PalettePanel: View {
         case .goTo: String(localized: "Go to…")
         case .openFile: String(localized: "Open file…")
         case .history: String(localized: "Search history…")
+        case .branches:
+            if let name = palette.branchWorktreeName {
+                String(localized: "Switch branch in \(name)…")
+            } else {
+                String(localized: "Switch to branch…")
+            }
         }
     }
 
@@ -135,6 +153,11 @@ private struct PalettePanel: View {
         Group {
             if isHistory {
                 HistoryFooterLine(footer: palette.historyFooter)
+            } else if palette.mode == .branches {
+                Text(verbatim: palette.branchFooter)
+                    .lineLimit(1)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityIdentifier("palette.branches.footer")
             } else {
                 // Only keys that are not obvious from the field itself.
                 Text("↩ to open  ·  ↑ ↓ or ⌃N ⌃P to move  ·  > for commands only")
@@ -162,6 +185,8 @@ private struct PalettePanel: View {
                         ForEach(Array(palette.rows.enumerated()), id: \.element.id) { index, row in
                             PaletteRowView(row: row, isSelected: index == palette.selection, cornerRadius: Chrome.panelRadius - rowInset)
                                 .frame(height: rowHeight)
+                                .opacity(row.isEnabled ? 1 : 0.5)
+                                .help(row.help ?? "")
                                 .contentShape(.rect)
                                 .onTapGesture { palette.activate(index) }
                                 .accessibilityElement(children: .ignore)
@@ -212,6 +237,20 @@ private struct PalettePanel: View {
             } else {
                 Text("No conversations match \u{201C}\(palette.query)\u{201D}")
             }
+        } else if palette.mode == .branches {
+            if let failure = palette.branchLoadFailure {
+                Text(verbatim: failure)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+            } else if palette.isLoadingBranches {
+                Text("Loading branches")
+                    .shimmer()
+            } else if palette.query.allSatisfy(\.isWhitespace) {
+                Text("This repository has no branches yet")
+            } else {
+                Text("No branches match \u{201C}\(palette.query)\u{201D}")
+            }
         } else {
             Text(emptyMessage)
         }
@@ -221,6 +260,65 @@ private struct PalettePanel: View {
         if palette.isLoadingFiles { return String(localized: "Loading files…") }
         if palette.mode == .openFile, palette.query.isEmpty { return String(localized: "No files in this worktree") }
         return String(localized: "No results")
+    }
+}
+
+/// A refused switch, shown under the branch list: a title, the reason, and the files in the way.
+private struct BranchRefusalNotice: View {
+    let refusal: BranchSwitchRefusal
+
+    /// Past this many files the rest are only counted, to keep the panel short.
+    private static let listedFiles = 3
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.multicolor)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: refusal.title)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(verbatim: refusal.explanation)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !refusal.files.isEmpty {
+                    files
+                        .padding(.top, 4)
+                }
+            }
+            .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("palette.branches.failure")
+    }
+
+    private var files: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            // git names a path once, so the path is a stable identity.
+            ForEach(refusal.files.prefix(Self.listedFiles), id: \.self) { path in
+                Label {
+                    Text(verbatim: path)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } icon: {
+                    Image(systemName: "doc")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            let more = refusal.files.count - Self.listedFiles
+            if more > 0 {
+                Text("and \(more) more")
+                    .foregroundStyle(.secondary)
+                    .help(refusal.files.dropFirst(Self.listedFiles).joined(separator: "\n"))
+            }
+        }
+        .font(.callout)
     }
 }
 
@@ -562,5 +660,54 @@ private func previewPalette(_ query: String) -> some View {
 
 #Preview("No Results") {
     previewPalette("qwxz")
+}
+
+private func previewBranches(_ query: String = "", switchingTo: String? = nil, failure: String? = nil) -> some View {
+    let palette = CommandPaletteModel()
+    palette.previewBranches(
+        BranchList(
+            current: "feat/offline-mode",
+            local: ["main", "feat/offline-mode", "fix/login-crash", "release/2.0"],
+            remote: ["origin/main", "origin/feat/sync-status", "origin/release/2.0"],
+            elsewhere: ["fix/login-crash": PreviewFixtures.fixWorktree.path]
+        ),
+        app: AppModel.preview(), query: query, switchingTo: switchingTo, failure: failure
+    )
+    return CommandPalette()
+        .environment(palette)
+        .frame(width: 900, height: 600, alignment: .top)
+        .background(.windowBackground)
+}
+
+#Preview("Branches") {
+    previewBranches()
+}
+
+#Preview("Branches, Typing") {
+    previewBranches("sync")
+}
+
+#Preview("Branches, Refused") {
+    previewBranches(
+        "main",
+        failure: "Your local changes to the following files would be overwritten by checkout:\n\tSources/App/Sync.swift\nPlease commit your changes or stash them before you switch branches."
+    )
+}
+
+#Preview("Branches, Refused, Many Files") {
+    previewBranches(
+        "main",
+        failure: "Your local changes to the following files would be overwritten by checkout:\n    Sources/App/Sync.swift\n    Sources/App/Offline/Queue.swift\n    Sources/App/Offline/Store.swift\n    README.md\n    Package.swift\nPlease commit your changes or stash them before you switch branches."
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Branches, Refused, Other Reason") {
+    previewBranches("release/2.0", failure: "Invalid reference: release/2.0")
+}
+
+#Preview("Branches, Switching") {
+    previewBranches("rel", switchingTo: "release/2.0")
+        .preferredColorScheme(.dark)
 }
 #endif

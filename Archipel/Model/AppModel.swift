@@ -138,9 +138,8 @@ final class AppModel {
     /// The project the Add Worktree sheet is open for. Here for the same reason as `projectSettingsID`:
     /// the sidebar, the Project menu and the palette all open it.
     var addWorktreeProjectID: Project.ID?
-    /// The worktree the Switch Branch sheet is open for. Opened from the sidebar, the inspector's
-    /// branch name, the Project menu and the palette.
-    var switchBranchWorktreeID: Worktree.ID?
+    /// A switch that waits for the user's word that a missing worktree holding the branch is gone.
+    var branchReleaseRequest: BranchReleaseRequest?
     /// The Rename Branch sheet, also opened by Publish for a branch that still has its generated name.
     var branchNameRequest: BranchNameRequest?
     /// Projects with a New Worktree still being created. Observed so the command stays disabled and
@@ -224,6 +223,9 @@ final class AppModel {
     /// Opens History in the command palette, for the views that offer it. Set by the app, which
     /// owns the palette and the actions the menu bar uses for it.
     @ObservationIgnored var presentHistory: (() -> Void)?
+    /// Opens the command palette's branch list for a worktree, see `showBranches(of:)`. Set by the
+    /// app for the same reason as `presentHistory`.
+    @ObservationIgnored var presentBranches: ((Worktree.ID) -> Void)?
 
     /// The script a session runs instead of its agent. Not persisted, unlike `Session.script`: after
     /// a relaunch a script tab is a plain shell until the user runs the script again, so a setup

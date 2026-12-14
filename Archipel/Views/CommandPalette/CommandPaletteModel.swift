@@ -4,6 +4,7 @@ import ArchipelCore
 import ChatUI
 import EditorUI
 import Foundation
+import GitKit
 import Observation
 
 /// An action offered next to the destinations in the palette.
@@ -359,8 +360,10 @@ struct PaletteCommand: Identifiable {
                 symbol: "arrow.triangle.swap",
                 shortcutHint: "⇧⌘B",
                 isAvailable: actions.worktreeForBranchSwitch != nil,
-                refocusesTab: false
-            ) { actions.switchBranch() },
+                // What git calls it.
+                alias: "Checkout Branch Check Out",
+                opensMode: .branches
+            ) {},
             PaletteCommand(
                 id: "rename-branch",
                 title: String(localized: "Rename Branch…"),
@@ -398,9 +401,9 @@ struct PaletteCommand: Identifiable {
 struct PaletteRow: Identifiable {
     let id: String
     let symbol: String
-    let title: String
+    var title: String
     let titleMatches: Set<Int>
-    let subtitle: String?
+    var subtitle: String?
     let subtitleMatches: Set<Int>
     let activity: SessionActivity?
     let shortcutHint: String?
@@ -416,7 +419,13 @@ struct PaletteRow: Identifiable {
     var alternateTitle: String? = nil
     /// What Command-Delete does. Nil where nothing can be deleted.
     var delete: (@MainActor () -> Void)? = nil
-    let perform: @MainActor () -> Void
+    /// False for a row that is listed to say why it cannot be chosen. Drawn dimmed.
+    var isEnabled = true
+    /// The row's action takes a moment and the palette shows it running, so `perform` is called
+    /// with the palette still up and closes it itself.
+    var staysOpen = false
+    var help: String? = nil
+    var perform: @MainActor () -> Void
 }
 
 @Observable
@@ -426,6 +435,8 @@ final class CommandPaletteModel {
         case openFile
         /// The selected worktree's earlier conversations, of every agent that lists them.
         case history
+        /// The branches a worktree can switch to, and the offer to create the one typed.
+        case branches
     }
 
     /// The one line under History's list.
@@ -473,6 +484,29 @@ final class CommandPaletteModel {
     /// observation of its lists rebuilds them.
     @ObservationIgnored private var historyGeneration = 0
 
+    /// The branch list has not heard from git yet and shows only what the sidebar knows.
+    private(set) var isLoadingBranches = false
+    /// Why there is no branch list, shown in its place.
+    private(set) var branchLoadFailure: String?
+    /// The branch a switch is under way to. The list stays up until git is done.
+    private(set) var switchingToBranch: String?
+    /// Why git refused the last switch, shown under the list until the query changes.
+    private(set) var branchSwitchFailure: BranchSwitchRefusal?
+    /// The worktree the branch list switches. Not always the selected one: the sidebar's menu
+    /// asks for the row it was opened on.
+    @ObservationIgnored private var branchWorktreeID: Worktree.ID?
+    @ObservationIgnored private var requestedBranchWorktreeID: Worktree.ID?
+    @ObservationIgnored private var branches = BranchList()
+    /// What each of `rows` stands for, in the same order.
+    @ObservationIgnored private var branchSuggestions: [BranchSuggestion] = []
+    /// The typed name git rejected as a branch name.
+    @ObservationIgnored private var invalidBranchName: String?
+    @ObservationIgnored private var branchLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var branchNameTask: Task<Void, Never>?
+    /// Bumped whenever the branch list opens or closes, so a load or a switch that finishes
+    /// after that leaves the palette alone.
+    @ObservationIgnored private var branchGeneration = 0
+
     private static let destinationLimit = 200
     nonisolated private static let fileLimit = 60
     nonisolated private static let chunkSize = 5_000
@@ -480,7 +514,9 @@ final class CommandPaletteModel {
 
     // MARK: Presenting
 
-    func present(_ mode: Mode, app: AppModel, commands: [PaletteCommand]) {
+    /// `worktree` is the one the branch list is for; without it that is the selected one.
+    func present(_ mode: Mode, app: AppModel, commands: [PaletteCommand], worktree: Worktree.ID? = nil) {
+        requestedBranchWorktreeID = worktree
         if isPresented {
             if self.mode == mode {
                 dismiss()
@@ -489,6 +525,7 @@ final class CommandPaletteModel {
         } else {
             // Nothing to list without a worktree; the menu item is disabled then.
             if mode == .history, app.selectedWorktree == nil { return }
+            if mode == .branches, worktree == nil, app.selectedWorktree == nil { return }
             previousResponder = NSApp.keyWindow?.firstResponder
         }
         show(mode, app: app, commands: commands.filter(\.isAvailable))
@@ -497,6 +534,7 @@ final class CommandPaletteModel {
     /// Fills the palette for `mode`, whether it was closed or showing another list.
     private func show(_ mode: Mode, app: AppModel, commands: [PaletteCommand]) {
         if self.mode == .history { leaveHistory() }
+        if self.mode == .branches { leaveBranches() }
         self.app = app
         self.commands = commands
         destinations = app.workspace.destinationEntries()
@@ -511,6 +549,8 @@ final class CommandPaletteModel {
         isPresented = true
         if mode == .openFile { loadFiles(for: app) }
         if mode == .history { enterHistory(app: app) }
+        if mode == .branches { enterBranches(app: app) }
+        requestedBranchWorktreeID = nil
         refresh()
     }
 
@@ -518,6 +558,7 @@ final class CommandPaletteModel {
         guard isPresented else { return }
         isPresented = false
         if mode == .history { leaveHistory() }
+        if mode == .branches { leaveBranches() }
         loadTask?.cancel()
         rankTask?.cancel()
         generation += 1
@@ -532,8 +573,11 @@ final class CommandPaletteModel {
     }
 
     func activate(_ index: Int, alternate: Bool = false) {
-        guard rows.indices.contains(index) else { return }
+        // A switch cannot be taken back halfway, and a second one would only run into it.
+        guard rows.indices.contains(index), switchingToBranch == nil else { return }
         let row = rows[index]
+        guard row.isEnabled else { return NSSound.beep() }
+        if row.staysOpen { return row.perform() }
         if let mode = row.opensMode, let app {
             // The field stays where it is, and so does what had the keyboard before the palette.
             show(mode, app: app, commands: commands)
@@ -568,6 +612,7 @@ final class CommandPaletteModel {
     func setQuery(_ text: String) {
         guard text != query else { return }
         query = text
+        branchSwitchFailure = nil
         refresh()
     }
 
@@ -602,6 +647,11 @@ final class CommandPaletteModel {
         if mode == .history {
             // Back to the top match, which is what Return should open after typing.
             rebuildHistoryRows(keepingSelection: false)
+            return
+        }
+        if mode == .branches {
+            rebuildBranchRows(keepingSelection: false)
+            checkBranchName()
             return
         }
         let restrictsToCommands = query.hasPrefix(">")
@@ -910,6 +960,226 @@ final class CommandPaletteModel {
             .priority: NSAccessibilityPriorityLevel.high.rawValue,
         ])
     }
+
+    // MARK: Branches
+
+    private func enterBranches(app: AppModel) {
+        guard let id = requestedBranchWorktreeID ?? app.selectedWorktree?.id,
+              let worktree = app.workspace.worktree(id: id), let project = app.workspace.project(containingWorktree: id)
+        else { return }
+        branchWorktreeID = id
+        // The branch the sidebar shows is there at once, so the list does not open empty.
+        branches = BranchList(current: worktree.branch)
+        isLoadingBranches = true
+        let generation = branchGeneration
+        let git = app.git
+        branchLoadTask = Task { [weak self] in
+            var loaded = BranchList()
+            var failure: String?
+            // Without git even asking would bring up the system's install dialog.
+            if !app.isGitAvailable {
+                failure = AppModel.gitMissingMessage
+            } else if !(await git.isRepository(worktree.path)) {
+                failure = String(localized: "\(worktree.path.lastPathComponent) isn't a git repository, so it has no branches.")
+            } else {
+                do {
+                    loaded = try await BranchList.load(for: worktree, in: project, git: git)
+                } catch {
+                    failure = error.localizedDescription
+                }
+            }
+            guard let self, branchGeneration == generation else { return }
+            branches = loaded
+            branchLoadFailure = failure
+            isLoadingBranches = false
+            rebuildBranchRows(keepingSelection: true)
+            checkBranchName()
+        }
+    }
+
+    private func leaveBranches() {
+        branchGeneration += 1
+        branchLoadTask?.cancel()
+        branchNameTask?.cancel()
+        branchWorktreeID = nil
+        branchSuggestions = []
+        invalidBranchName = nil
+        isLoadingBranches = false
+        branchLoadFailure = nil
+        switchingToBranch = nil
+        branchSwitchFailure = nil
+    }
+
+    /// What typing would create. Nil until git has answered: the name may belong to a branch that
+    /// just isn't listed yet.
+    private var branchNameToCreate: String? {
+        guard let app, !isLoadingBranches, branchLoadFailure == nil else { return nil }
+        return branches.createName(app.newBranchName(fromTyped: query), typed: query)
+    }
+
+    private func rebuildBranchRows(keepingSelection: Bool) {
+        guard isPresented, mode == .branches else { return }
+        let selectedID = rows.indices.contains(selection) ? rows[selection].id : nil
+        guard let app, let id = branchWorktreeID, branchLoadFailure == nil else {
+            branchSuggestions = []
+            rows = []
+            selection = 0
+            return
+        }
+        let project = app.workspace.project(containingWorktree: id)
+        branchSuggestions = branches.suggestions(
+            matching: query, createName: branchNameToCreate, baseBranch: project?.baseBranch ?? branches.current ?? "HEAD"
+        ) { path in
+            project?.worktrees.first { $0.path.standardizedFileURL.path == path.standardizedFileURL.path }
+        }
+        rows = branchSuggestions.map { branchRow(for: $0, app: app) }
+        selection = keepingSelection ? selectedID.flatMap { id in rows.firstIndex { $0.id == id } } ?? 0 : 0
+    }
+
+    private func branchRow(for suggestion: BranchSuggestion, app: AppModel) -> PaletteRow {
+        var row = PaletteRow(
+            id: "branch:\(suggestion.id)",
+            symbol: suggestion.symbol,
+            title: suggestion.title,
+            titleMatches: Set(suggestion.matches),
+            subtitle: nil,
+            subtitleMatches: [],
+            activity: nil,
+            shortcutHint: nil,
+            help: suggestion.help,
+            perform: {}
+        )
+        switch suggestion.kind {
+        case .current:
+            // Return on it closes the palette: that branch is where the worktree already is.
+            row.trailingText = String(localized: "Current")
+        case .local, .remote:
+            row.staysOpen = true
+            row.perform = { [weak self] in self?.switchBranch(to: suggestion) }
+        case .elsewhere(let worktreeID):
+            row.trailingText = suggestion.detail
+            row.isEnabled = worktreeID != nil
+            if let worktreeID { row.perform = { app.select(worktree: worktreeID) } }
+        case .create:
+            let isInvalid = invalidBranchName == suggestion.title
+            row.title = String(localized: "Create Branch \u{201C}\(suggestion.title)\u{201D}")
+            row.subtitle = isInvalid ? String(localized: "Not a valid branch name") : suggestion.detail
+            row.isEnabled = !isInvalid
+            row.staysOpen = true
+            row.perform = { [weak self] in self?.switchBranch(to: suggestion) }
+        }
+        return row
+    }
+
+    /// Asks git whether the typed name is a valid branch name, once per pause in typing. Until
+    /// it answers the name counts as fine; a Return that comes sooner is refused by git itself.
+    private func checkBranchName() {
+        branchNameTask?.cancel()
+        guard let app, let name = branchNameToCreate,
+              let project = branchWorktreeID.flatMap({ app.workspace.project(containingWorktree: $0) })
+        else { return }
+        let generation = branchGeneration
+        let git = app.git
+        branchNameTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let isValid = await git.isValidBranchName(name, in: project.folderURL)
+            guard !Task.isCancelled, let self, branchGeneration == generation else { return }
+            let invalid = isValid ? nil : name
+            guard invalid != invalidBranchName else { return }
+            invalidBranchName = invalid
+            rebuildBranchRows(keepingSelection: true)
+        }
+    }
+
+    private func switchBranch(to suggestion: BranchSuggestion) {
+        guard let app, let id = branchWorktreeID, switchingToBranch == nil else { return }
+        let target: GitSwitchTarget
+        switch suggestion.kind {
+        case .local: target = .local(suggestion.title)
+        case .remote: target = .remote(suggestion.title)
+        case .create: target = .new(suggestion.title, base: app.workspace.project(containingWorktree: id)?.baseBranch)
+        case .current, .elsewhere: return
+        }
+        switchingToBranch = suggestion.title
+        let generation = branchGeneration
+        branchSwitchFailure = nil
+        Task { [weak self] in
+            // Not tied to the palette: a checkout that has started runs to its end.
+            let outcome = await app.attemptBranchSwitch(of: id, to: target)
+            guard let self, branchGeneration == generation else {
+                // The list was closed meanwhile, so an alert is the only place left to say it.
+                if case .refused(let message) = outcome { app.reportBranchSwitchRefusal(message) }
+                return
+            }
+            switch outcome {
+            case .switched: dismiss()
+            // The question has the keyboard now.
+            case .awaitingRelease: dismiss(restoringFocus: false)
+            case .cancelled: switchingToBranch = nil
+            case .refused(let message):
+                // The list stays, so another branch is one keystroke away.
+                switchingToBranch = nil
+                let refusal = BranchSwitchRefusal(branch: suggestion.title, message: message)
+                branchSwitchFailure = refusal
+                Self.announce(refusal.spokenSummary)
+            }
+        }
+    }
+
+    /// The line under the branch list: what Return does to the selected row, and what the user
+    /// should know before a switch.
+    var branchFooter: String {
+        if let switchingToBranch { return String(localized: "Switching to \(switchingToBranch)…") }
+        var parts: [String] = []
+        if rows.indices.contains(selection), branchSuggestions.indices.contains(selection) {
+            switch branchSuggestions[selection].kind {
+            // Return does nothing here, so the hint points at the arrow keys instead.
+            case .current: parts.append(String(localized: "↑ ↓ to choose"))
+            case .local, .remote: parts.append(String(localized: "↩ to switch"))
+            case .create: if rows[selection].isEnabled { parts.append(String(localized: "↩ to create and switch")) }
+            case .elsewhere(.some): parts.append(String(localized: "↩ to go to its worktree"))
+            case .elsewhere(nil): parts.append(String(localized: "In a worktree that isn't in the sidebar"))
+            }
+        }
+        if query.allSatisfy(\.isWhitespace), branchLoadFailure == nil {
+            parts.append(String(localized: "type a new name to create a branch"))
+        }
+        guard let app, let id = branchWorktreeID else { return parts.joined(separator: "  ·  ") }
+        // A switch takes uncommitted work along and changes files under a running agent, and
+        // neither should come as a surprise.
+        let changed = app.gitState(for: id)?.summary?.changedFiles ?? 0
+        if changed > 0 {
+            parts.append(changed == 1 ? String(localized: "1 uncommitted change comes along") : String(localized: "\(changed) uncommitted changes come along"))
+        }
+        let busy = app.busySessionCount(in: id)
+        if busy > 0 {
+            parts.append(busy == 1 ? String(localized: "an agent is working here") : String(localized: "\(busy) agents are working here"))
+        }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    /// The folder of the worktree the branch list is for when that is not the selected one, which
+    /// is the only time it needs saying. Not its display name: that is the branch being left.
+    var branchWorktreeName: String? {
+        guard let app, let id = branchWorktreeID, id != app.selectedWorktree?.id else { return nil }
+        return app.workspace.worktree(id: id)?.path.lastPathComponent
+    }
+
+    #if DEBUG
+    /// The branch list filled in by hand, for previews, which have no repository to ask.
+    func previewBranches(_ list: BranchList, app: AppModel, query: String = "", switchingTo: String? = nil, failure: String? = nil) {
+        self.app = app
+        mode = .branches
+        isPresented = true
+        branchWorktreeID = app.selectedWorktree?.id
+        branches = list
+        self.query = query
+        rebuildBranchRows(keepingSelection: false)
+        switchingToBranch = switchingTo
+        branchSwitchFailure = failure.map { BranchSwitchRefusal(branch: query, message: $0) }
+    }
+    #endif
 
     // MARK: Files
 
