@@ -31,15 +31,19 @@ public struct GitHubClient: Sendable {
 
     /// nil when `gh` is not installed.
     public init?(searchPATH: String) {
-        // The app is launched from Finder with launchd's bare PATH, so the caller's login-shell PATH is
-        // searched first and the usual Homebrew locations act as a safety net.
-        let directories = searchPATH.split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin"]
-        let found = directories
+        guard let found = Self.executable(searchPATH: searchPATH) else { return nil }
+        self.init(executable: found, searchPATH: searchPATH)
+    }
+
+    // The app is launched from Finder with launchd's bare PATH, so the caller's login-shell PATH is
+    // searched first and the usual Homebrew locations act as a safety net.
+    static let fallbackDirectories = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+    static func executable(searchPATH: String, fallbackDirectories: [String] = fallbackDirectories) -> URL? {
+        (searchPATH.split(separator: ":").map(String.init) + fallbackDirectories)
             .filter { $0.hasPrefix("/") }
             .map { URL(filePath: $0, directoryHint: .isDirectory).appending(path: "gh") }
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
-        guard let found else { return nil }
-        self.init(executable: found, searchPATH: searchPATH)
     }
 
     public init(executable: URL, searchPATH: String) {
@@ -100,7 +104,7 @@ public struct GitHubClient: Sendable {
     /// For commands about the account rather than a repository, which gh runs from any folder.
     private static var anywhere: URL { FileManager.default.homeDirectoryForCurrentUser }
 
-    private func run(_ arguments: [String], in folder: URL, lane: GitProcess.Lane = .lookup) async throws -> GitProcess.Output {
+    func run(_ arguments: [String], in folder: URL, lane: GitProcess.Lane = .lookup) async throws -> GitProcess.Output {
         try await GitProcess.run(executable, arguments, in: folder, environment: [
             // gh shells out to git, which also needs to be findable.
             "PATH": searchPATH,

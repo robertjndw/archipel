@@ -37,6 +37,10 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
   or use New Worktree (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>N</kbd>). The branch gets a generated
   two-word name like `quiet-harbor`, publishing asks for the real name first, and Rename Branch
   works until the branch is published.
+- Start a worktree from a GitHub issue: Add Worktree lists the repository's open issues next to
+  its branches, and finds one by title, by `#42` or by its link. Picking it creates a branch named
+  after it, like `42-fix-login-crash`, and starts your default agent with the issue as its first
+  message. Issues come from `gh`, and the Pull Requests setting turns them off too.
 - Switch the branch a worktree has checked out with <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd>,
   from its context menu or by clicking the branch name in the Changes panel. Pick a
   local or remote branch, or type a name to create one. Uncommitted changes come

@@ -233,6 +233,9 @@ final class AppModel {
     var scriptSessions: [Session.ID: ScriptRun] = [:]
     /// Review comments waiting for their target session to be ready for input, by session.
     @ObservationIgnored var pendingReviews: [Session.ID: PendingReview] = [:]
+    /// The first message of a session started from an issue, until the agent has it. In memory only:
+    /// issue text can be long and private, and a relaunched app must not send it again.
+    @ObservationIgnored var initialPrompts: [Session.ID: String] = [:]
     @ObservationIgnored var terminalStartTimes: [Session.ID: ContinuousClock.Instant] = [:]
     /// Agents the user started by hand in shell tabs. See AppModel+DetectedAgents.
     var runtimeAgents: [Session.ID: RuntimeAgentState] = [:]
@@ -1120,17 +1123,12 @@ final class AppModel {
     func createPlaceholderWorktree(in project: Project, fetchDeadline: Duration? = nil) async throws -> WorktreeCreation {
         try requireGit()
         let project = workspace.project(id: project.id) ?? project
-        let taken = try await takenBranchNames(in: project)
-        // git keeps a worktree registered after its folder is deleted by hand, and adding another
-        // one at that path fails, so registered paths count as taken alongside folders on disk.
-        var registered = Set(try await git.worktrees(of: project.folderURL).map { Project.worktreeKey($0.path) })
-        registered.formUnion(project.worktrees.map { Project.worktreeKey($0.path) })
+        let isTaken = try await newWorktreeNameCheck(in: project)
         let parent = worktreesFolder(for: project)
         var generator = SystemRandomNumberGenerator()
         let words = PlaceholderName.unused(using: &generator) { words in
-            guard let branch = newBranchName(fromTyped: words), !GitClient.branchNameConflicts(branch, with: taken) else { return true }
-            let folder = parent.appending(path: words, directoryHint: .isDirectory)
-            return registered.contains(Project.worktreeKey(folder)) || FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
+            guard let branch = newBranchName(fromTyped: words) else { return true }
+            return isTaken(branch, parent.appending(path: words, directoryHint: .isDirectory))
         }
         guard let branch = newBranchName(fromTyped: words) else { throw GitError(message: String(localized: "No name could be generated for the branch.")) }
         return try await createWorktree(in: project, branch: branch, from: .newBranch, folderName: words, placeholder: true, fetchDeadline: fetchDeadline)
@@ -1464,7 +1462,8 @@ final class AppModel {
         agent: any AgentAdapter,
         preset: LaunchPreset? = nil,
         pane: Pane.ID? = nil,
-        interface: SessionInterface? = nil
+        interface: SessionInterface? = nil,
+        initialPrompt: String? = nil
     ) {
         guard let worktree = workspace.worktree(id: worktreeID) else { return }
         // Numbered per agent, not per preset, so "Claude Code (Opus) 2" means the second Claude tab.
@@ -1482,6 +1481,8 @@ final class AppModel {
         )
         // A preset can only ever run in a terminal, so it says nothing about wanting a chat.
         if session.interface == .terminal, agent.acp != nil, preset == nil { SidebarTips.terminalSessionStarted() }
+        // Before the session is added: selecting it starts it.
+        if let initialPrompt { initialPrompts[session.id] = initialPrompt }
         changingSelection {
             _ = $0.addSession(session, to: worktreeID, pane: pane)
             $0.selectSession(session.id)
@@ -1843,6 +1844,8 @@ final class AppModel {
         }
         let adapter = session.agent.adapter
         let script = scriptSessions[id]
+        // A resumed conversation has had its first message, and sending it again would repeat it.
+        if session.agentSessionID != nil { initialPrompts[id] = nil }
 
         // Here and not at launch: starting an agent is what gives the question its context.
         if script == nil, adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
@@ -1924,6 +1927,8 @@ final class AppModel {
                     waitAfterCommand: true
                 ))
                 terminals[id] = terminal
+                // Only now: a launch that failed above keeps it for Restart.
+                initialPrompts[id] = nil
                 terminalStartTimes[id] = .now
                 let launched = script == nil ? adapter.launchedModel(in: command.arguments) : nil
                 if launchedModels[id] != launched { launchedModels[id] = launched }
@@ -1971,6 +1976,10 @@ final class AppModel {
         }
         if adapter.capabilities.acceptsPrompts {
             command.arguments += session.arguments.map(ArgumentSplitter.split) ?? settings.extraArguments(for: adapter.id)
+            // Last, since the prompt ends the options. A resume never gets it.
+            if savedID == nil, let prompt = initialPrompts[session.id] {
+                command.arguments += adapter.initialPromptArguments(prompt)
+            }
         }
         return command
     }
@@ -2060,6 +2069,7 @@ final class AppModel {
             if closedChat == nil { stoppingChats[id] = nil }
             scriptSessions[id] = nil
             pendingReviews[id] = nil
+            initialPrompts[id] = nil
             forgetContext(of: id)
         }
         notifier.clear(sessionID: id)

@@ -4,7 +4,8 @@ import SwiftUI
 import UISupport
 
 /// Adds a worktree to a project from one search field: it finds existing branches, local and
-/// remote, and worktrees as you type, and offers to create a new branch from whatever was typed.
+/// remote, worktrees and open issues as you type, and offers to create a new branch from whatever
+/// was typed. Picking an issue creates a branch named after it and starts an agent on it.
 struct WorktreeSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -44,6 +45,17 @@ struct WorktreeSheet: View {
     /// Something to tell the user about a worktree that was created all the same. Shown instead of
     /// the search, with Done as the only way on.
     @State private var note: String?
+    /// Nil until the project's origin has been read. Until then a typed `#42` can't be told apart
+    /// from a branch name, so creating a branch from the text waits for it.
+    @State private var issueTracker: IssueTracker?
+    @State private var issues: [Issue] = []
+    @State private var issuesLoaded = false
+    /// Why issues couldn't be read. Only the Issues filter says so; Everything stays quiet, since
+    /// many repositories simply have no tracker the app can ask.
+    @State private var issueFailure: String?
+    /// A typed issue that isn't among the open ones listed, such as an older or closed one.
+    @State private var lookedUpIssue: Issue?
+    @State private var issueLookupFailure: (id: Issue.ID, message: String)?
     /// Off only for previews, which fill the sheet themselves and have no repository to ask.
     private var asksGit = true
 
@@ -64,9 +76,9 @@ struct WorktreeSheet: View {
                     if let failure = failure ?? loadFailure {
                         SheetFailureLabel(failure)
                     } else if showsPlaceholder {
-                        Text("Press Return to start without a branch, or type to find a branch or name a new one.")
+                        Text("Press Return to start without a branch, or type to find a branch or issue or name a new one.")
                     } else {
-                        Text("Find a branch or worktree, or type a name to create a new branch. Use ↑ and ↓ to choose.")
+                        Text("Find a branch, worktree or issue, or type a name for a new branch. Use ↑ and ↓ to choose.")
                     }
                 }
             } else {
@@ -105,6 +117,9 @@ struct WorktreeSheet: View {
         }
         .sheetButtons()
         .task { if asksGit { await load() } }
+        // Apart from `load`: issues come over the network and must never hold up the branches.
+        .task(id: issueTracker != nil) { if asksGit { await loadIssues() } }
+        .task(id: pendingLookupID) { if asksGit { await lookUpTypedIssue() } }
         .onDisappear { addTask?.cancel() }
         .confirmationDialog(
             "Release \(leftover?.error.branch ?? "the branch")?",
@@ -191,16 +206,41 @@ struct WorktreeSheet: View {
                 isSelected: isSelected,
                 isInvalid: row.kind == .create && createNameInvalid
             )
-            .accessibilityIdentifier(row.kind == .placeholder ? "addWorktree.startWithoutBranch" : "")
+            .accessibilityIdentifier(Self.accessibilityIdentifier(for: row))
             .help(row.help ?? "")
         } empty: {
             emptyState
         }
     }
 
+    private static func accessibilityIdentifier(for row: Suggestion) -> String {
+        switch row.kind {
+        case .placeholder: "addWorktree.startWithoutBranch"
+        case .issue: "addWorktree.issue"
+        default: ""
+        }
+    }
+
     @ViewBuilder
     private var emptyState: some View {
-        if !isLoaded {
+        if typedIssueID != nil, filter.includes(.issue) {
+            // The list is empty only while the typed issue is being looked up, or when it can't be.
+            if let failure = issueLookupFailure, failure.id == typedIssueID {
+                Text(failure.message)
+            } else {
+                OrbitIndicator().controlSize(.small)
+            }
+        } else if filter == .issues {
+            if let issueFailure {
+                Text(issueFailure)
+            } else if !issuesLoaded {
+                OrbitIndicator().controlSize(.small)
+            } else if query.isEmpty {
+                Text(issueTracker.map { String(localized: "This repository has no open issues on \($0.source.platformName).") } ?? filter.emptyMessage)
+            } else {
+                Text("No issues match “\(query)”.")
+            }
+        } else if !isLoaded {
             OrbitIndicator().controlSize(.small)
         } else {
             Text(query.isEmpty ? filter.emptyMessage : String(localized: "No \(filter.noun) match “\(query)”."))
@@ -232,7 +272,7 @@ struct WorktreeSheet: View {
 
     private func actionTitle(for selected: Suggestion?) -> String {
         switch selected?.kind {
-        case .create, .placeholder: String(localized: "Create")
+        case .create, .placeholder, .issue: String(localized: "Create")
         case .open: String(localized: "Open")
         default: String(localized: "Add")
         }
@@ -242,7 +282,9 @@ struct WorktreeSheet: View {
         switch selected?.kind {
         case nil: false
         case .create: !createNameInvalid && loadFailure == nil
-        case .placeholder: isRepository && loadFailure == nil
+        // Like the placeholder, an issue's branch name is worked out when it is created, so the
+        // typed name's check has nothing to say about it, but a branch list that couldn't be read does.
+        case .placeholder, .issue: isRepository && loadFailure == nil
         default: true
         }
     }
@@ -256,11 +298,34 @@ struct WorktreeSheet: View {
     /// existing, with or without the configured prefix: someone who types its name means that
     /// branch, not a new and unrelated one off the base.
     private var createName: String? {
-        // Until the branches are known, a name that exists would be offered as a new branch.
-        guard isLoaded, let name = model.newBranchName(fromTyped: query), !allBranches.contains(name) else { return nil }
+        // Until the branches are known, a name that exists would be offered as a new branch. Until
+        // the tracker is known, `#42` would be.
+        guard isLoaded, issueTracker != nil, typedIssueID == nil,
+              let name = model.newBranchName(fromTyped: query), !allBranches.contains(name)
+        else { return nil }
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return remoteOnlyNames.contains(name) || remoteOnlyNames.contains(typed) ? nil : name
     }
+
+    /// The issue the field names by `#42` or a link, whether or not it has been loaded yet.
+    private var typedIssueID: Issue.ID? {
+        issueTracker?.issueID(fromTyped: query, among: issues)
+    }
+
+    private func knownIssue(_ id: Issue.ID) -> Issue? {
+        issues.first { $0.id == id } ?? lookedUpIssue.flatMap { $0.id == id ? $0 : nil }
+    }
+
+    /// The typed issue while it still has to be looked up. Changes with every keystroke that
+    /// names another issue, which restarts the debounced lookup.
+    private var pendingLookupID: Issue.ID? {
+        guard filter.includes(.issue), let id = typedIssueID, knownIssue(id) == nil else { return nil }
+        return id
+    }
+
+    /// How many issues show while the field is empty: enough to spot what was being talked about,
+    /// few enough not to bury the branches below them.
+    private static let recentIssueLimit = 10
 
     /// `origin/feature` is offered as the local branch `feature`.
     private static func localName(ofRemoteBranch branch: String) -> String? {
@@ -282,8 +347,17 @@ struct WorktreeSheet: View {
                 )
             }
         }
+        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typedIssueID = self.typedIssueID
         if filter.includes(.branch) {
             candidates += branches.map { Suggestion(kind: .branch, title: $0, detail: String(localized: "Branch")) }
+        }
+        // Between local and remote branches: the issues worth starting on usually aren't pushed yet.
+        if filter.includes(.issue), typedIssueID == nil {
+            let shown = typed.isEmpty && filter == .all ? Array(issues.prefix(Self.recentIssueLimit)) : issues
+            candidates += shown.map(Self.issueSuggestion)
+        }
+        if filter.includes(.branch) {
             candidates += remoteBranches.map { branch in
                 let name = Self.localName(ofRemoteBranch: branch) ?? branch
                 return Suggestion(
@@ -300,11 +374,20 @@ struct WorktreeSheet: View {
             }
         }
 
-        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var rows = FuzzyMatcher.rank(candidates, query: typed, limit: 50) { $0.title }.map { ranked in
             var row = ranked.item
             row.matches = ranked.match.positions
+            // Only for the rows that made it, since each one has its branch name worked out.
+            if case .issue(let issue) = row.kind { row.help = issueHelp(issue) }
             return row
+        }
+        if let typedIssueID {
+            // `#42` or a link means that issue, so no branch is offered for the text itself. Until
+            // the issue is known nothing else is either, so Return can't add something not meant.
+            guard filter.includes(.issue), let issue = knownIssue(typedIssueID) else { return [] }
+            var row = Self.issueSuggestion(issue)
+            row.help = issueHelp(issue)
+            return [row] + rows
         }
         // Needs nothing from the branch list, so it is there before the list has loaded and Return
         // works the moment the sheet is up.
@@ -333,6 +416,19 @@ struct WorktreeSheet: View {
         return rows
     }
 
+    private static func issueSuggestion(_ issue: Issue) -> Suggestion {
+        // One title for matching and showing, so `42` finds the issue and the highlight lines up.
+        Suggestion(kind: .issue(issue), title: "\(issue.label) \(issue.title)", detail: String(localized: "Issue"))
+    }
+
+    private func issueHelp(_ issue: Issue) -> String {
+        let branch = model.newBranchName(fromTyped: issue.branchName) ?? issue.branchName
+        guard let agent = model.issueAgent else {
+            return String(localized: "Creates \(branch) from \(baseBranch)")
+        }
+        return String(localized: "Creates \(branch) from \(baseBranch) and starts \(agent.displayName) on the issue")
+    }
+
     // MARK: Git
 
     private func load() async {
@@ -340,10 +436,14 @@ struct WorktreeSheet: View {
         // Every call below would bring up the system's install dialog.
         guard model.isGitAvailable else {
             loadFailure = AppModel.gitMissingMessage
+            issueFailure = AppModel.gitMissingMessage
             return
         }
         isRepository = await model.git.isRepository(project.folderURL)
         guard isRepository else { return }
+        // Before the branches: with those listed but no row to create one yet, Return would take
+        // the closest existing branch instead of the name that was typed.
+        issueTracker = await model.issueTracker(for: project)
         remoteDefaultBranch = await model.git.remoteDefaultBranch(in: project.folderURL)
         do {
             try await loadBranches()
@@ -368,6 +468,47 @@ struct WorktreeSheet: View {
         remoteBranches = remote
         remoteOnlyNames = Set(remote.compactMap(Self.localName(ofRemoteBranch:)))
         if let kept, let index = suggestions.firstIndex(where: { $0.id == kept }) { selection = index }
+    }
+
+    private func loadIssues() async {
+        guard let tracker = issueTracker else { return }
+        defer { issuesLoaded = true }
+        do {
+            let loaded = try await model.issues(for: project, from: tracker)
+            // Followed by identity, like the branches. A typed query's best match stays selected
+            // rather than giving way to an issue that now ranks above it, and a selection on an
+            // empty list (index 0 of a query nothing matched yet) lands on the best match.
+            let kept = selectedSuggestion?.id
+            issues = loaded
+            issueFailure = nil
+            if let kept, let index = suggestions.firstIndex(where: { $0.id == kept }) { selection = index }
+        } catch is CancellationError {
+            // The sheet closed.
+        } catch {
+            issueFailure = error.localizedDescription
+        }
+    }
+
+    private func lookUpTypedIssue() async {
+        guard let id = pendingLookupID, let tracker = issueTracker else { return }
+        // A retry of the same issue shows progress again, not the last failure.
+        issueLookupFailure = nil
+        // Debounced: `#4` on the way to `#42` shouldn't ask the tracker. Turned off, the answer is
+        // known at once and needs no wait.
+        if model.readsIssues {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+        }
+        do {
+            let issue = try await model.issue(id, for: project, from: tracker)
+            guard !Task.isCancelled else { return }
+            lookedUpIssue = issue
+        } catch is CancellationError {
+            // Typing went on.
+        } catch {
+            guard !Task.isCancelled else { return }
+            issueLookupFailure = (id, error.localizedDescription)
+        }
     }
 
     /// Checked while typing, so a bad name shows up in the list instead of as a git error after Return.
@@ -401,12 +542,14 @@ struct WorktreeSheet: View {
 
     private func add(_ suggestion: Suggestion, releasingLeftover: Bool = false) async {
         workingLabel = switch suggestion.kind {
+        case .issue: String(localized: "Reading Issue…")
         case .create, .placeholder, .branch, .remoteBranch: String(localized: "Creating Worktree…")
         case .worktree, .open: String(localized: "Adding Worktree…")
         }
         defer { isWorking = false }
         do {
             var creation: AppModel.WorktreeCreation?
+            var agentMissing = false
             switch suggestion.kind {
             case .create:
                 creation = try await model.createWorktree(in: project, branch: suggestion.title, createBranch: true)
@@ -423,12 +566,27 @@ struct WorktreeSheet: View {
                 model.addExistingWorktrees([entry], to: project.id)
             case .open(let id):
                 model.select(worktree: id)
+            case .issue(let issue):
+                guard let tracker = issueTracker else { return }
+                let made = try await model.createWorktree(in: project, issue: issue, from: tracker) {
+                    workingLabel = String(localized: "Creating Worktree…")
+                }
+                creation = made.creation
+                agentMissing = made.agent == nil
             }
+            // The worktree exists and is selected behind the sheet; these only say what it is based
+            // on and what didn't start.
+            var notes: [String] = []
             if let fetchFailure = creation?.baseFetchFailure {
-                // The worktree exists and is selected behind the sheet; this only says what it is based on.
-                note = String(localized: "The worktree was created, but its starting point couldn't be fetched first, so it starts from what the last fetch brought.\n\n\(fetchFailure)")
-            } else {
+                notes.append(String(localized: "The worktree was created, but its starting point couldn't be fetched first, so it starts from what the last fetch brought.\n\n\(fetchFailure)"))
+            }
+            if agentMissing {
+                notes.append(String(localized: "No agent that can work on the issue is installed, so the worktree was created without one. Install one, then start it from the worktree."))
+            }
+            if notes.isEmpty {
                 dismiss()
+            } else {
+                note = notes.joined(separator: "\n\n")
             }
         } catch let error as AppModel.LeftoverWorktreeError {
             leftover = (error, suggestion)
@@ -444,7 +602,7 @@ struct WorktreeSheet: View {
 
 extension WorktreeSheet {
     enum Filter: String, CaseIterable, Identifiable {
-        case all, branches, worktrees, sidebar
+        case all, branches, issues, worktrees, sidebar
 
         var id: Self { self }
 
@@ -452,6 +610,7 @@ extension WorktreeSheet {
             switch self {
             case .all: String(localized: "Everything")
             case .branches: String(localized: "Branches")
+            case .issues: String(localized: "Issues")
             case .worktrees: String(localized: "Worktrees on Disk")
             case .sidebar: String(localized: "In the Sidebar")
             }
@@ -461,6 +620,7 @@ extension WorktreeSheet {
             switch self {
             case .all: String(localized: "results")
             case .branches: String(localized: "branches")
+            case .issues: String(localized: "issues")
             case .worktrees: String(localized: "worktrees")
             case .sidebar: String(localized: "sidebar items")
             }
@@ -470,6 +630,7 @@ extension WorktreeSheet {
             switch self {
             case .all: "square.grid.2x2"
             case .branches: "arrow.triangle.branch"
+            case .issues: Suggestion.issueSymbol
             case .worktrees: "folder"
             case .sidebar: "sidebar.left"
             }
@@ -479,6 +640,7 @@ extension WorktreeSheet {
             switch self {
             case .all: String(localized: "Search branches or name a new one")
             case .branches: String(localized: "Search branches or name a new one")
+            case .issues: String(localized: "Search issues by number or title")
             case .worktrees: String(localized: "Search worktrees on disk")
             case .sidebar: String(localized: "Search the sidebar")
             }
@@ -487,6 +649,7 @@ extension WorktreeSheet {
         var emptyMessage: String {
             switch self {
             case .all, .branches: String(localized: "Type a name to create a new branch.")
+            case .issues: String(localized: "This repository has no open issues.")
             case .worktrees: String(localized: "This repository has no other worktrees.")
             case .sidebar: String(localized: "Nothing from this project is in the sidebar.")
             }
@@ -497,6 +660,7 @@ extension WorktreeSheet {
             switch (self, kind) {
             case (.all, _): true
             case (.branches, .branch), (.branches, .create): true
+            case (.issues, .issue): true
             case (.worktrees, .worktree): true
             case (.sidebar, .open): true
             default: false
@@ -514,9 +678,13 @@ extension WorktreeSheet {
             case remoteBranch
             case worktree(URL)
             case open(Worktree.ID)
+            /// Creates a branch named after the issue and starts an agent on it.
+            case issue(Issue)
         }
 
-        enum Category { case create, branch, worktree, open }
+        enum Category { case create, branch, issue, worktree, open }
+
+        static let issueSymbol = "smallcircle.filled.circle"
 
         var kind: Kind
         var title: String
@@ -533,6 +701,7 @@ extension WorktreeSheet {
             case .remoteBranch: "remote:\(title)"
             case .worktree(let path): "worktree:\(path.path)"
             case .open(let id): "open:\(id)"
+            case .issue(let issue): "issue:\(issue.id)"
             }
         }
 
@@ -544,6 +713,7 @@ extension WorktreeSheet {
             case .remoteBranch: "cloud"
             case .worktree: "folder"
             case .open: "arrow.forward.circle"
+            case .issue: Self.issueSymbol
             }
         }
     }
@@ -589,6 +759,8 @@ extension WorktreeSheet {
         worktrees: [GitWorktreeEntry] = [],
         isLoaded: Bool = true,
         isRepository: Bool = true,
+        issues: [Issue] = [],
+        issueFailure: String? = nil,
         failure: String? = nil,
         note: String? = nil
     ) {
@@ -605,6 +777,12 @@ extension WorktreeSheet {
         _worktrees = State(initialValue: worktrees)
         _isLoaded = State(initialValue: isLoaded)
         _isRepository = State(initialValue: isRepository)
+        // A real source, which runs nothing until asked, and previews never ask.
+        let origin = "https://github.com/orbit-labs/orbit.git"
+        _issueTracker = State(initialValue: IssueTracker(source: IssueSources.source(forOrigin: origin, searchPATH: { "" }), origin: origin))
+        _issues = State(initialValue: issues)
+        _issuesLoaded = State(initialValue: true)
+        _issueFailure = State(initialValue: issueFailure)
         _failure = State(initialValue: failure)
         _note = State(initialValue: note)
     }
@@ -614,6 +792,48 @@ private let previewBranches = ["develop", "release/2.0", "spike/metal-renderer"]
 private let previewWorktrees = [
     GitWorktreeEntry(path: PreviewFixtures.root.appending(path: "orbit-hotfix"), branch: "hotfix/2.0.1", isMain: false),
 ]
+private let previewIssues = [
+    (42, "Fix login crash on wake from sleep"),
+    (57, "Sync status stays stale after a rebase"),
+    (61, "Metal renderer drops frames in split view"),
+    (38, "Release notes link opens the wrong page"),
+].map { number, title in
+    Issue(
+        id: String(number), label: "#\(number)", title: title,
+        url: URL(string: "https://github.com/orbit-labs/orbit/issues/\(number)")!
+    )
+}
+
+#Preview("Issues") {
+    WorktreeSheet(
+        previewing: PreviewFixtures.appProject,
+        branches: previewBranches,
+        remoteBranches: ["origin/feat/sync-status"],
+        worktrees: previewWorktrees,
+        issues: previewIssues
+    )
+    .environment(AppModel.preview())
+}
+
+#Preview("Issues filter") {
+    WorktreeSheet(previewing: PreviewFixtures.appProject, query: "crash", filter: .issues, branches: previewBranches, issues: previewIssues)
+        .environment(AppModel.preview())
+}
+
+#Preview("Issues filter, signed out") {
+    WorktreeSheet(
+        previewing: PreviewFixtures.appProject,
+        filter: .issues,
+        branches: previewBranches,
+        issueFailure: "Sign in to GitHub to see issues by running “gh auth login” in Terminal."
+    )
+    .environment(AppModel.preview())
+}
+
+#Preview("Issue typed") {
+    WorktreeSheet(previewing: PreviewFixtures.appProject, query: "#42", branches: previewBranches, issues: previewIssues)
+        .environment(AppModel.preview())
+}
 
 #Preview("Empty") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, branches: previewBranches, worktrees: previewWorktrees)
