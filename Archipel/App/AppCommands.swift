@@ -31,6 +31,7 @@ struct AppCommands: Commands {
             openSettings: { [openSettings] in openSettings() }
         )
         let _ = model.presentHistory = { [actions] in actions.present(.history) }
+        let _ = model.presentArchive = { [actions] in actions.present(.archive) }
         let _ = model.presentBranches = { [actions] id in actions.present(.branches, worktree: id) }
         SidebarCommands()
         CommandGroup(after: .appInfo) { UpdateMenuItem(updater: updater) }
@@ -289,6 +290,19 @@ struct AppActions {
 
     func removeSelectedWorktree() {
         model.requestRemoval(of: removableWorktrees)
+    }
+
+    var archivableWorktrees: [Worktree] {
+        removableWorktrees.filter(model.canArchive)
+    }
+
+    var archiveWorktreesTitle: String {
+        let count = archivableWorktrees.count
+        return count > 1 ? String(localized: "Archive \(count) Worktrees") : String(localized: "Archive Worktree")
+    }
+
+    func archiveSelectedWorktrees() {
+        model.requestArchive(of: archivableWorktrees)
     }
 
     private var worktreesToMarkRead: [Worktree] {
@@ -722,8 +736,12 @@ private struct ProjectMenuItems: View {
             .disabled(actions.worktreeForBranchSwitch == nil)
         Button("Rename Branch…", systemImage: "pencil") { actions.renameBranch() }
             .disabled(actions.worktreeForBranchRename == nil)
+        Button(actions.archiveWorktreesTitle, systemImage: "archivebox") { actions.archiveSelectedWorktrees() }
+            .disabled(actions.archivableWorktrees.isEmpty)
         Button(actions.removeWorktreesTitle, systemImage: "minus.circle") { actions.removeSelectedWorktree() }
             .disabled(actions.removableWorktrees.isEmpty)
+        Button("Show Archive…", systemImage: "archivebox") { model.showArchive() }
+            .disabled(model.archiveEntries.isEmpty)
         Divider()
         Button("Commit…", systemImage: "checkmark.circle") { actions.startCommit() }
             .keyboardShortcut("c", modifiers: [.command, .option])

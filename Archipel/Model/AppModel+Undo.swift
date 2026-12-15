@@ -79,6 +79,28 @@ extension AppModel {
         registerRestore(removal, comments: comments)
     }
 
+    // MARK: Archive
+
+    /// One undo for a whole batch. Restoring runs git and can fail, so there is no redo: archiving
+    /// again goes through the menu, which asks when it has to.
+    func registerArchiveUndo(of ids: [Worktree.ID]) {
+        let name = ids.count == 1 ? String(localized: "Archive Worktree") : String(localized: "Archive Worktrees")
+        registerUndo(name) { $0.restoreArchivedWorktrees(ids) }
+    }
+
+    func registerArchiveUndo(ofIsland id: Island.ID) {
+        registerUndo(String(localized: "Archive Island")) { $0.restoreArchivedIslandForUndo(id) }
+    }
+
+    private func restoreArchivedIslandForUndo(_ id: Island.ID) {
+        guard restoreArchivedIsland(id) else { return }
+        // Through the request, so redoing it still asks while an agent is at work.
+        registerUndo(String(localized: "Archive Island")) { model in
+            guard let island = model.workspace.island(id: id), model.canArchive(island) else { return NSSound.beep() }
+            model.requestArchive(of: island)
+        }
+    }
+
     // MARK: Renames
 
     func setTitle(ofSession id: Session.ID, to title: String, custom: Bool) {

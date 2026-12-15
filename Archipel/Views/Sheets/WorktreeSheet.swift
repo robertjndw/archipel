@@ -234,6 +234,7 @@ struct WorktreeSheet: View {
         switch selected?.kind {
         case .create, .placeholder: String(localized: "Create")
         case .open: String(localized: "Open")
+        case .archived: String(localized: "Restore")
         default: String(localized: "Add")
         }
     }
@@ -243,6 +244,8 @@ struct WorktreeSheet: View {
         case nil: false
         case .create: !createNameInvalid && loadFailure == nil
         case .placeholder: isRepository && loadFailure == nil
+        // Undo or the archive list may be bringing it back already.
+        case .archived(let id): !model.restoringWorktrees.contains(id)
         default: true
         }
     }
@@ -254,12 +257,22 @@ struct WorktreeSheet: View {
 
     /// What typing would create, or nil when that branch already exists. A remote branch counts as
     /// existing, with or without the configured prefix: someone who types its name means that
-    /// branch, not a new and unrelated one off the base.
+    /// branch, not a new and unrelated one off the base. So does the branch of an archived
+    /// worktree, even one deleted since: restoring recreates it, and a new branch of that name
+    /// would stand in the way.
     private var createName: String? {
         // Until the branches are known, a name that exists would be offered as a new branch.
         guard isLoaded, let name = model.newBranchName(fromTyped: query), !allBranches.contains(name) else { return nil }
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return remoteOnlyNames.contains(name) || remoteOnlyNames.contains(typed) ? nil : name
+        let taken = remoteOnlyNames.union(archivedWorktrees.compactMap(\.worktree.branch))
+        return taken.contains(name) || taken.contains(typed) ? nil : name
+    }
+
+    /// The project's archived worktrees that can come back. One still on its way in has a folder
+    /// to delete first.
+    private var archivedWorktrees: [ArchivedWorktree] {
+        let current = model.workspace.project(id: project.id) ?? project
+        return current.archivedWorktrees.filter { !model.archivingWorktrees.contains($0.id) }
     }
 
     /// `origin/feature` is offered as the local branch `feature`.
@@ -283,7 +296,20 @@ struct WorktreeSheet: View {
             }
         }
         if filter.includes(.branch) {
-            candidates += branches.map { Suggestion(kind: .branch, title: $0, detail: String(localized: "Branch")) }
+            // In place of its branch, which adding afresh would give a worktree without the
+            // archived one's sessions and saved changes. Listed whether or not the branch still
+            // exists: restoring recreates it.
+            let archived = archivedWorktrees
+            let archivedBranches = Set(archived.compactMap(\.worktree.branch))
+            candidates += archived.map { entry in
+                Suggestion(
+                    kind: .archived(entry.id),
+                    title: entry.worktree.displayName,
+                    detail: String(localized: "Archived"),
+                    help: String(localized: "Restores the worktree at \(entry.worktree.path.abbreviatedPath) with its sessions")
+                )
+            }
+            candidates += branches.filter { !archivedBranches.contains($0) }.map { Suggestion(kind: .branch, title: $0, detail: String(localized: "Branch")) }
             candidates += remoteBranches.map { branch in
                 let name = Self.localName(ofRemoteBranch: branch) ?? branch
                 return Suggestion(
@@ -400,9 +426,11 @@ struct WorktreeSheet: View {
     }
 
     private func add(_ suggestion: Suggestion, releasingLeftover: Bool = false) async {
+        if case .archived(let id) = suggestion.kind { return await restore(id, name: suggestion.title) }
         workingLabel = switch suggestion.kind {
         case .create, .placeholder, .branch, .remoteBranch: String(localized: "Creating Worktree…")
         case .worktree, .open: String(localized: "Adding Worktree…")
+        case .archived: String(localized: "Restoring Worktree…")
         }
         defer { isWorking = false }
         do {
@@ -423,6 +451,9 @@ struct WorktreeSheet: View {
                 model.addExistingWorktrees([entry], to: project.id)
             case .open(let id):
                 model.select(worktree: id)
+            case .archived:
+                // Restored by `restore(_:name:)`, which Cancel does not stop.
+                return
             }
             if let fetchFailure = creation?.baseFetchFailure {
                 // The worktree exists and is selected behind the sheet; this only says what it is based on.
@@ -436,6 +467,39 @@ struct WorktreeSheet: View {
             // Cancel was pressed, or the project went away meanwhile. Nothing to report either way.
         } catch {
             failure = error.localizedDescription
+        }
+    }
+
+    /// Unlike creating a worktree, Cancel does not stop this, so a worktree is never left half
+    /// restored. If the sheet is gone by the time it finishes, the result is shown as an alert.
+    private func restore(_ id: Worktree.ID, name: String) async {
+        workingLabel = String(localized: "Restoring Worktree…")
+        defer { isWorking = false }
+        let model = model
+        // A task of its own, so cancelling `addTask` does not reach it.
+        let outcome = await Task { try await model.restoreArchivedWorktree(id) }.result
+        // Cancel and the sheet going away both cancel `addTask`.
+        let isClosed = Task.isCancelled
+        switch outcome {
+        case .success(let kept):
+            if isClosed {
+                if let kept { model.problem = kept }
+            } else if let kept {
+                // The worktree is back and selected behind the sheet; this says where its
+                // changes are.
+                note = kept
+            } else {
+                dismiss()
+            }
+        case .failure(is CancellationError):
+            // The project went away meanwhile. Nothing to report.
+            break
+        case .failure(let error):
+            if isClosed {
+                model.problem = String(localized: "The worktree \(name) couldn't be restored. \(error.localizedDescription)")
+            } else {
+                failure = error.localizedDescription
+            }
         }
     }
 }
@@ -514,6 +578,8 @@ extension WorktreeSheet {
             case remoteBranch
             case worktree(URL)
             case open(Worktree.ID)
+            /// An archived worktree of this project, which comes back with its sessions.
+            case archived(Worktree.ID)
         }
 
         enum Category { case create, branch, worktree, open }
@@ -533,6 +599,7 @@ extension WorktreeSheet {
             case .remoteBranch: "remote:\(title)"
             case .worktree(let path): "worktree:\(path.path)"
             case .open(let id): "open:\(id)"
+            case .archived(let id): "archived:\(id)"
             }
         }
 
@@ -544,6 +611,7 @@ extension WorktreeSheet {
             case .remoteBranch: "cloud"
             case .worktree: "folder"
             case .open: "arrow.forward.circle"
+            case .archived: "archivebox"
             }
         }
     }
@@ -623,6 +691,13 @@ private let previewWorktrees = [
 #Preview("Typing") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, query: "rel", branches: previewBranches, worktrees: previewWorktrees)
         .environment(AppModel.preview())
+}
+
+#Preview("Archived branch") {
+    var workspace = PreviewFixtures.workspace
+    workspace.archiveWorktree(id: PreviewFixtures.fixWorktreeID)
+    return WorktreeSheet(previewing: PreviewFixtures.appProject, query: "fix", branches: previewBranches + [PreviewFixtures.fixWorktree.branch ?? ""])
+        .environment(AppModel(preview: workspace, activities: PreviewFixtures.activities))
 }
 
 #Preview("Remote branch") {

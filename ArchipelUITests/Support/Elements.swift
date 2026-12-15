@@ -122,6 +122,11 @@ extension ArchipelUITestCase {
         paletteRows.matching(NSPredicate(format: "label BEGINSWITH %@", title)).element(boundBy: 0)
     }
 
+    /// A row of the palette's archive list, by the branch or island name it is titled with.
+    func archiveRow(_ title: String) -> XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "palette.archive.row.\(title)").element(boundBy: 0)
+    }
+
     // MARK: Chat
 
     /// The text view prompts are typed into. The ended bar takes its place once the agent is gone.

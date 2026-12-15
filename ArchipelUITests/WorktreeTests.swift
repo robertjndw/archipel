@@ -513,4 +513,155 @@ final class WorktreeTests: ArchipelUITestCase {
         XCTAssertEqual(rename?.isEnabled, false, "Renaming a published branch leaves the old one on the remote.")
         app.typeKey(.escape, modifierFlags: [])
     }
+
+    // MARK: Archive
+
+    private func showArchive() {
+        chooseMenu("Project", "Show Archive…")
+        assertExists(paletteField, "Show Archive… should open the palette.")
+    }
+
+    /// The worktrees the saved workspace holds in its projects' archives.
+    private func savedArchivedBranches() throws -> [String?] {
+        try sandbox.savedWorkspace().islands.flatMap(\.projects).flatMap(\.archivedWorktrees).map(\.worktree.branch)
+    }
+
+    /// Edit > Undo is disabled until the archive has finished and registered it, and the menu is
+    /// read when it opens.
+    private func waitForUndo() {
+        let entry = menuItem("Edit", "Undo")
+        waitUntil("Edit > Undo is enabled") {
+            self.app.menuBars.menuBarItems["Edit"].click()
+            let ready = entry.exists && entry.isEnabled
+            self.app.typeKey(.escape, modifierFlags: [])
+            return ready
+        }
+    }
+
+    func testArchivingAWorktreeKeepsItsFilesAndRestoringBringsThemBack() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        let checkout = FixtureRepository(url: feature.path, home: repository.home)
+        try checkout.commit("feature.txt", "committed on the branch\n", message: "add feature file")
+        // Tracked and modified, and untracked: the two kinds of file a plain branch does not keep.
+        try checkout.write("notes.txt", "first line\nedited line\n")
+        try checkout.write("scratch.txt", "never added\n")
+        let head = try checkout.sha(of: "HEAD")
+        try launch(with: repository.workspace(linkedWorktrees: [feature]))
+
+        sidebarWorktree("feature").click()
+        assertExists(mainWindow(titled: "fixture - feature"), "The feature worktree should be selected.")
+        chooseMenu("Project", "Archive Worktree")
+
+        assertGone(sidebarWorktree("feature"), "An archived worktree should leave the sidebar.")
+        waitUntil("the folder is deleted and git has forgotten the worktree") {
+            try !FileManager.default.fileExists(atPath: feature.path.path) && repository.worktreePaths == [repository.url.path]
+        }
+        XCTAssertFalse(sheet.exists, "Archiving a worktree nobody works in must not ask anything.")
+        XCTAssertTrue(try repository.branches.contains("feature"), "The branch is kept for the restore.")
+        XCTAssertFalse(try repository.git("for-each-ref", "refs/archipel").isEmpty, "The uncommitted files should be kept in a ref.")
+        waitUntil("the entry is saved") { try savedArchivedBranches() == ["feature"] }
+
+        showArchive()
+        assertExists(archiveRow("feature"), "The archive should list the worktree.")
+        app.typeKey(.return, modifierFlags: [])
+
+        assertExists(sidebarWorktree("feature"), "Restoring should bring the row back.")
+        waitUntil("the folder is back where it was") { FileManager.default.fileExists(atPath: feature.path.path) }
+        XCTAssertEqual(try checkout.currentBranch, "feature")
+        XCTAssertEqual(try checkout.sha(of: "HEAD"), head, "The branch should be where it was.")
+        XCTAssertEqual(try checkout.contents(of: "feature.txt"), "committed on the branch\n")
+        XCTAssertEqual(try checkout.contents(of: "notes.txt"), "first line\nedited line\n")
+        XCTAssertEqual(try checkout.contents(of: "scratch.txt"), "never added\n")
+        // Still uncommitted, and not staged for the user.
+        XCTAssertEqual(try checkout.git("diff", "HEAD", "--name-only"), "notes.txt")
+        XCTAssertEqual(try checkout.git("ls-files", "--others", "--exclude-standard"), "scratch.txt")
+        XCTAssertEqual(try repository.worktreePaths, [repository.url.path, feature.path.path])
+        waitUntil("nothing is left under refs/archipel") { try repository.git("for-each-ref", "refs/archipel").isEmpty }
+        waitUntil("the entry is gone from the saved workspace") { try savedArchivedBranches().isEmpty }
+    }
+
+    func testUndoBringsBackAnArchivedWorktree() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        let checkout = FixtureRepository(url: feature.path, home: repository.home)
+        try checkout.write("scratch.txt", "never added\n")
+        try launch(with: repository.workspace(linkedWorktrees: [feature]))
+
+        sidebarWorktree("feature").click()
+        assertExists(mainWindow(titled: "fixture - feature"), "The feature worktree should be selected.")
+        chooseMenu("Project", "Archive Worktree")
+        assertGone(sidebarWorktree("feature"), "An archived worktree should leave the sidebar.")
+        waitUntil("the folder is deleted") { !FileManager.default.fileExists(atPath: feature.path.path) }
+        waitForUndo()
+        undo()
+
+        assertExists(sidebarWorktree("feature"), "Undo should bring the row back.")
+        waitUntil("the folder is back with its untracked file") {
+            try checkout.contents(of: "scratch.txt") == "never added\n"
+        }
+        XCTAssertEqual(try repository.worktreePaths, [repository.url.path, feature.path.path])
+        waitUntil("the entry is gone from the saved workspace") { try savedArchivedBranches().isEmpty }
+    }
+
+    func testArchivingTwoPickedWorktreesAtOnce() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let first = try repository.addWorktree(branch: "first", in: sandbox.worktreesRoot)
+        let second = try repository.addWorktree(branch: "second", in: sandbox.worktreesRoot)
+        let third = try repository.addWorktree(branch: "third", in: sandbox.worktreesRoot)
+        try launch(with: repository.workspace(linkedWorktrees: [first, second, third]))
+
+        sidebarWorktree("first").click()
+        XCUIElement.perform(withKeyModifiers: .command) { sidebarWorktree("third").click() }
+        sidebarWorktree("third").rightClick()
+        chooseContextMenu("Archive 2 Worktrees")
+
+        assertGone(sidebarWorktree("first"), "The first picked worktree should leave the sidebar.")
+        assertGone(sidebarWorktree("third"), "The second picked worktree should leave the sidebar.")
+        assertExists(sidebarWorktree("second"), "A worktree that was not picked stays.")
+        waitUntil("both folders are gone and git lists the rest") {
+            try !FileManager.default.fileExists(atPath: first.path.path) && !FileManager.default.fileExists(atPath: third.path.path)
+                && repository.worktreePaths == [repository.url.path, second.path.path]
+        }
+        waitUntil("both entries are saved") { try savedArchivedBranches().compactMap { $0 }.sorted() == ["first", "third"] }
+
+        // One undo for the batch.
+        waitForUndo()
+        undo()
+        assertExists(sidebarWorktree("first"), "Undo should bring the first worktree back.")
+        assertExists(sidebarWorktree("third"), "Undo should bring the second worktree back.")
+        waitUntil("both folders are back") {
+            FileManager.default.fileExists(atPath: first.path.path) && FileManager.default.fileExists(atPath: third.path.path)
+        }
+    }
+
+    func testDeletingFromTheArchiveDropsTheEntryAndItsMergedBranch() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        // Level with main, so the branch has nothing unmerged and goes with the entry.
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        try launch(with: repository.workspace(linkedWorktrees: [feature]))
+
+        sidebarWorktree("feature").click()
+        assertExists(mainWindow(titled: "fixture - feature"), "The feature worktree should be selected.")
+        chooseMenu("Project", "Archive Worktree")
+        assertGone(sidebarWorktree("feature"), "An archived worktree should leave the sidebar.")
+        waitUntil("the entry is saved") { try savedArchivedBranches() == ["feature"] }
+        waitUntil("the folder is deleted") { !FileManager.default.fileExists(atPath: feature.path.path) }
+
+        showArchive()
+        assertExists(archiveRow("feature"), "The archive should list the worktree.")
+        app.typeKey(.delete, modifierFlags: .command)
+        let delete = dialogButton("Delete")
+        assertExists(delete, "Deleting from the archive should ask first.")
+        delete.click()
+
+        assertGone(archiveRow("feature"), "The deleted entry should leave the list.")
+        waitUntil("the entry, its ref and its branch are gone") {
+            try savedArchivedBranches().isEmpty
+                && repository.git("for-each-ref", "refs/archipel").isEmpty
+                && repository.branches == ["main"]
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: feature.path.path), "Deleting must not bring the folder back.")
+        XCTAssertFalse(sidebarWorktree("feature").exists, "Nothing should come back to the sidebar.")
+    }
 }

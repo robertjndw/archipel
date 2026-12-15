@@ -154,9 +154,10 @@ extension AppModel {
 /// What the confirmations say, shared by the context menus and the palette.
 extension AppModel {
     func deletionMessage(for island: Island) -> String {
-        island.projects.count == 1
+        let removed = island.projects.count == 1
             ? String(localized: "Its project is removed from Archipel and its sessions are closed. Nothing is deleted from disk.")
             : String(localized: "Its \(island.projects.count) projects are removed from Archipel and their sessions are closed. Nothing is deleted from disk.")
+        return removed + Self.forgottenArchiveNote(count: island.projects.reduce(0) { $0 + $1.archivedWorktrees.count })
     }
 
     func removalMessage(for project: Project) -> String {
@@ -168,6 +169,16 @@ extension AppModel {
         default: String(localized: " and its sessions are closed, including \(working) agents that are still running")
         }
         return String(localized: "The project is removed from Archipel\(closing). Nothing is deleted from disk.")
+            + Self.forgottenArchiveNote(count: project.archivedWorktrees.count)
+    }
+
+    /// Archived worktrees live on their project and go with it. What git holds for them stays.
+    private static func forgottenArchiveNote(count: Int) -> String {
+        switch count {
+        case 0: ""
+        case 1: String(localized: " Its archived worktree is forgotten too. Its branch and saved changes stay in the repository.")
+        default: String(localized: " Its \(count) archived worktrees are forgotten too. Their branches and saved changes stay in the repository.")
+        }
     }
 
     /// An island with nothing in it goes without asking, as from its context menu.

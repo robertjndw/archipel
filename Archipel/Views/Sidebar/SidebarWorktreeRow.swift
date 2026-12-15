@@ -453,6 +453,9 @@ struct SidebarWorktreeMenu: View {
         if worktree.isMain {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Primary Checkout Can't Be Removed"), symbol: "lock", isEnabled: false) {}))
         } else {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Archive Worktree"), symbol: "archivebox", isEnabled: model.canArchive(worktree)) {
+                model.requestArchive(of: [worktree])
+            }))
             entries.append(.button(SidebarMenuButton(title: String(localized: "Remove Worktree…"), symbol: "trash", isDestructive: true) {
                 removing.wrappedValue = worktree
             }))
@@ -502,6 +505,12 @@ struct SidebarBatchMenu: View {
         let removable = worktrees.filter { !$0.isMain }
         if !removable.isEmpty {
             Divider()
+            let archivable = removable.filter(model.canArchive)
+            if !archivable.isEmpty {
+                Button(archivable.count == 1 ? "Archive 1 Worktree" : "Archive \(archivable.count) Worktrees", systemImage: "archivebox") {
+                    model.requestArchive(of: archivable)
+                }
+            }
             Button(removable.count == 1 ? "Remove Worktree…" : "Remove \(removable.count) Worktrees…", systemImage: "trash", role: .destructive) {
                 model.requestRemoval(of: removable)
             }

@@ -32,6 +32,8 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
     /// are what tells a moved copy of this repository from another one that happens to have the
     /// same branches. Nil until first seen, and for a folder that is not a repository.
     public var rootCommits: [String]?
+    /// Worktrees archived out of this project. They live here so they follow the project to another island.
+    public var archivedWorktrees: [ArchivedWorktree]
 
     public init(
         id: UUID = UUID(),
@@ -45,7 +47,8 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
         worktreesDirectory: URL? = nil,
         baseBranch: String? = nil,
         dismissedWorktreePaths: Set<String> = [],
-        rootCommits: [String]? = nil
+        rootCommits: [String]? = nil,
+        archivedWorktrees: [ArchivedWorktree] = []
     ) {
         self.id = id
         self.name = name
@@ -59,6 +62,7 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
         self.baseBranch = baseBranch
         self.dismissedWorktreePaths = dismissedWorktreePaths
         self.rootCommits = rootCommits
+        self.archivedWorktrees = archivedWorktrees
     }
 
     public init(from decoder: any Decoder) throws {
@@ -75,6 +79,7 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
         baseBranch = try c.decodeIfPresent(String.self, forKey: .baseBranch)
         dismissedWorktreePaths = try c.decodeIfPresent(Set<String>.self, forKey: .dismissedWorktreePaths) ?? []
         rootCommits = try c.decodeIfPresent([String].self, forKey: .rootCommits)
+        archivedWorktrees = try c.decodeIfPresent([ArchivedWorktree].self, forKey: .archivedWorktrees) ?? []
     }
 
     /// The key detection and dismissal compare by, so `/a/b` and `/a/b/` are the same worktree.

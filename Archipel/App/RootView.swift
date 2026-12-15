@@ -114,6 +114,18 @@ struct RootView: View {
         } message: { project in
             Text(model.removalMessage(for: project))
         }
+        .confirmationDialog(model.archiveConfirmation?.title ?? "", item: $model.archiveConfirmation) { confirmation in
+            Button(confirmation.confirmLabel, role: .destructive) { model.resolve(confirmation) }
+            Button("Cancel", role: .cancel) {}
+        } message: { confirmation in
+            Text(confirmation.message)
+        }
+        .confirmationDialog(model.archiveDeletionRequest?.title ?? "", item: $model.archiveDeletionRequest) { request in
+            Button("Delete", role: .destructive) { model.resolve(request) }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
+        }
         .confirmationDialog("Release \(model.branchReleaseRequest?.error.branch ?? "")?", item: $model.branchReleaseRequest) { request in
             Button("Release Branch", role: .destructive) { model.resolve(request) }
         } message: { request in
