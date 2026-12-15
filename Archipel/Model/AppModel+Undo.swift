@@ -84,12 +84,37 @@ extension AppModel {
     /// One undo for a whole batch. Restoring runs git and can fail, so there is no redo: archiving
     /// again goes through the menu, which asks when it has to.
     func registerArchiveUndo(of ids: [Worktree.ID]) {
-        let name = ids.count == 1 ? String(localized: "Archive Worktree") : String(localized: "Archive Worktrees")
-        registerUndo(name) { $0.restoreArchivedWorktrees(ids) }
+        registerUndo(Self.archiveUndoName(for: .worktrees(ids))) { model in
+            // Restored or deleted from the archive list since.
+            let archived = ids.filter { model.workspace.archivedWorktree(id: $0) != nil }
+            guard !archived.isEmpty else { return NSSound.beep() }
+            model.restoreArchivedWorktrees(archived)
+        }
+    }
+
+    private static func archiveUndoName(for target: ArchiveNotice.Target) -> String {
+        switch target {
+        case .worktrees(let ids) where ids.count > 1: String(localized: "Archive Worktrees")
+        case .worktrees: String(localized: "Archive Worktree")
+        case .island: String(localized: "Archive Island")
+        }
+    }
+
+    /// The notice's Undo. Through the undo manager while the archive is the last thing on it, so
+    /// Edit > Undo does not offer it a second time. Something done since keeps its own undo.
+    func undoArchive(_ notice: ArchiveNotice) {
+        guard notice.phase == .archived else { return }
+        if let undo = windowUndoManager, undo.canUndo, undo.undoActionName == Self.archiveUndoName(for: notice.target) {
+            return undo.undo()
+        }
+        switch notice.target {
+        case .worktrees(let ids): restoreArchivedWorktrees(ids)
+        case .island(let id): restoreArchivedIsland(id)
+        }
     }
 
     func registerArchiveUndo(ofIsland id: Island.ID) {
-        registerUndo(String(localized: "Archive Island")) { $0.restoreArchivedIslandForUndo(id) }
+        registerUndo(Self.archiveUndoName(for: .island(id))) { $0.restoreArchivedIslandForUndo(id) }
     }
 
     private func restoreArchivedIslandForUndo(_ id: Island.ID) {

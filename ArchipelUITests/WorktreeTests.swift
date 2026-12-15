@@ -604,6 +604,53 @@ final class WorktreeTests: ArchipelUITestCase {
         waitUntil("the entry is gone from the saved workspace") { try savedArchivedBranches().isEmpty }
     }
 
+    func testTheNoticeInTheSidebarUndoesAnArchive() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        try launch(with: repository.workspace(linkedWorktrees: [feature]))
+
+        sidebarWorktree("feature").click()
+        assertExists(mainWindow(titled: "fixture - feature"), "The feature worktree should be selected.")
+        app.typeKey("a", modifierFlags: [.command, .control])
+        assertGone(sidebarWorktree("feature"), "An archived worktree should leave the sidebar.")
+        assertExists(archiveNoticeUndo, "The sidebar should offer to undo the archive.")
+        archiveNoticeUndo.click()
+
+        assertExists(sidebarWorktree("feature"), "Undo should bring the row back.")
+        assertGone(archiveNoticeUndo, "The notice should go once the worktree is back.")
+        waitUntil("the folder is back") { FileManager.default.fileExists(atPath: feature.path.path) }
+        waitUntil("the entry is gone from the saved workspace") { try savedArchivedBranches().isEmpty }
+    }
+
+    func testTheArchiveListComesBackAfterADeletion() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let first = try repository.addWorktree(branch: "first", in: sandbox.worktreesRoot)
+        let second = try repository.addWorktree(branch: "second", in: sandbox.worktreesRoot)
+        try launch(with: repository.workspace(linkedWorktrees: [first, second]))
+
+        for name in ["first", "second"] {
+            sidebarWorktree(name).click()
+            assertExists(mainWindow(titled: "fixture - \(name)"), "The worktree should be selected.")
+            chooseMenu("Project", "Archive Worktree")
+            assertGone(sidebarWorktree(name), "An archived worktree should leave the sidebar.")
+        }
+        waitUntil("both entries are saved") { try savedArchivedBranches().count == 2 }
+        waitUntil("both folders are deleted") {
+            !FileManager.default.fileExists(atPath: first.path.path) && !FileManager.default.fileExists(atPath: second.path.path)
+        }
+
+        showArchive()
+        // Newest first, so the selected row is the second one.
+        assertExists(archiveRow("second"), "The archive should list the worktree.")
+        app.typeKey(.delete, modifierFlags: .command)
+        let delete = dialogButton("Delete")
+        assertExists(delete, "Deleting from the archive should ask first.")
+        delete.click()
+
+        assertExists(archiveRow("first"), "The list should come back with what is left.")
+        assertGone(archiveRow("second"), "The deleted entry should leave the list.")
+    }
+
     func testArchivingTwoPickedWorktreesAtOnce() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         let first = try repository.addWorktree(branch: "first", in: sandbox.worktreesRoot)

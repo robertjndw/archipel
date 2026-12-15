@@ -100,7 +100,7 @@ private struct PalettePanel: View {
                     canUndo: isHistory && palette.pendingDeletion != nil
                 )
                 .frame(height: 28)
-                if palette.isLoadingFiles || palette.switchingToBranch != nil || palette.restoringArchiveName != nil {
+                if palette.isLoadingFiles || palette.switchingToBranch != nil {
                     OrbitIndicator().controlSize(.small)
                 }
             }
@@ -131,6 +131,12 @@ private struct PalettePanel: View {
         // A tap on the panel itself must not reach the dismissing backdrop.
         .contentShape(.rect(cornerRadius: Chrome.panelRadius))
         .onTapGesture {}
+    }
+
+    /// While a row is being restored the others are dimmed, not the row itself.
+    private func opacity(of row: PaletteRow) -> Double {
+        if row.isWorking { return 1 }
+        return row.isEnabled && palette.restoringArchiveName == nil ? 1 : 0.5
     }
 
     private var isHistory: Bool { palette.mode == .history }
@@ -193,7 +199,7 @@ private struct PalettePanel: View {
                         ForEach(Array(palette.rows.enumerated()), id: \.element.id) { index, row in
                             PaletteRowView(row: row, isSelected: index == palette.selection, cornerRadius: Chrome.panelRadius - rowInset)
                                 .frame(height: rowHeight)
-                                .opacity(row.isEnabled ? 1 : 0.5)
+                                .opacity(opacity(of: row))
                                 .help(row.help ?? "")
                                 .contentShape(.rect)
                                 .onTapGesture { palette.activate(index) }
@@ -470,7 +476,7 @@ private struct PaletteRowView: View {
             if let trailing = row.trailingText {
                 Text(verbatim: trailing)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .shimmer(isActive: row.isWorking)
                     .monospacedDigit()
                     .lineLimit(1)
             }

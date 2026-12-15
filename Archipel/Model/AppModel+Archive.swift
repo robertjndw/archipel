@@ -48,6 +48,37 @@ struct ArchiveConfirmation: Identifiable {
     let title: String
     let message: String
     let confirmLabel: String
+    /// Set when confirming loses something for good. Archiving alone can be undone, so its button
+    /// is not a red one.
+    let isDestructive: Bool
+}
+
+/// What the line above the island switcher says about the last archive: that it is under way, that
+/// it is done and can be undone, or that it is being undone.
+struct ArchiveNotice: Equatable {
+    enum Target: Equatable {
+        case worktrees([Worktree.ID])
+        case island(Island.ID)
+    }
+
+    enum Phase {
+        case archiving, archived, restoring
+    }
+
+    /// Tells an archive that finishes whether the notice is still about it.
+    var id = UUID()
+    var phase: Phase
+    var target: Target
+    /// The worktree or island, or how many worktrees.
+    var subject: String
+
+    var text: String {
+        switch phase {
+        case .archiving: String(localized: "Archiving \(subject)…")
+        case .archived: String(localized: "Archived \(subject)")
+        case .restoring: String(localized: "Restoring \(subject)…")
+        }
+    }
 }
 
 /// Deleting something from the archive, which cannot be undone.
@@ -75,11 +106,12 @@ extension AppModel {
     // MARK: Listing
 
     /// Archived worktrees of live projects and archived islands, newest first. A worktree still on
-    /// its way in is left out: until its folder is gone it can neither be restored nor deleted.
+    /// its way in is left out: until its folder is gone it can neither be restored nor deleted. One
+    /// being deleted is left out too, and comes back if that fails.
     var archiveEntries: [ArchiveEntry] {
         let worktrees = workspace.islands.flatMap(\.projects).flatMap { project in
             project.archivedWorktrees
-                .filter { !archivingWorktrees.contains($0.id) }
+                .filter { !archivingWorktrees.contains($0.id) && !deletingArchivedWorktrees.contains($0.id) }
                 .map { ArchiveEntry(kind: .worktree($0, project: project)) }
         }
         let islands = workspace.archivedIslands.map { ArchiveEntry(kind: .island($0)) }
@@ -90,7 +122,67 @@ extension AppModel {
         presentArchive?()
     }
 
+    /// Called when the dialog that asks about a deletion has gone, whatever the answer was. The
+    /// list had to make room for it and comes back, so several entries can go one after the other.
+    func returnToArchive() {
+        guard returnsToArchive else { return }
+        returnsToArchive = false
+        // A turn later: AppKit still counts the dialog as attached while it says it ended.
+        Task {
+            if archiveEntries.isEmpty { focusFocusedTabSoon() } else { showArchive() }
+        }
+    }
+
+    // MARK: The notice in the sidebar
+
+    /// How long an archive offers Undo before the notice goes. Edit > Undo still works after it.
+    private static let archiveNoticeDuration = Duration.seconds(8)
+
+    /// Shows `notice` in place of any other.
+    private func show(_ notice: ArchiveNotice) {
+        archiveNotice = notice
+        holdArchiveNotice(false)
+        // Only the outcome is worth interrupting VoiceOver for.
+        if notice.phase == .archived { CommandPaletteModel.announce(notice.text) }
+    }
+
+    /// The pointer on the notice keeps it up, and starts its time over when it leaves.
+    func holdArchiveNotice(_ isHeld: Bool) {
+        archiveNoticeExpiry?.cancel()
+        archiveNoticeExpiry = nil
+        guard !isHeld, let notice = archiveNotice, notice.phase == .archived else { return }
+        archiveNoticeExpiry = Task { [weak self] in
+            try? await Task.sleep(for: Self.archiveNoticeDuration)
+            guard !Task.isCancelled, self?.archiveNotice == notice else { return }
+            self?.archiveNotice = nil
+        }
+    }
+
+    /// Its Undo would find nothing once the thing was restored or deleted some other way.
+    private func dropArchiveNotice(about target: ArchiveNotice.Target) {
+        guard let notice = archiveNotice, notice.phase == .archived else { return }
+        let isStale = switch (notice.target, target) {
+        case (.worktrees(let shown), .worktrees(let gone)): !Set(shown).isDisjoint(with: gone)
+        case (.island(let shown), .island(let gone)): shown == gone
+        default: false
+        }
+        if isStale { archiveNotice = nil }
+    }
+
+    private static func noticeSubject(names: [String]) -> String {
+        names.count == 1 ? names[0] : String(localized: "\(names.count) worktrees")
+    }
+
     // MARK: Archiving worktrees
+
+    /// True for a worktree whose branch was merged, so it is likely done with. Its row then
+    /// offers Archive next to New Session.
+    func suggestsArchiving(_ worktree: Worktree) -> Bool {
+        guard let lookup = gitState(for: worktree.id)?.pullRequestLookup, lookup.branch == worktree.branch,
+              lookup.pullRequest?.state == .merged
+        else { return false }
+        return canArchive(worktree)
+    }
 
     /// Archiving deletes the folder, so it needs git, a folder, and a workspace that can be saved:
     /// the entry on disk is the only thing that knows how to bring the folder back.
@@ -128,6 +220,10 @@ extension AppModel {
         let worktrees = ids.compactMap { workspace.worktree(id: $0) }.filter(canArchive)
         guard !worktrees.isEmpty else { return }
         archivingWorktrees.formUnion(worktrees.map(\.id))
+        let notice = ArchiveNotice(
+            phase: .archiving, target: .worktrees(worktrees.map(\.id)), subject: Self.noticeSubject(names: worktrees.map(\.displayName))
+        )
+        show(notice)
         Task {
             var archived: [Worktree.ID] = []
             var failures: [(name: String, reason: String)] = []
@@ -143,6 +239,15 @@ extension AppModel {
                 archivingWorktrees.remove(worktree.id)
             }
             if !archived.isEmpty { registerArchiveUndo(of: archived) }
+            // A later archive may have taken the line over.
+            if archiveNotice?.id == notice.id {
+                if archived.isEmpty {
+                    archiveNotice = nil
+                } else {
+                    let names = worktrees.filter { archived.contains($0.id) }.map(\.displayName)
+                    show(ArchiveNotice(id: notice.id, phase: .archived, target: .worktrees(archived), subject: Self.noticeSubject(names: names)))
+                }
+            }
             if let message = Self.archiveFailureMessage(failures) { problem = message }
         }
     }
@@ -364,6 +469,7 @@ extension AppModel {
         guard restored else {
             throw GitError(message: String(localized: "The worktree is back at \(path.abbreviatedPath), but it couldn't be put back in the sidebar. It stays in the archive, and restoring it again picks up the folder."))
         }
+        dropArchiveNotice(about: .worktrees([id]))
         missingWorktrees.remove(id)
         refreshBranches()
         refreshWorktreeDiscovery()
@@ -386,7 +492,11 @@ extension AppModel {
     /// For undoing a batch: restores each one, and reports what went wrong and any changes that
     /// were kept aside.
     func restoreArchivedWorktrees(_ ids: [Worktree.ID]) {
+        let names = ids.compactMap { workspace.archivedWorktree(id: $0)?.worktree.displayName }
+        let notice = ArchiveNotice(phase: .restoring, target: .worktrees(ids), subject: Self.noticeSubject(names: names))
+        show(notice)
         Task {
+            defer { if archiveNotice?.id == notice.id { archiveNotice = nil } }
             var notes: [String] = []
             var failures: [(name: String, reason: String)] = []
             for id in ids {
@@ -426,15 +536,17 @@ extension AppModel {
             target: .island(island.id),
             title: String(localized: "Archive the island \(island.name)?"),
             message: stops + " " + String(localized: "Nothing is deleted from disk, and restoring the island brings its projects back."),
-            confirmLabel: String(localized: "Archive Island")
+            confirmLabel: String(localized: "Archive Island"),
+            isDestructive: false
         )
     }
 
     func archiveIsland(_ id: Island.ID) {
         var entry: ArchivedIsland?
         changingSelection { entry = $0.archiveIsland(id: id) }
-        guard entry != nil else { return NSSound.beep() }
+        guard let entry else { return NSSound.beep() }
         registerArchiveUndo(ofIsland: id)
+        show(ArchiveNotice(phase: .archived, target: .island(id), subject: entry.island.name))
     }
 
     /// Selects the island again. False, after saying why, when it cannot come back.
@@ -447,6 +559,7 @@ extension AppModel {
             problem = String(localized: "The island \(entry.island.name) couldn't be restored, because some of its projects or worktrees are in the sidebar again.")
             return false
         }
+        dropArchiveNotice(about: .island(id))
         // What was kept per project went while the island was hidden.
         for project in entry.island.projects { loadIcon(of: project) }
         refreshBranches()
@@ -504,6 +617,7 @@ extension AppModel {
         guard !isBusyInArchive(id) else {
             throw GitError(message: String(localized: "The worktree is being restored or deleted already."))
         }
+        dropArchiveNotice(about: .worktrees([id]))
         deletingArchivedWorktrees.insert(id)
         defer { deletingArchivedWorktrees.remove(id) }
         try await inArchiveQueue { try await self.deleteArchivedWorktreeNow(id) }
@@ -541,6 +655,7 @@ extension AppModel {
 
     /// Forgets the island. Its folders stay, and so do the refs of archived worktrees in it.
     func deleteArchivedIsland(_ id: Island.ID) {
+        dropArchiveNotice(about: .island(id))
         mutate { _ = $0.deleteArchivedIsland(id: id) }
     }
 
@@ -605,7 +720,8 @@ extension AppModel {
                 ? String(localized: "Archive the worktree \(worktrees[0].displayName)?")
                 : String(localized: "Archive \(worktrees.count) worktrees?"),
             message: parts.joined(separator: " "),
-            confirmLabel: single ? String(localized: "Archive Worktree") : String(localized: "Archive \(worktrees.count) Worktrees")
+            confirmLabel: single ? String(localized: "Archive Worktree") : String(localized: "Archive \(worktrees.count) Worktrees"),
+            isDestructive: !unsaved.isEmpty
         )
     }
 

@@ -164,8 +164,13 @@ final class AppModel {
     var archiveConfirmation: ArchiveConfirmation?
     /// Deleting from the archive always asks first.
     var archiveDeletionRequest: ArchiveDeletionRequest?
+    /// Set while that question is up for an entry of the archive list, which comes back after it.
+    @ObservationIgnored var returnsToArchive = false
+    /// The line above the island switcher about the last archive. Nil most of the time.
+    var archiveNotice: ArchiveNotice?
+    @ObservationIgnored var archiveNoticeExpiry: Task<Void, Never>?
     /// Archived worktrees being deleted from the archive, which may not be restored meanwhile.
-    @ObservationIgnored var deletingArchivedWorktrees: Set<Worktree.ID> = []
+    var deletingArchivedWorktrees: Set<Worktree.ID> = []
     /// The last archive, restore or deletion from the archive, which the next one waits for.
     @ObservationIgnored var archiveQueue: Task<Void, Never>?
     /// The rows picked in the sidebar with ⌘- or ⇧-click, only used with two or more. Kept apart from

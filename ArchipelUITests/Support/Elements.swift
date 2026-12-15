@@ -127,6 +127,11 @@ extension ArchipelUITestCase {
         mainWindow.descendants(matching: .any).matching(identifier: "palette.archive.row.\(title)").element(boundBy: 0)
     }
 
+    /// Undo in the line above the island switcher, there for a few seconds after archiving.
+    var archiveNoticeUndo: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "sidebar.archiveNotice.undo").element(boundBy: 0)
+    }
+
     // MARK: Chat
 
     /// The text view prompts are typed into. The ended bar takes its place once the agent is gone.

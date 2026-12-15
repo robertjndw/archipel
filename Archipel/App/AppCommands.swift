@@ -737,6 +737,8 @@ private struct ProjectMenuItems: View {
         Button("Rename Branch…", systemImage: "pencil") { actions.renameBranch() }
             .disabled(actions.worktreeForBranchRename == nil)
         Button(actions.archiveWorktreesTitle, systemImage: "archivebox") { actions.archiveSelectedWorktrees() }
+            // Mail's shortcut for Archive.
+            .keyboardShortcut("a", modifiers: [.command, .control])
             .disabled(actions.archivableWorktrees.isEmpty)
         Button(actions.removeWorktreesTitle, systemImage: "minus.circle") { actions.removeSelectedWorktree() }
             .disabled(actions.removableWorktrees.isEmpty)

@@ -115,7 +115,7 @@ struct RootView: View {
             Text(model.removalMessage(for: project))
         }
         .confirmationDialog(model.archiveConfirmation?.title ?? "", item: $model.archiveConfirmation) { confirmation in
-            Button(confirmation.confirmLabel, role: .destructive) { model.resolve(confirmation) }
+            Button(confirmation.confirmLabel, role: confirmation.isDestructive ? .destructive : nil) { model.resolve(confirmation) }
             Button("Cancel", role: .cancel) {}
         } message: { confirmation in
             Text(confirmation.message)
@@ -126,6 +126,7 @@ struct RootView: View {
         } message: { request in
             Text(request.message)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in model.returnToArchive() }
         .confirmationDialog("Release \(model.branchReleaseRequest?.error.branch ?? "")?", item: $model.branchReleaseRequest) { request in
             Button("Release Branch", role: .destructive) { model.resolve(request) }
         } message: { request in

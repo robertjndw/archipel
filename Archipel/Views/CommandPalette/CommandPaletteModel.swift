@@ -382,6 +382,7 @@ struct PaletteCommand: Identifiable {
                 id: "archive-worktree",
                 title: actions.archiveWorktreesTitle,
                 symbol: "archivebox",
+                shortcutHint: "⌃⌘A",
                 isAvailable: !actions.archivableWorktrees.isEmpty
             ) { actions.archiveSelectedWorktrees() },
             PaletteCommand(
@@ -445,7 +446,11 @@ struct PaletteRow: Identifiable {
     /// The row's action takes a moment and the palette shows it running, so `perform` is called
     /// with the palette still up and closes it itself.
     var staysOpen = false
+    /// The row's action is under way: its trailing text shimmers and the other rows are dimmed.
+    var isWorking = false
     var help: String? = nil
+    /// What an archived worktree comes back with, for the line under the list.
+    var archiveContents: String? = nil
     var perform: @MainActor () -> Void
 }
 
@@ -533,6 +538,7 @@ final class CommandPaletteModel {
     /// The name of the archived worktree a restore is under way for. The list stays up until git
     /// is done.
     private(set) var restoringArchiveName: String?
+    @ObservationIgnored private var restoringArchiveID: Worktree.ID?
     /// Bumped whenever the archive list opens or closes, so a restore that finishes after that
     /// reports its outcome instead of touching the palette.
     @ObservationIgnored private var archiveGeneration = 0
@@ -1226,6 +1232,7 @@ final class CommandPaletteModel {
         archiveGeneration += 1
         archiveRowsGeneration += 1
         restoringArchiveName = nil
+        restoringArchiveID = nil
     }
 
     /// The rows for the query, rebuilt whenever the archive changes while the list is open: a
@@ -1243,6 +1250,9 @@ final class CommandPaletteModel {
             // Called before the change is made, so the rows are built once it is.
             Task { @MainActor [weak self] in
                 guard let self, self.archiveRowsGeneration == current else { return }
+                // The row being restored has left the archive, and the list is about to close on it.
+                // Without it the selection would jump to a neighbour while the panel fades.
+                if let id = self.restoringArchiveID, self.app?.workspace.archivedWorktree(id: id) == nil { return }
                 self.rebuildArchiveRows(keepingSelection: true)
             }
         }
@@ -1303,10 +1313,12 @@ final class CommandPaletteModel {
         case .worktree(let archived, _):
             let id = archived.id
             let name = entry.title
+            row.archiveContents = Self.archiveContents(of: archived)
             if app.restoringWorktrees.contains(id) {
                 // Restored from somewhere else, such as Undo or the Add Worktree sheet, or by this
                 // list before it was closed and opened again.
                 row.trailingText = String(localized: "Restoring…")
+                row.isWorking = true
                 row.isEnabled = false
             } else {
                 row.staysOpen = true
@@ -1327,6 +1339,7 @@ final class CommandPaletteModel {
     private func restoreArchivedWorktree(_ id: Worktree.ID, name: String) {
         guard let app, restoringArchiveName == nil else { return }
         restoringArchiveName = name
+        restoringArchiveID = id
         let generation = archiveGeneration
         Task { [weak self] in
             // Not tied to the palette: the restore finishes and reports its result even if the
@@ -1349,7 +1362,11 @@ final class CommandPaletteModel {
                 if let note { app.problem = note }
             case .failure(is CancellationError):
                 // Its project was removed meanwhile, which takes the row along.
-                if isShowing { self?.restoringArchiveName = nil }
+                if isShowing {
+                    self?.restoringArchiveName = nil
+                    self?.restoringArchiveID = nil
+                    self?.rebuildArchiveRows(keepingSelection: true)
+                }
             case .failure(let error):
                 // Shown as an alert because git's reason can be too long for the footer.
                 if isShowing { self?.dismiss() }
@@ -1365,13 +1382,28 @@ final class CommandPaletteModel {
         request(app)
         // Nothing was asked (the entry is busy or went meanwhile), so the keyboard goes back to
         // where it was, as on Escape.
-        if app.archiveDeletionRequest == nil { restoreFocus() }
+        if app.archiveDeletionRequest == nil { restoreFocus() } else { app.returnsToArchive = true }
     }
 
-    /// The line under the archive list.
+    /// The line under the archive list: the keys, and what the selected worktree comes back with.
     var archiveFooter: String {
-        if let restoringArchiveName { return String(localized: "Restoring \(restoringArchiveName)…") }
-        return String(localized: "↩ to restore  ·  ⌘⌫ to delete")
+        let restore = String(localized: "↩ to restore")
+        let delete = String(localized: "⌘⌫ to delete")
+        guard rows.indices.contains(selection) else { return "" }
+        let contents = rows[selection].archiveContents
+        return [contents.map { restore + " " + $0 } ?? restore, delete].joined(separator: "  ·  ")
+    }
+
+    private static func archiveContents(of archived: ArchivedWorktree) -> String? {
+        let hasChanges = archived.snapshot != nil
+        switch (archived.worktree.sessions.count, hasChanges) {
+        case (0, false): return nil
+        case (0, true): return String(localized: "with its uncommitted changes")
+        case (1, false): return String(localized: "with its session")
+        case (1, true): return String(localized: "with its session and uncommitted changes")
+        case (let count, false): return String(localized: "with its \(count) sessions")
+        case (let count, true): return String(localized: "with its \(count) sessions and uncommitted changes")
+        }
     }
 
     #if DEBUG
