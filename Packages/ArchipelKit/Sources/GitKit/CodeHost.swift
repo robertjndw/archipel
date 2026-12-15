@@ -99,17 +99,25 @@ public struct CICheck: Equatable, Sendable {
     /// Opaque to everyone but the host that made it, which reads it back to fetch the log. Nil for
     /// checks whose log the host cannot give, such as a status posted by an outside CI service.
     public var logReference: String?
+    /// Nil while the check waits for a runner, or if the host doesn't report it.
+    public var startedAt: Date?
+    public var completedAt: Date?
 
     public enum Status: Sendable, Equatable {
         case pending, passed, failed, skipped
     }
 
-    public init(name: String, workflow: String? = nil, status: Status, detailsURL: URL? = nil, logReference: String? = nil) {
+    public init(
+        name: String, workflow: String? = nil, status: Status, detailsURL: URL? = nil, logReference: String? = nil,
+        startedAt: Date? = nil, completedAt: Date? = nil
+    ) {
         self.name = name
         self.workflow = workflow
         self.status = status
         self.detailsURL = detailsURL
         self.logReference = logReference
+        self.startedAt = startedAt
+        self.completedAt = completedAt
     }
 }
 

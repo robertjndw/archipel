@@ -217,6 +217,7 @@ extension AppModel {
         terminal.sendText(text)
         // Only pasted, not submitted: an Esc in the agent would lose them, so they stay restorable.
         if case .diffComments(let root) = pending.payload { reviewComments.markSent(in: root) }
+        noteFeedbackDelivery(pending.payload, to: id)
         // Selecting swapped tabs; the terminal view only accepts focus once SwiftUI has put it in the window.
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
@@ -233,12 +234,18 @@ extension AppModel {
         guard let prompt = text(of: pending.payload) else { return }
         chat.draft = chat.draft.isEmpty ? prompt : chat.draft + "\n\n" + prompt
         if case .diffComments(let root) = pending.payload { reviewComments.removeAll(in: root) }
+        noteFeedbackDelivery(pending.payload, to: id)
         // Selecting swapped tabs, and a composer that is not on screen yet misses the request.
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
             guard let self, self.chats[id] === chat else { return }
             chat.requestComposerFocus()
         }
+    }
+
+    private func noteFeedbackDelivery(_ payload: PendingReview.Payload, to id: Session.ID) {
+        guard case .prompt = payload, let worktree = workspace.worktree(containing: id) else { return }
+        feedbackDeliveries[worktree.id, default: 0] += 1
     }
 
     /// The text to paste, made at delivery so diff comments written while the session started go

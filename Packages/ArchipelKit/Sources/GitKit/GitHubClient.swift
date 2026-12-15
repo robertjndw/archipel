@@ -194,7 +194,7 @@ enum GitHubParser {
 
         private enum CodingKeys: String, CodingKey {
             case typename = "__typename"
-            case name, status, conclusion, detailsUrl, workflowName, context, state, targetUrl
+            case name, status, conclusion, detailsUrl, workflowName, context, state, targetUrl, startedAt, completedAt
         }
 
         init(from decoder: any Decoder) {
@@ -210,7 +210,8 @@ enum GitHubParser {
                 check = CICheck(
                     name: name, workflow: workflow,
                     status: GitHubParser.checkRunStatus(status: string(.status), conclusion: string(.conclusion)),
-                    detailsURL: detailsURL, logReference: detailsURL.flatMap(GitHubParser.jobID(from:))
+                    detailsURL: detailsURL, logReference: detailsURL.flatMap(GitHubParser.jobID(from:)),
+                    startedAt: string(.startedAt).flatMap(GitHubParser.checkDate), completedAt: string(.completedAt).flatMap(GitHubParser.checkDate)
                 )
             case "StatusContext":
                 guard let name = string(.context), !name.isEmpty else { return }
@@ -241,6 +242,12 @@ enum GitHubParser {
             headCommit: payload.headRefOid, headBranch: payload.headRefName, baseBranch: payload.baseRefName,
             host: .gitHub, checks: deduplicated(payload.statusCheckRollup.compactMap(\.check))
         )
+    }
+
+    /// gh writes Go's zero time (year 1) when a run hasn't started or finished yet.
+    static func checkDate(_ string: String) -> Date? {
+        guard let date = try? Date(string, strategy: .iso8601), date.timeIntervalSince1970 > 0 else { return nil }
+        return date
     }
 
     /// The rollup has the latest run of each check suite, but a check can still show up twice, for

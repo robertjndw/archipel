@@ -70,31 +70,44 @@ enum PreviewSamples {
 
     // MARK: Pull request
 
-    private static func check(_ name: String, _ workflow: String?, _ status: CICheck.Status) -> CICheck {
-        CICheck(name: name, workflow: workflow, status: status, detailsURL: URL(string: "https://example.invalid/checks/\(name)"))
+    /// `seconds` is how long the check took or has been running, nil if it hasn't started.
+    private static func check(_ name: String, _ workflow: String?, _ status: CICheck.Status, _ seconds: TimeInterval? = nil) -> CICheck {
+        let started = seconds.map { Date.now.addingTimeInterval(-$0) }
+        return CICheck(
+            name: name, workflow: workflow, status: status, detailsURL: URL(string: "https://example.invalid/checks/\(name)"),
+            startedAt: started, completedAt: status == .pending ? nil : started.map { _ in .now }
+        )
     }
 
     static let failingChecks = [
-        check("build", "CI", .passed),
-        check("unit-tests", "CI", .failed),
-        check("lint", "CI", .passed),
-        check("ui-tests", "CI", .failed),
+        check("build", "CI", .passed, 194),
+        check("unit-tests", "CI", .failed, 134),
+        check("lint", "CI", .passed, 21),
+        check("ui-tests", "CI", .failed, 742),
         check("docs", "Docs", .skipped),
-        check("package", "Release", .pending),
+        check("package", "Release", .pending, 83),
         check("ci/circleci", nil, .passed),
     ]
 
     static let runningChecks = [
-        check("build", "CI", .passed),
-        check("unit-tests", "CI", .pending),
+        check("build", "CI", .passed, 194),
+        check("unit-tests", "CI", .pending, 83),
         check("ui-tests", "CI", .pending),
     ]
 
     static let passingChecks = [
-        check("build", "CI", .passed),
-        check("unit-tests", "CI", .passed),
+        check("build", "CI", .passed, 194),
+        check("unit-tests", "CI", .passed, 134),
         check("docs", "Docs", .skipped),
     ]
+
+    /// One pull request from its first running check to the merge.
+    static let liveRun: [GitPullRequest] = {
+        let names = ["build", "unit-tests", "ui-tests", "lint"]
+        return (0...names.count).map { done in
+            pullRequest(.open, checks: names.enumerated().map { check($1, "CI", $0 < done ? .passed : .pending, 60) })
+        } + [pullRequest(.merged, checks: passingChecks)]
+    }()
 
     static let threads = [
         ReviewThread(id: "PRRT_1", path: "Sources/App/AppModel.swift", line: 128, comments: [

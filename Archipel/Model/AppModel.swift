@@ -232,10 +232,14 @@ final class AppModel {
     /// script or dev server never starts by itself.
     var scriptSessions: [Session.ID: ScriptRun] = [:]
     /// Review comments and prompts waiting for their target session to be ready for input, by session.
-    @ObservationIgnored var pendingReviews: [Session.ID: PendingReview] = [:]
+    /// Observed for `isSendingPullRequestFeedback(in:)`.
+    var pendingReviews: [Session.ID: PendingReview] = [:]
     /// Worktrees whose pull request feedback is being fetched for an agent. Observed, so the menu
     /// item that started it stays disabled until the logs are in and a second click can't send twice.
     var feedbackInFlight: Set<Worktree.ID> = []
+    /// Counts pull request feedback pasted into an agent, by worktree. The inspector shows a
+    /// confirmation when it goes up.
+    var feedbackDeliveries: [Worktree.ID: Int] = [:]
     @ObservationIgnored var terminalStartTimes: [Session.ID: ContinuousClock.Instant] = [:]
     /// Agents the user started by hand in shell tabs. See AppModel+DetectedAgents.
     var runtimeAgents: [Session.ID: RuntimeAgentState] = [:]

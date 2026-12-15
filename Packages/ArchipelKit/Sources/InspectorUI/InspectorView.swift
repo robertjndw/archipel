@@ -272,7 +272,8 @@ private struct InspectorContent: View {
                     if let pullRequest = git.pullRequest {
                         PullRequestTab(
                             pullRequest: pullRequest, root: git.root, source: models.threads, actions: actions,
-                            pullRequestActions: pullRequestActions
+                            pullRequestActions: pullRequestActions,
+                            refreshPullRequest: { await git.refresh(GitRefreshRequest(pullRequestAge: $0)) }
                         )
                     }
                 }

@@ -71,25 +71,81 @@ struct PullRequestChecksTests {
         #expect(PullRequestChecks.sorted([]).isEmpty)
     }
 
-    @Test func summarizesWhatNeedsAttention() {
-        #expect(PullRequestChecks.summary([]) == nil)
-        #expect(PullRequestChecks.summary([check("a", .passed), check("b", .skipped)]) == "All passed")
-        #expect(PullRequestChecks.summary([check("a", .failed), check("b", .failed), check("c", .passed), check("d", .skipped)]) == "2 failing · 2 passed")
-        #expect(PullRequestChecks.summary([check("a", .pending), check("b", .pending), check("c", .pending)]) == "3 running")
-        #expect(PullRequestChecks.summary([check("a", .failed), check("b", .pending), check("c", .passed)]) == "1 failing · 1 running · 1 passed")
-        #expect(PullRequestChecks.summary([check("a", .failed)]) == "1 failing")
-    }
-
     @Test func describesAThread() {
         let comment = ReviewThread.Comment(author: "a", body: "b")
         let thread = ReviewThread(id: "T", path: "Sources/A.swift", line: 12, comments: [comment, comment, comment])
         #expect(thread.location == "Sources/A.swift:12")
+        #expect(thread.shortLocation == "A.swift:12")
         #expect(thread.replyCount == 2)
         #expect(thread.isResolvable)
         let wholeFile = ReviewThread(path: "README.md", line: nil, comments: [])
         #expect(wholeFile.location == "README.md")
         #expect(wholeFile.replyCount == 0)
         #expect(!wholeFile.isResolvable)
+    }
+}
+
+struct PullRequestOverviewTests {
+    private func overview(
+        _ statuses: [CICheck.Status], state: GitPullRequest.State = .open, base: String? = "main"
+    ) -> PullRequestOverview {
+        PullRequestOverview(GitPullRequest(
+            number: 1, url: URL(string: "https://github.com/o/r/pull/1")!, title: "T", state: state, isDraft: false, baseBranch: base,
+            checks: statuses.enumerated().map { CICheck(name: "c\($0.offset)", status: $0.element) }
+        ))
+    }
+
+    @Test func saysHowTheChecksAreDoing() {
+        let cases: [([CICheck.Status], PullRequestOverview.Phase, String, String?)] = [
+            ([], .noChecks, "No checks", nil),
+            ([.pending], .running, "1 check running", nil),
+            ([.pending, .pending, .passed], .running, "2 checks running", "1 passed"),
+            ([.failed], .failing, "1 check failing", nil),
+            ([.failed, .failed, .pending, .passed, .skipped], .failing, "2 checks failing", "1 running · 2 passed"),
+            ([.passed], .passing, "All checks passed", "1 check"),
+            ([.passed, .skipped], .passing, "All checks passed", "2 checks"),
+        ]
+        for (statuses, phase, title, detail) in cases {
+            let overview = overview(statuses)
+            #expect(overview.phase == phase)
+            #expect(overview.title == title)
+            #expect(overview.detail == detail)
+        }
+    }
+
+    @Test func aFinishedPullRequestSpeaksOfItselfFirst() {
+        #expect(overview([.passed], state: .merged).title == "Merged into main")
+        #expect(overview([.passed], state: .merged, base: nil).title == "Merged")
+        #expect(overview([.passed], state: .merged).detail == "All checks passed")
+        #expect(overview([.failed, .passed], state: .closed).title == "Closed without merging")
+        #expect(overview([.failed, .passed], state: .closed).detail == "1 failed · 1 passed")
+        #expect(overview([], state: .merged).detail == nil)
+    }
+
+    @Test func listsOnlyWhatNeedsSomeone() {
+        let open = overview([.passed, .pending, .failed, .skipped])
+        #expect(open.needingAttention.map(\.name) == ["c2", "c1"])
+        #expect(open.settled.map(\.name) == ["c0", "c3"])
+        let merged = overview([.passed, .failed], state: .merged)
+        #expect(merged.needingAttention.isEmpty)
+        #expect(merged.settled.map(\.name) == ["c1", "c0"])
+    }
+
+    @Test func failuresComeBeforeCommentsAsTheNextStep() {
+        #expect(PullRequestNextStep(failedChecks: 2, comments: 3) == .fixChecks(2))
+        #expect(PullRequestNextStep(failedChecks: 0, comments: 3) == .addressComments(3))
+        #expect(PullRequestNextStep(failedChecks: 0, comments: 0) == nil)
+    }
+
+    @Test func aDurationNeedsAStartAndAnEnd() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        func text(_ started: Date?, _ completed: Date?) -> String? {
+            CICheck(name: "a", status: .passed, startedAt: started, completedAt: completed).durationText
+        }
+        #expect(text(start, start.addingTimeInterval(134)) != nil)
+        #expect(text(start, start) == nil)
+        #expect(text(start, nil) == nil)
+        #expect(text(nil, start) == nil)
     }
 }
 

@@ -10,6 +10,14 @@ enum AgentSendTarget: Hashable {
 }
 
 extension AppModel {
+    /// True while logs download and while the text waits for an agent that is still starting.
+    func isSendingPullRequestFeedback(in worktreeID: Worktree.ID) -> Bool {
+        if feedbackInFlight.contains(worktreeID) { return true }
+        return workspace.worktree(id: worktreeID)?.sessions.contains { session in
+            if case .prompt = pendingReviews[session.id]?.payload { true } else { false }
+        } ?? false
+    }
+
     /// Sends every failing check of the worktree's pull request, with its unresolved review threads.
     func fixFailingChecks(in worktreeID: Worktree.ID, to target: AgentSendTarget) {
         guard let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
@@ -26,7 +34,7 @@ extension AppModel {
     func sendPullRequestFeedback(in worktreeID: Worktree.ID, checks: [CICheck], threads: [ReviewThread]?, to target: AgentSendTarget) {
         guard let worktree = workspace.worktree(id: worktreeID), let state = gitState(for: worktreeID),
               let pullRequest = state.pullRequest, pullRequest.state == .open,
-              !feedbackInFlight.contains(worktreeID)
+              !isSendingPullRequestFeedback(in: worktreeID)
         else { return }
         // A shell would run the prompt's lines as commands; the menu doesn't offer this case.
         if target == .newSession, !defaultAgent.capabilities.acceptsPrompts { return }

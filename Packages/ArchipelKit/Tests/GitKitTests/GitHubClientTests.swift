@@ -74,6 +74,13 @@ struct GitHubRepositoryParsingTests {
 }
 
 struct GitHubChecksParsingTests {
+    @Test func readsWhenAChecksRunStartedAndEnded() {
+        #expect(GitHubParser.checkDate("2026-01-01T00:00:00Z") == Date(timeIntervalSince1970: 1_767_225_600))
+        // What gh writes for a run that has not started or ended.
+        #expect(GitHubParser.checkDate("0001-01-01T00:00:00Z") == nil)
+        #expect(GitHubParser.checkDate("") == nil)
+    }
+
     static func pullRequest(rollup: String, state: String = "OPEN") -> String {
         #"{"number":86,"url":"https://github.com/o/r/pull/86","title":"T","state":"\#(state)","isDraft":false,"headRefOid":"abc","statusCheckRollup":\#(rollup)}"#
     }

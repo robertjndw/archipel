@@ -246,15 +246,16 @@ struct SidebarMetadataLine: View {
                 if let checks = badge.checks {
                     Image(systemName: checks.symbol)
                         .imageScale(.small)
-                        .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(checks.color))
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 }
                 Text(badge.title)
             }
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.state.color))
+            .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.color))
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
-            .background(badge.state.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
+            .background(badge.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
+            .animation(reduceMotion ? nil : Motion.hover, value: badge)
             .fixedSize()
         case .diff(let insertions, let deletions):
             HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -475,8 +476,8 @@ struct SidebarWorktreeMenu: View {
         model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
     ) -> [SidebarMenuEntry] {
         guard pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
-        // Disabled while the logs download, so a second click can't send the same failures twice.
-        let isEnabled = !isMissing && !model.feedbackInFlight.contains(worktree.id)
+        // Disabled until the last send has arrived, so a second click can't send the same failures twice.
+        let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
         let targets = model.reviewTargets(in: worktree)
         let agent = model.defaultAgent
         // A shell would run each line of the prompt as a command.
@@ -566,13 +567,13 @@ extension PullRequestBadge.Checks {
         case .failing: "xmark"
         }
     }
+}
 
+extension PullRequestBadge {
+    /// One color for the whole badge, since a red cross on the green capsule clashed.
     var color: Color {
-        switch self {
-        case .passing: .green
-        case .running: .orange
-        case .failing: .red
-        }
+        if case .failing = checks { return .red }
+        return state.color
     }
 }
 

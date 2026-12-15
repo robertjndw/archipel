@@ -29,8 +29,12 @@ public struct PullRequestActions {
     /// The title of the choice that starts a new agent session, such as "New Claude Session". Nil
     /// when the default agent can't take a prompt, which leaves the choice out.
     public var newSessionTitle: String?
-    /// True while an earlier send is still downloading logs, so a second click can't send twice.
+    /// True from a send until its text is in the agent's prompt or has failed to get there, so a
+    /// second click can't send twice.
     public var isSendingFeedback: Bool
+    /// Goes up each time feedback has landed in an agent's prompt. The end of `isSendingFeedback`
+    /// alone can also mean that it failed.
+    public var deliveredFeedback: Int
     /// `threads` nil asks the host to fetch the unresolved threads itself; empty sends none.
     public var send: @MainActor (_ checks: [CICheck], _ threads: [ReviewThread]?, _ target: PullRequestSendTarget) -> Void
     public var openURL: @MainActor (_ url: URL) -> Void
@@ -41,6 +45,7 @@ public struct PullRequestActions {
         agentTargets: [PullRequestAgentTarget],
         newSessionTitle: String?,
         isSendingFeedback: Bool,
+        deliveredFeedback: Int = 0,
         send: @escaping @MainActor (_ checks: [CICheck], _ threads: [ReviewThread]?, _ target: PullRequestSendTarget) -> Void,
         openURL: @escaping @MainActor (_ url: URL) -> Void,
         openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void
@@ -48,6 +53,7 @@ public struct PullRequestActions {
         self.agentTargets = agentTargets
         self.newSessionTitle = newSessionTitle
         self.isSendingFeedback = isSendingFeedback
+        self.deliveredFeedback = deliveredFeedback
         self.send = send
         self.openURL = openURL
         self.openFileAtLine = openFileAtLine
@@ -102,22 +108,113 @@ enum PullRequestChecks {
         }
     }
 
-    /// The text beside the Checks header, such as "2 failing · 7 passed". Nil without checks.
-    static func summary(_ checks: [CICheck]) -> String? {
-        guard !checks.isEmpty else { return nil }
-        let failed = checks.count { $0.status == .failed }
-        let running = checks.count { $0.status == .pending }
-        let passed = checks.count - failed - running
-        if failed == 0, running == 0 { return String(localized: "All passed") }
-        var parts: [String] = []
-        if failed > 0 { parts.append(String(localized: "\(failed) failing")) }
-        if running > 0 { parts.append(String(localized: "\(running) running")) }
-        if passed > 0 { parts.append(String(localized: "\(passed) passed")) }
-        return parts.joined(separator: " · ")
-    }
-
     static func failed(_ checks: [CICheck]) -> [CICheck] {
         checks.filter { $0.status == .failed }
+    }
+}
+
+/// What the status line and its ring show, and which checks get a row.
+struct PullRequestOverview: Equatable {
+    enum Phase: Equatable {
+        case noChecks, running, failing, passing, merged, closed
+    }
+
+    let phase: Phase
+    let failed: Int
+    let running: Int
+    /// Includes skipped checks, as in `CheckSummary`.
+    let passed: Int
+    /// Failed and running checks, always listed. Empty once merged or closed.
+    let needingAttention: [CICheck]
+    /// The rest, hidden until the status line is clicked.
+    let settled: [CICheck]
+    private let baseBranch: String?
+
+    init(_ pullRequest: GitPullRequest) {
+        let checks = PullRequestChecks.sorted(pullRequest.checks)
+        failed = checks.count { $0.status == .failed }
+        running = checks.count { $0.status == .pending }
+        passed = checks.count - failed - running
+        baseBranch = pullRequest.baseBranch
+        phase = switch pullRequest.state {
+        case .merged: .merged
+        case .closed: .closed
+        case .open:
+            switch pullRequest.checkSummary {
+            case .failing: .failing
+            case .running: .running
+            case .passing: .passing
+            case nil: .noChecks
+            }
+        }
+        let isOpen = pullRequest.state == .open
+        needingAttention = isOpen ? checks.filter { $0.status == .failed || $0.status == .pending } : []
+        settled = isOpen ? checks.filter { $0.status == .passed || $0.status == .skipped } : checks
+    }
+
+    var total: Int { failed + running + passed }
+
+    var title: String {
+        switch phase {
+        case .noChecks: String(localized: "No checks")
+        case .running: running == 1 ? String(localized: "1 check running") : String(localized: "\(running) checks running")
+        case .failing: failed == 1 ? String(localized: "1 check failing") : String(localized: "\(failed) checks failing")
+        case .passing: String(localized: "All checks passed")
+        case .merged: baseBranch.map { String(localized: "Merged into \($0)") } ?? String(localized: "Merged")
+        case .closed: String(localized: "Closed without merging")
+        }
+    }
+
+    /// The counts missing from the title, such as "1 running · 4 passed".
+    var detail: String? {
+        guard total > 0 else { return nil }
+        if phase == .passing { return total == 1 ? String(localized: "1 check") : String(localized: "\(total) checks") }
+        if passed == total { return String(localized: "All checks passed") }
+        var parts: [String] = []
+        if failed > 0, phase != .failing { parts.append(String(localized: "\(failed) failed")) }
+        if running > 0, phase != .running { parts.append(String(localized: "\(running) running")) }
+        if passed > 0 { parts.append(String(localized: "\(passed) passed")) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// What the button at the bottom of the tab does.
+enum PullRequestNextStep: Equatable {
+    /// Also sends the open review comments, so the agent can fix both in one push.
+    case fixChecks(Int)
+    case addressComments(Int)
+
+    init?(failedChecks: Int, comments: Int) {
+        if failedChecks > 0 {
+            self = .fixChecks(failedChecks)
+        } else if comments > 0 {
+            self = .addressComments(comments)
+        } else {
+            return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .fixChecks(let count): count == 1 ? String(localized: "Fix Failing Check") : String(localized: "Fix \(count) Failing Checks")
+        case .addressComments(let count): count == 1 ? String(localized: "Address Comment") : String(localized: "Address \(count) Comments")
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .fixChecks: String(localized: "Pastes the failing logs and open review comments into the agent's prompt. You press Return to send.")
+        case .addressComments: String(localized: "Pastes the open review comments into the agent's prompt. You press Return to send.")
+        }
+    }
+}
+
+extension CICheck {
+    /// Such as "2m 14s". Nil while running and for anything under a second, like skipped checks.
+    var durationText: String? {
+        guard let startedAt, let completedAt, completedAt.timeIntervalSince(startedAt) >= 1 else { return nil }
+        return Duration.seconds(completedAt.timeIntervalSince(startedAt))
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
     }
 }
 
@@ -125,6 +222,12 @@ extension ReviewThread {
     /// `path:line`, or the path alone for a comment on the whole file.
     var location: String {
         line.map { "\(path):\($0)" } ?? path
+    }
+
+    /// `location` without the folders, which don't fit in the inspector.
+    var shortLocation: String {
+        let name = (path as NSString).lastPathComponent
+        return line.map { "\(name):\($0)" } ?? name
     }
 
     /// Answers after the first comment.

@@ -278,7 +278,8 @@ struct RootView: View {
                 PullRequestAgentTarget(id: $0.id, title: $0.title, symbolName: $0.symbolName)
             },
             newSessionTitle: agent.capabilities.acceptsPrompts ? String(localized: "New \(agent.displayName) Session") : nil,
-            isSendingFeedback: model.feedbackInFlight.contains(worktreeID),
+            isSendingFeedback: model.isSendingPullRequestFeedback(in: worktreeID),
+            deliveredFeedback: model.feedbackDeliveries[worktreeID] ?? 0,
             send: { checks, threads, target in
                 let destination: AgentSendTarget = switch target {
                 case .session(let id): .session(id)
