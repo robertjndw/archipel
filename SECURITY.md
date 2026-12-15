@@ -18,8 +18,9 @@ itself, so a fix reaches installed copies with the next release.
 
 I'm most interested in:
 
-- The hook socket in `~/Library/Application Support/Archipel`, and anything
-  that lets another local process inject agent events or commands.
+- The hook socket and the control socket (used by the `archipel` command) in
+  `~/Library/Application Support/Archipel`, and anything that lets another
+  local process inject agent events or commands.
 - The update pipeline: the Sparkle appcast, update signing and the release
   workflow.
 - Running project scripts or agent commands that the user didn't ask for.

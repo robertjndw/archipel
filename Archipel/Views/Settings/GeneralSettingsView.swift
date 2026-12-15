@@ -60,6 +60,8 @@ struct GeneralSettingsView: View {
                 }
                 .accessibilityIdentifier("settings.confirmsQuitWhileWorking")
             }
+
+            CommandLineSettingsSection()
         }
         .formStyle(.grouped)
     }

@@ -2,6 +2,7 @@ import AgentKit
 import AppKit
 import ArchipelCore
 import ChatUI
+import ControlKit
 import EditorUI
 import GitKit
 import Observation
@@ -233,6 +234,10 @@ final class AppModel {
     var scriptSessions: [Session.ID: ScriptRun] = [:]
     /// Review comments waiting for their target session to be ready for input, by session.
     @ObservationIgnored var pendingReviews: [Session.ID: PendingReview] = [:]
+    /// The prompt a session was started with from the command line, until its first launch has
+    /// taken it. Only in memory and dropped once used, so a restart, a relaunch of the app or a
+    /// resumed conversation never sends it a second time.
+    @ObservationIgnored var startPrompts: [Session.ID: String] = [:]
     @ObservationIgnored var terminalStartTimes: [Session.ID: ContinuousClock.Instant] = [:]
     /// Agents the user started by hand in shell tabs. See AppModel+DetectedAgents.
     var runtimeAgents: [Session.ID: RuntimeAgentState] = [:]
@@ -273,6 +278,16 @@ final class AppModel {
     /// False when the hook server could not start. Another Archipel may be listening on the socket
     /// then, and it would take this one's hooks for its own sessions.
     private var ownsHookSocket = false
+    /// Answers the `archipel` command; see AppModel+Control. Made the first time it is started, so
+    /// a user who turned the command off never has a socket, and never in previews.
+    @ObservationIgnored private var controlServer: ControlServer?
+    /// True while the control server listens. False when the command is turned off or the server
+    /// could not start, and sessions are then told that there is nothing to reach.
+    private(set) var ownsControlSocket = false
+    /// The stable link to the bundled `archipel` command, or nil when it could not be created. What
+    /// the user puts on their own PATH points here, so it keeps working when the app moves.
+    let commandLineLink: URL?
+    private let commandLineExecutableURL: URL
     /// Hooks in the user's own config of each agent that offers them, for that agent started by hand
     /// in a shell tab. In registry order.
     let userSettingsHooks: [UserSettingsHooksController]
@@ -354,6 +369,9 @@ final class AppModel {
         // Before any session starts, so the first launch of an agent that trusts hooks by command
         // line already has a link to point them at, and finds whatever its adapter puts in place.
         stableHookURL = (try? helperLink.refresh()) == nil ? nil : helperLink.url
+        commandLineExecutableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-cli")
+        let commandLink = HelperLink(supportDirectory: support, bundledHelper: commandLineExecutableURL, name: HelperLink.commandLineName)
+        commandLineLink = (try? commandLink.refresh()) == nil ? nil : commandLink.url
         let preparation = PreparationContext(supportDirectory: support) { Bundle.main.url(forResource: $0, withExtension: $1) }
         for adapter in AgentRegistry.builtIn.adapters { adapter.prepare(preparation) }
         userSettingsHooks = Self.makeUserSettingsHooks(helperLink: helperLink, socketURL: hookServer.socketURL, settings: settings)
@@ -410,6 +428,7 @@ final class AppModel {
         } catch {
             problems.append(String(localized: "Agent status reporting couldn't start (\(error)), so the sidebar can't show whether agents are working, waiting or done."))
         }
+        if settings.commandLineToolEnabled, let failure = startControlServer() { problems.append(failure) }
         // Before anything below starts git. A few milliseconds, once.
         isGitAvailable = DeveloperTools.isGitInstalled()
         if !isGitAvailable { problems.append(Self.gitMissingMessage) }
@@ -477,6 +496,8 @@ final class AppModel {
         store = WorkspaceStore(fileURL: scratch.appending(path: "workspace.json"))
         hookServer = HookServer(socketURL: scratch.appending(path: "hook.sock"))
         hookExecutableURL = scratch.appending(path: "archipel-hook")
+        commandLineExecutableURL = scratch.appending(path: "archipel-cli")
+        commandLineLink = nil
         reviewComments = ReviewCommentStore()
         terminalApp = nil
         chatAgents = nil
@@ -533,6 +554,58 @@ final class AppModel {
     /// install dialog.
     func requireGit() throws {
         if !isGitAvailable { throw GitError(message: Self.gitMissingMessage) }
+    }
+
+    // MARK: Command line
+
+    /// Turns the `archipel` command on or off for as long as the app runs and for later launches.
+    /// Sessions already running keep what they were started with: off, their commands find the
+    /// socket gone; on again, the socket is back where they look for it.
+    func setCommandLineTool(enabled: Bool) {
+        settings.commandLineToolEnabled = enabled
+        if enabled {
+            if let failure = startControlServer() { problem = failure }
+        } else {
+            controlServer?.stop()
+            ownsControlSocket = false
+        }
+    }
+
+    /// Returns nil once the server listens, else the sentence for the user.
+    private func startControlServer() -> String? {
+        let server: ControlServer
+        if let controlServer {
+            server = controlServer
+        } else {
+            server = ControlServer(socketURL: Self.supportDirectory.appending(path: ControlProtocol.socketName)) { [weak self] request in
+                guard let self else { return ControlResponse(error: ControlError("Archipel is quitting.")) }
+                return await self.respond(to: request)
+            }
+            controlServer = server
+        }
+        do {
+            try server.start()
+            ownsControlSocket = true
+            return nil
+        } catch {
+            ownsControlSocket = false
+            return String(localized: "The archipel command couldn't start (\(String(describing: error))), so agents and terminals can't use it to reach Archipel.")
+        }
+    }
+
+    /// What every session gets so that `archipel` in it reaches this app, and the folder to put in
+    /// front of its PATH. Without a socket of its own the app sets the socket variable empty rather
+    /// than leaving it out: the command then says the app can't be reached, where it would
+    /// otherwise look for its build's usual socket, which can belong to another Archipel, or keep
+    /// the socket of the Archipel this one was started from.
+    var commandLineSessionEnvironment: (variables: [String: String], pathPrefix: String?) {
+        guard ownsControlSocket, let controlServer else { return ([ControlProtocol.socketVariable: ""], nil) }
+        let variables = [
+            ControlProtocol.socketVariable: controlServer.socketURL.path,
+            ControlProtocol.executableVariable: (commandLineLink ?? commandLineExecutableURL).path,
+        ]
+        // Without the link the folder holds no `archipel`, and the variable is all there is.
+        return (variables, commandLineLink?.deletingLastPathComponent().path)
     }
 
     /// The login shell's PATH, for finding tools such as `gh` that launchd's
@@ -1096,28 +1169,32 @@ final class AppModel {
     /// show up as untracked files inside it.
     /// The task running this can be cancelled until git starts adding the worktree; after that the
     /// worktree exists and is shown.
+    ///
+    /// With `select` false the new worktree joins the sidebar without being opened, and its setup
+    /// script runs in the background; for the `archipel` command, whose user may be looking at
+    /// something else entirely.
     @discardableResult
-    func createWorktree(in project: Project, branch: String, createBranch: Bool, releasingLeftover: Bool = false) async throws -> WorktreeCreation {
-        try await createWorktree(in: project, branch: branch, from: createBranch ? .newBranch : .existingBranch(releasingLeftover: releasingLeftover))
+    func createWorktree(in project: Project, branch: String, createBranch: Bool, releasingLeftover: Bool = false, select: Bool = true) async throws -> WorktreeCreation {
+        try await createWorktree(in: project, branch: branch, from: createBranch ? .newBranch : .existingBranch(releasingLeftover: releasingLeftover), select: select)
     }
 
     /// A worktree for a branch that so far only exists on a remote, given as `origin/feature`. It
     /// gets a local branch of the same name that tracks the remote one, the way `git switch feature`
     /// would set it up.
     @discardableResult
-    func createWorktree(in project: Project, tracking remoteBranch: String) async throws -> WorktreeCreation {
+    func createWorktree(in project: Project, tracking remoteBranch: String, select: Bool = true) async throws -> WorktreeCreation {
         try requireGit()
         guard let tracking = await git.remoteTrackingBranch(remoteBranch, in: project.folderURL) else {
             throw GitError(message: String(localized: "\(remoteBranch) isn't a remote branch any more, or a local branch has taken its name."))
         }
-        return try await createWorktree(in: project, branch: tracking.branch, from: .remoteBranch(tracking.remote))
+        return try await createWorktree(in: project, branch: tracking.branch, from: .remoteBranch(tracking.remote), select: select)
     }
 
     /// A worktree on a branch with a generated two-word name, for starting work before knowing what
     /// to call it. The folder is the bare words (`quiet-harbor`) and the branch gets the configured
     /// prefix. Publish asks for the real name while the branch still has this one.
     @discardableResult
-    func createPlaceholderWorktree(in project: Project, fetchDeadline: Duration? = nil) async throws -> WorktreeCreation {
+    func createPlaceholderWorktree(in project: Project, fetchDeadline: Duration? = nil, select: Bool = true) async throws -> WorktreeCreation {
         try requireGit()
         let project = workspace.project(id: project.id) ?? project
         let taken = try await takenBranchNames(in: project)
@@ -1133,7 +1210,7 @@ final class AppModel {
             return registered.contains(Project.worktreeKey(folder)) || FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
         }
         guard let branch = newBranchName(fromTyped: words) else { throw GitError(message: String(localized: "No name could be generated for the branch.")) }
-        return try await createWorktree(in: project, branch: branch, from: .newBranch, folderName: words, placeholder: true, fetchDeadline: fetchDeadline)
+        return try await createWorktree(in: project, branch: branch, from: .newBranch, folderName: words, placeholder: true, fetchDeadline: fetchDeadline, select: select)
     }
 
     /// New Worktree from the menu bar, the palette and the project header: no sheet, so anything
@@ -1189,7 +1266,8 @@ final class AppModel {
         from source: WorktreeSource,
         folderName: String? = nil,
         placeholder: Bool = false,
-        fetchDeadline: Duration? = nil
+        fetchDeadline: Duration? = nil,
+        select: Bool
     ) async throws -> WorktreeCreation {
         try requireGit()
         // The sheet may have been open while the settings changed.
@@ -1228,9 +1306,17 @@ final class AppModel {
         // like any other worktree of a repository that is not in the sidebar.
         guard workspace.project(id: project.id) != nil else { throw CancellationError() }
         let worktree = Worktree(path: path, branch: branch, placeholderBranch: placeholder ? branch : nil)
-        changingSelection { _ = $0.addWorktree(worktree, to: project.id) }
+        if select {
+            changingSelection { _ = $0.addWorktree(worktree, to: project.id) }
+        } else {
+            // Nothing on screen changes, so none of what a change of selection brings applies.
+            mutate { _ = $0.addWorktree(worktree, to: project.id, select: false) }
+            // The selected worktree's status is refreshed with the selection; this one has none
+            // until the next poll otherwise.
+            refreshGitStatus(of: [worktree.id], lookingUpPullRequests: false)
+        }
         if workspace.project(id: project.id)?.scripts.setupCommand != nil {
-            startScript(.setup, in: worktree.id)
+            startScript(.setup, in: worktree.id, select: select)
         }
         return WorktreeCreation(worktreeID: worktree.id, baseFetchFailure: start?.fetchFailure)
     }
@@ -1459,14 +1545,21 @@ final class AppModel {
     /// The preset's arguments are copied onto the session, so later edits to the preset don't
     /// change it. Without a preset the session follows the agent's default preset. A nil
     /// `interface` means the one the user prefers for the agent.
+    ///
+    /// `startPrompt` goes to the agent when it first starts; see `startPrompts`. With `select`
+    /// false the tab is added behind the one the user is looking at and started right away, since
+    /// only sessions on screen start by themselves. Returns nil when the worktree is gone.
+    @discardableResult
     func newSession(
         in worktreeID: Worktree.ID,
         agent: any AgentAdapter,
         preset: LaunchPreset? = nil,
         pane: Pane.ID? = nil,
-        interface: SessionInterface? = nil
-    ) {
-        guard let worktree = workspace.worktree(id: worktreeID) else { return }
+        interface: SessionInterface? = nil,
+        startPrompt: String? = nil,
+        select: Bool = true
+    ) -> Session.ID? {
+        guard let worktree = workspace.worktree(id: worktreeID) else { return nil }
         // Numbered per agent, not per preset, so "Claude Code (Opus) 2" means the second Claude tab.
         let siblings = worktree.sessions.filter { $0.agent.rawValue == agent.id }
         let baseTitle = preset.map { "\(agent.displayName) (\($0.title))" } ?? agent.displayName
@@ -1480,12 +1573,28 @@ final class AppModel {
                 usesPreset: preset != nil
             )
         )
+        // Before the session exists in the workspace, since adding it can start it.
+        if let startPrompt { startPrompts[session.id] = startPrompt }
+        guard select else {
+            addSessionInBackground(session, to: worktreeID, pane: pane)
+            return session.id
+        }
         // A preset can only ever run in a terminal, so it says nothing about wanting a chat.
         if session.interface == .terminal, agent.acp != nil, preset == nil { SidebarTips.terminalSessionStarted() }
         changingSelection {
             _ = $0.addSession(session, to: worktreeID, pane: pane)
             $0.selectSession(session.id)
         }
+        return session.id
+    }
+
+    /// Adds a session and starts it without changing what the user looks at, so none of what a
+    /// change of selection does applies: nothing on screen was replaced or looked at. The one
+    /// exception is a pane that showed nothing, which now shows the new tab; `ensureRunning` gives
+    /// its terminal the visibility it finds then.
+    func addSessionInBackground(_ session: Session, to worktreeID: Worktree.ID, pane: Pane.ID? = nil) {
+        mutate { _ = $0.addSession(session, to: worktreeID, pane: pane, select: false) }
+        ensureRunning(session.id)
     }
 
     func renameSession(_ id: Session.ID, to title: String) {
@@ -1539,18 +1648,25 @@ final class AppModel {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
-    func open(_ content: TabContent, in worktreeID: Worktree.ID? = nil, preview: Bool) {
+    /// With `select` false a worktree other than the selected one stays where it is, and the tab
+    /// only becomes the one it shows when the user goes there.
+    func open(_ content: TabContent, in worktreeID: Worktree.ID? = nil, preview: Bool, select: Bool = true) {
         guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? selectedWorktree else { return }
         // Read before the change: inside it, `workspace` is exclusively borrowed.
         let isElsewhere = worktree.id != selectedWorktree?.id
-        changingSelection { workspace in
+        let change = { (workspace: inout Workspace) in
             // Opening a preview reuses the pane's preview tab. One with unsaved edits would vanish
             // with its edits still in the buffer and no tab left to save or discard them from.
             for tab in worktree.panes.flatMap(\.tabs) where tab.isPreview {
-                if case .file(let url) = tab.content, documents.isDirty(url) { workspace.pinTab(id: tab.id) }
+                if case .file(let url) = tab.content, self.documents.isDirty(url) { workspace.pinTab(id: tab.id) }
             }
             let tab = workspace.openTab(content, in: worktree.id, preview: preview)
-            if let tab, isElsewhere { workspace.selectTab(id: tab) }
+            if let tab, isElsewhere, select { workspace.selectTab(id: tab) }
+        }
+        if isElsewhere, !select {
+            mutate(change)
+        } else {
+            changingSelection(change)
         }
     }
 
@@ -1908,6 +2024,11 @@ final class AppModel {
                 return
             }
             command.executable = executable
+            // Last of all: nothing after `--` is read as an option, and the preset's arguments
+            // before it still have to count. Kept until the process is running, so a launch that
+            // failed before that sends it when the user tries again.
+            let startPrompt = script == nil ? startPrompts[id] : nil
+            if let startPrompt, let promptArguments = adapter.promptArguments(startPrompt) { command.arguments += promptArguments }
             // Agents take their configuration folder, keys and proxies from what the shell profile
             // exports, none of which an app started from the Dock has.
             command.environment = LoginShellEnvironment.sessionVariables(from: exported).merging(command.environment) { $1 }
@@ -1915,6 +2036,11 @@ final class AppModel {
             // Emptied, not removed: an Archipel started from one of its own tabs has that tab's
             // socket in its environment, and the session would inherit it.
             if !ownsHookSocket { command.environment["ARCHIPEL_SOCKET"] = "" }
+            // Only for what runs in the session. `path` above is still what found the executable,
+            // so nothing in the support folder can stand in for an agent.
+            let commandLine = commandLineSessionEnvironment
+            command.environment.merge(commandLine.variables) { $1 }
+            if let prefix = commandLine.pathPrefix { command.environment["PATH"] = prefix + ":" + path }
 
             do {
                 let terminal = try terminalApp.makeSession(.init(
@@ -1924,6 +2050,7 @@ final class AppModel {
                     waitAfterCommand: true
                 ))
                 terminals[id] = terminal
+                if startPrompt != nil { startPrompts[id] = nil }
                 terminalStartTimes[id] = .now
                 let launched = script == nil ? adapter.launchedModel(in: command.arguments) : nil
                 if launchedModels[id] != launched { launchedModels[id] = launched }
@@ -2060,6 +2187,7 @@ final class AppModel {
             if closedChat == nil { stoppingChats[id] = nil }
             scriptSessions[id] = nil
             pendingReviews[id] = nil
+            startPrompts[id] = nil
             forgetContext(of: id)
         }
         notifier.clear(sessionID: id)
@@ -2462,6 +2590,7 @@ final class AppModel {
         saveNow()
         reviewComments.saveNow()
         hookServer.stop()
+        controlServer?.stop()
         stopGitWatching()
         for terminal in terminals.values { terminal.close() }
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a

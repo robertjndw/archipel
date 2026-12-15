@@ -124,6 +124,9 @@ public struct ClaudeAdapter: AgentAdapter {
         )
     }
 
+    /// A prompt that starts with a dash would otherwise be read as an option, so it follows `--`.
+    public func promptArguments(_ prompt: String) -> [String]? { ["--", prompt] }
+
     public func resumeCommand(for context: LaunchContext, agentSessionID: String) -> LaunchCommand? {
         guard acceptsSessionID(agentSessionID) else { return nil }
         return LaunchCommand(

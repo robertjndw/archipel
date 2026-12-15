@@ -355,8 +355,10 @@ public struct Workspace: Codable, Equatable, Sendable {
     // MARK: Worktrees
 
     /// Returns false, changing nothing, when the project is unknown or already has a worktree at that path.
+    /// With `select` false the island, its remembered worktree and every pane stay as they were, for
+    /// a worktree made on behalf of something other than the user looking at the app.
     @discardableResult
-    public mutating func addWorktree(_ worktree: Worktree, to projectID: Project.ID) -> Bool {
+    public mutating func addWorktree(_ worktree: Worktree, to projectID: Project.ID, select: Bool = true) -> Bool {
         guard let loc = locate(projectID: projectID) else { return false }
         let key = Project.worktreeKey(worktree.path)
         guard !islands[loc.island].projects[loc.project].worktrees.contains(where: { Project.worktreeKey($0.path) == key })
@@ -365,7 +367,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         worktree.normalize()
         islands[loc.island].projects[loc.project].worktrees.append(worktree)
         islands[loc.island].projects[loc.project].dismissedWorktreePaths.remove(key)
-        selectWorktree(worktree.id)
+        if select { selectWorktree(worktree.id) }
         return true
     }
 
@@ -402,10 +404,11 @@ public struct Workspace: Codable, Equatable, Sendable {
     // MARK: Sessions and tabs
 
     /// Adds the record and a tab for it, selected and focused, since users add a session to start using it.
-    /// Does not change the selected worktree or island.
+    /// Does not change the selected worktree or island. With `select` false the pane keeps the tab
+    /// the user is looking at, unless it had none.
     @discardableResult
-    public mutating func addSession(_ session: Session, to worktreeID: Worktree.ID, pane: Pane.ID? = nil) -> Bool {
-        edit(worktreeID) { $0.addSession(session, pane: pane) } != nil
+    public mutating func addSession(_ session: Session, to worktreeID: Worktree.ID, pane: Pane.ID? = nil, select: Bool = true) -> Bool {
+        edit(worktreeID) { $0.addSession(session, pane: pane, select: select) } != nil
     }
 
     public mutating func updateSession(id: Session.ID, _ change: (inout Session) -> Void) {

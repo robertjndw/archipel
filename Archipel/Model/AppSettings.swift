@@ -183,6 +183,9 @@ final class AppSettings {
     var fileLinkDestination: LinkDestination { didSet { defaults.set(fileLinkDestination.rawValue, forKey: Key.fileLinkDestination) } }
     /// Web links ⌘-clicked in a terminal, and the dev server pill.
     var webLinkDestination: LinkDestination { didSet { defaults.set(webLinkDestination.rawValue, forKey: Key.webLinkDestination) } }
+    /// Whether the `archipel` command can reach the app. Off stops the control socket and leaves the
+    /// command out of sessions started from then on; see `AppModel.setCommandLineTool(enabled:)`.
+    var commandLineToolEnabled: Bool { didSet { defaults.set(commandLineToolEnabled, forKey: Key.commandLineToolEnabled) } }
 
     // MARK: Appearance
 
@@ -464,6 +467,7 @@ final class AppSettings {
         fileLinkDestination = defaults.string(forKey: Key.fileLinkDestination).flatMap(LinkDestination.init) ?? .archipel
         // The browser stays the default for web links: it has the user's logins and extensions.
         webLinkDestination = defaults.string(forKey: Key.webLinkDestination).flatMap(LinkDestination.init) ?? .defaultApp
+        commandLineToolEnabled = bool(Key.commandLineToolEnabled, true)
         appearance = defaults.string(forKey: Key.appearance).flatMap(Appearance.init) ?? .system
         appIcon = defaults.string(forKey: Key.appIcon).flatMap(AppIcon.init) ?? .system
         sidebarDensity = defaults.string(forKey: Key.sidebarDensity).flatMap(SidebarDensity.init) ?? .comfortable
@@ -553,6 +557,7 @@ final class AppSettings {
         static let externalEditorBundleID = "settings.externalEditorBundleID"
         static let fileLinkDestination = "settings.fileLinkDestination"
         static let webLinkDestination = "settings.webLinkDestination"
+        static let commandLineToolEnabled = "settings.commandLineToolEnabled"
         static let appearance = "settings.appearance"
         static let appIcon = "settings.appIcon"
         static let sidebarDensity = "settings.sidebarDensity"

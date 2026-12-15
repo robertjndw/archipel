@@ -155,6 +155,15 @@ public struct ChatLauncher: Sendable {
     /// `LoginShellEnvironment.sessionVariables(from:)` picks it. An app started from the Dock has
     /// none of it, so without this the agent would miss its config folder, API key or proxy.
     public var shellEnvironment: [String: String]
+    /// What the app gives each of its sessions, such as the way back to it for the `archipel`
+    /// command. Set last, over the adapter's own variables. Empty for an agent that works for the
+    /// app rather than for the user, such as one that lists conversations or signs out.
+    ///
+    /// Never `ARCHIPEL_SESSION_ID` or `ARCHIPEL_SOCKET`; see `ACPSupport.environment`.
+    public var sessionEnvironment: [String: String]
+    /// Put in front of the agent's `PATH`, but not of `loginPATH`, which finds the agent and the
+    /// tools that install it.
+    public var sessionPATHPrefix: String?
     /// Finds a command on `loginPATH`.
     public var locate: @Sendable (String) -> URL?
     public var registry: ACPRegistryStore
@@ -167,6 +176,8 @@ public struct ChatLauncher: Sendable {
         cliPath: URL?,
         loginPATH: String,
         shellEnvironment: [String: String] = [:],
+        sessionEnvironment: [String: String] = [:],
+        sessionPATHPrefix: String? = nil,
         locate: @escaping @Sendable (String) -> URL?,
         registry: ACPRegistryStore,
         installer: ACPInstaller,
@@ -177,6 +188,8 @@ public struct ChatLauncher: Sendable {
         self.cliPath = cliPath
         self.loginPATH = loginPATH
         self.shellEnvironment = shellEnvironment
+        self.sessionEnvironment = sessionEnvironment
+        self.sessionPATHPrefix = sessionPATHPrefix
         self.locate = locate
         self.registry = registry
         self.installer = installer
@@ -334,13 +347,15 @@ public struct ChatLauncher: Sendable {
         return ChatLaunch(executable: executable, arguments: installed.launch.arguments, environment: environment(adding: extra))
     }
 
-    /// The shell's variables first, then the registry's, then the adapter's own, then `PATH`, which
-    /// nothing may override: the adapter has to find the same tools the user's shell would.
+    /// The shell's variables first, then the registry's, then the adapter's own, then the app's,
+    /// then `PATH`, which nothing may override: the adapter has to find the same tools the user's
+    /// shell would, plus whatever the app puts in front of them.
     private func environment(adding registryEnvironment: [String: String]) -> [String: String] {
         var environment = shellEnvironment
         environment.merge(registryEnvironment) { _, registry in registry }
         environment.merge(support.environment) { _, adapter in adapter }
-        environment["PATH"] = loginPATH
+        environment.merge(sessionEnvironment) { _, session in session }
+        environment["PATH"] = sessionPATHPrefix.map { "\($0):\(loginPATH)" } ?? loginPATH
         return environment
     }
 

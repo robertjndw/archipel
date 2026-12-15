@@ -104,6 +104,14 @@ public enum HookServerError: Error, Equatable, CustomStringConvertible {
             String(localized: "\(call) failed: \(String(cString: strerror(code)))")
         }
     }
+
+    init(_ error: UnixSocketError) {
+        switch error {
+        case let .pathTooLong(path, limit): self = .pathTooLong(path: path, limit: limit)
+        case let .socketInUse(path): self = .socketInUse(path: path)
+        case let .system(call, code): self = .system(call: call, errno: code)
+        }
+    }
 }
 
 /// Receives newline-terminated JSON envelopes from `archipel-hook` on a Unix domain socket.
@@ -117,7 +125,7 @@ public final class HookServer: Sendable {
 
     private enum State {
         case idle
-        case running(any DispatchSourceRead, socket: FileIdentity?)
+        case running(UnixSocketListener)
         case stopped
     }
 
@@ -157,19 +165,19 @@ public final class HookServer: Sendable {
             case .stopped: throw HookServerError.stopped
             case .idle: break
             }
-            let fd = try Self.makeListeningSocket(path: socketURL.path)
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
             let continuation = self.continuation
             let queue = self.queue
             let limits = self.limits
             let registry = self.registry
             let clients = Clients()
-            source.setEventHandler {
-                Self.acceptPending(on: fd, queue: queue, clients: clients, limits: limits, registry: registry, continuation: continuation)
+            do {
+                let listener = try UnixSocketListener(path: socketURL.path, queue: queue) { fd in
+                    Self.accepted(fd, queue: queue, clients: clients, limits: limits, registry: registry, continuation: continuation)
+                }
+                state = .running(listener)
+            } catch let error as UnixSocketError {
+                throw HookServerError(error)
             }
-            source.setCancelHandler { close(fd) }
-            source.resume()
-            state = .running(source, socket: FileIdentity(path: socketURL.path))
         }
     }
 
@@ -178,112 +186,32 @@ public final class HookServer: Sendable {
             defer { state = .stopped }
             return state
         }
-        if case let .running(source, socket) = previous {
-            source.cancel()
-            // Someone may have cleared the path and started listening there since. Removing their
-            // socket would cut them off from every agent without either side noticing.
-            if let socket, FileIdentity(path: socketURL.path) == socket {
-                unlink(socketURL.path)
-            }
+        if case let .running(listener) = previous {
+            listener.stop()
         }
         continuation.finish()
     }
 
-    private static func makeListeningSocket(path: String) throws -> Int32 {
-        var address = sockaddr_un()
-        let limit = MemoryLayout.size(ofValue: address.sun_path) - 1
-        guard path.utf8.count <= limit else { throw HookServerError.pathTooLong(path: path, limit: limit) }
-
-        try FileManager.default.createDirectory(
-            at: URL(fileURLWithPath: path).deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        // A previous run that crashed leaves the socket file behind and bind would fail. One that is
-        // still running answers, though, and taking the path from it would silence its agents.
-        guard !isAnswering(path: path) else { throw HookServerError.socketInUse(path: path) }
-        unlink(path)
-
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw HookServerError.system(call: "socket", errno: errno) }
-        do {
-            address.sun_family = sa_family_t(AF_UNIX)
-            withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-                buffer.copyBytes(from: path.utf8)
-            }
-            address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-            let bound = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            guard bound == 0 else { throw HookServerError.system(call: "bind", errno: errno) }
-            guard chmod(path, 0o600) == 0 else { throw HookServerError.system(call: "chmod", errno: errno) }
-            guard listen(fd, SOMAXCONN) == 0 else { throw HookServerError.system(call: "listen", errno: errno) }
-            guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0 else {
-                throw HookServerError.system(call: "fcntl", errno: errno)
-            }
-            return fd
-        } catch {
-            close(fd)
-            throw error
-        }
-    }
-
-    private static func isAnswering(path: String) -> Bool {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
-
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        // A leftover file refuses at once, and so does anything that is not a socket. A listener
-        // accepts from its backlog even while its process is busy, so this never waits on it.
-        return withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        } == 0
-    }
-
-    private static func acceptPending(
-        on listener: Int32,
+    private static func accepted(
+        _ fd: Int32,
         queue: DispatchQueue,
         clients: Clients,
         limits: Limits,
         registry: AgentRegistry,
         continuation: AsyncStream<HookMessage>.Continuation
     ) {
-        while true {
-            let fd = accept(listener, nil, nil)
-            guard fd >= 0 else {
-                switch errno {
-                case EINTR, ECONNABORTED:
-                    continue
-                case EAGAIN:
-                    return
-                default:
-                    // Out of descriptors, typically. The pending client keeps the listener readable,
-                    // so returning right away would have the source fire again at once and spin.
-                    // Sleeping holds up the queue, which is fine: nothing can be accepted anyway.
-                    usleep(100_000)
-                    return
-                }
-            }
-            guard clients.open < limits.maxConnections else {
-                close(fd)
-                continue
-            }
-            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-            clients.open += 1
-            let connection = Connection(fd: fd, queue: queue, clients: clients) { line in
-                if let message = decodeEnvelope(line, registry: registry) {
-                    continuation.yield(message)
-                }
-            }
-            connection.start(deadline: limits.readDeadline)
+        guard clients.open < limits.maxConnections else {
+            close(fd)
+            return
         }
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        clients.open += 1
+        let connection = Connection(fd: fd, queue: queue, clients: clients) { line in
+            if let message = decodeEnvelope(line, registry: registry) {
+                continuation.yield(message)
+            }
+        }
+        connection.start(deadline: limits.readDeadline)
     }
 
     static func decodeEnvelope(_ line: Data, receivedAt date: Date = .now, registry: AgentRegistry = .builtIn) -> HookMessage? {
@@ -304,19 +232,6 @@ public final class HookServer: Sendable {
             source: source,
             ancestorPIDs: ((envelope["ancestorPIDs"] as? [Any]) ?? []).compactMap { ($0 as? Int).flatMap(Int32.init(exactly:)) }
         )
-    }
-}
-
-/// Which file a path names right now, so a path that was cleared and reused is not taken for the original.
-private struct FileIdentity: Equatable {
-    var device: dev_t
-    var inode: ino_t
-
-    init?(path: String) {
-        var info = stat()
-        guard lstat(path, &info) == 0 else { return nil }
-        device = info.st_dev
-        inode = info.st_ino
     }
 }
 

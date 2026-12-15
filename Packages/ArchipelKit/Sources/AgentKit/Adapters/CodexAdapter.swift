@@ -110,6 +110,9 @@ public struct CodexAdapter: AgentAdapter {
         )
     }
 
+    /// A prompt that starts with a dash would otherwise be read as an option, so it follows `--`.
+    public func promptArguments(_ prompt: String) -> [String]? { ["--", prompt] }
+
     /// Codex also takes the model as a config override, a TOML value: `-c model="gpt-5"`.
     public func launchedModel(in arguments: [String]) -> String? {
         LaunchedModel.name(in: arguments, configOptions: ["-c", "--config"])

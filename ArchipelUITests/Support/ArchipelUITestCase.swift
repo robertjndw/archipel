@@ -60,6 +60,9 @@ class ArchipelUITestCase: XCTestCase {
     /// The helper the app tells agents to run on their hook events.
     var hookHelper: URL { Self.builtApp.url.appending(path: "Contents/Helpers/archipel-hook") }
 
+    /// The `archipel` command agents run, as the app embeds it.
+    var commandLineTool: URL { Self.builtApp.url.appending(path: "Contents/Helpers/archipel-cli") }
+
     /// Starts the app with nothing of the previous launch but the sandbox. Pass `keepingState` to
     /// launch it again the way a user reopening the app would find it. `defaultAgent` is what ⌘T
     /// starts, the shell unless a test is about the agent New Session opens. `arguments` go after

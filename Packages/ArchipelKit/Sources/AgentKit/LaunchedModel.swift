@@ -10,6 +10,8 @@ enum LaunchedModel {
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
+            // Everything after a bare `--` is a prompt, not an option, however much it looks like one.
+            if argument == "--" { break }
             let next = index + 1 < arguments.count ? arguments[index + 1] : nil
             index += 1
             if argument == "--model" || argument == "-m" {

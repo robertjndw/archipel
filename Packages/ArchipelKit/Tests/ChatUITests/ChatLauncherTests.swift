@@ -86,7 +86,9 @@ struct ChatLauncherTests {
             support: ACPSupport,
             cliPath: URL? = URL(fileURLWithPath: "/usr/local/bin/demo"),
             withNode: Bool = true,
-            shellEnvironment: [String: String] = [:]
+            shellEnvironment: [String: String] = [:],
+            sessionEnvironment: [String: String] = [:],
+            sessionPATHPrefix: String? = nil
         ) -> ChatLauncher {
             let tools = tools
             return ChatLauncher(
@@ -95,6 +97,8 @@ struct ChatLauncherTests {
                 cliPath: cliPath,
                 loginPATH: ChatLauncherTests.loginPATH,
                 shellEnvironment: shellEnvironment,
+                sessionEnvironment: sessionEnvironment,
+                sessionPATHPrefix: sessionPATHPrefix,
                 locate: { name in
                     let url = tools.appendingPathComponent(name)
                     return withNode && FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
@@ -149,6 +153,50 @@ struct ChatLauncherTests {
             shellEnvironment: ["ANTHROPIC_API_KEY": "key", "A": "shell", "PATH": "/shell/bin"]
         )
         #expect(try await launcher.resolve().environment == ["ANTHROPIC_API_KEY": "key", "A": "B", "PATH": Self.loginPATH])
+    }
+
+    @Test func theAppsSessionVariablesComeLastAndOnlyPrefixTheAgentsPATH() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let support = ACPSupport(registryID: "opencode", launch: .cli(arguments: ["acp"]), sharesConversationIDs: true, environment: ["A": "B"])
+        let launcher = box.launcher(
+            support: support,
+            cliPath: URL(fileURLWithPath: "/opt/homebrew/bin/opencode"),
+            shellEnvironment: ["ARCHIPEL_CLI": "/shell/archipel", "PATH": "/shell/bin"],
+            sessionEnvironment: ["ARCHIPEL_CLI": "/support/bin/archipel", "ARCHIPEL_CONTROL_SOCKET": "/support/control.sock", "A": "session"],
+            sessionPATHPrefix: "/support/bin"
+        )
+        #expect(try await launcher.resolve().environment == [
+            "A": "session",
+            "ARCHIPEL_CLI": "/support/bin/archipel",
+            "ARCHIPEL_CONTROL_SOCKET": "/support/control.sock",
+            "PATH": "/support/bin:" + Self.loginPATH,
+        ])
+        // What finds the agent and its tools is not what the agent is given.
+        #expect(launcher.loginPATH == Self.loginPATH)
+    }
+
+    @Test func registryLaunchesGetTheSessionVariablesToo() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        try box.writeRegistry(box.binaryEntry(version: "1.0.0", archive: try await box.archive(version: "1.0.0")))
+        let launch = try await box.launcher(
+            support: Self.registrySupport,
+            sessionEnvironment: ["ARCHIPEL_CONTROL_SOCKET": "/support/control.sock", "SHARED": "session"],
+            sessionPATHPrefix: "/support/bin"
+        ).resolve()
+        #expect(launch.environment["ARCHIPEL_CONTROL_SOCKET"] == "/support/control.sock")
+        #expect(launch.environment["SHARED"] == "session")
+        #expect(launch.environment["PATH"] == "/support/bin:" + Self.loginPATH)
+    }
+
+    @Test func aSignInTerminalLeavesTheSessionVariablesOut() {
+        let launch = ChatLaunch(
+            executable: URL(fileURLWithPath: "/opt/homebrew/bin/opencode"),
+            environment: ["ARCHIPEL_CONTROL_SOCKET": "/support/control.sock", "ARCHIPEL_CLI": "/support/bin/archipel", "PATH": "/support/bin:/usr/bin"]
+        )
+        let environment = launch.terminalEnvironment(inherited: ["HOME": "/Users/me"])
+        #expect(environment == ["ARCHIPEL_SESSION_ID": "", "ARCHIPEL_SOCKET": "", "PATH": "/support/bin:/usr/bin"])
     }
 
     @Test func theAppsOwnSessionVariablesAreNotInherited() {

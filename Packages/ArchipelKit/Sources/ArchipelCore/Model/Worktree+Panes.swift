@@ -125,12 +125,18 @@ extension Worktree {
         sessions.map(\.id) + orchestratorRunIDs
     }
 
-    mutating func addSession(_ session: Session, pane paneID: Pane.ID?) {
+    mutating func addSession(_ session: Session, pane paneID: Pane.ID?, select selects: Bool = true) {
         sessions.append(session)
         let p = paneID.flatMap(paneIndex(id:)) ?? focusedPaneIndex ?? 0
         let tab = Tab(content: .session(session.id))
+        let hadTabs = !panes[p].tabs.isEmpty
         panes[p].tabs.append(tab)
-        select(tab.id, inPane: p)
+        if selects {
+            select(tab.id, inPane: p)
+        } else if !hadTabs {
+            // A pane showing nothing has no selection to keep, and normalize would pick this tab anyway.
+            panes[p].selectedTabID = tab.id
+        }
     }
 
     mutating func openTab(_ content: TabContent, pane paneID: Pane.ID?, preview: Bool) -> Tab.ID? {

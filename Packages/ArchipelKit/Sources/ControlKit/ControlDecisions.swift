@@ -1,0 +1,89 @@
+import ArchipelCore
+import Foundation
+
+extension ControlResult.SessionInfo.State {
+    /// What a session is doing in the words the command uses. A pending question wins over
+    /// running subagents, as it does in the sidebar, and a session whose own turn is over while a
+    /// subagent still works counts as working.
+    public init(_ activity: SessionActivity) {
+        if activity.needsUser {
+            self = .needsInput
+        } else if activity.isBusy {
+            self = .working
+        } else {
+            switch activity.status {
+            case .notStarted: self = .notStarted
+            case .starting: self = .starting
+            case .working: self = .working
+            case .needsAttention: self = .needsInput
+            case .finished: self = .idle
+            case .exited: self = .exited
+            }
+        }
+    }
+}
+
+/// What stands in the way of removing a worktree from the command line. Removal deletes the
+/// folder, so anything that would be lost with it holds the command back unless it says `--force`.
+public struct WorktreeRemovalCheck: Sendable {
+    public enum Changes: Equatable, Sendable {
+        case clean
+        case changed(files: Int)
+        /// git could not say. Not knowing is no reason to delete, so this refuses like changes do.
+        case unknown(reason: String)
+    }
+
+    public var changes: Changes
+    /// Paths of open files with edits that were not saved.
+    public var unsavedFiles: [String]
+    /// Titles of sessions that are working, waiting for an answer or still starting.
+    public var busySessions: [String]
+    /// A session's title and what runs in its terminal, for work no hook reports.
+    public var runningCommands: [(session: String, command: String)]
+    public var activeRuns: Int
+
+    public init(
+        changes: Changes = .clean,
+        unsavedFiles: [String] = [],
+        busySessions: [String] = [],
+        runningCommands: [(session: String, command: String)] = [],
+        activeRuns: Int = 0
+    ) {
+        self.changes = changes
+        self.unsavedFiles = unsavedFiles
+        self.busySessions = busySessions
+        self.runningCommands = runningCommands
+        self.activeRuns = activeRuns
+    }
+
+    /// One line per thing found, in the order a person would look into them.
+    public var findings: [String] {
+        var lines: [String] = []
+        switch changes {
+        case .clean, .changed(files: ...0): break
+        case .changed(let files): lines.append(files == 1 ? "1 file with uncommitted changes" : "\(files) files with uncommitted changes")
+        case .unknown(let reason): lines.append("uncommitted changes could not be checked: \(reason)")
+        }
+        if !unsavedFiles.isEmpty {
+            let noun = unsavedFiles.count == 1 ? "file" : "files"
+            lines.append("unsaved edits in \(unsavedFiles.count) \(noun): " + unsavedFiles.joined(separator: ", "))
+        }
+        if !busySessions.isEmpty {
+            lines.append("sessions with work in flight: " + busySessions.joined(separator: ", "))
+        }
+        for running in runningCommands {
+            lines.append("\(running.command) is running in \(running.session)")
+        }
+        if activeRuns > 0 {
+            lines.append(activeRuns == 1 ? "an orchestrator run that is still going" : "\(activeRuns) orchestrator runs that are still going")
+        }
+        return lines
+    }
+
+    /// Nil when nothing stands in the way.
+    public func refusal(path: String) -> ControlError? {
+        let findings = findings
+        guard !findings.isEmpty else { return nil }
+        return ControlError("Not removing \(path), because it has the following. Pass --force to remove it anyway.", candidates: findings)
+    }
+}
