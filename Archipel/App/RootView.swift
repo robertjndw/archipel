@@ -1,4 +1,5 @@
 import ArchipelCore
+import EditorUI
 import InspectorUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -252,7 +253,8 @@ struct RootView: View {
                     await model.suggestCommitMessage(root: root, staged: staged)
                 } : nil,
                 onTrash: { urls in model.closeFileTabs(under: urls) },
-                onProblem: { message in model.problem = message }
+                onProblem: { message in model.problem = message },
+                pullRequestActions: model.selectedWorktree.map(pullRequestActions(for:))
             )
         } else {
             // The inspector starts git as soon as it is on screen, and without the developer
@@ -263,6 +265,34 @@ struct RootView: View {
                 Text(AppModel.gitMissingMessage)
             }
         }
+    }
+
+    /// The Pull Request tab's way to the worktree's agents, offered the way the sidebar's Fix
+    /// Failing Checks is: the sessions that take prompts, and a new session of the default agent
+    /// unless that agent is a plain shell, which would run the prompt's lines as commands.
+    private func pullRequestActions(for worktree: Worktree) -> PullRequestActions {
+        let worktreeID = worktree.id
+        let agent = model.defaultAgent
+        return PullRequestActions(
+            agentTargets: model.reviewTargets(in: worktree).map {
+                PullRequestAgentTarget(id: $0.id, title: $0.title, symbolName: $0.symbolName)
+            },
+            newSessionTitle: agent.capabilities.acceptsPrompts ? String(localized: "New \(agent.displayName) Session") : nil,
+            isSendingFeedback: model.feedbackInFlight.contains(worktreeID),
+            send: { checks, threads, target in
+                let destination: AgentSendTarget = switch target {
+                case .session(let id): .session(id)
+                case .newSession: .newSession
+                }
+                model.sendPullRequestFeedback(in: worktreeID, checks: checks, threads: threads, to: destination)
+            },
+            openURL: { url in model.openWebLink(url, in: worktreeID) },
+            openFileAtLine: { url, line in
+                // Asked for before opening: the editor claims the line as it loads the file.
+                if let line { EditorReveal.request(url, line: line, column: nil) }
+                model.openFile(url, in: worktreeID, preview: false)
+            }
+        )
     }
 
     /// Brings the split view to what the flag says. The flag is what is stored, like the

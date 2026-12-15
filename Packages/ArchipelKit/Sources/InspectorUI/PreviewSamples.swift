@@ -55,13 +55,79 @@ enum PreviewSamples {
         GitStatus(branch: branch, staged: [], unstaged: [], upstream: upstream, ahead: ahead, behind: behind)
     }
 
-    static func pullRequest(_ state: GitPullRequest.State, isDraft: Bool = false) -> GitPullRequest {
+    static func pullRequest(_ state: GitPullRequest.State, isDraft: Bool = false, checks: [CICheck] = []) -> GitPullRequest {
         GitPullRequest(
             number: 42,
             url: URL(string: "https://example.invalid/pull/42")!,
             title: "Add previews to the inspector",
             state: state,
-            isDraft: isDraft
+            isDraft: isDraft,
+            headBranch: "feat/inspector-previews",
+            baseBranch: "main",
+            checks: checks
+        )
+    }
+
+    // MARK: Pull request
+
+    private static func check(_ name: String, _ workflow: String?, _ status: CICheck.Status) -> CICheck {
+        CICheck(name: name, workflow: workflow, status: status, detailsURL: URL(string: "https://example.invalid/checks/\(name)"))
+    }
+
+    static let failingChecks = [
+        check("build", "CI", .passed),
+        check("unit-tests", "CI", .failed),
+        check("lint", "CI", .passed),
+        check("ui-tests", "CI", .failed),
+        check("docs", "Docs", .skipped),
+        check("package", "Release", .pending),
+        check("ci/circleci", nil, .passed),
+    ]
+
+    static let runningChecks = [
+        check("build", "CI", .passed),
+        check("unit-tests", "CI", .pending),
+        check("ui-tests", "CI", .pending),
+    ]
+
+    static let passingChecks = [
+        check("build", "CI", .passed),
+        check("unit-tests", "CI", .passed),
+        check("docs", "Docs", .skipped),
+    ]
+
+    static let threads = [
+        ReviewThread(id: "PRRT_1", path: "Sources/App/AppModel.swift", line: 128, comments: [
+            .init(author: "octocat", body: "This runs on every keystroke. Could it be **debounced**, or moved off the main actor?", createdAt: .now.addingTimeInterval(-3_600 * 3)),
+            .init(author: "robert", body: "Good point, looking into it."),
+            .init(author: "octocat", body: "Thanks!"),
+        ]),
+        ReviewThread(id: "PRRT_2", path: "Packages/ArchipelKit/Sources/InspectorUI/Inspector/Some/Deeply/Nested/PullRequestTab.swift", line: 42, comments: [
+            .init(author: "hubot", body: "Nit: `stateColor` duplicates the sidebar's badge colors.", createdAt: .now.addingTimeInterval(-86_400 * 2)),
+            .init(author: "robert", body: "Kept apart on purpose."),
+        ]),
+        ReviewThread(id: "PRRT_3", path: "README.md", line: nil, comments: [
+            .init(author: "octocat", body: "Please mention the new tab here.", createdAt: .now.addingTimeInterval(-600)),
+        ]),
+    ]
+
+    static func threadSource(_ threads: [ReviewThread]) -> ReviewThreadSource {
+        ReviewThreadSource(load: { _ in threads }, resolve: { _, _ in })
+    }
+
+    static let failingThreadSource = ReviewThreadSource(
+        load: { _ in throw GitError(message: "gh: Could not resolve to a PullRequest with the number of 42.") },
+        resolve: { _, _ in }
+    )
+
+    static func pullRequestActions(targets count: Int) -> PullRequestActions {
+        let targets = [
+            PullRequestAgentTarget(id: UUID(), title: "Claude Code", symbolName: "sparkle"),
+            PullRequestAgentTarget(id: UUID(), title: "Codex", symbolName: "terminal"),
+        ]
+        return PullRequestActions(
+            agentTargets: Array(targets.prefix(count)), newSessionTitle: "New Claude Code Session", isSendingFeedback: false,
+            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }
         )
     }
 

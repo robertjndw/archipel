@@ -231,8 +231,11 @@ final class AppModel {
     /// a relaunch a script tab is a plain shell until the user runs the script again, so a setup
     /// script or dev server never starts by itself.
     var scriptSessions: [Session.ID: ScriptRun] = [:]
-    /// Review comments waiting for their target session to be ready for input, by session.
+    /// Review comments and prompts waiting for their target session to be ready for input, by session.
     @ObservationIgnored var pendingReviews: [Session.ID: PendingReview] = [:]
+    /// Worktrees whose pull request feedback is being fetched for an agent. Observed, so the menu
+    /// item that started it stays disabled until the logs are in and a second click can't send twice.
+    var feedbackInFlight: Set<Worktree.ID> = []
     @ObservationIgnored var terminalStartTimes: [Session.ID: ContinuousClock.Instant] = [:]
     /// Agents the user started by hand in shell tabs. See AppModel+DetectedAgents.
     var runtimeAgents: [Session.ID: RuntimeAgentState] = [:]
@@ -1458,15 +1461,17 @@ final class AppModel {
 
     /// The preset's arguments are copied onto the session, so later edits to the preset don't
     /// change it. Without a preset the session follows the agent's default preset. A nil
-    /// `interface` means the one the user prefers for the agent.
+    /// `interface` means the one the user prefers for the agent. Returns the new session, or nil when
+    /// the worktree is gone.
+    @discardableResult
     func newSession(
         in worktreeID: Worktree.ID,
         agent: any AgentAdapter,
         preset: LaunchPreset? = nil,
         pane: Pane.ID? = nil,
         interface: SessionInterface? = nil
-    ) {
-        guard let worktree = workspace.worktree(id: worktreeID) else { return }
+    ) -> Session.ID? {
+        guard let worktree = workspace.worktree(id: worktreeID) else { return nil }
         // Numbered per agent, not per preset, so "Claude Code (Opus) 2" means the second Claude tab.
         let siblings = worktree.sessions.filter { $0.agent.rawValue == agent.id }
         let baseTitle = preset.map { "\(agent.displayName) (\($0.title))" } ?? agent.displayName
@@ -1486,6 +1491,7 @@ final class AppModel {
             _ = $0.addSession(session, to: worktreeID, pane: pane)
             $0.selectSession(session.id)
         }
+        return session.id
     }
 
     func renameSession(_ id: Session.ID, to title: String) {

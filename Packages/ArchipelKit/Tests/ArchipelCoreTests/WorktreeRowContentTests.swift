@@ -192,4 +192,22 @@ struct WorktreeRowContentTests {
         let plain = SessionRowContent.rows(for: two, activities: [:], focusedSessionID: nil)
         #expect(plain.map(\.agent) == [.shell, .claude])
     }
+
+    @Test func pullRequestAccessibilityLabelNamesTheChecks() {
+        let label = { (checks: PullRequestBadge.Checks?) in
+            PullRequestBadge(number: 86, state: .open, checks: checks).accessibilityLabel
+        }
+        #expect(label(nil) == "Pull request 86, open")
+        #expect(label(.passing) == "Pull request 86, open, checks passing")
+        #expect(label(.running) == "Pull request 86, open, checks running")
+        #expect(label(.failing(failed: 2, total: 9)) == "Pull request 86, open, 2 of 9 checks failing")
+        #expect(label(.failing(failed: 1, total: 4)) == "Pull request 86, open, 1 of 4 checks failing")
+    }
+
+    @Test func checksHelpIsNilWithoutChecks() {
+        #expect(PullRequestBadge(number: 1, state: .open).checksHelp == nil)
+        #expect(PullRequestBadge(number: 1, state: .open, checks: .passing).checksHelp == "All checks passed")
+        #expect(PullRequestBadge(number: 1, state: .open, checks: .running).checksHelp == "Checks running")
+        #expect(PullRequestBadge(number: 1, state: .open, checks: .failing(failed: 2, total: 9)).checksHelp == "2 of 9 checks failing")
+    }
 }
