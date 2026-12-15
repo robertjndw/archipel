@@ -236,6 +236,9 @@ final class AppModel {
     /// The first message of a session started from an issue, until the agent has it. In memory only:
     /// issue text can be long and private, and a relaunched app must not send it again.
     @ObservationIgnored var initialPrompts: [Session.ID: String] = [:]
+    /// The last issue list of each project. Add Worktree shows it right away, so the rows don't
+    /// jump when the fresh list arrives.
+    @ObservationIgnored var lastIssues: [Project.ID: [Issue]] = [:]
     @ObservationIgnored var terminalStartTimes: [Session.ID: ContinuousClock.Instant] = [:]
     /// Agents the user started by hand in shell tabs. See AppModel+DetectedAgents.
     var runtimeAgents: [Session.ID: RuntimeAgentState] = [:]

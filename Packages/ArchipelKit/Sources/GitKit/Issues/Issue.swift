@@ -78,6 +78,36 @@ extension Issue {
     }
 }
 
+// MARK: - Excerpt
+
+extension Issue {
+    /// The start of the body as plain running text for a short preview. Drops headings, images and
+    /// the comments of issue templates; bold and code keep their style. Nil when nothing is left
+    /// or the body wasn't loaded.
+    public var excerpt: AttributedString? {
+        guard let body else { return nil }
+        // Far more than a few lines need. A pasted log can be megabytes.
+        var text = Self.sanitized(String(body.prefix(4000)))
+        // `$` covers a comment that was cut off above.
+        text = text.replacing(/(?s)<!--.*?(-->|$)/, with: "")
+        text = text.replacing(/!\[[^\]]*\]\([^)]*\)/, with: "")
+        let lines = text.split(separator: "\n").compactMap { line -> String? in
+            let line = line.trimmingCharacters(in: .whitespaces)
+            // On one line, a heading like "Steps" would read as part of the next sentence.
+            if line.prefixMatch(of: /#{1,6}\s/) != nil { return nil }
+            if line.hasPrefix("```") || line.hasPrefix("~~~") || line.wholeMatch(of: /[-*_]{3,}/) != nil { return nil }
+            let plain = String(line.replacing(/^(>\s*|[-*+]\s+(\[[ xX]\]\s+)?)/, with: ""))
+            return plain.isEmpty ? nil : plain
+        }
+        guard !lines.isEmpty else { return nil }
+        let joined = String(lines.joined(separator: " ").prefix(600))
+        var excerpt = (try? AttributedString(markdown: joined, options: .init(interpretedSyntax: .inlineOnly))) ?? AttributedString(joined)
+        // Clicking a link would open it instead of selecting the row.
+        excerpt.link = nil
+        return excerpt
+    }
+}
+
 // MARK: - Prompt
 
 extension Issue {

@@ -47,7 +47,7 @@ extension AppModel {
     var readsIssues: Bool { settings.showsPullRequests }
 
     static var issuesTurnedOffMessage: String {
-        String(localized: "Turn on pull requests in Settings to see issues here.")
+        String(localized: "Issues follow the Pull Requests setting, which is turned off.")
     }
 
     func issueTracker(for project: Project) async -> IssueTracker {
@@ -59,7 +59,9 @@ extension AppModel {
     /// Open issues, most recently updated first. Throws `IssueSourceError` or `CancellationError`.
     func issues(for project: Project, from tracker: IssueTracker) async throws -> [Issue] {
         guard readsIssues else { throw IssueSourceError.failed(Self.issuesTurnedOffMessage) }
-        return try await tracker.source.issues(in: project.folderURL)
+        let issues = try await tracker.source.issues(in: project.folderURL)
+        lastIssues[project.id] = issues
+        return issues
     }
 
     /// One issue with its current text, for a `#42` that is not among the open ones listed.

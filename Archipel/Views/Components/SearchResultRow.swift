@@ -37,27 +37,33 @@ struct SearchResultRow: View {
 
 extension Text {
     /// Bolds and tints the characters a fuzzy match hit. Built per run so long names don't create one
-    /// Text per letter.
-    static func highlighting(_ string: String, matches: some Collection<Int>) -> Text {
+    /// Text per letter. The first `dimmedPrefix` characters are drawn in the secondary color, for a
+    /// number in front of a title.
+    static func highlighting(_ string: String, matches: some Collection<Int>, dimmedPrefix: Int = 0) -> Text {
         let matches = Set(matches)
-        guard !matches.isEmpty else { return Text(string) }
+        guard !matches.isEmpty || dimmedPrefix > 0 else { return Text(string) }
         var result = AttributedString()
         var run = ""
         var runMatches = false
+        var runIsDimmed = false
         func flush() {
             guard !run.isEmpty else { return }
             var piece = AttributedString(run)
             if runMatches {
                 piece.inlinePresentationIntent = .stronglyEmphasized
                 piece.foregroundColor = .accentColor
+            } else if runIsDimmed {
+                piece.foregroundColor = .secondary
             }
             result += piece
             run = ""
         }
         for (index, character) in string.enumerated() {
             let isMatch = matches.contains(index)
-            if isMatch != runMatches { flush() }
+            let isDimmed = index < dimmedPrefix
+            if isMatch != runMatches || isDimmed != runIsDimmed { flush() }
             runMatches = isMatch
+            runIsDimmed = isDimmed
             run.append(character)
         }
         flush()

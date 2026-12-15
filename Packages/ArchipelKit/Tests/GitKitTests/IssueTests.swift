@@ -130,3 +130,32 @@ struct IssuePromptTests {
         #expect(IssueSourceError.failed("Broke.").errorDescription == "Broke.")
     }
 }
+
+struct IssueExcerptTests {
+    private func excerpt(_ body: String?) -> String? {
+        let issue = Issue(id: "42", label: "#42", title: "Fix login crash", url: URL(string: "https://tracker.test/42")!, body: body)
+        return issue.excerpt.map { String($0.characters) }
+    }
+
+    @Test func joinsLinesWithoutHeadingsAndBlockMarkers() {
+        #expect(excerpt("## Steps\r\n\r\n- [ ] Close the lid\n- Open it\n\n> It crashed\n\n---\n```swift\nrefresh()\n```") == "Close the lid Open it It crashed refresh()")
+    }
+
+    @Test func leavesOutTemplateCommentsAndImages() {
+        #expect(excerpt("<!-- Describe\nthe bug -->\nIt crashes. ![shot](https://tracker.test/a.png)") == "It crashes.")
+        #expect(excerpt("It crashes. <!-- never closed") == "It crashes.")
+    }
+
+    @Test func keepsTheTextOfInlineMarkdownButNoLinks() throws {
+        let issue = Issue(id: "1", label: "#1", title: "t", url: URL(string: "https://tracker.test/1")!, body: "**Bold** and [a link](https://tracker.test)")
+        let excerpt = try #require(issue.excerpt)
+        #expect(String(excerpt.characters) == "Bold and a link")
+        #expect(excerpt.runs.allSatisfy { $0.link == nil })
+    }
+
+    @Test func isNilWithoutText() {
+        #expect(excerpt(nil) == nil)
+        #expect(excerpt("  \n") == nil)
+        #expect(excerpt("<!-- only a template -->") == nil)
+    }
+}
