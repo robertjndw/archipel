@@ -62,8 +62,9 @@ enum OrbitGeometry {
 /// The app's sign that something is at work and there is no telling how long: three moons
 /// circling in depth. It stands where the system's spinner would.
 ///
-/// Sized by the control size around it and drawn in the foreground style. Under Reduce Motion the
-/// moons stand still and brighten in turn. It rests while scrolled out of view.
+/// Sized by the control size around it and drawn in the primary label color, not the foreground
+/// style around it. Under Reduce Motion the moons stand still and brighten in turn. It rests while
+/// scrolled out of view.
 public struct OrbitIndicator: View {
     @Environment(\.controlSize) private var controlSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -99,7 +100,9 @@ public struct OrbitIndicator: View {
                     )
                     // A touch under the text beside it, so a row of them does not outweigh the titles.
                     context.opacity = 0.8 * moon.opacity
-                    context.fill(Path(ellipseIn: rect), with: .foreground)
+                    // Not `.foreground`: in a sidebar row that is the list's vibrant label style,
+                    // and a Canvas fill in it draws nothing.
+                    context.fill(Path(ellipseIn: rect), with: .color(.primary))
                 }
             }
         }
@@ -119,7 +122,6 @@ private struct OrbitIndicatorGallery: View {
             OrbitIndicator().controlSize(.small)
             OrbitIndicator()
             OrbitIndicator().controlSize(.large)
-            OrbitIndicator().controlSize(.small).foregroundStyle(.secondary)
         }
         .padding(30)
         .background(Color(nsColor: .textBackgroundColor))
