@@ -28,6 +28,15 @@ public struct GitHubRemote: Equatable, Sendable {
         guard !owner.isEmpty, !repository.isEmpty else { return nil }
     }
 
+    /// The repository's page on github.com.
+    public var webURL: URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "github.com"
+        components.path = "/\(owner)/\(repository)"
+        return components.url
+    }
+
     /// The owner's avatar, which is what github.com itself shows next to the repository.
     public func avatarURL(size: Int) -> URL? {
         var components = URLComponents()

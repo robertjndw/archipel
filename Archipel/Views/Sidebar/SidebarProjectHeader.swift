@@ -1,4 +1,5 @@
 import ArchipelCore
+import GitKit
 import SwiftUI
 import UISupport
 
@@ -65,6 +66,9 @@ struct SidebarProjectHeader: View {
         .animation(reduceMotion || isPressed ? nil : Motion.hover, value: showsHoverControls)
         .animation(reduceMotion ? nil : .smooth, value: summary)
         .contextMenu { menu }
+        // The menu is built before it opens, so the remote has to be known by then. Projects
+        // already read are skipped, so calling this from every header is cheap.
+        .task(id: project.id) { model.refreshProjectGitHubRemotes() }
         // Dragged along the list, it reorders the projects; see ProjectReorderDrop.
         .projectDragHandle(project.id)
         .accessibilityElement(children: .contain)
@@ -212,6 +216,11 @@ struct SidebarProjectHeader: View {
             Button("Locate Folder…", systemImage: "questionmark.folder") { model.locateFolder(of: missingMain.id) }
         }
         FolderActions(folder: project.folderURL, isMissing: missingMain != nil)
+        if let url = model.projectGitHubRemotes[project.id]?.webURL {
+            Button("Open Repository on GitHub", systemImage: "globe") {
+                model.openWebLink(url, in: project.worktrees.first(where: \.isMain)?.id)
+            }
+        }
         Divider()
         orderButtons
         // The project's own island, not the selected one: the "Needs Me" list shows projects of every island.

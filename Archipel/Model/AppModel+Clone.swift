@@ -65,7 +65,8 @@ extension AppModel {
     }
 
     /// Reads the origin of every project not looked at yet. Once per project: a remote that is
-    /// changed later only makes the sheet offer a clone of something already here.
+    /// changed later only makes the sheet offer a clone of something already here, and the project
+    /// menu link to the old repository until the next launch.
     func refreshProjectGitHubRemotes() {
         guard isGitAvailable else { return }
         let projects = workspace.islands.flatMap(\.projects).filter { !checkedProjectRemotes.contains($0.id) }

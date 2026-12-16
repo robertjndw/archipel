@@ -31,4 +31,9 @@ struct GitHubRemoteTests {
         let remote = GitHubRemote(remoteURL: "git@github.com:ghostty-org/ghostty.git")
         #expect(remote?.avatarURL(size: 128)?.absoluteString == "https://github.com/ghostty-org.png?size=128")
     }
+
+    @Test func webURLIsTheRepositoryPage() {
+        let remote = GitHubRemote(remoteURL: "git@github.com:ghostty-org/ghostty.git")
+        #expect(remote?.webURL?.absoluteString == "https://github.com/ghostty-org/ghostty")
+    }
 }
