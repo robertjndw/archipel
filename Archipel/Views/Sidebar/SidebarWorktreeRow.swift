@@ -86,7 +86,8 @@ struct SidebarWorktreeRow: View {
         .padding(.leading, Self.indent)
         .padding(.vertical, density.rowPadding)
         .help(hiddenMessage ?? "")
-        .opacity(isMissing ? 0.6 : 1)
+        .opacity(isMissing || isArchiving ? 0.6 : 1)
+        .animation(reduceMotion ? nil : Motion.hover, value: isArchiving)
         // As for the project headers: a project drag passing over must not leave the row hovered.
         .onHover { isHovered = $0 && reorder?.lifted == nil }
         .onChange(of: reorder?.lifted) { isHovered = false }
@@ -96,7 +97,10 @@ struct SidebarWorktreeRow: View {
 
     private var isMissing: Bool { model.missingWorktrees.contains(worktree.id) }
 
-    private var showsActions: Bool { isHovered || isMenuOpen }
+    /// On its way out: nothing can be started in it any more.
+    private var isArchiving: Bool { model.archivingWorktrees.contains(worktree.id) }
+
+    private var showsActions: Bool { (isHovered || isMenuOpen) && !isArchiving }
 
     private var showsSpinner: Bool {
         guard case .status(let activity) = content.trailing else { return false }
@@ -190,6 +194,11 @@ struct SidebarWorktreeRow: View {
                 }
                 .help("New \(model.defaultAgent.displayName) Session")
                 .disabled(isMissing)
+                if model.suggestsArchiving(worktree) {
+                    Button("Archive Worktree", systemImage: "archivebox") { model.requestArchive(of: [worktree]) }
+                        .help("The pull request was merged. Archive the worktree")
+                        .accessibilityIdentifier("sidebar.worktree.archive")
+                }
                 Button("More", systemImage: "ellipsis", action: showMoreMenu)
                     .background(MenuAnchorView(anchor: moreAnchor))
                     .help("More")
@@ -455,6 +464,9 @@ struct SidebarWorktreeMenu: View {
         if worktree.isMain {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Primary Checkout Can't Be Removed"), symbol: "lock", isEnabled: false) {}))
         } else {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Archive Worktree"), symbol: "archivebox", isEnabled: model.canArchive(worktree)) {
+                model.requestArchive(of: [worktree])
+            }))
             entries.append(.button(SidebarMenuButton(title: String(localized: "Remove Worktree…"), symbol: "trash", isDestructive: true) {
                 removing.wrappedValue = worktree
             }))
@@ -504,6 +516,12 @@ struct SidebarBatchMenu: View {
         let removable = worktrees.filter { !$0.isMain }
         if !removable.isEmpty {
             Divider()
+            let archivable = removable.filter(model.canArchive)
+            if !archivable.isEmpty {
+                Button(archivable.count == 1 ? "Archive 1 Worktree" : "Archive \(archivable.count) Worktrees", systemImage: "archivebox") {
+                    model.requestArchive(of: archivable)
+                }
+            }
             Button(removable.count == 1 ? "Remove Worktree…" : "Remove \(removable.count) Worktrees…", systemImage: "trash", role: .destructive) {
                 model.requestRemoval(of: removable)
             }

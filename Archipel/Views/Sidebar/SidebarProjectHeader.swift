@@ -197,6 +197,9 @@ struct SidebarProjectHeader: View {
         if !project.dismissedWorktreePaths.isEmpty {
             Button("Show Dismissed Worktrees", systemImage: "eye") { model.restoreDismissedWorktrees(in: project.id) }
         }
+        if !project.archivedWorktrees.isEmpty {
+            Button("Show Archive…", systemImage: "archivebox") { model.showArchive() }
+        }
         Divider()
         Button("Rename…", systemImage: "pencil") {
             renaming = RenameTarget(kind: .project(project.id), name: project.name)
