@@ -67,34 +67,34 @@ extension AppModel {
     /// Reads the origin of every project not looked at yet. Once per project: a remote that is
     /// changed later only makes the sheet offer a clone of something already here, and the project
     /// menu link to the old repository until the next launch.
-    func refreshProjectGitHubRemotes() {
+    func refreshProjectRemotes() {
         guard isGitAvailable else { return }
         let projects = workspace.islands.flatMap(\.projects).filter { !checkedProjectRemotes.contains($0.id) }
         guard !projects.isEmpty else { return }
         checkedProjectRemotes.formUnion(projects.map(\.id))
         let git = git
         Task { [weak self] in
-            let found = await withTaskGroup(of: (Project.ID, GitHubRemote?).self) { group in
+            let found = await withTaskGroup(of: (Project.ID, GitRemote?).self) { group in
                 for project in projects {
                     group.addTask {
                         let origin = await git.originURL(in: project.folderURL)
-                        return (project.id, origin.flatMap(GitHubRemote.init(remoteURL:)))
+                        return (project.id, origin.flatMap(GitRemote.init(remoteURL:)))
                     }
                 }
-                var remotes: [Project.ID: GitHubRemote] = [:]
+                var remotes: [Project.ID: GitRemote] = [:]
                 for await (id, remote) in group {
                     if let remote { remotes[id] = remote }
                 }
                 return remotes
             }
             guard !found.isEmpty else { return }
-            self?.projectGitHubRemotes.merge(found) { _, new in new }
+            self?.projectRemotes.merge(found) { _, new in new }
         }
     }
 
     /// The project whose origin is `remote`. GitHub ignores case in owner and repository names.
     func project(cloneOf remote: GitHubRemote) -> Project? {
-        let id = projectGitHubRemotes.first { Self.isSameRepository($0.value, remote) }?.key
+        let id = projectRemotes.first { GitHubRemote($0.value).map { Self.isSameRepository($0, remote) } ?? false }?.key
         return id.flatMap { workspace.project(id: $0) }
     }
 

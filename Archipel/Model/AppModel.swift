@@ -187,10 +187,10 @@ final class AppModel {
     /// How gh clones, which decides the URL a picked repository is cloned from.
     var gitHubCloneProtocol = GitHubProtocol.https
     @ObservationIgnored var gitHubRepositoryRefresh: Task<Void, Never>?
-    /// The github.com repository each project's origin points at. The clone sheet uses it to spot
-    /// repositories already here, the project menu to link to them. Projects without one are in
+    /// Where each project's origin points. The clone sheet uses it to spot repositories already
+    /// here, the project menu to link to them. Projects without a network origin are in
     /// `checkedProjectRemotes` only.
-    var projectGitHubRemotes: [Project.ID: GitHubRemote] = [:]
+    var projectRemotes: [Project.ID: GitRemote] = [:]
     @ObservationIgnored var checkedProjectRemotes: Set<Project.ID> = []
     /// What the palette asked to edit, delete or remove. The sidebar and the switcher keep the same
     /// for their context menus in state of their own.
