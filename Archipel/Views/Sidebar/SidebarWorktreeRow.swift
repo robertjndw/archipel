@@ -29,6 +29,8 @@ struct SidebarWorktreeRow: View {
     /// Icon column plus its gap, which is where the title and everything under it starts.
     private static let textInset: CGFloat = 28
     static let iconColumnWidth: CGFloat = textInset - 8
+    /// Room for the two hover actions, which are wider than any status glyph.
+    private static let trailingWidth: CGFloat = 26
     /// How much further left the list places a section header's content than a row's.
     static let headerAlignmentInset: CGFloat = 3
     /// Worktrees step in from their project, the way Mail nests mailboxes under an account. Only the
@@ -59,18 +61,18 @@ struct SidebarWorktreeRow: View {
                 Spacer(minLength: 6)
                 if !density.showsSecondLine, !isMissing {
                     inlineMetadata
-                        // It gives way to the hover actions, so it fades with them rather than
-                        // vanishing a frame before they start to fade in.
-                        .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
                 }
-                // Only a fade, and only in here. The slot is not reserved (the buttons are wider than
-                // the glyph, and a compact row's metadata needs that room), so the layout still
-                // switches at once and the two just dissolve into each other at the trailing edge.
-                trailing
-                    .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
-                    // Out here and not on the glyph: the glyph often only appears with the change
-                    // that starts the glow, and a view that new would miss it.
-                    .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
+                // Zero height because the spinner is taller than the title's line. It would stretch
+                // the row, and the rows below would jump when the hover actions replace it.
+                Color.clear
+                    .frame(width: Self.trailingWidth, height: 0)
+                    .overlay(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) {
+                        trailing
+                            .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
+                            // Out here and not on the glyph: the glyph often only appears with the
+                            // change that starts the glow, and a view that new would miss it.
+                            .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
+                    }
             }
             if !sessions.isEmpty {
                 VStack(spacing: 0) {
@@ -128,7 +130,7 @@ struct SidebarWorktreeRow: View {
     @ViewBuilder
     private var inlineMetadata: some View {
         let variants = content.metadataVariants
-        if !variants.isEmpty, !showsActions {
+        if !variants.isEmpty {
             ViewThatFits(in: .horizontal) {
                 // By position on purpose: the variants are a fixed fullest-to-sparsest ladder, and
                 // a rung is the same rung whatever it currently holds.
