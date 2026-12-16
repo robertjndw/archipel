@@ -18,8 +18,7 @@ struct WorktreeContentView: View {
     var body: some View {
         if let worktree = window.shownWorktree, window.isMountedElsewhere(worktree) {
             // A frame or two, until the window that showed the worktree has let go of its views.
-            Chrome.windowSurface
-                .ignoresSafeArea(.container, edges: .top)
+            WorktreeTraceView(worktree: worktree)
         } else if let worktree = window.shownWorktree {
             let style = model.settings.paneStyle
             Group {
@@ -51,6 +50,9 @@ struct WorktreeContentView: View {
                     .ignoresSafeArea(.container, edges: .top)
             }
             .ignoresSafeArea(.container, edges: .top)
+            .overlay {
+                if window.isWorktreeArriving { WorktreeTraceView(worktree: worktree) }
+            }
         } else if let worktree = window.worktreeOpenElsewhere {
             OpenElsewhereView(worktree: worktree)
         } else if model.workspace.islands.allSatisfy(\.projects.isEmpty) {
@@ -108,7 +110,7 @@ extension WorktreeContentView {
 /// inspector covers. The state flips once while AppKit slides the column over many frames, so a gap
 /// that followed it would open or close in one step, a jerk against the direction of the slide.
 /// Following the edge, the gap opens over the last points of the way, in step with it.
-private struct PaneCard: ViewModifier {
+struct PaneCard: ViewModifier {
     let style: AppSettings.PaneStyle
     let isFirst: Bool
     let isLast: Bool

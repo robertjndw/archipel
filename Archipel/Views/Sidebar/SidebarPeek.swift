@@ -110,10 +110,13 @@ final class SidebarPeekModel {
         let popover = source?.window
         close()
         let select = {
-            if let session = target.sessionID {
-                model.select(session: session)
-            } else {
-                model.select(worktree: target.worktreeID)
+            // The peek has its own zoom.
+            model.app.withoutFlight {
+                if let session = target.sessionID {
+                    model.select(session: session)
+                } else {
+                    model.select(worktree: target.worktreeID)
+                }
             }
         }
         guard let snapshot, let window else { return select() }

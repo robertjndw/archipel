@@ -28,6 +28,9 @@ final class AppModel {
     /// Closed windows whose panes are still mounted. A window waiting for one of their worktrees
     /// has to wait for those views too; see `WindowModel.isMountedElsewhere(_:)`.
     private(set) var closingWindows: [WindowModel] = []
+    /// See AppModel+Windows.
+    @ObservationIgnored let worktreeFlight = WorktreeFlight()
+    @ObservationIgnored var skipsWorktreeFlight = false
     /// `workspace.activeWindowID`, kept apart so that views reading the active window are not
     /// invalidated by every write of the workspace.
     /// Set from the loaded workspace in `init`.
@@ -782,7 +785,9 @@ final class AppModel {
             let new = next.window(id: window.id)?.selectedIslandID
             if old != new { window.islandWillSwitch?(old, new) }
         }
+        let handover = handover(from: before, to: next)
         mutate { $0.inWindow(target, change) }
+        if let handover { complete(handover) }
         for window in windowModels {
             if window.id == target || moved.contains(window.id) {
                 window.selectionChanged(placeMoved: moved.contains(window.id))

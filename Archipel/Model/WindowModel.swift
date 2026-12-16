@@ -119,6 +119,14 @@ final class WindowModel {
     /// Pane frames in window coordinates with a top-left origin, reported by the pane views. Not
     /// observed: it changes on every layout pass.
     @ObservationIgnored var paneFrames: [Pane.ID: CGRect] = [:]
+    /// The frame of the `WorktreeTraceView` shown in place of the panes, in the same coordinates as
+    /// `paneFrames`. `WorktreeFlight` uses it as its destination.
+    @ObservationIgnored var contentCardFrame: CGRect?
+    /// Picture of the worktree that another window took, or that is moving here.
+    var trace: WorktreeTrace?
+    /// Set while `WorktreeFlight` moves a worktree here. The panes are already mounted, but covered
+    /// until the card arrives.
+    var isWorktreeArriving = false
     /// The panes whose views are in this window right now, from their appearing to their
     /// disappearing. Observed, because another window waits on it before it mounts a worktree
     /// this one showed; see `isMountedElsewhere(_:)`.
@@ -333,9 +341,14 @@ final class WindowModel {
         focusFocusedTabSoon()
     }
 
-    /// Go to Window: brings forward the window that shows this one's worktree.
-    func goToWindowShowingSelection() {
-        guard let worktree = worktreeOpenElsewhere, let holder = app.workspace.window(holding: worktree.id) else { return }
+    /// Whether another window shows the worktree, so that selecting it here takes it from there.
+    func isOpenElsewhere(_ worktreeID: Worktree.ID) -> Bool {
+        app.workspace.window(holding: worktreeID).map { $0.id != id } ?? false
+    }
+
+    /// Go to Window: brings forward the window that shows the worktree.
+    func goToWindow(showing worktreeID: Worktree.ID) {
+        guard let holder = app.workspace.window(holding: worktreeID) else { return }
         app.window(id: holder.id)?.bringForward()
     }
 

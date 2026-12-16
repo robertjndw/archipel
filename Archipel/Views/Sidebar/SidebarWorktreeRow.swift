@@ -65,6 +65,15 @@ struct SidebarWorktreeRow: View {
                         // vanishing a frame before they start to fade in.
                         .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
                 }
+                if window?.isOpenElsewhere(worktree.id) == true {
+                    Image(systemName: "macwindow")
+                        .imageScale(.small)
+                        .foregroundStyle(.tertiary)
+                        .padding(.trailing, showsActions || content.trailing != .none ? 5 : 0)
+                        .help("Open in another window. Select to move it here.")
+                        .accessibilityLabel("Open in another window")
+                        .transition(.opacity)
+                }
                 // Only a fade, and only in here. The slot is not reserved (the buttons are wider than
                 // the glyph, and a compact row's metadata needs that room), so the layout still
                 // switches at once and the two just dissolve into each other at the trailing edge.
@@ -413,9 +422,15 @@ struct SidebarWorktreeMenu: View {
         }
         entries += NewSessionButtons.entries(model: model, worktree: worktree.id, openSettings: openSettings).disabled(isMissing)
         entries.append(.divider)
-        entries.append(.button(SidebarMenuButton(title: String(localized: "Open in New Window"), symbol: "macwindow.badge.plus") {
-            model.openNewWindow(worktree: worktree.id)
-        }))
+        if window.isOpenElsewhere(worktree.id) {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Go to Window"), symbol: "macwindow.on.rectangle") {
+                window.goToWindow(showing: worktree.id)
+            }))
+        } else {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Open in New Window"), symbol: "macwindow.badge.plus") {
+                model.openNewWindow(worktree: worktree.id)
+            }))
+        }
         entries.append(.divider)
         let project = model.project(ofWorktree: worktree.id)
         entries.append(.button(SidebarMenuButton(title: String(localized: "Run"), symbol: "play", isEnabled: !isMissing) {

@@ -55,6 +55,45 @@ extension AppModel {
         activeWindow.bringForward()
     }
 
+    // MARK: Handing over
+
+    /// A worktree that is about to move to another window.
+    struct Handover {
+        let worktreeID: Worktree.ID
+        let source: WindowModel
+        let destination: WindowPlace.ID
+        let picture: WorktreePicture
+    }
+
+    func handover(from before: Workspace, to after: Workspace) -> Handover? {
+        for place in after.windows {
+            guard let worktreeID = after.openWorktreeID(in: place.id),
+                  let holder = before.window(holding: worktreeID), holder.id != place.id,
+                  // Not when the old window is closing: there is nothing on screen to fly from.
+                  after.window(id: holder.id) != nil,
+                  let source = window(id: holder.id), let picture = source.photographPanes()
+            else { continue }
+            return Handover(worktreeID: worktreeID, source: source, destination: place.id, picture: picture)
+        }
+        return nil
+    }
+
+    func complete(_ handover: Handover) {
+        guard let destination = window(id: handover.destination) else { return }
+        let trace = handover.picture.thumbnail().map { WorktreeTrace(worktreeID: handover.worktreeID, image: $0) }
+        handover.source.trace = trace
+        destination.trace = trace
+        guard !skipsWorktreeFlight else { return }
+        worktreeFlight.run(handover.picture, from: handover.source.isVisible ? handover.source : nil, to: destination)
+    }
+
+    /// For callers with an animation of their own.
+    func withoutFlight(_ body: () -> Void) {
+        skipsWorktreeFlight = true
+        defer { skipsWorktreeFlight = false }
+        body()
+    }
+
     // MARK: Closing and frames
 
     /// The menu bar is about the key window, as its shortcuts are; see `watchSessionInteraction()`.

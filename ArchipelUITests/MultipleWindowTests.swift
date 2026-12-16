@@ -101,6 +101,27 @@ final class MultipleWindowTests: ArchipelUITestCase {
 
     // MARK: Taking a worktree
 
+    /// The peek zooms into the pane itself, so this skips `WorktreeFlight`.
+    func testReturnInThePeekTakesTheWorktreeOfAnotherWindow() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        try launch(with: repository.workspace(sessions: [.shell("Main Shell")], linkedWorktrees: [feature]), arguments: Self.smallWindow)
+        let (first, second) = openSecondWindow()
+        assertExists(mainWindow(titled: "fixture - feature"), "The new window should show the free worktree.")
+
+        // A click on the selected row gives the list the keyboard.
+        sidebarWorktree("feature", in: second).click()
+        sidebarWorktree("main", in: second).hover()
+        app.typeKey(" ", modifierFlags: [])
+        assertExists(peekTitle, "Space over a worktree of another window should peek at it.")
+        XCTAssertFalse(openElsewhere(in: first).exists, "Peeking alone must not take the worktree.")
+
+        app.typeKey(.return, modifierFlags: [])
+        assertExists(tab("Main Shell", in: second), "Return should bring the worktree here.")
+        assertExists(openElsewhere(in: first), "The window that lost it should say where the worktree is.")
+        assertGone(peekTitle, "The peek should close once its worktree is open.")
+    }
+
     func testPickingTheWorktreeOfAnotherWindowTakesItAndShowHereTakesItBack() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)

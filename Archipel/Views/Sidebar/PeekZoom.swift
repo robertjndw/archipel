@@ -90,7 +90,7 @@ final class PeekZoom {
         destination: @escaping () -> PeekZoomDestination?
     ) {
         cancel()
-        guard let content = window.contentView else {
+        guard window.contentView != nil else {
             select()
             return
         }
@@ -139,7 +139,7 @@ final class PeekZoom {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let place = { (target: PeekZoomDestination) in
             PeekZoomDestination(
-                frame: Self.local(Self.screenRect(ofGlobal: target.frame, in: content, of: window), in: bounds),
+                frame: Self.local(WindowGeometry.screen(target.frame, in: window) ?? .zero, in: bounds),
                 radius: target.radius
             )
         }
@@ -200,13 +200,6 @@ final class PeekZoom {
     /// A screen rect in the overlay's own top-left-origin space.
     private static func local(_ rect: CGRect, in overlay: CGRect) -> CGRect {
         CGRect(x: rect.minX - overlay.minX, y: overlay.maxY - rect.maxY, width: rect.width, height: rect.height)
-    }
-
-    /// SwiftUI's global space on macOS is the hosting view's, with a top-left origin.
-    private static func screenRect(ofGlobal rect: CGRect, in content: NSView, of window: NSWindow) -> CGRect {
-        let local = content.isFlipped ? rect : CGRect(
-            x: rect.minX, y: content.bounds.height - rect.maxY, width: rect.width, height: rect.height)
-        return window.convertToScreen(content.convert(local, to: nil))
     }
 }
 
