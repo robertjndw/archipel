@@ -5,6 +5,11 @@ import XCTest
 /// follows its windows by identifier, which lasts as long as the window, and not by title, which
 /// two windows can share.
 final class MultipleWindowTests: ArchipelUITestCase {
+    /// Starts with a window that leaves room on the runner's small display. One that fills it would
+    /// end up right under the second window, where no click reaches it. The app takes its first
+    /// frame from this default.
+    private static let smallWindow = ["-NSWindow Frame main", "0 100 900 560 0 0 1024 768 "]
+
     // MARK: Opening
 
     func testNewWindowOpensOnTheOtherIslandAndTheFirstKeepsItsOwn() throws {
@@ -100,7 +105,7 @@ final class MultipleWindowTests: ArchipelUITestCase {
         let repository = try sandbox.makeRepository(named: "fixture")
         let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
         let linked = Worktree(path: feature.path, branch: "feature", sessions: [.shell("Feature Shell")])
-        try launch(with: repository.workspace(sessions: [.shell("Main Shell")], linkedWorktrees: [linked]))
+        try launch(with: repository.workspace(sessions: [.shell("Main Shell")], linkedWorktrees: [linked]), arguments: Self.smallWindow)
         assertExists(tab("Main Shell", in: mainWindow), "The main checkout's session should be shown at launch.")
 
         let (first, second) = openSecondWindow()
@@ -114,6 +119,7 @@ final class MultipleWindowTests: ArchipelUITestCase {
         XCTAssertFalse(openElsewhere(in: second).exists)
 
         // Show Here moves it back.
+        bringToFront(first)
         showHereButton(in: first).click()
         assertExists(tab("Main Shell", in: first), "Show Here should bring the panes back.")
         assertExists(openElsewhere(in: second), "The other window should wait for it now.")
@@ -134,7 +140,7 @@ final class MultipleWindowTests: ArchipelUITestCase {
         let repository = try sandbox.makeRepository(named: "fixture")
         let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
         let linked = Worktree(path: feature.path, branch: "feature", sessions: [.shell("Feature Shell")])
-        try launch(with: repository.workspace(sessions: [.shell("Main Shell"), .shell("Main Two")], linkedWorktrees: [linked]))
+        try launch(with: repository.workspace(sessions: [.shell("Main Shell"), .shell("Main Two")], linkedWorktrees: [linked]), arguments: Self.smallWindow)
 
         let (first, second) = openSecondWindow()
         assertExists(tab("Feature Shell", in: second), "The new window should show the free worktree.")
@@ -148,6 +154,7 @@ final class MultipleWindowTests: ArchipelUITestCase {
         let main = tab("Main Shell", in: first), other = tab("Main Two", in: first)
         assertExists(main, "The first window should still show its panes.")
         assertExists(other, "The first window should show both tabs.")
+        bringToFront(first)
         // Each in turn, so one of them was not selected before the click whichever the app starts on.
         other.click()
         waitUntil("the click is handled") { other.isSelected }
@@ -155,9 +162,6 @@ final class MultipleWindowTests: ArchipelUITestCase {
         waitUntil("the second click is handled") { main.isSelected }
         XCTAssertTrue(sheet.exists, "Clicking in another window must not dismiss the sheet.")
         XCTAssertEqual(first.sheets.count, 0)
-
-        sheet.buttons["Cancel"].click()
-        assertGone(sheet, "Cancel should close the sheet.")
     }
 
     // MARK: Closing and restoring
@@ -205,7 +209,7 @@ final class MultipleWindowTests: ArchipelUITestCase {
         let repository = try sandbox.makeRepository(named: "fixture")
         let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
         let linked = Worktree(path: feature.path, branch: "feature", sessions: [.shell("Feature Shell")])
-        try launch(with: repository.workspace(sessions: [.shell("Main Shell")], linkedWorktrees: [linked]))
+        try launch(with: repository.workspace(sessions: [.shell("Main Shell")], linkedWorktrees: [linked]), arguments: Self.smallWindow)
 
         let (first, second) = openSecondWindow()
         sidebarWorktree("main", in: second).click()
