@@ -23,32 +23,15 @@ final class AppModel {
     private(set) var workspaceAttention = AttentionSummary.zero
     @ObservationIgnored private var dockAttentionRequest: Int?
     private(set) var islandAttention: [Island.ID: AttentionSummary] = [:]
-    /// The sidebar lists only the worktrees that need the user, from every island. Not persisted: a
-    /// filter that hides every project would greet the next launch as a broken sidebar.
-    var showsOnlyNeedsMe = false {
-        didSet {
-            guard showsOnlyNeedsMe != oldValue else { return }
-            if showsOnlyNeedsMe { SidebarTips.needsMeFilterUsed() }
-            needsMePin = nil
-            // The other list may not show the rows that were picked.
-            sidebarSelection = []
-            // Pin the worktree that's already open, or answering its request would pull the row
-            // out from under the user.
-            guard showsOnlyNeedsMe, let selected = selectedWorktree?.id,
-                  worktreesNeedingAttention(in: workspace, activities: activities).contains(selected)
-            else { return }
-            needsMePin = selected
-        }
-    }
-    /// The worktree last selected while the filter was on. It stays listed for as long as it is the
-    /// selection, since opening it is what clears its request and the row would vanish under the
-    /// pointer otherwise.
-    private(set) var needsMePin: Worktree.ID?
-    /// See `shownWorktree`.
-    private(set) var heldWorktreeID: Worktree.ID?
-    @ObservationIgnored private var paneHold: Task<Void, Never>?
-    /// Roughly how long the switcher takes to settle on the new island.
-    private static let paneHoldDuration = Duration.milliseconds(250)
+    /// One per window of the workspace, in the same order. See WindowModel.
+    private(set) var windowModels: [WindowModel] = []
+    /// Closed windows whose panes are still mounted. A window waiting for one of their worktrees
+    /// has to wait for those views too; see `WindowModel.isMountedElsewhere(_:)`.
+    private(set) var closingWindows: [WindowModel] = []
+    /// `workspace.activeWindowID`, kept apart so that views reading the active window are not
+    /// invalidated by every write of the workspace.
+    /// Set from the loaded workspace in `init`.
+    private(set) var activeWindowID = WindowPlace.ID()
     private(set) var terminals: [Session.ID: TerminalSession] = [:]
     /// Sessions shown as a chat, from the moment their launch starts. A chat that failed or ended
     /// stays here, since its view is where the user reads why and tries again. See AppModel+Chat.
@@ -93,7 +76,20 @@ final class AppModel {
             } else if oldValue != nil, problem == nil, !queuedProblems.isEmpty {
                 presentNextProblemSoon()
             }
+            if problem == nil {
+                problemWindowID = nil
+            } else if oldValue == nil {
+                problemWindowID = activeWindowID
+            }
         }
+    }
+    /// The window the alert for `problem` came up in. It stays there: an alert that hopped to
+    /// whichever window the user clicked next would vanish from under them.
+    private var problemWindowID: WindowPlace.ID?
+    /// Where the alert for `problem` shows, nil while there is none.
+    var problemWindow: WindowModel? {
+        guard problem != nil else { return nil }
+        return problemWindowID.flatMap(window(id:)) ?? activeWindow
     }
     @ObservationIgnored private var queuedProblems: [String] = []
     @ObservationIgnored private var isArrangingProblems = false
@@ -119,50 +115,11 @@ final class AppModel {
     @ObservationIgnored let agentSuggestions = AgentSuggestionSessions()
     /// Short lines for the sessions' last messages. See AppModel+AttentionLine.
     let attentionLineState = AttentionLineState()
-    /// A run the user asked to close while it was still at work.
-    var runAwaitingStopDecision: RunStopRequest?
-    /// Set while a tab is being dragged, in any pane.
-    var isDraggingTab = false
-    /// A file tab with unsaved edits that the user asked to close.
-    var tabAwaitingCloseDecision: Tab?
-    /// A close or restart the user asked for while the session was working or waiting on them.
-    var sessionAwaitingInterruptDecision: SessionInterruption?
-    /// See AppModel+TabClosing.
-    @ObservationIgnored var queuedTabCloses: QueuedTabCloses?
     /// Diff review comments of every worktree. Kept here for the same reason as `documents`.
     let reviewComments: ReviewCommentStore
-    /// The project whose settings sheet is open. Lives here because both the sidebar and Run open it.
-    var projectSettingsID: Project.ID?
-    /// Set when the sheet is opened to configure a script, so it starts on that page.
-    var projectSettingsShowsScripts = false
-    /// The project the Add Worktree sheet is open for. Here for the same reason as `projectSettingsID`:
-    /// the sidebar, the Project menu and the palette all open it.
-    var addWorktreeProjectID: Project.ID?
-    /// A switch that waits for the user's word that a missing worktree holding the branch is gone.
-    var branchReleaseRequest: BranchReleaseRequest?
-    /// The Rename Branch sheet, also opened by Publish for a branch that still has its generated name.
-    var branchNameRequest: BranchNameRequest?
     /// Projects with a New Worktree still being created. Observed so the command stays disabled and
     /// the project header shows progress until git is done.
     var placeholderCreations: Set<Project.ID> = []
-    /// Set by Commit… to put the cursor in the inspector's commit message field; the inspector clears it.
-    var focusCommitMessageRequest = false
-    /// What the menu bar and the palette asked to rename, remove or create. The sidebar and the tab
-    /// bar keep the same for their context menus in state of their own; these are presented by the
-    /// window, which is the one place a menu command can reach.
-    var renameRequest: RenameTarget?
-    /// The worktree itself rather than its id: the sheet stays up to report on a branch it could
-    /// not delete, after the worktree has left the workspace.
-    var worktreeAwaitingRemoval: Worktree?
-    /// The worktrees the batch removal sheet is open for, from the sidebar's multi-selection.
-    var worktreesAwaitingRemoval: WorktreeBatch?
-    /// The rows picked in the sidebar with ⌘- or ⇧-click, only used with two or more. Kept apart from
-    /// the workspace's selection because picking rows does not change what the window shows. Cleared
-    /// when the selected island or worktree changes.
-    var sidebarSelection: Set<Worktree.ID> = []
-    var isCreatingIsland = false
-    /// The Clone Repository sheet. See AppModel+Clone.
-    var cloneRequest: CloneRequest?
     /// The signed-in user's GitHub repositories as last listed, kept so the clone sheet shows
     /// them at once the next time it opens and refreshes behind them. Nil until listed once.
     var gitHubRepositories: [GitHubRepository]?
@@ -174,11 +131,6 @@ final class AppModel {
     /// is already here. Projects without one are in `checkedProjectRemotes` only.
     var projectGitHubRemotes: [Project.ID: GitHubRemote] = [:]
     @ObservationIgnored var checkedProjectRemotes: Set<Project.ID> = []
-    /// What the palette asked to edit, delete or remove. The sidebar and the switcher keep the same
-    /// for their context menus in state of their own.
-    var islandBeingEdited: Island?
-    var islandAwaitingDeletion: Island?
-    var projectAwaitingRemoval: Project?
     let settings: AppSettings
     let devServers = DevServerMonitor()
     let resources = ResourceMonitor()
@@ -213,19 +165,19 @@ final class AppModel {
     /// False on a Mac without Xcode or the Command Line Tools; see `DeveloperTools`. Nothing may
     /// start git then, or the system's install dialog comes up.
     private(set) var isGitAvailable = true
-    /// Reopens the main window when none exists. Set by the app, which is the only place that can
-    /// reach the scene's `openWindow`; see `showMainWindow()`.
-    @ObservationIgnored var openMainWindow: (() -> Void)?
-    /// Whether the command palette or the tab switcher is up. They are drawn over the panes in the
-    /// main window, so a click on one lands inside a pane's frame without being meant for it. Set
-    /// by the app, which owns their models.
-    @ObservationIgnored var isOverlayPresented: (() -> Bool)?
-    /// Opens History in the command palette, for the views that offer it. Set by the app, which
-    /// owns the palette and the actions the menu bar uses for it.
-    @ObservationIgnored var presentHistory: (() -> Void)?
-    /// Opens the command palette's branch list for a worktree, see `showBranches(of:)`. Set by the
-    /// app for the same reason as `presentHistory`.
-    @ObservationIgnored var presentBranches: ((Worktree.ID) -> Void)?
+    /// Opens the window of a place, or brings it forward if it is open. Set by the app, which is the
+    /// only place that can reach the scene's `openWindow`; see AppModel+Windows.
+    @ObservationIgnored var openWindowScene: ((WindowPlace.ID) -> Void)?
+    /// Set once the saved windows have been asked for at launch.
+    @ObservationIgnored var didRestoreWindows = false
+    /// Set when the app quits. AppKit closes every window after that, which must not forget them.
+    @ObservationIgnored var isShuttingDown = false
+    /// The frame of the window a new one was opened from. Without a saved frame the new window is
+    /// placed next to it.
+    @ObservationIgnored var windowFrameSources: [WindowPlace.ID: NSRect] = [:]
+    /// The commands the palette offers in a window. Set by the app, which owns the actions the menu
+    /// bar shares with the palette and what they need from the scene.
+    @ObservationIgnored var paletteCommands: ((WindowModel) -> [PaletteCommand])?
 
     /// The script a session runs instead of its agent. Not persisted, unlike `Session.script`: after
     /// a relaunch a script tab is a plain shell until the user runs the script again, so a setup
@@ -414,25 +366,26 @@ final class AppModel {
         isGitAvailable = DeveloperTools.isGitInstalled()
         if !isGitAvailable { problems.append(Self.gitMissingMessage) }
         problem = Self.startupMessage(for: problems)
+        activeWindowID = workspace.activeWindowID
+        windowModels = workspace.windows.map { WindowModel(id: $0.id, app: self) }
+        if problem != nil { problemWindowID = activeWindowID }
 
-        notifier.onOpenSession = { [weak self] id in
-            self?.showMainWindow()
-            self?.select(session: id)
-        }
+        notifier.onOpenSession = { [weak self] id in self?.jump(to: id) }
         notifier.onResponse = { [weak self] response in self?.answer(response) }
         notifier.start()
         observeActivation()
+        observeWindows()
         Task { [weak self, messages = hookServer.messages] in
             for await message in messages {
                 self?.receive(message)
             }
         }
         refreshAttention()
-        for id in visibleSessionIDs { ensureRunning(id) }
+        for id in sessionIDsOnScreen { ensureRunning(id) }
         openVisibleWebPages()
         loadOrchestratorRuns()
         removeOrphanedRuns()
-        if let id = focusedTab?.id { recentTabs.visit(id) }
+        if let id = activeWindow.focusedTab?.id { recentTabs.visit(id) }
         refreshInstalledEditors()
         refreshAgentAvailability()
         refreshBranches()
@@ -498,8 +451,10 @@ final class AppModel {
             settings: settings
         )
         self.workspace = workspace
+        activeWindowID = workspace.activeWindowID
         self.activities = activities
         self.launchFailures = launchFailures
+        windowModels = workspace.windows.map { WindowModel(id: $0.id, app: self) }
         refreshAttention()
     }
     #endif
@@ -541,107 +496,102 @@ final class AppModel {
         await loginPATH.value
     }
 
+    // MARK: Windows
+
+    func window(id: WindowPlace.ID) -> WindowModel? {
+        windowModels.first { $0.id == id }
+    }
+
+    /// The window model of a main window. Nil for Settings, the menu bar panel, sheets and popovers.
+    func window(for nsWindow: NSWindow?) -> WindowModel? {
+        guard let nsWindow else { return nil }
+        return windowModels.first { $0.nsWindow === nsWindow }
+    }
+
+    /// The window that the menu bar, notifications and everything else outside a window act on:
+    /// the one the user last brought forward or clicked into.
+    var activeWindow: WindowModel {
+        window(id: activeWindowID) ?? windowModels[0]
+    }
+
+    /// Called when a main window becomes key and on every click into one, so it runs often.
+    func setActiveWindow(_ id: WindowPlace.ID) {
+        // Every write of the workspace re-renders whatever reads it.
+        guard id != activeWindowID, workspace.window(id: id) != nil else { return }
+        // Not through `mutate`: nothing changes but where mutations act, and nothing on screen
+        // depends on that. The next save writes it along.
+        workspace.setActiveWindow(id)
+        activeWindowID = id
+    }
+
+    /// The user closed the window. One of several is forgotten, and a worktree it showed goes to
+    /// a window waiting for it. The last one keeps its place, which the next window opens on.
+    func closeWindow(_ id: WindowPlace.ID) {
+        guard workspace.windows.count > 1, let window = window(id: id) else { return }
+        // What would keep the model alive, or call into it once its window is gone.
+        window.islandWillSwitch = nil
+        window.releasePaneHold()
+        if problemWindowID == id {
+            problemWindowID = windowModels.first { $0.id != id && $0.isVisible }?.id ?? windowModels.first { $0.id != id }?.id
+        }
+        if !window.mountedPanes.isEmpty { closingWindows.append(window) }
+        changingSelection(in: id) { _ = $0.closeWindow(id) }
+    }
+
+    /// The last pane of a window was unmounted.
+    func windowDidUnmount(_ window: WindowModel) {
+        if closingWindows.contains(where: { $0 === window }) { closingWindows.removeAll { $0 === window } }
+    }
+
+    /// Makes a model for every window the workspace gained and drops those of windows it lost. Run
+    /// after each mutation, so a model is never made in the middle of a view update.
+    private func syncWindowModels() {
+        if !windowModels.map(\.id).elementsEqual(workspace.windows.map(\.id)) {
+            let kept = Dictionary(windowModels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            windowModels = workspace.windows.map { kept[$0.id] ?? WindowModel(id: $0.id, app: self) }
+        }
+        if activeWindowID != workspace.activeWindowID { activeWindowID = workspace.activeWindowID }
+    }
+
+    /// The sessions on screen in any window: the selected tab of every pane of every open worktree.
+    var sessionIDsOnScreen: Set<Session.ID> {
+        Set(workspace.openWorktreeIDs.flatMap { workspace.visibleSessionIDs(in: $0) })
+    }
+
+    /// The runs on screen in any window, as `sessionIDsOnScreen`.
+    var runIDsOnScreen: Set<UUID> {
+        var ids = Set<UUID>()
+        for worktreeID in workspace.openWorktreeIDs {
+            for pane in workspace.worktree(id: worktreeID)?.panes ?? [] {
+                if case .orchestrator(let id)? = pane.selectedTab?.content { ids.insert(id) }
+            }
+        }
+        return ids
+    }
+
     // MARK: Selection
 
-    var selectedIsland: Island? {
-        workspace.selectedIslandID.flatMap { workspace.island(id: $0) }
-    }
-
-    var selectedWorktree: Worktree? {
-        workspace.selectedWorktreeID.flatMap { workspace.worktree(id: $0) }
-    }
-
-    /// The worktree the content area shows. Normally the selection, but right after an island
-    /// switch made with the pointer it is still the worktree of the island being left.
-    ///
-    /// Mounting the new island's panes blocks the main thread for many frames. At the start of the
-    /// switch that lands in the middle of the switcher's animation, so the island name froze while
-    /// its highlight had already moved. At the end of the switch nothing is animating anymore.
-    var shownWorktree: Worktree? {
-        heldWorktreeID.flatMap { workspace.worktree(id: $0) } ?? selectedWorktree
-    }
-
-    /// The sessions on screen right now: the selected tab of every pane.
-    var visibleSessionIDs: [Session.ID] {
-        selectedWorktree.map { workspace.visibleSessionIDs(in: $0.id) } ?? []
-    }
-
-    var focusedSessionID: Session.ID? {
-        selectedWorktree.flatMap { workspace.focusedSessionID(in: $0.id) }
-    }
-
-    var focusedTab: Tab? {
-        selectedWorktree?.focusedPane?.selectedTab
-    }
-
-    /// - Parameter holdingPane: See `shownWorktree`. Only for switches made with the pointer. After
-    ///   a shortcut the user may keep typing, and until the new pane is mounted those keys would
-    ///   go to the old session.
-    func select(island id: Island.ID, holdingPane: Bool = false) {
-        let isSwitch = id != workspace.selectedIslandID
-        let leaving = shownWorktree?.id
-        if isSwitch { SidebarTips.islandSwitched() }
-        changingSelection { $0.selectIsland(id) }
-        guard holdingPane, isSwitch, let leaving, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        heldWorktreeID = leaving
-        paneHold = Task { [weak self] in
-            try? await Task.sleep(for: Self.paneHoldDuration)
-            guard !Task.isCancelled else { return }
-            self?.heldWorktreeID = nil
-        }
-    }
-
-    func select(worktree id: Worktree.ID?) {
-        guard let id, workspace.worktree(id: id) != nil else { return }
-        changingSelection { $0.selectWorktree(id) }
-    }
-
-    func select(session id: Session.ID?) {
+    func select(session id: Session.ID?, in window: WindowPlace.ID) {
         guard let id else { return }
         guard workspace.session(id: id) != nil else {
             // Wherever sessions are listed by what needs the user, a run is listed under its own id.
             if let tab = workspace.tab(showingRun: id) {
-                select(tab: tab.id)
+                select(tab: tab.id, in: window)
                 orchestrator.entry(for: id)?.viewState.followsActiveItem = true
             }
             return
         }
-        changingSelection { $0.selectSession(id) }
+        changingSelection(in: window) { $0.selectSession(id) }
         // Asking for a session by name is engaging with it, even when it was on screen already.
         markViewed(id)
     }
 
-    func selectIsland(at index: Int) {
-        guard workspace.islands.indices.contains(index) else { return }
-        select(island: workspace.islands[index].id)
-    }
-
-    func selectNextNeedingAttention() {
-        let next = nextSessionNeedingAttention(after: focusedSessionID ?? focusedRunID, in: workspace, activities: activities)
-        if let next { select(session: next) }
-    }
-
-    func select(tab id: Tab.ID) {
-        changingSelection { $0.selectTab(id: id) }
+    func select(tab id: Tab.ID, in window: WindowPlace.ID) {
+        changingSelection(in: window) { $0.selectTab(id: id) }
         switch workspace.tab(id: id)?.content {
         case .session(let viewed)?, .orchestrator(let viewed)?: markViewed(viewed)
         default: break
         }
-    }
-
-    func focus(pane id: Pane.ID) {
-        guard selectedWorktree?.focusedPaneID != id else { return }
-        mutate { $0.focusPane(id: id) }
-    }
-
-    /// Moves to the tab before or after the current one in the focused pane,
-    /// wrapping around.
-    func selectAdjacentTab(offset: Int) {
-        guard let pane = selectedWorktree?.focusedPane, let current = pane.selectedTab,
-              let index = pane.tabs.firstIndex(where: { $0.id == current.id })
-        else { return }
-        let count = pane.tabs.count
-        select(tab: pane.tabs[(index + offset + count) % count].id)
     }
 
     /// Observed here rather than in a view: the app keeps running, and agents keep working, after
@@ -653,6 +603,13 @@ final class AppModel {
         }
         center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.appDidResignActive() }
+        }
+        center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] notification in
+            let key = notification.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window(for: key) else { return }
+                self.setActiveWindow(window.id)
+            }
         }
     }
 
@@ -696,9 +653,10 @@ final class AppModel {
             var pulses: [PulseTarget: StatusPulse] = [:]
             for id in workspace.allWorktrees.lazy.map(\.id) {
                 guard let pulse = pulsesAwaitingActivation[id] else { continue }
-                let target = pulseTarget(for: id)
-                if pulses[target] == nil { order.append(target) }
-                pulses[target] = max(pulses[target] ?? pulse, pulse)
+                for target in pulseTargets(for: id) {
+                    if pulses[target] == nil { order.append(target) }
+                    pulses[target] = max(pulses[target] ?? pulse, pulse)
+                }
             }
             pulsesAwaitingActivation.removeAll()
             for target in order {
@@ -716,10 +674,20 @@ final class AppModel {
         case island(Island.ID)
     }
 
-    private func pulseTarget(for id: Worktree.ID) -> PulseTarget {
+    /// One per window at most: each window may show the worktree a different way.
+    private func pulseTargets(for id: Worktree.ID) -> [PulseTarget] {
+        var targets: [PulseTarget] = []
+        for window in windowModels {
+            let target = pulseTarget(for: id, in: window)
+            if !targets.contains(target) { targets.append(target) }
+        }
+        return targets
+    }
+
+    private func pulseTarget(for id: Worktree.ID, in window: WindowModel) -> PulseTarget {
         // The "Needs Me" list has rows from every island and ignores what is collapsed.
-        guard !showsOnlyNeedsMe else { return .worktree(id) }
-        if let island = workspace.island(containingWorktree: id), island.id != selectedIsland?.id {
+        guard !window.showsOnlyNeedsMe else { return .worktree(id) }
+        if let island = workspace.island(containingWorktree: id), island.id != window.place?.selectedIslandID {
             return .island(island.id)
         }
         if let project = workspace.project(containingWorktree: id), !project.isExpanded {
@@ -792,40 +760,45 @@ final class AppModel {
         }
     }
 
-    /// Called right before another island is selected, while the workspace is still unchanged.
-    /// Putting the new island's content on screen keeps the main thread busy for several frames.
-    /// The sidebar sends its slide to the screen from here, which only works ahead of the change:
-    /// once views are waiting to update, nothing reaches the screen before they all have.
-    @ObservationIgnored var islandWillSwitch: ((_ old: Island.ID?, _ new: Island.ID?) -> Void)?
-
     /// Every mutation that can change which session is on screen goes through
     /// here, so the terminal that left the screen stops rendering and the one
     /// that entered it is started and marked as seen.
-    func changingSelection(_ change: (inout Workspace) -> Void) {
-        // Any other selection should show right away.
-        paneHold?.cancel()
-        if heldWorktreeID != nil { heldWorktreeID = nil }
-        let previous = Set(visibleSessionIDs)
-        let previousRuns = Set(visibleRunIDs)
-        let previousPlace = (selectedIsland?.id, selectedWorktree?.id)
-        if let islandWillSwitch {
-            // Tried on a copy first, to know where the change leads before it is made.
-            var next = workspace
-            change(&next)
-            if next.selectedIslandID != previousPlace.0 { islandWillSwitch(previousPlace.0, next.selectedIslandID) }
+    ///
+    /// - Parameter window: The window the change acts in, nil for the active one. A removal can move
+    ///   other windows too, so what is on screen is compared across all of them.
+    func changingSelection(in window: WindowPlace.ID? = nil, _ change: (inout Workspace) -> Void) {
+        let target = window.flatMap { workspace.window(id: $0)?.id } ?? workspace.activeWindowID
+        let before = workspace
+        // Tried on a copy first, to know where the change leads before it is made.
+        var next = workspace
+        next.inWindow(target, change)
+        let moved = Set(windowModels.lazy.map(\.id).filter { Self.placeChanged(of: $0, from: before, to: next) })
+        for window in windowModels where window.id == target || moved.contains(window.id) { window.releasePaneHold() }
+        let previous = sessionIDsOnScreen
+        let previousRuns = runIDsOnScreen
+        let previousByWindow = Dictionary(windowModels.map { ($0.id, Set($0.visibleSessionIDs)) }, uniquingKeysWith: { first, _ in first })
+        for window in windowModels where moved.contains(window.id) {
+            let old = before.window(id: window.id)?.selectedIslandID
+            let new = next.window(id: window.id)?.selectedIslandID
+            if old != new { window.islandWillSwitch?(old, new) }
         }
-        mutate(change)
-        if showsOnlyNeedsMe { needsMePin = selectedWorktree?.id }
-        if previousPlace.1 != selectedWorktree?.id { SidebarTips.worktreeSwitched() }
-        if previousPlace != (selectedIsland?.id, selectedWorktree?.id) {
-            sidebarSelection = []
-            refreshGitStatus(lookingUpPullRequests: true)
-        } else {
-            pruneSidebarSelection()
+        mutate { $0.inWindow(target, change) }
+        for window in windowModels {
+            if window.id == target || moved.contains(window.id) {
+                window.selectionChanged(placeMoved: moved.contains(window.id))
+            } else {
+                window.pruneSidebarSelection()
+            }
         }
-        let current = Set(visibleSessionIDs)
+        if windowModels.contains(where: { before.window(id: $0.id)?.selectedWorktreeID != workspace.window(id: $0.id)?.selectedWorktreeID }) {
+            SidebarTips.worktreeSwitched()
+        }
+        if !moved.isEmpty { refreshGitStatus(lookingUpPullRequests: true) }
+        let current = sessionIDsOnScreen
         // Before the new terminal mounts and looks whether it may take the keyboard.
-        if !current.subtracting(previous).isEmpty { endTextFieldEditing() }
+        for window in windowModels where !Set(window.visibleSessionIDs).subtracting(previousByWindow[window.id] ?? []).isEmpty {
+            window.endTextFieldEditing()
+        }
         for id in previous.subtracting(current) {
             terminals[id]?.setOccluded(true)
             signIns[id]?.terminal.setOccluded(true)
@@ -839,13 +812,20 @@ final class AppModel {
         // Only what came on screen. A session that merely stayed visible while the selection moved
         // elsewhere (the other pane of a split, say) was not looked at because of it.
         for id in current.subtracting(previous) { markViewed(id) }
-        for id in Set(visibleRunIDs).subtracting(previousRuns) { markViewed(id) }
+        for id in runIDsOnScreen.subtracting(previousRuns) { markViewed(id) }
+    }
+
+    /// Whether the window's island or selected worktree differs between the two.
+    private static func placeChanged(of id: WindowPlace.ID, from before: Workspace, to after: Workspace) -> Bool {
+        let old = before.window(id: id)
+        let new = after.window(id: id)
+        return old?.selectedIslandID != new?.selectedIslandID || old?.selectedWorktreeID != new?.selectedWorktreeID
     }
 
     /// Creates the page of every web tab on screen, so its view finds the page already there. Making
     /// it in the view's body would change observed state in the middle of a view update.
     private func openVisibleWebPages() {
-        for pane in selectedWorktree?.panes ?? [] {
+        for pane in workspace.openWorktreeIDs.flatMap({ workspace.worktree(id: $0)?.panes ?? [] }) {
             if let tab = pane.selectedTab, case .web(let url) = tab.content { webPages.open(tab.id, url: url) }
         }
     }
@@ -883,8 +863,11 @@ final class AppModel {
     }
 
     func isBeingViewed(_ id: Session.ID) -> Bool {
-        // Archipel can be active with only Settings in front and the main window closed or in the Dock.
-        NSApp.isActive && isMainWindowVisible && (visibleSessionIDs.contains(id) || visibleRunIDs.contains(id))
+        // Archipel can be active with only Settings in front and its windows closed or in the Dock.
+        guard NSApp.isActive else { return false }
+        return windowModels.contains { window in
+            (window.visibleSessionIDs.contains(id) || window.visibleRunIDs.contains(id)) && window.isVisible
+        }
     }
 
     // MARK: Islands
@@ -902,11 +885,14 @@ final class AppModel {
     /// One at a time, so two picked worktrees of the same repository end up in one project
     /// instead of racing to create it twice.
     ///
-    /// - Parameter island: Where new projects go. Nil means the island selected when each one is
-    ///   inserted, which the git lookups before that leave time to change.
-    func addProjects(folders: [URL], to island: Island.ID? = nil) {
+    /// - Parameter island: Where new projects go. Nil means the island the window shows when each
+    ///   one is inserted, which the git lookups before that leave time to change.
+    /// - Parameter window: Where the added projects are selected, nil for the active window. Taken
+    ///   now, since the user may be in another window by the time git has answered.
+    func addProjects(folders: [URL], to island: Island.ID? = nil, in window: WindowPlace.ID? = nil) {
+        let window = window ?? activeWindowID
         Task {
-            for folder in folders { await addProject(folder: folder, to: island) }
+            for folder in folders { await addProject(folder: folder, to: island, in: window) }
             refreshBranches()
             refreshWorktreeDiscovery()
         }
@@ -915,9 +901,9 @@ final class AppModel {
     /// Like VS Code, a picked linked worktree is treated as part of its repository: the main
     /// checkout becomes the project (and its locked primary), and the picked folder joins it as a
     /// worktree. Plain folders and main checkouts become projects as they are.
-    private func addProject(folder: URL, to island: Island.ID?) async {
+    private func addProject(folder: URL, to island: Island.ID?, in window: WindowPlace.ID) async {
         if let tracked = project(atFolder: folder), let main = tracked.worktrees.first(where: \.isMain) {
-            changingSelection { $0.selectWorktree(main.id) }
+            changingSelection(in: window) { $0.selectWorktree(main.id) }
             return
         }
         if let main = await mainCheckout(ofLinkedWorktree: folder) {
@@ -927,7 +913,7 @@ final class AppModel {
                 // apart, and the same folder picked through a symlink would become a second worktree.
                 let key = Self.resolvedKey(folder)
                 let tracked = existing.worktrees.first { Self.resolvedKey($0.path) == key }
-                changingSelection {
+                changingSelection(in: window) {
                     $0.updateProject(id: existing.id) { $0.isExpanded = true }
                     if let tracked {
                         $0.selectWorktree(tracked.id)
@@ -937,11 +923,11 @@ final class AppModel {
                 }
                 return
             }
-            let project = insertProject(folder: main, to: island)
-            changingSelection { _ = $0.addWorktree(worktree, to: project.id) }
+            let project = insertProject(folder: main, to: island, in: window)
+            changingSelection(in: window) { _ = $0.addWorktree(worktree, to: project.id) }
             return
         }
-        insertProject(folder: folder, to: island)
+        insertProject(folder: folder, to: island, in: window)
     }
 
     private func project(atFolder folder: URL) -> Project? {
@@ -951,12 +937,14 @@ final class AppModel {
     }
 
     @discardableResult
-    private func insertProject(folder: URL, to islandID: Island.ID? = nil) -> Project {
+    private func insertProject(folder: URL, to islandID: Island.ID?, in window: WindowPlace.ID) -> Project {
         let main = Worktree(path: folder, isMain: true)
         let project = Project(name: folder.lastPathComponent, folderURL: folder, worktrees: [main])
-        // An island deleted while git was asked falls back to the selected one.
-        guard let island = islandID.flatMap({ workspace.island(id: $0) }) ?? selectedIsland else { return project }
-        changingSelection {
+        // An island deleted while git was asked falls back to the one the window shows, and a window
+        // closed meanwhile to the active one's.
+        let shown = (self.window(id: window) ?? activeWindow).selectedIsland
+        guard let island = islandID.flatMap({ workspace.island(id: $0) }) ?? shown else { return project }
+        changingSelection(in: window) {
             _ = $0.addProject(project, to: island.id)
             $0.selectWorktree(main.id)
         }
@@ -991,7 +979,7 @@ final class AppModel {
     /// sidebar. Keeps the selected worktree if it was in this project, otherwise picks its main
     /// checkout.
     func moveProject(_ id: Project.ID, to island: Island.ID) {
-        let selected = selectedWorktree?.id
+        let selected = activeWindow.selectedWorktree?.id
         changingSelection { workspace in
             workspace.moveProject(id: id, to: island)
             guard let project = workspace.project(id: id) else { return }
@@ -1096,28 +1084,34 @@ final class AppModel {
     /// show up as untracked files inside it.
     /// The task running this can be cancelled until git starts adding the worktree; after that the
     /// worktree exists and is shown.
+    ///
+    /// `window` is where the new worktree is selected, nil for the active window. The creations all
+    /// take it before git starts, since the user may be in another window by the time it is done.
     @discardableResult
-    func createWorktree(in project: Project, branch: String, createBranch: Bool, releasingLeftover: Bool = false) async throws -> WorktreeCreation {
-        try await createWorktree(in: project, branch: branch, from: createBranch ? .newBranch : .existingBranch(releasingLeftover: releasingLeftover))
+    func createWorktree(in project: Project, branch: String, createBranch: Bool, releasingLeftover: Bool = false, window: WindowPlace.ID? = nil) async throws -> WorktreeCreation {
+        let window = window ?? activeWindowID
+        return try await createWorktree(in: project, branch: branch, from: createBranch ? .newBranch : .existingBranch(releasingLeftover: releasingLeftover), window: window)
     }
 
     /// A worktree for a branch that so far only exists on a remote, given as `origin/feature`. It
     /// gets a local branch of the same name that tracks the remote one, the way `git switch feature`
     /// would set it up.
     @discardableResult
-    func createWorktree(in project: Project, tracking remoteBranch: String) async throws -> WorktreeCreation {
+    func createWorktree(in project: Project, tracking remoteBranch: String, window: WindowPlace.ID? = nil) async throws -> WorktreeCreation {
+        let window = window ?? activeWindowID
         try requireGit()
         guard let tracking = await git.remoteTrackingBranch(remoteBranch, in: project.folderURL) else {
             throw GitError(message: String(localized: "\(remoteBranch) isn't a remote branch any more, or a local branch has taken its name."))
         }
-        return try await createWorktree(in: project, branch: tracking.branch, from: .remoteBranch(tracking.remote))
+        return try await createWorktree(in: project, branch: tracking.branch, from: .remoteBranch(tracking.remote), window: window)
     }
 
     /// A worktree on a branch with a generated two-word name, for starting work before knowing what
     /// to call it. The folder is the bare words (`quiet-harbor`) and the branch gets the configured
     /// prefix. Publish asks for the real name while the branch still has this one.
     @discardableResult
-    func createPlaceholderWorktree(in project: Project, fetchDeadline: Duration? = nil) async throws -> WorktreeCreation {
+    func createPlaceholderWorktree(in project: Project, fetchDeadline: Duration? = nil, window: WindowPlace.ID? = nil) async throws -> WorktreeCreation {
+        let window = window ?? activeWindowID
         try requireGit()
         let project = workspace.project(id: project.id) ?? project
         let taken = try await takenBranchNames(in: project)
@@ -1133,22 +1127,23 @@ final class AppModel {
             return registered.contains(Project.worktreeKey(folder)) || FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
         }
         guard let branch = newBranchName(fromTyped: words) else { throw GitError(message: String(localized: "No name could be generated for the branch.")) }
-        return try await createWorktree(in: project, branch: branch, from: .newBranch, folderName: words, placeholder: true, fetchDeadline: fetchDeadline)
+        return try await createWorktree(in: project, branch: branch, from: .newBranch, folderName: words, placeholder: true, fetchDeadline: fetchDeadline, window: window)
     }
 
     /// New Worktree from the menu bar, the palette and the project header: no sheet, so anything
     /// that goes wrong is reported through `problem`. A second one for the same project is ignored
     /// until the first is done, since the two would race for the same free name.
-    func startPlaceholderWorktree(in project: Project) {
+    func startPlaceholderWorktree(in project: Project, window: WindowPlace.ID? = nil) {
         guard !placeholderCreations.contains(project.id) else { return }
         placeholderCreations.insert(project.id)
+        let window = window ?? activeWindowID
         Task {
             defer { placeholderCreations.remove(project.id) }
             do {
                 // Without a sheet there is nobody to tell that the base could not be fetched, and
                 // nothing to press Cancel on, so the fetch gets the switch's deadline and a stale
                 // base is accepted silently.
-                try await createPlaceholderWorktree(in: project, fetchDeadline: Self.switchFetchDeadline)
+                try await createPlaceholderWorktree(in: project, fetchDeadline: Self.switchFetchDeadline, window: window)
             } catch is CancellationError {
                 // The project was removed while git worked.
             } catch {
@@ -1189,7 +1184,8 @@ final class AppModel {
         from source: WorktreeSource,
         folderName: String? = nil,
         placeholder: Bool = false,
-        fetchDeadline: Duration? = nil
+        fetchDeadline: Duration? = nil,
+        window: WindowPlace.ID
     ) async throws -> WorktreeCreation {
         try requireGit()
         // The sheet may have been open while the settings changed.
@@ -1228,7 +1224,7 @@ final class AppModel {
         // like any other worktree of a repository that is not in the sidebar.
         guard workspace.project(id: project.id) != nil else { throw CancellationError() }
         let worktree = Worktree(path: path, branch: branch, placeholderBranch: placeholder ? branch : nil)
-        changingSelection { _ = $0.addWorktree(worktree, to: project.id) }
+        changingSelection(in: window) { _ = $0.addWorktree(worktree, to: project.id) }
         if workspace.project(id: project.id)?.scripts.setupCommand != nil {
             startScript(.setup, in: worktree.id)
         }
@@ -1494,38 +1490,40 @@ final class AppModel {
 
     // MARK: Tabs
 
-    func openFile(_ url: URL, in worktreeID: Worktree.ID? = nil, preview: Bool) {
-        open(.file(url), in: worktreeID, preview: preview)
+    func openFile(_ url: URL, in worktreeID: Worktree.ID? = nil, window: WindowPlace.ID? = nil, preview: Bool) {
+        open(.file(url), in: worktreeID, window: window, preview: preview)
     }
 
-    func openDiff(path: String, staged: Bool, preview: Bool) {
-        open(.diff(path: path, staged: staged), preview: preview)
+    func openDiff(path: String, staged: Bool, window: WindowPlace.ID? = nil, preview: Bool) {
+        open(.diff(path: path, staged: staged), window: window, preview: preview)
     }
 
     /// Opens a web page as a tab, or in the browser when that is the user's choice for web links.
     /// `alternate` flips that choice.
-    func openWebLink(_ url: URL, alternate: Bool = false, in worktreeID: Worktree.ID? = nil) {
+    func openWebLink(_ url: URL, alternate: Bool = false, in worktreeID: Worktree.ID? = nil, window: WindowPlace.ID? = nil) {
         let destination = alternate ? settings.webLinkDestination.other : settings.webLinkDestination
         guard destination == .archipel else {
             NSWorkspace.shared.open(url)
             return
         }
-        open(.web(url), in: worktreeID, preview: true)
+        open(.web(url), in: worktreeID, window: window, preview: true)
     }
 
-    /// A link ⌘-clicked in a session's terminal, or clicked in its chat, opens in that session's worktree.
+    /// A link ⌘-clicked in a session's terminal, or clicked in its chat, opens in that session's
+    /// worktree, in the window that shows it.
     func openSessionLink(_ link: TerminalLink, alternate: Bool, from sessionID: Session.ID) {
         let worktreeID = workspace.worktree(containing: sessionID)?.id
+        let window = worktreeID.flatMap { workspace.window(holding: $0)?.id }
         switch link {
         case .web(let url):
-            openWebLink(url, alternate: alternate, in: worktreeID)
+            openWebLink(url, alternate: alternate, in: worktreeID, window: window)
         case .file(let url, let position) where !isDirectory(url):
             let destination = alternate ? settings.fileLinkDestination.other : settings.fileLinkDestination
             if destination == .archipel {
                 // Asked before opening: an editor already showing the file answers at once, a new
                 // one picks the request up when its text view is built.
                 if let position { EditorReveal.request(url, line: position.line, column: position.column) }
-                open(.file(url), in: worktreeID, preview: true)
+                open(.file(url), in: worktreeID, window: window, preview: true)
             } else {
                 link.openExternally()
             }
@@ -1539,11 +1537,14 @@ final class AppModel {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
-    func open(_ content: TabContent, in worktreeID: Worktree.ID? = nil, preview: Bool) {
-        guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? selectedWorktree else { return }
+    /// `window` is the one it opens in, nil for the active window. Without a worktree it opens in
+    /// that window's open worktree.
+    func open(_ content: TabContent, in worktreeID: Worktree.ID? = nil, window windowID: WindowPlace.ID? = nil, preview: Bool) {
+        let window = windowID.flatMap(window(id:)) ?? activeWindow
+        guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? window.openWorktree else { return }
         // Read before the change: inside it, `workspace` is exclusively borrowed.
-        let isElsewhere = worktree.id != selectedWorktree?.id
-        changingSelection { workspace in
+        let isElsewhere = worktree.id != window.openWorktree?.id
+        changingSelection(in: window.id) { workspace in
             // Opening a preview reuses the pane's preview tab. One with unsaved edits would vanish
             // with its edits still in the buffer and no tab left to save or discard them from.
             for tab in worktree.panes.flatMap(\.tabs) where tab.isPreview {
@@ -1570,66 +1571,7 @@ final class AppModel {
         }
     }
 
-    /// Closing a session tab ends the session. A file with unsaved edits or a session in the
-    /// middle of something is not closed here; the user is asked first.
-    func close(tab id: Tab.ID) {
-        // Whatever was still to close after an earlier question went with that question.
-        queuedTabCloses = nil
-        guard let tab = workspace.tab(id: id) else { return }
-        // Only the last tab of a file takes its buffer along. While another tab still shows it the
-        // edits are not going anywhere, so there is nothing to ask.
-        if case .file(let url) = tab.content, documents.isDirty(url), isLastTab(tab, showing: url) {
-            tabAwaitingCloseDecision = tab
-            return
-        }
-        if case .session(let session) = tab.content, let interruption = interruption(of: session, by: .close(tab)) {
-            sessionAwaitingInterruptDecision = interruption
-            return
-        }
-        if case .orchestrator(let run) = tab.content, let request = stopRequest(forClosing: tab, run: run) {
-            runAwaitingStopDecision = request
-            return
-        }
-        closeNow(tab)
-    }
-
-    /// Closes a tab whose question, if it had one, has been answered.
-    func closeConfirmed(_ tab: Tab) {
-        closeNow(tab)
-    }
-
-    /// Tabs with unsaved edits stay open so the edits aren't lost. Saving recreates the file.
-    func closeFileTabs(under trashed: [URL]) {
-        let roots = trashed.map { $0.standardizedFileURL.path }
-        let tabs = workspace.allWorktrees.flatMap(\.panes).flatMap(\.tabs).filter { tab in
-            guard case .file(let url) = tab.content else { return false }
-            let path = url.standardizedFileURL.path
-            return roots.contains { path == $0 || path.hasPrefix($0 + "/") } && !documents.isDirty(url)
-        }
-        for tab in tabs { close(tab: tab.id) }
-    }
-
-    func resolveClose(of tab: Tab, saving: Bool) {
-        guard case .file(let url) = tab.content else { return }
-        if saving {
-            do {
-                try documents.save(url)
-            } catch {
-                // The tabs queued behind this one stay open with it.
-                queuedTabCloses = nil
-                problem = String(localized: "The file couldn't be saved, so its tab was kept open. \(error.localizedDescription)")
-                return
-            }
-        } else if isLastTab(tab, showing: url) {
-            // The file may have been opened in another tab while the dialog was up; "Don't Save" was
-            // about this tab and must not revert what that one shows.
-            documents.discardChanges(url)
-        }
-        closeNow(tab)
-        continueQueuedTabCloses(after: tab.id)
-    }
-
-    private func isLastTab(_ tab: Tab, showing url: URL) -> Bool {
+    func isLastTab(_ tab: Tab, showing url: URL) -> Bool {
         // By buffer and not by path: a tab that reached the file through a symlink shows the same
         // edits under another path.
         !workspace.allWorktrees.lazy.flatMap(\.panes).flatMap(\.tabs).contains { other in
@@ -1638,15 +1580,20 @@ final class AppModel {
         }
     }
 
-    /// The file's buffer is released by `mutate` once no tab shows the file any more.
-    private func closeNow(_ tab: Tab) {
+    /// Closes a tab whose question, if it had one, has been answered. The file's buffer is released
+    /// by `mutate` once no tab shows the file any more.
+    func closeNow(_ tab: Tab) {
         let closed = workspace.closedTab(id: tab.id)
-        let worktree = selectedWorktree?.id
-        let pane = selectedWorktree?.focusedPaneID
-        changingSelection { $0.closeTab(id: tab.id) }
+        // The window showing the tab, whose keyboard may have been in it.
+        let window = workspace.worktree(containingTab: tab.id).flatMap { workspace.window(holding: $0.id) }.flatMap { self.window(id: $0.id) }
+        let worktree = window?.openWorktree?.id
+        let pane = window?.openWorktree?.focusedPaneID
+        changingSelection(in: window?.id) { $0.closeTab(id: tab.id) }
         if let closed { registerReopen(closed) }
         // The last tab of the focused pane takes the pane along, and the keyboard was in it.
-        if worktree == selectedWorktree?.id, pane != selectedWorktree?.focusedPaneID { focusFocusedTabIfKeyboardIsLost() }
+        if let window, worktree == window.openWorktree?.id, pane != window.openWorktree?.focusedPaneID {
+            window.focusFocusedTabIfKeyboardIsLost()
+        }
     }
 
     func split(tab id: Tab.ID) {
@@ -1748,28 +1695,6 @@ final class AppModel {
                 : String(localized: "The agent will be stopped. Its conversation is kept and continues in the \(place.lowercased()).")
         }
         return SessionInterruption(sessionID: id, action: action, title: title, message: message)
-    }
-
-    func resolve(_ interruption: SessionInterruption) {
-        switch interruption.action {
-        case .close(let tab):
-            // The tab may have been closed some other way while the dialog was up.
-            if workspace.tab(id: tab.id) != nil { closeNow(tab) }
-            continueQueuedTabCloses(after: tab.id)
-        case .restart(let fresh):
-            restartSessionNow(interruption.sessionID, fresh: fresh)
-        case .switchInterface(let interface):
-            setInterface(interface, for: interruption.sessionID)
-        }
-    }
-
-    /// Restarts the session, asking first when that would interrupt it.
-    func restartSession(_ id: Session.ID, fresh: Bool = false) {
-        if let interruption = interruption(of: id, by: .restart(fresh: fresh)) {
-            sessionAwaitingInterruptDecision = interruption
-            return
-        }
-        restartSessionNow(id, fresh: fresh)
     }
 
     /// Kills the process if there is one and starts again, resuming the
@@ -1927,7 +1852,7 @@ final class AppModel {
                 terminalStartTimes[id] = .now
                 let launched = script == nil ? adapter.launchedModel(in: command.arguments) : nil
                 if launchedModels[id] != launched { launchedModels[id] = launched }
-                terminal.setOccluded(!visibleSessionIDs.contains(id))
+                terminal.setOccluded(!sessionIDsOnScreen.contains(id))
                 observe(terminal, for: id)
                 if script?.kind == .setup {
                     // A setup script is a job with an end, so the sidebar shows it as busy until it exits.
@@ -2163,7 +2088,7 @@ final class AppModel {
         let pulse = StatusPulse.kind(from: before, to: activity, siblings: siblings)
         if let pulse, let worktreeID = worktree?.id {
             if NSApp.isActive {
-                play(pulse, on: pulseTarget(for: worktreeID))
+                for target in pulseTargets(for: worktreeID) { play(pulse, on: target) }
             } else {
                 pulsesAwaitingActivation[worktreeID] = max(pulsesAwaitingActivation[worktreeID] ?? pulse, pulse)
             }
@@ -2288,66 +2213,50 @@ final class AppModel {
 
     // MARK: Pane focus
 
-    /// The id of the main window's scene, which SwiftUI also gives its NSWindow as the identifier.
+    /// The id of the scene every window of a place belongs to.
     static let mainWindowID = "main"
 
-    /// Tabs, panes and their frames belong to the main window only. Settings and the menu bar panel
-    /// are windows of the same app, so anything that acts on "the window" has to check.
-    static func isMainWindow(_ window: NSWindow?) -> Bool {
-        window?.identifier?.rawValue == mainWindowID
+    /// Tabs, panes and their frames belong to the windows of places only. Settings and the menu bar
+    /// panel are windows of the same app, so anything that acts on "the window" has to check.
+    func isMainWindow(_ window: NSWindow?) -> Bool {
+        self.window(for: window) != nil
     }
-
-    /// Whether a sheet may be asked for now, bringing the main window forward if so, since that is
-    /// where sheets attach. Menu commands stay enabled under a sheet and with the window closed. A
-    /// second sheet would wait and come up after the first is dismissed, and one asked for without
-    /// a window would appear whenever that is next opened, by which time what it was for may be gone.
-    func readyForSheet() -> Bool {
-        if NSApp.windows.contains(where: { Self.isMainWindow($0) && $0.attachedSheet != nil }) { return false }
-        if !Self.isMainWindow(NSApp.keyWindow) { showMainWindow() }
-        return true
-    }
-
-    /// Brings Archipel and its main window forward. The app keeps running without a window while
-    /// agents work, so anything that says "show this session" has to be able to bring it back.
-    func showMainWindow() {
-        NSApp.activate()
-        // AppKit keeps a closed SwiftUI window around, hidden, and ordering it front shows it again
-        // with its content intact. There is none when the app was launched without its window; only
-        // the scene can make one then, and only the app can reach the scene.
-        if let window = NSApp.windows.first(where: { Self.isMainWindow($0) }) {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            openMainWindow?()
-        }
-    }
-
-    /// Pane frames in window coordinates with a top-left origin, reported by
-    /// the pane views. Not observed: it changes on every layout pass.
-    @ObservationIgnored var paneFrames: [Pane.ID: CGRect] = [:]
 
     /// A terminal is an AppKit view that swallows its own clicks, so SwiftUI gestures on the pane
     /// never see them. Watching mouse-downs is the only way to know which pane the user is in.
     /// Clicking into a pane focuses it and, like typing into a session, counts as having seen what
     /// it finished or asked. Apart from selecting the session, nothing else clears its unread state.
     private func watchSessionInteraction() {
+        // Before the click is delivered, so what it does acts on the window it landed in. A
+        // right-click does not make a window key, yet the context menu it opens is about that window.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            if let self, let window = self.window(for: event.window) ?? self.window(for: event.window?.sheetParent) {
+                self.setActiveWindow(window.id)
+            }
+            return event
+        }
         NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             // The monitor sees clicks in every window of the app, and a point in Settings or the menu
-            // bar panel would otherwise be hit-tested against pane frames of the main window.
+            // bar panel would otherwise be hit-tested against pane frames of a main window.
             // The palette and the tab switcher cover the panes: a click on one of their rows is not
             // a click into the pane underneath, and the command it runs acts on the focused pane.
-            if let self, let window = event.window, Self.isMainWindow(window), window.sheets.isEmpty,
-               self.isOverlayPresented?() != true, let content = window.contentView {
+            if let self, let window = self.window(for: event.window), let nsWindow = window.nsWindow, nsWindow.sheets.isEmpty,
+               !window.isOverlayPresented, let content = nsWindow.contentView {
                 let point = CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)
-                let panes = self.selectedWorktree?.panes ?? []
-                if let pane = panes.first(where: { self.paneFrames[$0.id]?.contains(point) == true }) {
-                    self.focus(pane: pane.id)
+                let panes = window.openWorktree?.panes ?? []
+                if let pane = panes.first(where: { window.paneFrames[$0.id]?.contains(point) == true }) {
+                    window.focus(pane: pane.id)
                     if case .session(let id)? = pane.selectedTab?.content { self.acknowledge(id) }
                 }
             }
             return event
         }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // A right-click or a drop can leave a background window active while the keyboard stays
+            // here, and a shortcut is meant for the window that has the keys.
+            if let self, let window = self.window(for: event.window) ?? self.window(for: event.window?.sheetParent) {
+                self.setActiveWindow(window.id)
+            }
             // Runs on every key press. Skip the view walk when nothing is unread or waiting, unless
             // the key is the one that sends a prompt off.
             let submits = Self.submitsInput(event)
@@ -2391,6 +2300,7 @@ final class AppModel {
         let sessionsBefore = workspace.allSessionIDs
         let filesBefore = openFileURLs
         change(&workspace)
+        syncWindowModels()
         // Whichever way a session leaves the workspace (closing its tab, removing its worktree,
         // project or island), its terminal and live state must go with it.
         for id in sessionsBefore.subtracting(workspace.allSessionIDs) { tearDown(id) }
@@ -2410,7 +2320,7 @@ final class AppModel {
         syncGitWatchers()
         SidebarTips.workspaceChanged(workspace)
         // Here rather than in changingSelection so clicking into another pane counts too.
-        if let id = focusedTab?.id { recentTabs.visit(id) }
+        if let id = activeWindow.focusedTab?.id { recentTabs.visit(id) }
         // Saved once things have been quiet for a moment, but never later than `longestSaveDelay`
         // after the first change: an agent that retitles its terminal several times a second
         // would otherwise push the save back for as long as it works.
@@ -2459,6 +2369,7 @@ final class AppModel {
     }
 
     func shutDown() {
+        isShuttingDown = true
         saveNow()
         reviewComments.saveNow()
         hookServer.stop()

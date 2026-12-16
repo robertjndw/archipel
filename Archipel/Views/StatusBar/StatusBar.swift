@@ -405,11 +405,12 @@ private struct WindowDetails: View {
 /// What every agent is doing, across all islands, not only the one on screen.
 private struct AgentsItem: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
 
     var body: some View {
         let summary = model.workspaceAttention
         Button {
-            model.selectNextNeedingAttention()
+            window.selectNextNeedingAttention()
         } label: {
             AgentsLabel(summary: summary)
                 .frame(maxHeight: .infinity)
@@ -498,16 +499,16 @@ private extension AppModel {
 private func previewStatusBars() -> some View {
     // The fixture's focused Claude session is working, so its cache hides; this one has finished.
     let idle = AppModel.preview()
-    idle.select(session: PreviewFixtures.reviewSessionID)
+    idle.activeWindow.select(session: PreviewFixtures.reviewSessionID)
     let barsOnly = AppModel.preview()
-    barsOnly.select(session: PreviewFixtures.reviewSessionID)
+    barsOnly.activeWindow.select(session: PreviewFixtures.reviewSessionID)
     barsOnly.settings.usageDisplay = .bars
     return VStack(spacing: 16) {
-        StatusBar().environment(AppModel.preview())
-        StatusBar().environment(idle)
-        StatusBar().environment(barsOnly)
-        StatusBar().environment(AppModel.previewNearLimit())
-        StatusBar().environment(AppModel.emptyPreview())
+        StatusBar().previewEnvironment(AppModel.preview())
+        StatusBar().previewEnvironment(idle)
+        StatusBar().previewEnvironment(barsOnly)
+        StatusBar().previewEnvironment(AppModel.previewNearLimit())
+        StatusBar().previewEnvironment(AppModel.emptyPreview())
     }
     .frame(width: 760)
     .padding(.vertical)

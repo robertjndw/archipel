@@ -54,7 +54,7 @@ extension AppModel {
             endSignIn(of: id)
             chat.dismissNotice()
             signIns[id] = SignInRun(terminal: terminal, method: method, summary: TerminalSignInSummary(method: method))
-            terminal.setOccluded(!visibleSessionIDs.contains(id))
+            terminal.setOccluded(!sessionIDsOnScreen.contains(id))
             watchSignIn(terminal, of: chat, for: id)
         }
     }

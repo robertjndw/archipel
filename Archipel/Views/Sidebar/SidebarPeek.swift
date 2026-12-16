@@ -52,9 +52,9 @@ final class SidebarPeekModel {
     /// The popover disappears without calling its binding setter when its anchor row goes away
     /// (island switch, removed worktree, a row leaving the "Needs Me" list), so the target is
     /// checked against the rows the list shows instead.
-    func closeIfStale(in model: AppModel) {
+    func closeIfStale(in window: WindowModel) {
         guard let target else { return }
-        if !model.isListedInSidebar(target.worktreeID) { close() }
+        if !window.isListedInSidebar(target.worktreeID) { close() }
     }
 
     func hover(worktree id: Worktree.ID, _ inside: Bool) {
@@ -75,7 +75,8 @@ final class SidebarPeekModel {
     }
 
     /// False when the pointer is not over a row, so the key goes on to the list.
-    func openHovered(in model: AppModel) -> Bool {
+    func openHovered(in window: WindowModel) -> Bool {
+        let model = window.app
         let hovered: SessionPeek.Target
         if let id = hoveredSession, let worktree = model.workspace.worktree(containing: id) {
             hovered = SessionPeek.Target(worktreeID: worktree.id, sessionID: id)
@@ -85,15 +86,15 @@ final class SidebarPeekModel {
             return false
         }
         // A row of a page the sidebar is only passing through (mid-swipe) has no popover to show.
-        guard model.isListedInSidebar(hovered.worktreeID) else { return false }
+        guard window.isListedInSidebar(hovered.worktreeID) else { return false }
         target = hovered
         SidebarTips.peeked()
         return true
     }
 
-    func step(by offset: Int, in model: AppModel) {
+    func step(by offset: Int, in window: WindowModel) {
         guard let target else { return }
-        let targets = SessionPeek.targets(in: model.sidebarRows) { model.peekSession(in: $0) }
+        let targets = SessionPeek.targets(in: window.sidebarRows) { window.app.peekSession(in: $0) }
         let next = SessionPeek.step(from: target, by: offset, in: targets) ?? target
         if next.worktreeID != target.worktreeID { presentation.moving(to: next.worktreeID) }
         self.target = next
@@ -101,7 +102,7 @@ final class SidebarPeekModel {
 
     /// Opens the peeked session, growing the peek into the pane that shows it when there is a
     /// popover to start from.
-    func openTarget(in model: AppModel, window: NSWindow?) {
+    func openTarget(in model: WindowModel, window: NSWindow?) {
         guard let target else { return }
         // Taken before closing: once the popover starts to go away there is nothing left to draw.
         let source = snapshotSources[target.worktreeID]?.view
@@ -120,7 +121,7 @@ final class SidebarPeekModel {
             from: snapshot,
             over: window,
             above: popover,
-            background: PaneSurface(target: target, in: model).color,
+            background: PaneSurface(target: target, in: model.app).color,
             predicted: model.predictedPeekZoomDestination(for: target, in: window),
             select: select,
             destination: { [weak model, weak window] in
@@ -147,11 +148,11 @@ final class SidebarPeekModel {
     }
 }
 
-extension AppModel {
+extension WindowModel {
     /// The pane that shows the peeked session once it has been selected. Nil until the selection has
     /// landed there and SwiftUI has laid the pane out, or if it never does.
     fileprivate func peekZoomDestination(for target: SessionPeek.Target, in window: NSWindow) -> PeekZoomDestination? {
-        guard let worktree = selectedWorktree, worktree.id == target.worktreeID else { return nil }
+        guard let worktree = openWorktree, worktree.id == target.worktreeID else { return nil }
         let pane: Pane?
         if let session = target.sessionID {
             pane = worktree.panes.first { $0.selectedTab?.content == .session(session) }
@@ -165,14 +166,14 @@ extension AppModel {
     /// Where that pane will be, worked out before the selection changes. Nil when only layout can
     /// tell, like for a worktree with several panes that is not on screen.
     fileprivate func predictedPeekZoomDestination(for target: SessionPeek.Target, in window: NSWindow) -> PeekZoomDestination? {
-        guard let current = selectedWorktree else { return nil }
+        guard let current = openWorktree else { return nil }
         let frame: CGRect?
         if current.id == target.worktreeID {
             let showing = target.sessionID.flatMap { id in
                 current.panes.first { $0.tabs.contains { $0.content == .session(id) } }
             }
             frame = (showing ?? current.focusedPane).flatMap { paneFrames[$0.id] }
-        } else if workspace.worktree(id: target.worktreeID)?.panes.count == 1 {
+        } else if app.workspace.worktree(id: target.worktreeID)?.panes.count == 1 {
             // A single pane gets the space the visible panes share now.
             frame = current.panes.compactMap { paneFrames[$0.id] }.reduce(nil) { $0?.union($1) ?? $1 }
         } else {
@@ -184,9 +185,12 @@ extension AppModel {
     private func peekZoomDestination(frame: CGRect, in window: NSWindow) -> PeekZoomDestination? {
         guard frame.width > 1, frame.height > 1 else { return nil }
         let windowRadius = window.cornerRadius ?? WindowMetrics().cornerRadius
-        let radius = Chrome.paneRadius(for: settings.paneStyle, windowRadius: windowRadius)
+        let radius = Chrome.paneRadius(for: app.settings.paneStyle, windowRadius: windowRadius)
         return PeekZoomDestination(frame: frame, radius: radius)
     }
+}
+
+extension AppModel {
 
     func peekSession(in worktree: Worktree) -> Session.ID? {
         SessionPeek.mostRelevantSession(
@@ -416,7 +420,7 @@ private struct ChatPeekTail: View {
 /// have become the key window.
 struct SidebarPeekKeyMonitor: NSViewRepresentable {
     let peek: SidebarPeekModel
-    let model: AppModel
+    let model: WindowModel
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
@@ -432,7 +436,7 @@ struct SidebarPeekKeyMonitor: NSViewRepresentable {
 
     final class MonitorView: LocalKeyMonitorView {
         weak var peek: SidebarPeekModel?
-        weak var model: AppModel?
+        weak var model: WindowModel?
 
         private enum Key {
             static let space: UInt16 = 49

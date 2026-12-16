@@ -237,9 +237,9 @@ extension AppModel {
     // MARK: Window visibility
 
     /// Archipel is often left open on a second screen while the user works in another app. The status
-    /// poll keeps going then, and stops once the window is covered, minimized or closed.
+    /// poll keeps going then, and stops once every window is covered, minimized or closed.
     var isMainWindowVisible: Bool {
-        NSApp.windows.contains { Self.isMainWindow($0) && $0.occlusionState.contains(.visible) }
+        windowModels.contains(where: \.isVisible)
     }
 
     private func observeMainWindowOcclusion() {
@@ -248,7 +248,7 @@ extension AppModel {
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] notification in
             let window = notification.object as? NSWindow
             MainActor.assumeIsolated {
-                guard let self, Self.isMainWindow(window), !NSApp.isActive else { return }
+                guard let self, self.isMainWindow(window), !NSApp.isActive else { return }
                 if self.isMainWindowVisible {
                     // The window just came into view, so catch up on what changed while it was hidden.
                     let last = self.gitWatch.visibleRefreshAt

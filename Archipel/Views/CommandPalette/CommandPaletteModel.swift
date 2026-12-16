@@ -32,8 +32,12 @@ struct PaletteCommand: Identifiable {
 
     /// The palette shows these in this order when the query is empty. They do what the menu items of
     /// the same name do, through the same `AppActions`.
+    ///
+    /// The window's palette keeps these commands, so they go through `actions`, which holds the
+    /// window weakly, and must not capture `window`.
     static func standard(model: AppModel, actions: AppActions) -> [PaletteCommand] {
-        let worktree = model.selectedWorktree
+        let window = actions.window
+        let worktree = window.openWorktree
         let worktreeID = worktree?.id
         let hasSelection = worktreeID != nil
         let project = model.project(ofWorktree: worktreeID)
@@ -95,7 +99,7 @@ struct PaletteCommand: Identifiable {
             ) { stayAwake.mode = mode }
         }
 
-        let island = model.selectedIsland
+        let island = window.selectedIsland
         let hasOtherIslands = model.workspace.islands.count > 1
         // Flat entries, like the presets, so typing the island's name finds the move.
         let projectMoves = model.workspace.islands.filter { $0.id != island?.id }.map { destination in
@@ -109,9 +113,18 @@ struct PaletteCommand: Identifiable {
                 if let project { model.moveProject(project.id, to: destination.id) }
             }
         }
-        let islandCommands = [
+        // Every island, the window's own included: a second window on the same island is allowed.
+        let islandWindows = model.workspace.islands.map { island in
+            PaletteCommand(
+                id: "open-island-window-\(island.id.uuidString)",
+                title: String(localized: "Open \(island.name) in New Window"),
+                symbol: island.symbol,
+                refocusesTab: false
+            ) { model.openNewWindow(on: island.id) }
+        }
+        let islandCommands = islandWindows + [
             PaletteCommand(id: "edit-island", title: String(localized: "Edit Island…"), symbol: "pencil", isAvailable: island != nil, refocusesTab: false) {
-                if let island, model.readyForSheet() { model.islandBeingEdited = island }
+                if let island, actions.window.readyForSheet() { actions.window.islandBeingEdited = island }
             },
             PaletteCommand(
                 id: "delete-island",
@@ -121,12 +134,12 @@ struct PaletteCommand: Identifiable {
                 isAvailable: island != nil && hasOtherIslands,
                 refocusesTab: false
             ) {
-                if let island { model.requestDeletion(of: island) }
+                if let island { actions.window.requestDeletion(of: island) }
             },
         ]
         let projectCommands = projectMoves + [
             PaletteCommand(id: "remove-project", title: String(localized: "Remove Project…"), symbol: "trash", isAvailable: project != nil, refocusesTab: false) {
-                if let project, model.readyForSheet() { model.projectAwaitingRemoval = project }
+                if let project, actions.window.readyForSheet() { actions.window.projectAwaitingRemoval = project }
             },
         ]
 
@@ -157,7 +170,7 @@ struct PaletteCommand: Identifiable {
             PaletteCommand(id: "add-project", title: String(localized: "Add Project…"), symbol: "folder.badge.plus", shortcutHint: "⇧⌘O", refocusesTab: false) { actions.addProject() },
             PaletteCommand(id: "clone-repository", title: String(localized: "Clone Repository…"), symbol: "square.and.arrow.down.on.square", shortcutHint: "⌥⇧⌘O", refocusesTab: false) { actions.cloneRepository() },
             PaletteCommand(id: "new-island", title: String(localized: "New Island…"), symbol: "plus.square.on.square", refocusesTab: false) {
-                if model.readyForSheet() { model.isCreatingIsland = true }
+                if actions.window.readyForSheet() { actions.window.isCreatingIsland = true }
             },
             PaletteCommand(
                 id: "toggle-inspector",
@@ -184,7 +197,7 @@ struct PaletteCommand: Identifiable {
                 shortcutHint: "⌘\\",
                 isAvailable: (worktree?.focusedPane?.tabs.count ?? 0) >= 2
             ) {
-                if let tab = model.focusedTab { model.split(tab: tab.id) }
+                if let tab = actions.window.focusedTab { model.split(tab: tab.id) }
             },
             PaletteCommand(
                 id: "focus-next-pane",
@@ -194,7 +207,7 @@ struct PaletteCommand: Identifiable {
                 isAvailable: (worktree?.panes.count ?? 0) > 1,
                 // Puts the keyboard into the pane itself, after the palette has let go of it.
                 refocusesTab: false
-            ) { model.focusAdjacentPane(offset: 1) },
+            ) { actions.window.focusAdjacentPane(offset: 1) },
             PaletteCommand(
                 id: "focus-previous-pane",
                 title: String(localized: "Focus Previous Pane"),
@@ -202,9 +215,15 @@ struct PaletteCommand: Identifiable {
                 shortcutHint: "⌘[",
                 isAvailable: (worktree?.panes.count ?? 0) > 1,
                 refocusesTab: false
-            ) { model.focusAdjacentPane(offset: -1) },
-            PaletteCommand(id: "close-tab", title: String(localized: "Close Tab"), symbol: "xmark", shortcutHint: "⌘W", isAvailable: model.focusedTab != nil) {
-                if let tab = model.focusedTab { model.close(tab: tab.id) }
+            ) { actions.window.focusAdjacentPane(offset: -1) },
+            PaletteCommand(id: "close-tab", title: String(localized: "Close Tab"), symbol: "xmark", shortcutHint: "⌘W", isAvailable: window.focusedTab != nil) {
+                if let tab = actions.window.focusedTab { actions.window.close(tab: tab.id) }
+            },
+            PaletteCommand(id: "new-window", title: String(localized: "New Window"), symbol: "macwindow.badge.plus", shortcutHint: "⌘N", refocusesTab: false) {
+                actions.newWindow()
+            },
+            PaletteCommand(id: "close-window", title: String(localized: "Close Window"), symbol: "xmark.rectangle", shortcutHint: "⇧⌘W", refocusesTab: false) {
+                actions.closeWindow()
             },
             PaletteCommand(id: "reload-page", title: String(localized: "Reload Page"), symbol: "arrow.clockwise", isAvailable: actions.focusedWebTab != nil) {
                 actions.reloadFocusedPage()
@@ -254,7 +273,7 @@ struct PaletteCommand: Identifiable {
                 title: String(localized: "History…"),
                 symbol: "clock.arrow.circlepath",
                 shortcutHint: "⌘Y",
-                isAvailable: model.canShowHistory,
+                isAvailable: model.canShowHistory(in: window),
                 // The menu item's old name, and what people look for when they want one back.
                 alias: "Conversation History Past Sessions Resume",
                 opensMode: .history
@@ -279,13 +298,13 @@ struct PaletteCommand: Identifiable {
                 title: String(localized: "Next Session Needing Attention"),
                 symbol: "bell.badge",
                 shortcutHint: "⇧⌘U"
-            ) { model.selectNextNeedingAttention() },
+            ) { actions.window.selectNextNeedingAttention() },
             PaletteCommand(
                 id: "needs-me-filter",
-                title: model.needsMeFilterTitle,
-                symbol: model.needsMeFilterSymbol,
+                title: window.needsMeFilterTitle,
+                symbol: window.needsMeFilterSymbol,
                 shortcutHint: "⌥⌘U"
-            ) { model.toggleNeedsMeFilter() },
+            ) { actions.window.toggleNeedsMeFilter() },
             PaletteCommand(id: "mark-read", title: String(localized: "Mark as Read"), symbol: "envelope.open", isAvailable: actions.selectedWorktreeHasUnread) {
                 actions.markSelectedWorktreeRead()
             },
@@ -379,7 +398,7 @@ struct PaletteCommand: Identifiable {
                 refocusesTab: false
             ) { actions.removeSelectedWorktree() },
             PaletteCommand(id: "project-settings", title: String(localized: "Project Settings…"), symbol: "gearshape", isAvailable: project != nil, refocusesTab: false) {
-                if let project { model.openProjectSettings(project.id) }
+                if let project { actions.window.openProjectSettings(project.id) }
             },
         ] + projectCommands + islandCommands + stayAwakeModes + [
             PaletteCommand(id: "settings", title: String(localized: "Settings…"), symbol: "gearshape", shortcutHint: "⌘,", refocusesTab: false) { actions.openSettings() },
@@ -464,6 +483,8 @@ final class CommandPaletteModel {
     private(set) var installingAdapters: Set<String> = []
 
     @ObservationIgnored private weak var app: AppModel?
+    /// The window the palette is drawn over, which owns it.
+    @ObservationIgnored private weak var window: WindowModel?
     @ObservationIgnored private var commands: [PaletteCommand] = []
     @ObservationIgnored private var destinations: [WorkspaceDestinationEntry] = []
     @ObservationIgnored private var files: [String] = []
@@ -514,8 +535,10 @@ final class CommandPaletteModel {
 
     // MARK: Presenting
 
-    /// `worktree` is the one the branch list is for; without it that is the selected one.
-    func present(_ mode: Mode, app: AppModel, commands: [PaletteCommand], worktree: Worktree.ID? = nil) {
+    /// `worktree` is the one the branch list is for; without it that is the window's open one.
+    func present(_ mode: Mode, in window: WindowModel, commands: [PaletteCommand], worktree: Worktree.ID? = nil) {
+        let app = window.app
+        self.window = window
         requestedBranchWorktreeID = worktree
         if isPresented {
             if self.mode == mode {
@@ -524,8 +547,8 @@ final class CommandPaletteModel {
             }
         } else {
             // Nothing to list without a worktree; the menu item is disabled then.
-            if mode == .history, app.selectedWorktree == nil { return }
-            if mode == .branches, worktree == nil, app.selectedWorktree == nil { return }
+            if mode == .history, window.openWorktree == nil { return }
+            if mode == .branches, worktree == nil, window.openWorktree == nil { return }
             previousResponder = NSApp.keyWindow?.firstResponder
         }
         show(mode, app: app, commands: commands.filter(\.isAvailable))
@@ -633,7 +656,7 @@ final class CommandPaletteModel {
     }
 
     private func focusFocusedSession() {
-        app?.focusFocusedTabSoon()
+        window?.focusFocusedTabSoon()
     }
 
     // MARK: Ranking
@@ -738,17 +761,17 @@ final class CommandPaletteModel {
         case .island(let islandID):
             id = "island:\(islandID)"
             symbol = app.workspace.island(id: islandID)?.symbol ?? "square.stack.3d.up"
-            perform = { app.select(island: islandID) }
+            perform = { [weak self] in self?.window?.select(island: islandID) }
         case .worktree(let worktreeID):
             id = "worktree:\(worktreeID)"
             symbol = "arrow.triangle.branch"
             activity = app.workspace.worktree(id: worktreeID).flatMap { app.activity(for: $0) }
-            perform = { app.select(worktree: worktreeID) }
+            perform = { [weak self] in self?.window?.select(worktree: worktreeID) }
         case .session(let sessionID):
             id = "session:\(sessionID)"
             symbol = (app.effectiveAgent(for: sessionID)?.adapter ?? ShellAdapter()).symbolName
             activity = app.activity(for: sessionID)
-            perform = { app.select(session: sessionID) }
+            perform = { [weak self] in self?.window?.select(session: sessionID) }
         }
         return PaletteRow(
             id: id,
@@ -766,7 +789,7 @@ final class CommandPaletteModel {
     // MARK: History
 
     private func enterHistory(app: AppModel) {
-        guard let worktreeID = app.selectedWorktree?.id else { return }
+        guard let worktreeID = window?.openWorktree?.id else { return }
         historyWorktreeID = worktreeID
         // Also tells each list which conversations a tab holds now, for the "Open" marks.
         historySources = app.historySources(in: worktreeID)
@@ -848,9 +871,11 @@ final class CommandPaletteModel {
         // Return opens where the agent usually runs, or the one place this conversation can.
         let primary = interfaces.contains(preferred) ? preferred : interfaces.first
         let alternate: SessionInterface? = !entry.isOpen && primary == preferred && interfaces.contains(preferred.other) ? preferred.other : nil
+        // The id, not the window: the palette owns these rows and the window owns the palette.
+        let windowID = window?.id
         var openAlternate: (@MainActor () -> Void)?
         if let alternate {
-            openAlternate = { app.openConversation(entry, agent: agent, in: worktreeID, interface: alternate) }
+            openAlternate = { app.openConversation(entry, agent: agent, in: worktreeID, interface: alternate, window: windowID) }
         }
         var delete: (@MainActor () -> Void)?
         if model.canDelete, !entry.isOpen {
@@ -873,7 +898,7 @@ final class CommandPaletteModel {
         ) {
             // A conversation open in a tab only needs its tab selected, whatever it runs in.
             guard entry.isOpen || primary != nil else { return NSSound.beep() }
-            app.openConversation(entry, agent: agent, in: worktreeID, interface: primary)
+            app.openConversation(entry, agent: agent, in: worktreeID, interface: primary, window: windowID)
         }
     }
 
@@ -964,7 +989,7 @@ final class CommandPaletteModel {
     // MARK: Branches
 
     private func enterBranches(app: AppModel) {
-        guard let id = requestedBranchWorktreeID ?? app.selectedWorktree?.id,
+        guard let id = requestedBranchWorktreeID ?? window?.openWorktree?.id,
               let worktree = app.workspace.worktree(id: id), let project = app.workspace.project(containingWorktree: id)
         else { return }
         branchWorktreeID = id
@@ -1059,7 +1084,7 @@ final class CommandPaletteModel {
         case .elsewhere(let worktreeID):
             row.trailingText = suggestion.detail
             row.isEnabled = worktreeID != nil
-            if let worktreeID { row.perform = { app.select(worktree: worktreeID) } }
+            if let worktreeID { row.perform = { [weak self] in self?.window?.select(worktree: worktreeID) } }
         case .create:
             let isInvalid = invalidBranchName == suggestion.title
             row.title = String(localized: "Create Branch \u{201C}\(suggestion.title)\u{201D}")
@@ -1093,7 +1118,7 @@ final class CommandPaletteModel {
     }
 
     private func switchBranch(to suggestion: BranchSuggestion) {
-        guard let app, let id = branchWorktreeID, switchingToBranch == nil else { return }
+        guard let app, let window, let id = branchWorktreeID, switchingToBranch == nil else { return }
         let target: GitSwitchTarget
         switch suggestion.kind {
         case .local: target = .local(suggestion.title)
@@ -1106,7 +1131,7 @@ final class CommandPaletteModel {
         branchSwitchFailure = nil
         Task { [weak self] in
             // Not tied to the palette: a checkout that has started runs to its end.
-            let outcome = await app.attemptBranchSwitch(of: id, to: target)
+            let outcome = await app.attemptBranchSwitch(of: id, to: target, askingIn: window)
             guard let self, branchGeneration == generation else {
                 // The list was closed meanwhile, so an alert is the only place left to say it.
                 if case .refused(let message) = outcome { app.reportBranchSwitchRefusal(message) }
@@ -1159,20 +1184,21 @@ final class CommandPaletteModel {
         return parts.joined(separator: "  ·  ")
     }
 
-    /// The folder of the worktree the branch list is for when that is not the selected one, which
-    /// is the only time it needs saying. Not its display name: that is the branch being left.
+    /// The folder of the worktree the branch list is for, only when that is not the window's open
+    /// one. The display name would be the branch being left.
     var branchWorktreeName: String? {
-        guard let app, let id = branchWorktreeID, id != app.selectedWorktree?.id else { return nil }
+        guard let app, let id = branchWorktreeID, id != window?.openWorktree?.id else { return nil }
         return app.workspace.worktree(id: id)?.path.lastPathComponent
     }
 
     #if DEBUG
     /// The branch list filled in by hand, for previews, which have no repository to ask.
-    func previewBranches(_ list: BranchList, app: AppModel, query: String = "", switchingTo: String? = nil, failure: String? = nil) {
-        self.app = app
+    func previewBranches(_ list: BranchList, in window: WindowModel, query: String = "", switchingTo: String? = nil, failure: String? = nil) {
+        app = window.app
+        self.window = window
         mode = .branches
         isPresented = true
-        branchWorktreeID = app.selectedWorktree?.id
+        branchWorktreeID = window.openWorktree?.id
         branches = list
         self.query = query
         rebuildBranchRows(keepingSelection: false)
@@ -1184,7 +1210,7 @@ final class CommandPaletteModel {
     // MARK: Files
 
     private func loadFiles(for app: AppModel) {
-        guard let root = app.selectedWorktree?.path else { return }
+        guard let root = window?.openWorktree?.path else { return }
         filesRoot = root
         isLoadingFiles = true
         let git = app.git
@@ -1222,6 +1248,7 @@ final class CommandPaletteModel {
 
     private func applyFileHits(_ hits: [FileHit], root: URL, generation hitGeneration: Int) {
         guard isPresented, hitGeneration == generation, let app else { return }
+        let windowID = window?.id
         rows = hits.map { hit in
             let url = root.appending(path: hit.path)
             let characters = Array(hit.path)
@@ -1237,7 +1264,7 @@ final class CommandPaletteModel {
                 subtitleMatches: Set(hit.positions.filter { $0 < nameStart - 1 }),
                 activity: nil,
                 shortcutHint: nil,
-                perform: { app.openFile(url, preview: false) }
+                perform: { app.openFile(url, window: windowID, preview: false) }
             )
         }
         // Clamped rather than wrapped: an Up pressed on the old rows should not land on the last hit.

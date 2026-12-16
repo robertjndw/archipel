@@ -3,13 +3,14 @@ import ArchipelCore
 import EditorUI
 import TerminalKit
 
-extension AppModel {
+/// The keyboard is in one window at a time, so these act on the window they are asked of.
+extension WindowModel {
     // MARK: Keyboard focus
 
     /// Moves the focus to the next (1) or previous (-1) pane and puts the keyboard into the tab it
     /// shows. Does nothing with a single pane.
     func focusAdjacentPane(offset: Int) {
-        guard let pane = selectedWorktree?.paneID(adjacentToFocused: offset) else { return }
+        guard let pane = openWorktree?.paneID(adjacentToFocused: offset) else { return }
         // A text field would otherwise keep the keys, the same as when a tab is clicked.
         endTextFieldEditing()
         focus(pane: pane)
@@ -17,7 +18,7 @@ extension AppModel {
         case .session, .file, .orchestrator:
             focusFocusedTabSoon()
         case .diff, .web, nil:
-            guard let window = NSApp.keyWindow, Self.isMainWindow(window), window.attachedSheet == nil else { return }
+            guard let window = nsWindow, NSApp.keyWindow === window, window.attachedSheet == nil else { return }
             if focusFocusedDiff(in: window) { return }
             // A web page or an empty pane has nothing to hand the keyboard to by name. It still
             // has to leave the pane behind, or typing would go on in a terminal that no longer
@@ -29,7 +30,7 @@ extension AppModel {
     /// Gives the keyboard to the diff the focused pane shows. The pane is on screen already, so
     /// where it reported its frame is where the diff is.
     private func focusFocusedDiff(in window: NSWindow) -> Bool {
-        guard case .diff? = focusedTab?.content, let pane = selectedWorktree?.focusedPaneID,
+        guard case .diff? = focusedTab?.content, let pane = openWorktree?.focusedPaneID,
               let frame = paneFrames[pane], let content = window.contentView
         else { return false }
         // Pane frames have their origin at the top left, AppKit's window at the bottom left.
@@ -45,13 +46,13 @@ extension AppModel {
         Task { @MainActor [weak self] in
             // The closed pane's view, and the first responder with it, goes with SwiftUI's update.
             try? await Task.sleep(for: .milliseconds(80))
-            guard let self, let window = NSApp.windows.first(where: { Self.isMainWindow($0) }),
-                  window.attachedSheet == nil, self.isOverlayPresented?() != true,
+            guard let self, let window = nsWindow,
+                  window.attachedSheet == nil, !isOverlayPresented,
                   // A window whose first responder left it falls back to itself.
                   window.firstResponder == nil || window.firstResponder === window
             else { return }
             if let id = focusedSessionID {
-                terminals[id]?.focus()
+                app.terminals[id]?.focus()
             } else if case .file(let url)? = focusedTab?.content {
                 EditorFocus.request(url)
             } else {
@@ -66,8 +67,8 @@ extension AppModel {
     /// False when that terminal has no search open, and the menu's action belongs to whoever has
     /// the keyboard.
     func stepTerminalSearch(forward: Bool) -> Bool {
-        guard Self.isMainWindow(NSApp.keyWindow), let id = focusedSessionID,
-              let search = terminals[id]?.search, search.isActive
+        guard let window = nsWindow, NSApp.keyWindow === window, let id = focusedSessionID,
+              let search = app.terminals[id]?.search, search.isActive
         else { return false }
         if forward { search.next() } else { search.previous() }
         return true
@@ -80,13 +81,14 @@ extension AppModel {
     func endTextFieldEditing() {
         // Not under the palette: its own field is the one being edited, and it hands the keyboard
         // on itself when it closes.
-        guard isOverlayPresented?() != true,
-              let window = NSApp.windows.first(where: { Self.isMainWindow($0) }),
+        guard !isOverlayPresented, let window = nsWindow,
               (window.firstResponder as? NSText)?.isFieldEditor == true
         else { return }
         window.makeFirstResponder(nil)
     }
+}
 
+extension AppModel {
     // MARK: Widths
 
     /// One share of the width per pane of the selected worktree, as the divider was just left.

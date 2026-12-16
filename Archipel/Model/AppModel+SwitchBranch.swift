@@ -40,12 +40,6 @@ extension AppModel {
         refreshGitStatus(of: [id], lookingUpPullRequests: true, minimumPullRequestAge: .zero)
     }
 
-    /// Opens the branch list of the command palette for a worktree, which need not be the selected
-    /// one: the sidebar's menu asks for the row it was opened on.
-    func showBranches(of id: Worktree.ID) {
-        presentBranches?(id)
-    }
-
     enum BranchSwitchOutcome {
         case switched
         /// The question whether to release the branch is up, and the switch goes on from the answer.
@@ -56,13 +50,15 @@ extension AppModel {
     }
 
     /// A switch started from the branch list. A branch held by a missing worktree asks whether
-    /// to release it first.
-    func attemptBranchSwitch(of id: Worktree.ID, to target: GitSwitchTarget, releasingLeftover: Bool = false) async -> BranchSwitchOutcome {
+    /// to release it first, in `window`, where the list was.
+    func attemptBranchSwitch(of id: Worktree.ID, to target: GitSwitchTarget, releasingLeftover: Bool = false, askingIn window: WindowModel) async -> BranchSwitchOutcome {
         do {
             try await switchBranch(of: id, to: target, releasingLeftover: releasingLeftover)
             return .switched
         } catch let error as LeftoverWorktreeError {
-            branchReleaseRequest = BranchReleaseRequest(worktreeID: id, target: target, error: error)
+            // The window may have been closed while git ran, and nobody would see the question there.
+            let window = self.window(id: window.id) ?? activeWindow
+            window.branchReleaseRequest = BranchReleaseRequest(worktreeID: id, target: target, error: error)
             return .awaitingRelease
         } catch is CancellationError {
             return .cancelled
@@ -77,9 +73,9 @@ extension AppModel {
     }
 
     /// The user said the missing worktree was deleted.
-    func resolve(_ request: BranchReleaseRequest) {
+    func resolve(_ request: BranchReleaseRequest, in window: WindowModel) {
         Task {
-            if case .refused(let message) = await attemptBranchSwitch(of: request.worktreeID, to: request.target, releasingLeftover: true) {
+            if case .refused(let message) = await attemptBranchSwitch(of: request.worktreeID, to: request.target, releasingLeftover: true, askingIn: window) {
                 reportBranchSwitchRefusal(message)
             }
         }

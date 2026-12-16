@@ -411,7 +411,7 @@ private struct PreviewContent: View {
 #if DEBUG
 private func previewSwitcher(withContent: Bool) -> some View {
     let model = PanePreviews.model(selecting: PanePreviews.mixedTabs())
-    let tabs = model.selectedWorktree?.panes.first?.tabs ?? []
+    let tabs = model.activeWindow.openWorktree?.panes.first?.tabs ?? []
     let claudeTab = model.workspace.tab(showing: PreviewFixtures.claudeSessionID)
     // Codex, the file, the diff, a session in another worktree, the review session.
     let candidates = [tabs[0], tabs[2], tabs[3], claudeTab, tabs[1]].compactMap(\.self).map(\.id)
@@ -445,7 +445,7 @@ private func previewSwitcher(withContent: Bool) -> some View {
         switcher.showForPreview(gesture, startedFrom: candidates.first, previews: previews)
     }
     return TabSwitcher()
-        .environment(model)
+        .previewEnvironment(model)
         .environment(switcher)
         .frame(width: 1200, height: 360)
         .background(.windowBackground)

@@ -7,7 +7,7 @@ import TipKit
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
-    @Binding var isAddingProject: Bool
+    @Environment(WindowModel.self) private var window
     @State private var renaming: RenameTarget?
     @State private var removing: Worktree?
     @State private var islandEditor: IslandEditor.Mode?
@@ -20,7 +20,7 @@ struct SidebarView: View {
         // A ZStack, not a Group: while the two lists cross-fade both are there, and a Group would
         // hand each of them its own copy of the header and the switcher below.
         ZStack {
-            if model.showsOnlyNeedsMe {
+            if window.showsOnlyNeedsMe {
                 needsMeList
                     .transition(listSwap)
             } else {
@@ -32,12 +32,13 @@ struct SidebarView: View {
         }
         .environment(\.sidebarDensity, model.settings.sidebarDensity)
         .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
-        .background { SidebarPeekKeyMonitor(peek: peek, model: model) }
+        .background { SidebarPeekKeyMonitor(peek: peek, model: window) }
         .environment(peek)
-        .onChange(of: model.selectedIsland?.id) { peek.close() }
+        .onChange(of: window.selectedIsland?.id) { peek.close() }
         // The other list has other rows; a peek left on one of them would pop up there by itself.
-        .onChange(of: model.showsOnlyNeedsMe) { peek.close() }
-        .popoverTip(SidebarTips.group.currentTip as? PeekTip, arrowEdge: .trailing)
+        .onChange(of: window.showsOnlyNeedsMe) { peek.close() }
+        // Tips show in the active window only. TipKit shows each tip once, wherever it is attached.
+        .popoverTip(window.isActive ? SidebarTips.group.currentTip as? PeekTip : nil, arrowEdge: .trailing)
         .tipViewStyle(CompactTipStyle())
         // The model keeps the counts current, but it's created before TipKit is configured, so
         // the initial values are set here.
@@ -45,13 +46,13 @@ struct SidebarView: View {
         // Insets, not bars: as a bar the system draws a hairline across the sidebar next to the
         // header or the switcher whenever the pointer is over it.
         .safeAreaInset(edge: .top, spacing: 0) {
-            SidebarHeader(isAddingProject: $isAddingProject)
+            SidebarHeader()
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Hidden rather than disabled: while the list spans every island there is no current one to move from.
-            if !model.showsOnlyNeedsMe {
+            if !window.showsOnlyNeedsMe {
                 IslandSwitcher(swipe: swipe)
-                    .popoverTip(SidebarTips.group.currentTip as? IslandSwipeTip, arrowEdge: .top)
+                    .popoverTip(window.isActive ? SidebarTips.group.currentTip as? IslandSwipeTip : nil, arrowEdge: .top)
                     .tipViewStyle(CompactTipStyle())
                     .transition(switcherSwap)
                     // Its tip has no place while the filter takes the switcher away.
@@ -59,8 +60,8 @@ struct SidebarView: View {
                     .onDisappear { SidebarTips.islandSwitcherVisibilityChanged(false) }
             }
         }
-        .islandSwipe(swipe, isEnabled: !model.showsOnlyNeedsMe)
-        .sidebarDrops(to: model, reorder: reorder)
+        .islandSwipe(swipe, isEnabled: !window.showsOnlyNeedsMe)
+        .sidebarDrops(to: model, window: window, reorder: reorder)
         .renameAlert($renaming)
         .sheet(item: $islandEditor) { mode in
             IslandEditor(mode: mode)
@@ -86,7 +87,7 @@ struct SidebarView: View {
     /// One island's page of the pager. Its neighbours are drawn with it while the sidebar moves
     /// between them, each showing the worktree that island has selected.
     private func islandList(_ island: Island?) -> some View {
-        let selected = island.flatMap { model.workspace.selectedWorktreeIDByIsland[$0.id] }
+        let selected = island.flatMap { window.place?.selectedWorktreeIDByIsland[$0.id] }
         return List(selection: selection(showing: selected)) {
             ForEach(island?.projects ?? []) { project in
                 Section(isExpanded: expansion(of: project)) {
@@ -126,11 +127,11 @@ struct SidebarView: View {
                     VStack(spacing: 8) {
                         // Glass and pill-shaped like the No Tabs actions; regular size, since only
                         // large glass buttons are capsules on their own and large crowds the sidebar.
-                        Button("Add Project…") { isAddingProject = true }
+                        Button("Add Project…") { window.isAddingProject = true }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.capsule)
                         // Quiet, so the sidebar's narrow width keeps one clear primary action.
-                        Button("Clone Repository…") { model.cloneRepository() }
+                        Button("Clone Repository…") { window.cloneRepository() }
                             .buttonStyle(.link)
                             .controlSize(.small)
                             .foregroundStyle(.secondary)
@@ -138,14 +139,14 @@ struct SidebarView: View {
                 }
             }
         }
-        .listContextMenu(isAddingProject: $isAddingProject, islandEditor: $islandEditor, cloneRepository: { model.cloneRepository() })
+        .listContextMenu(window: window, islandEditor: $islandEditor)
     }
 
     /// What needs the user across every island, grouped by island. It has no strip to swipe:
     /// it is one list for all of them.
     private var needsMeList: some View {
-        let needsMe = model.needsMeGroups()
-        let selected = model.selectedWorktree?.id
+        let needsMe = window.needsMeGroups()
+        let selected = window.selectedWorktree?.id
         return List(selection: selection(showing: selected)) {
             ForEach(needsMe) { group in
                 Section {
@@ -177,7 +178,7 @@ struct SidebarView: View {
                 .accessibilityIdentifier("sidebar.needsMe.empty")
             }
         }
-        .listContextMenu(isAddingProject: $isAddingProject, islandEditor: $islandEditor, cloneRepository: { model.cloneRepository() })
+        .listContextMenu(window: window, islandEditor: $islandEditor)
     }
 
     /// The stack looks redundant and is not. Xcode's canvas crashes inside SwiftUI's outline list
@@ -208,17 +209,17 @@ struct SidebarView: View {
                 // which it may have picked a row by itself (see ProjectReorderState).
                 _ = reorder.selectionEpoch
                 // Only what still has a row: removed or filtered-out picks must not keep a batch alive.
-                let batch = model.multiSelectedWorktrees
+                let batch = window.multiSelectedWorktrees
                 return batch.isEmpty ? Set([selected].compactMap(\.self)) : Set(batch.map(\.id))
             },
             set: { ids in
                 guard !reorder.holdsSelection else { return }
                 if ids.count > 1 {
-                    model.sidebarSelection = ids
+                    window.sidebarSelection = ids
                 } else {
-                    model.sidebarSelection = []
+                    window.sidebarSelection = []
                     // Deselecting down to nothing leaves the shown worktree selected, as before.
-                    model.select(worktree: ids.first ?? selected)
+                    window.select(worktree: ids.first ?? selected)
                 }
             }
         )
@@ -227,7 +228,7 @@ struct SidebarView: View {
     /// Right-clicking a picked row acts on all picked rows. Any other row keeps its own menu, as in Finder.
     @ViewBuilder
     private func worktreeMenu(_ worktree: Worktree) -> some View {
-        let batch = model.multiSelectedWorktrees
+        let batch = window.multiSelectedWorktrees
         if batch.contains(where: { $0.id == worktree.id }) {
             SidebarBatchMenu(worktrees: batch)
         } else {
@@ -236,12 +237,12 @@ struct SidebarView: View {
     }
 
     private func removeSelection() {
-        let batch = model.removableMultiSelection
+        let batch = window.removableMultiSelection
         if !batch.isEmpty {
-            model.requestRemoval(of: batch)
-        } else if let worktree = model.selectedWorktree, !worktree.isMain,
+            window.requestRemoval(of: batch)
+        } else if let worktree = window.selectedWorktree, !worktree.isMain,
                   // Delete is about the row the user is looking at, not one filtered out or collapsed away.
-                  model.isListedInSidebar(worktree.id), model.readyForSheet() {
+                  window.isListedInSidebar(worktree.id), window.readyForSheet() {
             removing = worktree
         }
     }
@@ -263,14 +264,10 @@ struct SidebarView: View {
 extension View {
     /// For the empty part of the list. Rows and project headers bring their own menus, which a
     /// list-wide selection menu would replace on the headers.
-    fileprivate func listContextMenu(
-        isAddingProject: Binding<Bool>,
-        islandEditor: Binding<IslandEditor.Mode?>,
-        cloneRepository: @escaping () -> Void
-    ) -> some View {
+    fileprivate func listContextMenu(window: WindowModel, islandEditor: Binding<IslandEditor.Mode?>) -> some View {
         contextMenu {
-            Button("Add Project…", systemImage: "folder.badge.plus") { isAddingProject.wrappedValue = true }
-            Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square", action: cloneRepository)
+            Button("Add Project…", systemImage: "folder.badge.plus") { window.isAddingProject = true }
+            Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square") { window.cloneRepository() }
             Button("New Island…", systemImage: "plus.square.on.square") { islandEditor.wrappedValue = .create }
             Divider()
             ProjectsDisclosureButton()
@@ -292,22 +289,22 @@ private struct NeedsMeIslandHeader: View {
 
 /// Collapses every project of the island, or expands them all again once none is open.
 private struct ProjectsDisclosureButton: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let collapses = model.hasExpandedProjects
+        let collapses = window.hasExpandedProjects
         Button(
             collapses ? "Collapse All Projects" : "Expand All Projects",
             systemImage: collapses ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
         ) {
-            withAnimation(reduceMotion ? nil : Motion.disclosure) { model.setAllProjects(expanded: !collapses) }
+            withAnimation(reduceMotion ? nil : Motion.disclosure) { window.setAllProjects(expanded: !collapses) }
         }
         .contentTransition(.symbolEffect(.replace))
         // Its own animation, since the state also flips when a single project is opened by hand.
         .animation(reduceMotion ? nil : Motion.disclosure, value: collapses)
         .help(collapses ? "Collapse All Projects" : "Expand All Projects")
-        .disabled(model.selectedIsland?.projects.isEmpty ?? true)
+        .disabled(window.selectedIsland?.projects.isEmpty ?? true)
     }
 }
 
@@ -315,9 +312,9 @@ private struct ProjectsDisclosureButton: View {
 /// and Finder's sidebar keep their controls up there.
 private struct SidebarHeader: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.showsWindowButtons) private var showsWindowButtons
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var isAddingProject: Bool
 
     /// Fixed slots, like toolbar items. Sized to their glyphs, the narrow collapse arrows and the
     /// wide badged folder end up with visibly uneven gaps.
@@ -331,39 +328,39 @@ private struct SidebarHeader: View {
             // No title: the switcher at the bottom already names the island.
             Spacer(minLength: 0)
             Button {
-                model.toggleNeedsMeFilter()
+                window.toggleNeedsMeFilter()
             } label: {
-                Label("Show Only What Needs Me", systemImage: model.needsMeFilterSymbol)
+                Label("Show Only What Needs Me", systemImage: window.needsMeFilterSymbol)
                     .contentTransition(.symbolEffect(.replace))
-                    .foregroundStyle(model.showsOnlyNeedsMe ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(window.showsOnlyNeedsMe ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     .symbolEffect(.bounce, options: .nonRepeating, value: waiting)
                     // The toggle runs outside any animation, and a content transition only plays
                     // inside one: without this the bell swaps and recolors in a single frame.
-                    .animation(reduceMotion ? nil : Motion.disclosure, value: model.showsOnlyNeedsMe)
+                    .animation(reduceMotion ? nil : Motion.disclosure, value: window.showsOnlyNeedsMe)
                     // No dot while filtering: the list already shows what's waiting.
                     .overlay(alignment: .topTrailing) {
-                        StatusDot(summary: model.showsOnlyNeedsMe ? .zero : attention)
+                        StatusDot(summary: window.showsOnlyNeedsMe ? .zero : attention)
                             .offset(x: 3, y: -2)
                     }
             }
             .help(needsMeHelp(waiting: waiting))
-            .popoverTip(SidebarTips.group.currentTip as? NeedsMeTip, arrowEdge: .bottom)
+            .popoverTip(window.isActive ? SidebarTips.group.currentTip as? NeedsMeTip : nil, arrowEdge: .bottom)
             .tipViewStyle(CompactTipStyle())
             .accessibilityIdentifier("sidebar.needsMe")
-            .accessibilityValue(model.showsOnlyNeedsMe ? "On" : waiting > 0 ? "Off, \(waiting) waiting" : "Off")
+            .accessibilityValue(window.showsOnlyNeedsMe ? "On" : waiting > 0 ? "Off, \(waiting) waiting" : "Off")
             .frame(width: Self.slotWidth)
             ProjectsDisclosureButton()
                 .labelStyle(.iconOnly)
                 .frame(width: Self.slotWidth)
                 // Its target is the selected island, which the filtered list does not show.
-                .disabled(model.showsOnlyNeedsMe)
-            Button("Add Project", systemImage: "folder.badge.plus") { isAddingProject = true }
+                .disabled(window.showsOnlyNeedsMe)
+            Button("Add Project", systemImage: "folder.badge.plus") { window.isAddingProject = true }
                 .help("Add a folder to this island (⇧⌘O). Right-click to clone a repository instead.")
                 .overlay(ContextMenuCatcher(menu: addMenu))
                 // The badge shifts the drawn folder about 1.3pt right of and 0.3pt below the symbol's
                 // center, which puts it close to the sidebar icon and below its neighbours.
                 .offset(x: -1.5, y: -0.5)
-                .disabled(model.showsOnlyNeedsMe)
+                .disabled(window.showsOnlyNeedsMe)
                 .frame(width: Self.slotWidth)
             // Room for `SidebarToggle`. The window draws it, not this row, so it can stay when
             // the sidebar slides away.
@@ -392,9 +389,9 @@ private struct SidebarHeader: View {
         let menu = NSMenu()
         menu.autoenablesItems = false
         // The button is disabled while the list is filtered, and an AppKit overlay ignores that.
-        let enabled = !model.showsOnlyNeedsMe
-        menu.addItem(actions.item(String(localized: "Add Folder…"), enabled: enabled) { isAddingProject = true })
-        menu.addItem(actions.item(String(localized: "Clone Repository…"), enabled: enabled) { model.cloneRepository() })
+        let enabled = !window.showsOnlyNeedsMe
+        menu.addItem(actions.item(String(localized: "Add Folder…"), enabled: enabled) { [window] in window.isAddingProject = true })
+        menu.addItem(actions.item(String(localized: "Clone Repository…"), enabled: enabled) { [window] in window.cloneRepository() })
         return menu
     }
 
@@ -406,7 +403,7 @@ private struct SidebarHeader: View {
     }
 
     private func needsMeHelp(waiting: Int) -> String {
-        if model.showsOnlyNeedsMe { return String(localized: "Show everything again (⌥⌘U). ⇧⌘U jumps to the next waiting session.") }
+        if window.showsOnlyNeedsMe { return String(localized: "Show everything again (⌥⌘U). ⇧⌘U jumps to the next waiting session.") }
         let action = String(localized: "Show what needs you, from every island, and jump to it (⌥⌘U)")
         return waiting > 0 ? String(localized: "\(waiting) waiting. \(action)") : action
     }
@@ -477,12 +474,11 @@ extension AgentAdapter {
 #if DEBUG
 private struct SidebarPreview: View {
     @State var model: AppModel
-    @State private var isAddingProject = false
 
     var body: some View {
-        SidebarView(isAddingProject: $isAddingProject)
+        SidebarView()
             .listStyle(.sidebar)
-            .environment(model)
+            .previewEnvironment(model)
             .frame(width: 260, height: 640)
     }
 }

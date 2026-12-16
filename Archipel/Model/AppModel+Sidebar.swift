@@ -40,59 +40,6 @@ extension AppModel {
         isInstalled(agent) || agent.id == defaultAgent.id
     }
 
-    /// Title of the "Needs Me" toggle in the menu bar and the palette.
-    var needsMeFilterTitle: String { showsOnlyNeedsMe ? String(localized: "Show All in Sidebar") : String(localized: "Show Only What Needs Me") }
-    /// Filled while the filter is on.
-    var needsMeFilterSymbol: String { showsOnlyNeedsMe ? "bell.fill" : "bell" }
-
-    /// Turning the filter on also jumps to the next session that needs the user, unless the
-    /// focused one already does, since they may be answering it. Turning it off never jumps.
-    func toggleNeedsMeFilter() {
-        guard !showsOnlyNeedsMe else {
-            showsOnlyNeedsMe = false
-            return
-        }
-        // Filter before selecting, so the selection pins the row we jump to.
-        showsOnlyNeedsMe = true
-        if let focused = focusedSessionID, activities[focused]?.needsMe == true { return }
-        selectNextNeedingAttention()
-    }
-
-    /// The island before or after the selected one, wrapping around.
-    func selectAdjacentIsland(offset: Int) {
-        let islands = workspace.islands
-        guard islands.count > 1, let index = islands.firstIndex(where: { $0.id == workspace.selectedIslandID }) else { return }
-        select(island: islands[(index + offset + islands.count) % islands.count].id)
-    }
-
-    /// True while at least one project of the selected island shows its worktrees.
-    var hasExpandedProjects: Bool {
-        selectedIsland?.projects.contains(where: \.isExpanded) ?? false
-    }
-
-    func setAllProjects(expanded: Bool) {
-        let ids = selectedIsland?.projects.map(\.id) ?? []
-        mutate { workspace in
-            for id in ids { workspace.updateProject(id: id) { $0.isExpanded = expanded } }
-        }
-        // The status poll skipped the projects that were collapsed.
-        if expanded { refreshGitStatus(lookingUpPullRequests: true) }
-    }
-
-    /// What the sidebar lists while it shows only what needs the user: islands and projects in their
-    /// usual order, with the worktrees that wait on the user and the selected one if it was just opened.
-    func needsMeGroups() -> [NeedsMeIsland] {
-        var wanted = worktreesNeedingAttention(in: workspace, activities: activities)
-        if let pin = needsMePin, pin == selectedWorktree?.id { wanted.insert(pin) }
-        return workspace.islands.compactMap { island in
-            let projects = island.projects.compactMap { project -> NeedsMeProject? in
-                let worktrees = project.worktrees.filter { wanted.contains($0.id) }
-                return worktrees.isEmpty ? nil : NeedsMeProject(project: project, worktrees: worktrees)
-            }
-            return projects.isEmpty ? nil : NeedsMeIsland(island: island, projects: projects)
-        }
-    }
-
     func islandSummaries() -> [Island.ID: AttentionSummary] {
         islandAttention
     }
@@ -127,28 +74,6 @@ extension AppModel {
     }
 }
 
-extension AppModel {
-    /// Focuses whatever the focused tab shows, its terminal, its chat's composer or a file's editor,
-    /// so the user can type without clicking first. The short wait lets SwiftUI swap in the new tab's view.
-    func focusFocusedTabSoon() {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(80))
-            guard let self, NSApp.keyWindow?.attachedSheet == nil else { return }
-            if let chat = focusedRunChat {
-                chat.requestComposerFocus()
-            } else if let id = focusedSessionID {
-                if let chat = chats[id] {
-                    chat.requestComposerFocus()
-                } else {
-                    terminals[id]?.focus()
-                }
-            } else if case .file(let url)? = focusedTab?.content {
-                EditorFocus.request(url)
-            }
-        }
-    }
-}
-
 // MARK: Removing islands and projects
 
 /// What the confirmations say, shared by the context menus and the palette.
@@ -170,11 +95,14 @@ extension AppModel {
         return String(localized: "The project is removed from Archipel\(closing). Nothing is deleted from disk.")
     }
 
+}
+
+extension WindowModel {
     /// An island with nothing in it goes without asking, as from its context menu.
     func requestDeletion(of island: Island) {
-        guard workspace.islands.count > 1 else { return }
+        guard app.workspace.islands.count > 1 else { return }
         if island.projects.isEmpty {
-            removeIsland(island.id)
+            app.removeIsland(island.id)
         } else if readyForSheet() {
             islandAwaitingDeletion = island
         }
@@ -235,9 +163,9 @@ struct WorktreeBatch: Identifiable {
     let worktrees: [Worktree]
 }
 
-extension AppModel {
+extension WindowModel {
     /// The worktree rows the sidebar lists right now, in its order. The "Needs Me" list has rows
-    /// from every island and ignores collapsed projects; the normal one shows the selected island's
+    /// from every island and ignores collapsed projects; the normal one shows the window's island's
     /// expanded projects.
     var sidebarRows: [Worktree] {
         if showsOnlyNeedsMe { return needsMeGroups().flatMap { $0.projects.flatMap(\.worktrees) } }
@@ -260,7 +188,7 @@ extension AppModel {
     /// too, so its row gets its own menu back.
     func pruneSidebarSelection() {
         guard !sidebarSelection.isEmpty else { return }
-        let live = sidebarSelection.filter { workspace.worktree(id: $0) != nil }
+        let live = sidebarSelection.filter { app.workspace.worktree(id: $0) != nil }
         let kept = live.count > 1 ? live : []
         if kept != sidebarSelection { sidebarSelection = kept }
     }
@@ -277,6 +205,86 @@ extension AppModel {
             worktreeAwaitingRemoval = worktrees[0]
         } else {
             worktreesAwaitingRemoval = WorktreeBatch(worktrees: worktrees)
+        }
+    }
+}
+
+// MARK: Needs Me
+
+extension WindowModel {
+    /// Title of the "Needs Me" toggle in the menu bar and the palette.
+    var needsMeFilterTitle: String { showsOnlyNeedsMe ? String(localized: "Show All in Sidebar") : String(localized: "Show Only What Needs Me") }
+    /// Filled while the filter is on.
+    var needsMeFilterSymbol: String { showsOnlyNeedsMe ? "bell.fill" : "bell" }
+
+    /// Turning the filter on also jumps to the next session that needs the user, unless the
+    /// focused one already does, since they may be answering it. Turning it off never jumps.
+    func toggleNeedsMeFilter() {
+        guard !showsOnlyNeedsMe else {
+            showsOnlyNeedsMe = false
+            return
+        }
+        // Filter before selecting, so the selection pins the row we jump to.
+        showsOnlyNeedsMe = true
+        if let focused = focusedSessionID, app.activities[focused]?.needsMe == true { return }
+        // The filter is this window's, so the jump stays in it.
+        selectNextNeedingAttention(staying: true)
+    }
+
+    /// True while at least one project of the window's island shows its worktrees.
+    var hasExpandedProjects: Bool {
+        selectedIsland?.projects.contains(where: \.isExpanded) ?? false
+    }
+
+    func setAllProjects(expanded: Bool) {
+        let ids = selectedIsland?.projects.map(\.id) ?? []
+        app.mutate { workspace in
+            for id in ids { workspace.updateProject(id: id) { $0.isExpanded = expanded } }
+        }
+        // The status poll skipped the projects that were collapsed.
+        if expanded { app.refreshGitStatus(lookingUpPullRequests: true) }
+    }
+
+    /// What the sidebar lists while it shows only what needs the user: islands and projects in their
+    /// usual order, with the worktrees that wait on the user and the selected one if it was just opened.
+    func needsMeGroups() -> [NeedsMeIsland] {
+        var wanted = worktreesNeedingAttention(in: app.workspace, activities: app.activities)
+        if let pin = needsMePin, pin == selectedWorktree?.id { wanted.insert(pin) }
+        return app.workspace.islands.compactMap { island in
+            let projects = island.projects.compactMap { project -> NeedsMeProject? in
+                let worktrees = project.worktrees.filter { wanted.contains($0.id) }
+                return worktrees.isEmpty ? nil : NeedsMeProject(project: project, worktrees: worktrees)
+            }
+            return projects.isEmpty ? nil : NeedsMeIsland(island: island, projects: projects)
+        }
+    }
+}
+
+extension WindowModel {
+    /// Focuses whatever the focused tab shows, its terminal, its chat's composer or a file's editor,
+    /// so the user can type without clicking first. The short wait lets SwiftUI swap in the new tab's view.
+    func focusFocusedTabSoon() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            // A worktree taken from another window mounts here only once that window has let go of
+            // its views, which can take longer than the wait above.
+            for _ in 0..<40 {
+                guard let self, let pane = openWorktree?.focusedPaneID, !mountedPanes.contains(pane) else { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let self, nsWindow?.attachedSheet == nil else { return }
+            if let chat = focusedRunChat {
+                chat.requestComposerFocus()
+            } else if let id = focusedSessionID {
+                if let chat = app.chats[id] {
+                    chat.requestComposerFocus()
+                } else if let terminal = app.terminals[id], terminal.view.window === nsWindow {
+                    // Focusing a terminal that is still in the window that showed it would move the keyboard there.
+                    terminal.focus()
+                }
+            } else if case .file(let url)? = focusedTab?.content {
+                EditorFocus.request(url)
+            }
         }
     }
 }

@@ -83,6 +83,8 @@ private enum ResourceSort: String {
 /// per project and you expand the ones you want to look at.
 private struct ResourcesPopover: View {
     @Environment(AppModel.self) private var model
+    /// The window whose status bar this is. Nil in Settings, which draws the status bar as a preview.
+    @Environment(WindowModel.self) private var window: WindowModel?
     @AppStorage("resources.sort") private var sort: ResourceSort = .memory
     /// Expanded rows, keyed by project, worktree, tab or leftover id.
     @State private var expanded: Set<UUID> = []
@@ -228,7 +230,7 @@ private struct ResourcesPopover: View {
 
     @ViewBuilder private func worktreeRows(_ group: WorktreeGroup) -> some View {
         let isExpanded = binding(for: group.id)
-        ResourceRow(level: 1, isExpanded: isExpanded, action: { model.select(worktree: group.id) }) {
+        ResourceRow(level: 1, isExpanded: isExpanded, action: { (window ?? model.activeWindow).select(worktree: group.id) }) {
             Text(group.worktree.displayName)
                 .lineLimit(1)
         } metrics: {
@@ -252,7 +254,7 @@ private struct ResourcesPopover: View {
         ResourceRow(
             level: 2,
             isExpanded: entry.usage.processes.isEmpty ? nil : isExpanded,
-            action: { model.select(session: entry.id) }
+            action: { (window ?? model.activeWindow).select(session: entry.id) }
         ) {
             HStack(spacing: 6) {
                 Circle()

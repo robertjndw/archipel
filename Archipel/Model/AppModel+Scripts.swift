@@ -24,18 +24,13 @@ extension AppModel {
         id.flatMap { workspace.project(containingWorktree: $0) }
     }
 
-    func openProjectSettings(_ id: Project.ID, showingScripts: Bool = false) {
-        guard readyForSheet() else { return }
-        projectSettingsShowsScripts = showingScripts
-        projectSettingsID = id
-    }
 
     /// The Run command: restarts the worktree's Run session if it has one, otherwise starts a new
     /// one. Without a run script there is nothing to start, so the settings open instead.
     func runProject(in worktreeID: Worktree.ID) {
         guard let project = project(ofWorktree: worktreeID) else { return }
         guard project.scripts.runCommand != nil else {
-            openProjectSettings(project.id, showingScripts: true)
+            activeWindow.openProjectSettings(project.id, showingScripts: true)
             return
         }
         startScript(.run, in: worktreeID)
@@ -54,9 +49,12 @@ extension AppModel {
         guard let command else { return }
         let run = ScriptRun(kind: kind, command: command)
 
+        // In the window that shows the worktree. A setup script starts right after its worktree was
+        // made, which may have been in a window other than the active one.
+        let window = workspace.window(holding: worktreeID)?.id ?? activeWindowID
         if let existing = worktree.sessions.first(where: { $0.script == kind }) {
             scriptSessions[existing.id] = run
-            select(session: existing.id)
+            select(session: existing.id, in: window)
             // No confirmation: running the script again is itself the request to stop the last run.
             restartSessionNow(existing.id)
             return
@@ -66,9 +64,17 @@ extension AppModel {
         let session = Session(title: kind.title, hasCustomTitle: true, agent: .shell, script: kind)
         // Registered before the session exists in the workspace, since selecting it starts it.
         scriptSessions[session.id] = run
-        changingSelection {
+        changingSelection(in: window) {
             _ = $0.addSession(session, to: worktreeID)
             $0.selectSession(session.id)
         }
+    }
+}
+
+extension WindowModel {
+    func openProjectSettings(_ id: Project.ID, showingScripts: Bool = false) {
+        guard readyForSheet() else { return }
+        projectSettingsShowsScripts = showingScripts
+        projectSettingsID = id
     }
 }

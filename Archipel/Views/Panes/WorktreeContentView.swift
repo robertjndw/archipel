@@ -11,12 +11,16 @@ private let minimumPaneWidth: CGFloat = 260
 /// The content area of the selected worktree: its panes next to each other.
 struct WorktreeContentView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(LayoutDefaults.showsInspector) private var showsInspector = true
+    @Environment(WindowModel.self) private var window
     var addProject: () -> Void = {}
     var cloneRepository: () -> Void = {}
 
     var body: some View {
-        if let worktree = model.shownWorktree {
+        if let worktree = window.shownWorktree, window.isMountedElsewhere(worktree) {
+            // A frame or two, until the window that showed the worktree has let go of its views.
+            Chrome.windowSurface
+                .ignoresSafeArea(.container, edges: .top)
+        } else if let worktree = window.shownWorktree {
             let style = model.settings.paneStyle
             Group {
                 if #available(macOS 27.2, *) {
@@ -47,6 +51,8 @@ struct WorktreeContentView: View {
                     .ignoresSafeArea(.container, edges: .top)
             }
             .ignoresSafeArea(.container, edges: .top)
+        } else if let worktree = window.worktreeOpenElsewhere {
+            OpenElsewhereView(worktree: worktree)
         } else if model.workspace.islands.allSatisfy(\.projects.isEmpty) {
             WelcomeScreen(onAddProject: addProject, onCloneRepository: cloneRepository)
         } else {
@@ -66,7 +72,7 @@ extension WorktreeContentView {
     /// Before macOS 27.2 the inspector is a plain pane next to the content, which no safe area
     /// tells the cards about.
     private var hasPlainInspector: Bool {
-        if #available(macOS 27.2, *) { false } else { showsInspector }
+        if #available(macOS 27.2, *) { false } else { window.showsInspector }
     }
 
     private func paneView(_ pane: Pane, in worktree: Worktree, style: AppSettings.PaneStyle) -> some View {
@@ -271,6 +277,7 @@ private struct PaneStack<Content: View>: View {
 
 private struct PaneView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let worktree: Worktree
     let pane: Pane
@@ -327,9 +334,13 @@ private struct PaneView: View {
         // surface color for the length of the fade, or longer while the main thread was busy
         // mounting a long chat.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-            model.paneFrames[pane.id] = frame
+            window.paneFrames[pane.id] = frame
         }
-        .onDisappear { model.paneFrames[pane.id] = nil }
+        .onAppear { window.mountedPanes.insert(pane.id) }
+        .onDisappear {
+            window.paneFrames[pane.id] = nil
+            window.mountedPanes.remove(pane.id)
+        }
     }
 
     @ViewBuilder
@@ -341,7 +352,7 @@ private struct PaneView: View {
             FileEditor(url: url, store: model.documents, root: worktree.path) { link in
                 let show = { (file: URL) in
                     // A folder would open as a tab that can only say it is a folder.
-                    if model.isDirectory(file) { model.revealInFinder(file) } else { model.openFile(file, in: worktree.id, preview: false) }
+                    if model.isDirectory(file) { model.revealInFinder(file) } else { model.openFile(file, in: worktree.id, window: window.id, preview: false) }
                 }
                 switch PreviewLinkPolicy.action(for: link, root: worktree.path) {
                 case .file(let file):
@@ -351,7 +362,7 @@ private struct PaneView: View {
                     // repository holds, so it is not shown on the strength of a click alone.
                     ExternalLinkConfirmation.openFile(file) { show(file) }
                 case .web(let url):
-                    model.openWebLink(url, in: worktree.id)
+                    model.openWebLink(url, in: worktree.id, window: window.id)
                 case .system(let url):
                     NSWorkspace.shared.open(url)
                 case .confirm(let url):
@@ -369,7 +380,7 @@ private struct PaneView: View {
                     comments: model.reviewComments,
                     targets: model.reviewTargets(in: worktree),
                     onSend: { model.sendReviewComments(in: worktree.id, to: $0) },
-                    onOpenFile: { model.openFile($0, in: worktree.id, preview: false) }
+                    onOpenFile: { model.openFile($0, in: worktree.id, window: window.id, preview: false) }
                 )
             } else {
                 // The viewer runs git of its own as soon as it is on screen, and a diff tab can be
@@ -414,8 +425,8 @@ private struct PaneView: View {
                     // An unavailable view offers its actions the width of its text column. Four
                     // agents do not fit in that, and their names would be cut short with room to spare.
                     .fixedSize(horizontal: true, vertical: false)
-                    if model.canShowHistory {
-                        Button("Show History") { model.showHistory() }
+                    if model.canShowHistory(in: window) {
+                        Button("Show History") { window.showHistory() }
                             .buttonStyle(.link)
                             .help("Earlier conversations in \(worktree.displayName) (⌘Y)")
                             .accessibilityIdentifier("noTabs.history")
@@ -473,6 +484,7 @@ private extension Color {
 
 private struct SessionContent: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sessionID: Session.ID
@@ -505,8 +517,8 @@ private struct SessionContent: View {
                     // Return in the terminal is the bar's default action, as long as the terminal
                     // has the keyboard. A window-wide shortcut on the button would also fire for
                     // a live terminal in the next pane.
-                    .onChange(of: terminal.id, initial: true) { [weak model] in
-                        terminal.onReturnAfterExit = { model?.restartSession(sessionID) }
+                    .onChange(of: terminal.id, initial: true) { [weak window] in
+                        terminal.onReturnAfterExit = { window?.restartSession(sessionID) }
                     }
             } else if let chat = model.chats[sessionID] {
                 ChatSessionContent(
@@ -522,7 +534,7 @@ private struct SessionContent: View {
                 } description: {
                     Text(failure)
                 } actions: {
-                    Button("Try Again") { model.restartSession(sessionID) }
+                    Button("Try Again") { window.restartSession(sessionID) }
                         .buttonStyle(.glassProminent)
                         .controlSize(.large)
                     Button("Agent Settings…") {
@@ -557,9 +569,9 @@ private struct SessionContent: View {
                     .transition(.opacity)
                 } else if let exitCode {
                     ExitedBar(code: exitCode) {
-                        model.restartSession(sessionID)
+                        window.restartSession(sessionID)
                     } close: {
-                        model.close(tab: tabID)
+                        window.close(tab: tabID)
                     }
                     .transition(.opacity)
                 }
@@ -597,32 +609,32 @@ private struct ExitedBar: View {
 
 #Preview("Session Starting") {
     WorktreeContentView()
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Chat") {
     WorktreeContentView()
-        .environment(AppModel.chatPreview())
+        .previewEnvironment(AppModel.chatPreview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Chat, Dark") {
     WorktreeContentView()
-        .environment(AppModel.chatPreview(.awaitingPermission))
+        .previewEnvironment(AppModel.chatPreview(.awaitingPermission))
         .frame(width: 900, height: 500)
         .preferredColorScheme(.dark)
 }
 
 #Preview("Can't Start") {
     WorktreeContentView()
-        .environment(AppModel.launchFailurePreview())
+        .previewEnvironment(AppModel.launchFailurePreview())
         .frame(width: 900, height: 500)
 }
 
 #Preview("Split Panes") {
     WorktreeContentView()
-        .environment(PanePreviews.model(selecting: PanePreviews.split()))
+        .previewEnvironment(PanePreviews.model(selecting: PanePreviews.split()))
         .frame(width: 1000, height: 500)
 }
 
@@ -630,19 +642,19 @@ private struct ExitedBar: View {
     let model = PanePreviews.model(selecting: PanePreviews.split())
     model.settings.paneStyle = .compact
     return WorktreeContentView()
-        .environment(model)
+        .previewEnvironment(model)
         .frame(width: 1000, height: 500)
 }
 
 #Preview("No Tabs") {
     WorktreeContentView()
-        .environment(PanePreviews.model(selecting: PreviewFixtures.blogWorktree))
+        .previewEnvironment(PanePreviews.model(selecting: PreviewFixtures.blogWorktree))
         .frame(width: 900, height: 500)
 }
 
 #Preview("Nothing Selected") {
     WorktreeContentView()
-        .environment(AppModel.emptyPreview())
+        .previewEnvironment(AppModel.emptyPreview())
         .frame(width: 700, height: 400)
 }
 

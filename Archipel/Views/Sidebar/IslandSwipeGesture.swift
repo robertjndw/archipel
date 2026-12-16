@@ -206,10 +206,11 @@ struct IslandPager<Page: View>: View {
     let state: IslandSwipeState
     @ViewBuilder let page: (Island?) -> Page
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let selected = model.selectedIsland?.id
+        let selected = window.selectedIsland?.id
         let anchor = state.anchor.flatMap { model.workspace.island(id: $0) }?.id ?? selected
         let strip = state.layout(anchor: anchor, islands: model.workspace.islands, reduceMotion: reduceMotion)
         // Without an island there is still one page, the empty list.
@@ -227,9 +228,10 @@ private struct IslandPage<Page: View>: View {
     let id: Island.ID?
     let page: (Island?) -> Page
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
 
     var body: some View {
-        let isCurrent = id == model.selectedIsland?.id
+        let isCurrent = id == window.selectedIsland?.id
         page(id.flatMap { model.workspace.island(id: $0) })
             .allowsHitTesting(isCurrent)
             .accessibilityHidden(!isCurrent)
@@ -625,6 +627,7 @@ private struct IslandSwipeDriver: ViewModifier {
     let state: IslandSwipeState
     let isEnabled: Bool
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -639,14 +642,14 @@ private struct IslandSwipeDriver: ViewModifier {
                 )
             }
         }
-        .onAppear { if state.anchor == nil { state.anchor = model.selectedIsland?.id } }
+        .onAppear { if state.anchor == nil { state.anchor = window.selectedIsland?.id } }
         // Switches come in twice: from the model right before they are made, and from here once
         // SwiftUI updates. The second is a no-op then, and the only one for a change of island
         // that is not a switch, like the selected island being deleted.
-        .onChange(of: model.selectedIsland?.id) { old, new in enter(from: old, to: new) }
+        .onChange(of: window.selectedIsland?.id) { old, new in enter(from: old, to: new) }
         .onChange(of: isEnabled, initial: true) {
             watchSwitches()
-            if !isEnabled { rest(at: model.selectedIsland?.id) }
+            if !isEnabled { rest(at: window.selectedIsland?.id) }
         }
         .onChange(of: reduceMotion, initial: true) { watchSwitches() }
     }
@@ -654,7 +657,7 @@ private struct IslandSwipeDriver: ViewModifier {
     /// Installed again whenever what `enter` reads from this view changes: the closure keeps the
     /// view as it was when it was made.
     private func watchSwitches() {
-        model.islandWillSwitch = { old, new in enter(from: old, to: new, startsNow: true) }
+        window.islandWillSwitch = { old, new in enter(from: old, to: new, startsNow: true) }
     }
 
     // MARK: Swipe
@@ -708,7 +711,7 @@ private struct IslandSwipeDriver: ViewModifier {
         let id = strip[target]
         if reduceMotion {
             crossfade(to: id)
-            model.select(island: id, holdingPane: true)
+            window.select(island: id, holdingPane: true)
             return
         }
         // Re-anchor on the target. Nothing moves on screen, but selecting now lets the switcher
@@ -718,7 +721,7 @@ private struct IslandSwipeDriver: ViewModifier {
         // Selecting keeps the main thread busy for several frames. Sent off first, the settle
         // starts at the speed the fingers had, without the strip standing still in between.
         CATransaction.flush()
-        model.select(island: id, holdingPane: true)
+        window.select(island: id, holdingPane: true)
     }
 
     // MARK: Switches
@@ -798,7 +801,7 @@ private struct IslandSwipeDriver: ViewModifier {
     // MARK: Layout
 
     private var currentAnchor: Island.ID? {
-        state.anchor.flatMap { model.workspace.island(id: $0) }?.id ?? model.selectedIsland?.id
+        state.anchor.flatMap { model.workspace.island(id: $0) }?.id ?? window.selectedIsland?.id
     }
 
     /// The strip a swipe starting now would move: what is on screen around the anchor, and the

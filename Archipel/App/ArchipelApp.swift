@@ -6,13 +6,13 @@ import TipKit
 struct ArchipelApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = ArchipelApp.makeModel()
-    @State private var palette = CommandPaletteModel()
-    @State private var switcher = TabSwitcherModel()
     @State private var updater = Updater()
-    @State private var isAddingProject = false
 
     init() {
         SidebarTips.configure()
+        // Before any window exists. Tabs would put two places in one window, and a window has room
+        // for one worktree's panes.
+        NSWindow.allowsAutomaticWindowTabbing = false
     }
 
     /// Xcode's preview host launches the whole app before it shows a preview. The real model would
@@ -28,14 +28,14 @@ struct ArchipelApp: App {
     }
 
     var body: some Scene {
-        // Here and not when the main window appears: the app can be launched without that window,
-        // and quitting must still ask about unsaved work and save the workspace.
+        // Here and not when a window appears: the app can be launched without one, and quitting
+        // must still ask about unsaved work and save the workspace.
         let _ = delegate.model = model
-        Window("Archipel", id: AppModel.mainWindowID) {
-            RootView(isAddingProject: $isAddingProject)
+        // One window per place of the workspace, keyed by its id. Archipel brings them back itself
+        // (see `AppModel.restoreWindows()`), with their frames, so the system's restoration is off.
+        WindowGroup(id: AppModel.mainWindowID, for: WindowPlace.ID.self) { $id in
+            PlaceWindow(id: id)
                 .environment(model)
-                .environment(palette)
-                .environment(switcher)
                 .frame(minWidth: RootView.minimumWindowWidth, minHeight: 420)
                 .onAppear {
                     model.applyAppearance()
@@ -43,12 +43,17 @@ struct ArchipelApp: App {
                     // otherwise land on the main thread the first time an island editor opens.
                     Task.detached(priority: .utility) { _ = SymbolCatalog.shared }
                 }
+        } defaultValue: { [model] in
+            // Asked at launch, on reopening from the Dock and on every openWindow, with the answer
+            // thrown away except when a window is made from it. So it may only read.
+            model.activeWindowID
         }
+        .restorationBehavior(.disabled)
         .defaultSize(width: 1280, height: 800)
         .windowStyle(.hiddenTitleBar)
         .commands {
             // Nothing of the model is read here; see AppCommands.
-            AppCommands(model: model, palette: palette, switcher: switcher, updater: updater, isAddingProject: $isAddingProject)
+            AppCommands(model: model, updater: updater)
         }
         MenuBarExtra(isInserted: Bindable(model.settings).showsMenuBarExtra) {
             MenuBarExtraContent()
@@ -62,6 +67,63 @@ struct ArchipelApp: App {
             SettingsView()
                 .environment(model)
                 .environment(updater)
+        }
+    }
+}
+
+/// One window of the scene, tied to the place it was opened for however the active place changes.
+private struct PlaceWindow: View {
+    @Environment(AppModel.self) private var model
+    @State private var id: WindowPlace.ID?
+
+    init(id: WindowPlace.ID?) {
+        _id = State(initialValue: id)
+    }
+
+    var body: some View {
+        if let window = id.flatMap(model.window(id:)) {
+            RootView(window: window)
+        } else {
+            // A place that was closed meanwhile, or never existed. Showing another place's content
+            // would put one worktree in two windows.
+            Color.clear
+                .background { StrayWindowCloser() }
+        }
+    }
+}
+
+/// Closes a window opened for a place the workspace no longer has, and brings the active place
+/// back in its stead when no other window is left.
+private struct StrayWindowCloser: NSViewRepresentable {
+    @Environment(AppModel.self) private var model
+
+    func makeNSView(context: Context) -> CloserView {
+        CloserView(model: model)
+    }
+
+    func updateNSView(_ view: CloserView, context: Context) {}
+
+    final class CloserView: NSView {
+        private weak var model: AppModel?
+
+        init(model: AppModel) {
+            self.model = model
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            // Not from inside the view update that put this into the window.
+            DispatchQueue.main.async { [weak model, weak window] in
+                window?.close()
+                if let model, !model.windowModels.contains(where: { $0.nsWindow != nil }) {
+                    model.activeWindow.bringForward()
+                }
+            }
         }
     }
 }
@@ -137,6 +199,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // AppKit closes every window after this. Those closes must not forget the places, which
+        // the next launch opens again.
+        model?.saveWindowFrames()
         model?.shutDown()
     }
 

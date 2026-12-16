@@ -3,13 +3,15 @@ import ArchipelCore
 import EditorUI
 
 // Structural changes (closing and moving tabs, removing a worktree whose folder stays, renames) go on
-// the main window's undo manager, which is what Edit > Undo reaches when focus is on a terminal, the
+// the key window's undo manager, which is what Edit > Undo reaches when focus is on a terminal, the
 // sidebar or a tab bar. The file editor answers `undoManager` with its buffer's own, so while it has
 // focus ⌘Z keeps undoing typing and never reaches these. Every action holds ids and value snapshots,
 // so one recorded for something that has since gone away finds nothing and beeps.
 extension AppModel {
     private var windowUndoManager: UndoManager? {
-        NSApp.windows.first { Self.isMainWindow($0) }?.undoManager
+        // The key window's, since that is where ⌘Z goes: closing a tab from a context menu in a
+        // background window leaves the keyboard where it was.
+        (window(for: NSApp.keyWindow) ?? activeWindow).nsWindow?.undoManager
     }
 
     /// Run from inside an undo, this lands on the redo stack, which is how each action below
@@ -31,7 +33,7 @@ extension AppModel {
         changingSelection { reopened = $0.reopen(closed) }
         guard let reopened else { return NSSound.beep() }
         // Through the normal close, so redoing it still asks about unsaved edits or a busy agent.
-        registerUndo(String(localized: "Close Tab")) { $0.close(tab: reopened) }
+        registerUndo(String(localized: "Close Tab")) { $0.activeWindow.close(tab: reopened) }
     }
 
     /// `before` is where the tab was before a move or split. A drop that left it where it was

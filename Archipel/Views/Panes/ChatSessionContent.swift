@@ -11,6 +11,7 @@ import SwiftUI
 /// workspace change elsewhere leaves the chat, and the closures it is handed, alone.
 struct ChatSessionContent: View, Equatable {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.openSettings) private var openSettings
     let chat: ChatSession
     let sessionID: Session.ID
@@ -36,6 +37,7 @@ struct ChatSessionContent: View, Equatable {
 
     private var actions: ChatViewActions {
         let model = model
+        let window = window
         let sessionID = sessionID
         let tabID = tabID
         let openSettings = openSettings
@@ -56,8 +58,8 @@ struct ChatSessionContent: View, Equatable {
                 SettingsView.select(.agents)
                 openSettings()
             },
-            restart: { model.restartSession(sessionID) },
-            close: { model.close(tab: tabID) },
+            restart: { [weak window] in window?.restartSession(sessionID) },
+            close: { [weak window] in window?.close(tab: tabID) },
             userInteracted: { model.acknowledge(sessionID) },
             history: history.map { model.historyActions(for: $0, sessionID: sessionID) }
         )
@@ -67,26 +69,26 @@ struct ChatSessionContent: View, Equatable {
 #if DEBUG
 #Preview("Finished") {
     ChatSessionContent(chat: .preview(.finished), sessionID: PreviewFixtures.claudeSessionID, tabID: UUID(), hasTerminalEngine: true, agentSymbolName: "claude.logo")
-        .environment(AppModel.chatPreview())
+        .previewEnvironment(AppModel.chatPreview())
         .frame(width: 700, height: 500)
 }
 
 #Preview("Awaiting Permission, Dark") {
     ChatSessionContent(chat: .preview(.awaitingPermission), sessionID: PreviewFixtures.claudeSessionID, tabID: UUID(), hasTerminalEngine: true, agentSymbolName: "claude.logo")
-        .environment(AppModel.chatPreview(.awaitingPermission))
+        .previewEnvironment(AppModel.chatPreview(.awaitingPermission))
         .frame(width: 700, height: 500)
         .preferredColorScheme(.dark)
 }
 
 #Preview("Sign In Required") {
     ChatSessionContent(chat: .preview(.signInRequired), sessionID: PreviewFixtures.claudeSessionID, tabID: UUID(), hasTerminalEngine: true, agentSymbolName: "claude.logo")
-        .environment(AppModel.chatPreview(.signInRequired))
+        .previewEnvironment(AppModel.chatPreview(.signInRequired))
         .frame(width: 700, height: 500)
 }
 
 #Preview("Installing") {
     ChatSessionContent(chat: .preview(.installing), sessionID: PreviewFixtures.claudeSessionID, tabID: UUID(), hasTerminalEngine: true, agentSymbolName: "claude.logo")
-        .environment(AppModel.chatPreview(.installing))
+        .previewEnvironment(AppModel.chatPreview(.installing))
         .frame(width: 700, height: 500)
 }
 #endif

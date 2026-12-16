@@ -46,13 +46,18 @@ extension AppModel {
         mutate { $0.updateWorktree(id: id) { $0.branch = branch } }
     }
 
-    /// The worktrees the status poll and the repository watchers keep current: every row the
+    /// The worktrees the status poll and the repository watchers keep current: every row a window's
     /// sidebar lists, which in "Needs Me" includes rows from other islands and collapsed projects,
-    /// and the selected worktree, which the inspector and the tab bar draw from even when its
-    /// project is collapsed. Rows that are not listed cost no git call.
+    /// and each window's selected worktree, which the inspector and the tab bar draw from even when
+    /// its project is collapsed. Rows that are not listed cost no git call.
     var gitStatusTargets: [Worktree.ID] {
-        var ids = sidebarRows.map(\.id)
-        if let selected = workspace.selectedWorktreeID, !ids.contains(selected) { ids.append(selected) }
+        var ids: [Worktree.ID] = []
+        var listed = Set<Worktree.ID>()
+        for window in windowModels {
+            for id in window.sidebarRows.map(\.id) + [window.place?.selectedWorktreeID].compactMap(\.self) where listed.insert(id).inserted {
+                ids.append(id)
+            }
+        }
         return ids
     }
 
@@ -94,12 +99,13 @@ extension AppModel {
         gitRefresh.timer = nil
     }
 
-    /// Fetches each project of the selected island whose last fetch is older than `fetchInterval`, then
+    /// Fetches each project of an island a window shows whose last fetch is older than `fetchInterval`, then
     /// refreshes its worktrees so the behind counts move. Failures are silent: no network, a remote
     /// that needs a password or a folder without a remote all just mean the counts stay as they were.
     func fetchRemotesIfDue() {
         guard settings.fetchesAutomatically, isGitAvailable else { return }
-        for project in selectedIsland?.projects ?? [] {
+        let islands = Set(windowModels.compactMap { $0.place?.selectedIslandID })
+        for project in workspace.islands.filter({ islands.contains($0.id) }).flatMap(\.projects) {
             if let last = gitRefresh.fetchedAt[project.id], last.duration(to: .now) < Self.fetchInterval { continue }
             guard !gitRefresh.fetchesInFlight.contains(project.id) else { continue }
             // Without an upstream anywhere there is nothing a fetch could make "behind".

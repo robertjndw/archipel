@@ -56,10 +56,10 @@ extension AppModel {
 
     // MARK: Creating and loading
 
-    /// Opens a new run in a tab of `worktreeID`, or of the selected worktree. It starts once the
-    /// user says what it is for.
+    /// Opens a new run in a tab of `worktreeID`, or of the active window's open worktree. It starts
+    /// once the user says what it is for.
     func newOrchestratorRun(in worktreeID: Worktree.ID? = nil) {
-        guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? selectedWorktree else { return }
+        guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? activeWindow.openWorktree else { return }
         let run = OrchestratorRun(goal: "", settings: defaultRunSettings(), workspaceRoot: worktree.path)
         do {
             try runStore.save(run)
@@ -283,23 +283,6 @@ extension AppModel {
         }
     }
 
-    // MARK: Looking at runs
-
-    /// The runs on screen: the selected tab of each pane of the selected worktree.
-    var visibleRunIDs: [UUID] {
-        (selectedWorktree?.panes ?? []).compactMap { pane in
-            if case .orchestrator(let id)? = pane.selectedTab?.content { id } else { nil }
-        }
-    }
-
-    var focusedRunID: UUID? {
-        if case .orchestrator(let id)? = focusedTab?.content { id } else { nil }
-    }
-
-    /// The chat the focused run's tab is showing, which Find, Zoom and the keyboard go to.
-    var focusedRunChat: ChatSession? {
-        focusedRunID.flatMap { orchestrator.entry(for: $0) }.flatMap(OrchestratorTab.displayedChat(of:))
-    }
 
     /// The title of a run's tab, wherever tabs are named.
     func runTitle(_ id: UUID) -> String {
@@ -328,13 +311,6 @@ extension AppModel {
             title: String(localized: "Stop the run “\(engine.run.displayTitle)” and close it?"),
             message: String(localized: "\(detail) Changes made so far stay in the worktree.")
         )
-    }
-
-    func resolve(_ request: RunStopRequest) {
-        orchestrator.engine(for: request.runID)?.stop()
-        closeConfirmed(request.tab)
-        // Close Other Tabs and the like wait behind this question, as behind any other.
-        continueQueuedTabCloses(after: request.tab.id)
     }
 }
 

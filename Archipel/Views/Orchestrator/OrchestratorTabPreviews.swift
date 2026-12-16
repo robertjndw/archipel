@@ -26,7 +26,7 @@ private struct RunTabPreview: View {
 
     var body: some View {
         OrchestratorTabView(runID: OrchestratorPreviews.runID, tabID: UUID(), worktree: PreviewFixtures.mainWorktree, isFocused: true)
-            .environment(model)
+            .previewEnvironment(model)
             .frame(width: width, height: 640)
     }
 }

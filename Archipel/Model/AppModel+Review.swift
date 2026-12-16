@@ -49,8 +49,9 @@ extension AppModel {
         }
         let pending = PendingReview(root: worktree.path, requestedAt: .now)
         pendingReviews[sessionID] = pending
-        // Selecting starts a session that has not been shown yet.
-        select(session: sessionID)
+        // Selecting starts a session that has not been shown yet. In the window that shows the
+        // worktree, where the comments were written.
+        select(session: sessionID, in: workspace.window(holding: worktreeID)?.id ?? activeWindowID)
         deliverPendingReview(to: sessionID)
         if pendingReviews[sessionID] != nil { scheduleReviewTimeout(for: sessionID, requestedAt: pending.requestedAt) }
     }

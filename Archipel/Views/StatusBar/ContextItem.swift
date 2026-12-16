@@ -10,11 +10,12 @@ struct ContextItem: View {
     var showsModel = true
     var showsContext = true
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @State private var showsDetails = false
 
     var body: some View {
         let settings = model.settings
-        if let id = model.focusedSessionID {
+        if let id = window.focusedSessionID {
             let modelName = showsModel ? model.modelName(for: id) : nil
             let context = showsContext ? model.sessionContexts[id] : nil
             // While Claude works every request refreshes the cache anyway, so a countdown is noise.

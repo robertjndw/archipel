@@ -10,10 +10,11 @@ import InspectorUI
 /// session-based routes do not know where they belong; these go by the run's worktree instead.
 @MainActor
 enum RunWorkspaceActions {
-    /// Shows the inspector on its Changes tab. Written to the same defaults the window and the
-    /// inspector read, as `AppActions.revealInspector` does.
-    static func showChanges() {
-        UserDefaults.standard.set(true, forKey: LayoutDefaults.showsInspector)
+    /// Opens the inspector on Changes by writing the tab to the defaults it reads, as
+    /// `AppActions.revealInspector` does. Does nothing without a window, as in a preview.
+    static func showChanges(in window: WindowModel?) {
+        guard let window else { return }
+        window.showsInspector = true
         UserDefaults.standard.set(InspectorView.Tab.changes.rawValue, forKey: InspectorView.selectedTabKey)
     }
 

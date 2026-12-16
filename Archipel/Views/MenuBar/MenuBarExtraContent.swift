@@ -205,7 +205,7 @@ struct MenuBarExtraContent: View {
                 }
             }
             Divider().padding(.vertical, 4)
-            MenuBarButton(title: "Open Archipel", systemImage: "macwindow") { model.showMainWindow() }
+            MenuBarButton(title: "Open Archipel", systemImage: "macwindow") { model.showActiveWindow() }
             MenuBarButton(title: "Quit Archipel", systemImage: "power") { NSApp.terminate(nil) }
         }
         .padding(6)
@@ -213,8 +213,7 @@ struct MenuBarExtraContent: View {
     }
 
     private func show(_ id: Session.ID) {
-        model.showMainWindow()
-        model.select(session: id)
+        model.jump(to: id)
     }
 }
 

@@ -8,6 +8,7 @@ import UISupport
 /// searches the user's GitHub repositories or takes a URL, and where the clone goes below it.
 struct CloneRepositorySheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -79,7 +80,7 @@ struct CloneRepositorySheet: View {
         .sheetButtons()
         .interactiveDismissDisabled(isCloning)
         .onAppear {
-            let island = model.selectedIsland
+            let island = window.selectedIsland
             islandID = island?.id
             if parent == nil { parent = island.map(model.suggestedCloneParent(for:)) ?? Self.fallbackParent }
         }
@@ -520,12 +521,12 @@ struct CloneRepositorySheet: View {
         switch action(for: source) {
         case .show(let project):
             if let main = project.worktrees.first(where: \.isMain) ?? project.worktrees.first {
-                model.select(worktree: main.id)
+                window.select(worktree: main.id)
             }
             dismiss()
         case .addExisting:
             guard let folder = destinationURL, let islandID else { return }
-            model.finishClone(at: folder, island: islandID)
+            model.finishClone(at: folder, island: islandID, in: window.id)
             dismiss()
         case .clone:
             guard model.isGitAvailable, let folder = destinationURL, let islandID else { return }
@@ -566,7 +567,7 @@ struct CloneRepositorySheet: View {
                 try? FileManager.default.removeItem(at: folder)
                 return
             }
-            model.finishClone(at: folder, island: island)
+            model.finishClone(at: folder, island: island, in: window.id)
             dismiss()
         } catch is CancellationError {
             // Cancel was pressed; git is stopped and its folder removed.
@@ -694,22 +695,22 @@ private func previewModel(access: GitHubAccess = .signedIn, repositories: [GitHu
 
 #Preview("List loaded") {
     CloneRepositorySheet(previewing: "")
-        .environment(previewModel())
+        .previewEnvironment(previewModel())
 }
 
 #Preview("Searching") {
     CloneRepositorySheet(previewing: "atl")
-        .environment(previewModel())
+        .previewEnvironment(previewModel())
 }
 
 #Preview("URL typed") {
     CloneRepositorySheet(previewing: "https://gitlab.com/acme/tools.git")
-        .environment(previewModel())
+        .previewEnvironment(previewModel())
 }
 
 #Preview("Already in Archipel") {
     CloneRepositorySheet(previewing: "example/orbit")
-        .environment(previewModel())
+        .previewEnvironment(previewModel())
 }
 
 #Preview("No gh") {
@@ -729,7 +730,7 @@ private func previewModel(access: GitHubAccess = .signedIn, repositories: [GitHu
 
 #Preview("Cloning") {
     CloneRepositorySheet(previewing: "example/atlas", cloning: CloneProgress(phase: .receiving, fraction: 0.42))
-        .environment(previewModel())
+        .previewEnvironment(previewModel())
 }
 
 #Preview("Failure") {
@@ -737,6 +738,6 @@ private func previewModel(access: GitHubAccess = .signedIn, repositories: [GitHu
         previewing: "https://github.com/example/missing",
         failure: "remote: Repository not found.\nfatal: repository 'https://github.com/example/missing.git/' not found"
     )
-    .environment(previewModel())
+    .previewEnvironment(previewModel())
 }
 #endif

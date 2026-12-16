@@ -3,8 +3,8 @@ import InspectorUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Where the window's layout is kept in the defaults. The menu bar and the palette change it by
-/// writing these keys, since they have no way to reach the window's own state.
+/// Where the last used layout is kept in the defaults. Each window has its own, on its WindowModel,
+/// and starts out with what these say.
 enum LayoutDefaults {
     static let showsInspector = "showInspector"
     static let collapsesSidebar = "sidebarCollapsed"
@@ -13,67 +13,77 @@ enum LayoutDefaults {
     static let chatZoom = "chatZoom"
 }
 
+/// One window: its sidebar, panes and inspector, and everything it presents. Puts its WindowModel,
+/// palette and tab switcher into the environment for the views inside.
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @Environment(CommandPaletteModel.self) private var palette
-    @Environment(TabSwitcherModel.self) private var switcher
-    @Binding var isAddingProject: Bool
-    @AppStorage(LayoutDefaults.showsInspector) private var showInspector = true
-    @AppStorage(LayoutDefaults.collapsesSidebar) private var isSidebarCollapsed = false
+    @Bindable var window: WindowModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var window = WindowMetrics()
+    @State private var metrics = WindowMetrics()
     /// What the split view last reported. Not derived from `isSidebarCollapsed`: that flips the
     /// moment a toggle is asked for, and the split view follows through `sidebarSplit`, animated.
-    @State private var columnVisibility: NavigationSplitViewVisibility =
-        UserDefaults.standard.bool(forKey: LayoutDefaults.collapsesSidebar) ? .detailOnly : .all
+    @State private var columnVisibility: NavigationSplitViewVisibility
     @State private var sidebarSplit = SplitColumn(behavior: .sidebar)
     /// What the inspector's column shows, for the same reason as `columnVisibility`: the split
     /// view item slides the column itself, and this follows once it has arrived.
-    @State private var isInspectorPresented = UserDefaults.standard.object(forKey: LayoutDefaults.showsInspector) as? Bool ?? true
+    @State private var isInspectorPresented: Bool
     @State private var inspectorSplit = SplitColumn(behavior: .inspector)
 
+    init(window: WindowModel) {
+        _window = Bindable(window)
+        _columnVisibility = State(initialValue: window.isSidebarCollapsed ? .detailOnly : .all)
+        _isInspectorPresented = State(initialValue: window.showsInspector)
+    }
+
     var body: some View {
-        @Bindable var model = model
+        content
+            .environment(window)
+            .environment(window.palette)
+            .environment(window.switcher)
+    }
+
+    private var content: some View {
         layout
-        .windowButtons(center: WindowButtons.center(for: model.settings.paneStyle), metrics: $window)
-        .environment(\.showsWindowButtons, !window.isFullScreen)
-        .environment(\.windowCornerRadius, window.cornerRadius)
+        .windowButtons(center: WindowButtons.center(for: model.settings.paneStyle), metrics: $metrics)
+        .environment(\.showsWindowButtons, !metrics.isFullScreen)
+        .environment(\.windowCornerRadius, metrics.cornerRadius)
         .overlay { CommandPalette() }
         .overlay { TabSwitcher() }
         .background {
-            TabSwitcherKeyMonitor(switcher: switcher, model: model, isBlocked: { [palette] in palette.isPresented })
+            TabSwitcherKeyMonitor(switcher: window.switcher, windowModel: window, isBlocked: { [palette = window.palette] in palette.isPresented })
         }
+        .background { WindowRegistration(window: window) }
         .toolbar(removing: .title)
         .navigationTitle(windowTitle)
-        .fileImporter(isPresented: $isAddingProject, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $window.isAddingProject, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
-                model.addProjects(folders: urls)
+                model.addProjects(folders: urls, in: window.id)
             }
         }
         .confirmationDialog(
             "Do you want to save the changes you made to \(closingFileName)?",
-            item: $model.tabAwaitingCloseDecision
+            item: $window.tabAwaitingCloseDecision
         ) { tab in
-            Button("Save") { model.resolveClose(of: tab, saving: true) }
-            Button("Don't Save", role: .destructive) { model.resolveClose(of: tab, saving: false) }
+            Button("Save") { window.resolveClose(of: tab, saving: true) }
+            Button("Don't Save", role: .destructive) { window.resolveClose(of: tab, saving: false) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("Your changes will be lost if you don't save them.")
         }
         .confirmationDialog(
-            model.sessionAwaitingInterruptDecision?.title ?? "",
-            item: $model.sessionAwaitingInterruptDecision
+            window.sessionAwaitingInterruptDecision?.title ?? "",
+            item: $window.sessionAwaitingInterruptDecision
         ) { interruption in
-            Button(interruption.confirmLabel, role: .destructive) { model.resolve(interruption) }
+            Button(interruption.confirmLabel, role: .destructive) { window.resolve(interruption) }
             Button("Cancel", role: .cancel) {}
         } message: { interruption in
             Text(interruption.message)
         }
         .confirmationDialog(
-            model.runAwaitingStopDecision?.title ?? "",
-            item: $model.runAwaitingStopDecision
+            window.runAwaitingStopDecision?.title ?? "",
+            item: $window.runAwaitingStopDecision
         ) { request in
-            Button("Stop Run", role: .destructive) { model.resolve(request) }
+            Button("Stop Run", role: .destructive) { window.resolve(request) }
             Button("Cancel", role: .cancel) {}
         } message: { request in
             Text(request.message)
@@ -89,51 +99,52 @@ struct RootView: View {
         }
         // These three are what the menu bar and the palette ask for. The sidebar and the tab bar
         // present the same from their own context menus.
-        .sheet(item: $model.worktreeAwaitingRemoval) { worktree in
+        .sheet(item: $window.worktreeAwaitingRemoval) { worktree in
             RemoveWorktreeSheet(worktree: worktree)
         }
-        .sheet(item: $model.worktreesAwaitingRemoval) { batch in
+        .sheet(item: $window.worktreesAwaitingRemoval) { batch in
             RemoveWorktreesSheet(worktrees: batch.worktrees)
         }
-        .sheet(item: $model.cloneRequest) { request in
+        .sheet(item: $window.cloneRequest) { request in
             CloneRepositorySheet(prefill: request.prefill)
         }
-        .sheet(isPresented: $model.isCreatingIsland) {
+        .sheet(isPresented: $window.isCreatingIsland) {
             IslandEditor(mode: .create)
         }
-        .sheet(item: $model.islandBeingEdited) { island in
+        .sheet(item: $window.islandBeingEdited) { island in
             IslandEditor(mode: .edit(island))
         }
-        .confirmationDialog("Delete the island \(model.islandAwaitingDeletion?.name ?? "")?", item: $model.islandAwaitingDeletion) { island in
+        .confirmationDialog("Delete the island \(window.islandAwaitingDeletion?.name ?? "")?", item: $window.islandAwaitingDeletion) { island in
             Button("Delete Island", role: .destructive) { model.removeIsland(island.id) }
         } message: { island in
             Text(model.deletionMessage(for: island))
         }
-        .confirmationDialog("Remove the project \(model.projectAwaitingRemoval?.name ?? "")?", item: $model.projectAwaitingRemoval) { project in
+        .confirmationDialog("Remove the project \(window.projectAwaitingRemoval?.name ?? "")?", item: $window.projectAwaitingRemoval) { project in
             Button("Remove Project", role: .destructive) { model.removeProject(project) }
         } message: { project in
             Text(model.removalMessage(for: project))
         }
-        .confirmationDialog("Release \(model.branchReleaseRequest?.error.branch ?? "")?", item: $model.branchReleaseRequest) { request in
-            Button("Release Branch", role: .destructive) { model.resolve(request) }
+        .confirmationDialog("Release \(window.branchReleaseRequest?.error.branch ?? "")?", item: $window.branchReleaseRequest) { request in
+            Button("Release Branch", role: .destructive) { model.resolve(request, in: window) }
         } message: { request in
             Text(request.error.question)
         }
-        .renameAlert($model.renameRequest)
+        .renameAlert($window.renameRequest)
         // A sidebar tip with a hidden sidebar has nowhere to show, and would keep every tip
         // after it in the group waiting. The sidebar's own appearing and disappearing cannot say
-        // this: a collapsed column stays in the view tree.
-        .onChange(of: isSidebarCollapsed, initial: true) {
-            SidebarTips.sidebarVisibilityChanged(!isSidebarCollapsed)
+        // this: a collapsed column stays in the view tree. Tips show in the active window only, so
+        // only that one speaks for the sidebar.
+        .onChange(of: window.isActive ? !window.isSidebarCollapsed : nil, initial: true) { _, showsSidebar in
+            if let showsSidebar { SidebarTips.sidebarVisibilityChanged(showsSidebar) }
         }
-        .alert("Archipel ran into a problem", item: $model.problem) { _ in
+        .alert("Archipel ran into a problem", item: problem) { _ in
             Button("OK") {}
         } message: { problem in
             Text(problem)
         }
         // Below everything presented above: a sheet takes its tint from the view it is attached to,
         // and attached outside this it would show the system accent instead of the island's color.
-        .tint(model.selectedIsland?.tint.color)
+        .tint(window.selectedIsland?.tint.color)
     }
 
     /// The sidebar and the content with the inspector next to them.
@@ -157,20 +168,20 @@ struct RootView: View {
                         .hidesSplitDivider(true)
                 }
                 .splitColumn(inspectorSplit) { isCollapsed in
-                    if showInspector == isCollapsed { showInspector = !isCollapsed }
+                    if window.showsInspector == isCollapsed { window.showsInspector = !isCollapsed }
                 }
                 // Every way to toggle the inspector writes the flag: the tab row's button, the
                 // menu bar and the palette.
-                .onChange(of: showInspector) { applyInspectorVisibility() }
+                .onChange(of: window.showsInspector) { applyInspectorVisibility() }
                 .onChange(of: isInspectorPresented) {
-                    if !inspectorSplit.isAttached { showInspector = isInspectorPresented }
+                    if !inspectorSplit.isAttached { window.showsInspector = isInspectorPresented }
                 }
         } else {
             // No divider before the inspector: it sits on the same surface as the content, and the
             // gap around the pane cards already sets them apart.
             HStack(spacing: 0) {
                 columns
-                if showInspector {
+                if window.showsInspector {
                     inspector
                         .modifier(TopLineInset())
                         .frame(width: RootView.inspectorWidth)
@@ -190,7 +201,7 @@ struct RootView: View {
 
     private var columns: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(isAddingProject: $isAddingProject)
+            SidebarView()
                 // Same background as the inspector and the space around the panes instead of the
                 // system's sidebar material. The divider is hidden for the same reason and can
                 // still be dragged.
@@ -208,7 +219,7 @@ struct RootView: View {
             // Not a bottom safeAreaInset: the panes sit in an NSSplitView that ignores it,
             // so the terminal would extend under the status bar and hide its last row.
             VStack(spacing: 0) {
-                WorktreeContentView(addProject: { isAddingProject = true }, cloneRepository: { model.cloneRepository() })
+                WorktreeContentView(addProject: { window.isAddingProject = true }, cloneRepository: { window.cloneRepository() })
                     // The tab row replaces the title bar, so the content has to
                     // reach the top edge of the window.
                     .ignoresSafeArea(edges: .top)
@@ -216,42 +227,45 @@ struct RootView: View {
             }
         }
         .splitColumn(sidebarSplit) { isCollapsed in
-            if isSidebarCollapsed != isCollapsed { isSidebarCollapsed = isCollapsed }
+            if window.isSidebarCollapsed != isCollapsed { window.isSidebarCollapsed = isCollapsed }
         }
         .overlay {
-            SidebarToggle(split: sidebarSplit, isCollapsed: isSidebarCollapsed, action: toggleSidebar)
+            SidebarToggle(split: sidebarSplit, isCollapsed: window.isSidebarCollapsed, action: toggleSidebar)
         }
         // Every way to toggle the sidebar ends up here: the buttons, the palette and the menu bar
         // all write the flag.
-        .onChange(of: isSidebarCollapsed) { applySidebarVisibility() }
+        .onChange(of: window.isSidebarCollapsed) { applySidebarVisibility() }
         // Without the item there is no one to say when AppKit moved the sidebar by itself.
         .onChange(of: columnVisibility) {
-            if !sidebarSplit.isAttached { isSidebarCollapsed = columnVisibility == .detailOnly }
+            if !sidebarSplit.isAttached { window.isSidebarCollapsed = columnVisibility == .detailOnly }
         }
     }
 
     @ViewBuilder
     private var inspector: some View {
-        @Bindable var model = model
-        if model.isGitAvailable {
+        if window.worktreeOpenElsewhere != nil {
+            // The worktree is open in the other window, inspector included. Saying here that
+            // nothing is selected would contradict the sidebar.
+            Color.clear
+        } else if model.isGitAvailable {
             InspectorView(
-                git: model.selectedWorktree.flatMap { model.gitState(for: $0.id) },
-                focusCommitMessage: $model.focusCommitMessageRequest,
-                onOpenFile: { url, preview in model.openFile(url, preview: preview) },
-                onOpenDiff: { path, staged, preview in model.openDiff(path: path, staged: staged, preview: preview) },
+                git: window.openWorktree.flatMap { model.gitState(for: $0.id) },
+                focusCommitMessage: $window.focusCommitMessageRequest,
+                onOpenFile: { url, preview in model.openFile(url, window: window.id, preview: preview) },
+                onOpenDiff: { path, staged, preview in model.openDiff(path: path, staged: staged, window: window.id, preview: preview) },
                 onSwitchBranch: {
-                    if let worktree = model.selectedWorktree { model.showBranches(of: worktree.id) }
+                    if let worktree = window.openWorktree { window.showBranches(of: worktree.id) }
                 },
                 // Only while the branch has its generated name. The inspector calls it in place of
                 // publishing, and only for a branch without an upstream, which is `needsBranchName`.
-                onPublishBranch: model.selectedWorktree?.isOnPlaceholderBranch == true ? {
-                    if let worktree = model.selectedWorktree { model.requestBranchName(for: worktree.id, purpose: .publish) }
+                onPublishBranch: window.openWorktree?.isOnPlaceholderBranch == true ? {
+                    if let worktree = window.openWorktree { window.requestBranchName(for: worktree.id, purpose: .publish) }
                 } : nil,
                 // Read here, so the button comes and goes with the setting.
                 onSuggestCommitMessage: model.settings.suggests(.commitMessages) ? { root, staged in
                     await model.suggestCommitMessage(root: root, staged: staged)
                 } : nil,
-                onTrash: { urls in model.closeFileTabs(under: urls) },
+                onTrash: { urls in window.closeFileTabs(under: urls) },
                 onProblem: { message in model.problem = message }
             )
         } else {
@@ -268,17 +282,17 @@ struct RootView: View {
     /// Brings the split view to what the flag says. The flag is what is stored, like the
     /// inspector's, so the sidebar comes back the way it was left.
     private func applySidebarVisibility() {
-        if sidebarSplit.setCollapsed(isSidebarCollapsed, animated: !reduceMotion) { return }
-        columnVisibility = isSidebarCollapsed ? .detailOnly : .all
+        if sidebarSplit.setCollapsed(window.isSidebarCollapsed, animated: !reduceMotion) { return }
+        columnVisibility = window.isSidebarCollapsed ? .detailOnly : .all
     }
 
     /// Slides the inspector's column the way the sidebar's does. The binding is brought along once
     /// the column has arrived: set earlier, SwiftUI would move the column itself, in one frame.
     private func applyInspectorVisibility() {
-        let shows = showInspector
+        let shows = window.showsInspector
         let didApply = inspectorSplit.setCollapsed(!shows, animated: !reduceMotion) {
             // The flag as it is by now: another toggle may have turned the column around meanwhile.
-            isInspectorPresented = showInspector
+            isInspectorPresented = window.showsInspector
         }
         if !didApply { isInspectorPresented = shows }
     }
@@ -286,24 +300,32 @@ struct RootView: View {
     /// Not drawn anywhere in the window, but still what Mission Control and
     /// the Window menu show.
     private var windowTitle: String {
-        guard let worktree = model.selectedWorktree else { return "Archipel" }
+        guard let worktree = window.selectedWorktree else { return "Archipel" }
         let project = model.workspace.project(containingWorktree: worktree.id)?.name
         return [project, worktree.branch].compactMap(\.self).joined(separator: " - ")
     }
 
     private func toggleSidebar() {
-        isSidebarCollapsed.toggle()
+        window.isSidebarCollapsed.toggle()
     }
 
     private var closingFileName: String {
-        if case .file(let url)? = model.tabAwaitingCloseDecision?.content { return url.lastPathComponent }
+        if case .file(let url)? = window.tabAwaitingCloseDecision?.content { return url.lastPathComponent }
         return String(localized: "this file")
+    }
+
+    /// The problem alert comes up in one window only, and stays there while it is up.
+    private var problem: Binding<String?> {
+        Binding(
+            get: { model.problemWindow === window ? model.problem : nil },
+            set: { model.problem = $0 }
+        )
     }
 
     private var projectAddingWorktree: Binding<Project?> {
         Binding(
-            get: { model.addWorktreeProjectID.flatMap { model.workspace.project(id: $0) } },
-            set: { model.addWorktreeProjectID = $0?.id }
+            get: { window.addWorktreeProjectID.flatMap { model.workspace.project(id: $0) } },
+            set: { window.addWorktreeProjectID = $0?.id }
         )
     }
 
@@ -311,11 +333,11 @@ struct RootView: View {
     private var branchNaming: Binding<BranchNaming?> {
         Binding(
             get: {
-                model.branchNameRequest.flatMap { request in
+                window.branchNameRequest.flatMap { request in
                     model.workspace.worktree(id: request.worktreeID).map { BranchNaming(worktree: $0, purpose: request.purpose) }
                 }
             },
-            set: { model.branchNameRequest = $0.map { BranchNameRequest(worktreeID: $0.worktree.id, purpose: $0.purpose) } }
+            set: { window.branchNameRequest = $0.map { BranchNameRequest(worktreeID: $0.worktree.id, purpose: $0.purpose) } }
         )
     }
 
@@ -327,8 +349,8 @@ struct RootView: View {
 
     private var projectInSettings: Binding<Project?> {
         Binding(
-            get: { model.projectSettingsID.flatMap { model.workspace.project(id: $0) } },
-            set: { model.projectSettingsID = $0?.id }
+            get: { window.projectSettingsID.flatMap { model.workspace.project(id: $0) } },
+            set: { window.projectSettingsID = $0?.id }
         )
     }
 }
@@ -337,10 +359,8 @@ struct RootView: View {
 // The inspector reaches for git, but the fixture paths do not exist, so no git process can start
 // in them.
 private func previewRoot(_ model: AppModel) -> some View {
-    RootView(isAddingProject: .constant(false))
+    RootView(window: model.activeWindow)
         .environment(model)
-        .environment(CommandPaletteModel())
-        .environment(TabSwitcherModel())
         .frame(width: 1280, height: 800)
 }
 
@@ -370,3 +390,42 @@ private struct TopLineInset: ViewModifier {
     }
 }
 
+/// Hands the window its NSWindow once the view is in one, and puts it where it was. A closed window
+/// is released, and reopening its place makes a new window with a new one of these.
+private struct WindowRegistration: NSViewRepresentable {
+    let window: WindowModel
+
+    func makeNSView(context: Context) -> RegistrationView {
+        RegistrationView(model: window)
+    }
+
+    func updateNSView(_ view: RegistrationView, context: Context) {}
+
+    final class RegistrationView: NSView {
+        private weak var model: WindowModel?
+
+        init(model: WindowModel) {
+            self.model = model
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let model, let window, model.nsWindow !== window else { return }
+            model.nsWindow = window
+            model.isFramePlaced = false
+            // A turn later, since this runs inside the view update that put the view into the
+            // window. That is also the earliest a frame sticks: SwiftUI places every window after
+            // the first itself, over a frame set from here right away.
+            DispatchQueue.main.async { [weak model, weak window] in
+                guard let model, let window, model.nsWindow === window else { return }
+                model.app.placeFrame(of: model)
+                // It may have become key before it had a model to say so to.
+                if window.isKeyWindow { model.app.setActiveWindow(model.id) }
+            }
+        }
+    }
+}

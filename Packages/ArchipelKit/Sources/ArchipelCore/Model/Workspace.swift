@@ -10,8 +10,16 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public var schemaVersion: Int
     public var islands: [Island]
-    public var selectedIslandID: Island.ID?
-    public var selectedWorktreeIDByIsland: [Island.ID: Worktree.ID]
+    /// One per open window, in the order they were opened, and never empty. Only the package
+    /// changes it, through the window methods below, so the holders always follow along.
+    public internal(set) var windows: [WindowPlace] {
+        didSet { windowsChanged() }
+    }
+    /// The window that mutations without a window of their own act on. Always one of `windows`.
+    public private(set) var activeWindowID: WindowPlace.ID
+    /// Which window shows each worktree, because a terminal is one view and can only be in one
+    /// window. Derived from the selections and the explicit claims, so it is not saved.
+    private(set) var holders: [Worktree.ID: WindowPlace.ID] = [:]
 
     public init(
         schemaVersion: Int = Workspace.baseSchemaVersion,
@@ -21,12 +29,24 @@ public struct Workspace: Codable, Equatable, Sendable {
     ) {
         self.schemaVersion = schemaVersion
         self.islands = islands
-        self.selectedIslandID = selectedIslandID ?? islands.first?.id
-        self.selectedWorktreeIDByIsland = selectedWorktreeIDByIsland
+        let window = WindowPlace(
+            selectedIslandID: selectedIslandID ?? islands.first?.id,
+            selectedWorktreeIDByIsland: selectedWorktreeIDByIsland
+        )
+        windows = [window]
+        activeWindowID = window.id
+        restoreHolders()
+    }
+
+    // Holders are left out: they are not saved, so a workspace read back from disk would otherwise
+    // differ from the one written whenever an inactive window held a worktree both windows were on.
+    public static func == (lhs: Workspace, rhs: Workspace) -> Bool {
+        lhs.schemaVersion == rhs.schemaVersion && lhs.islands == rhs.islands
+            && lhs.windows == rhs.windows && lhs.activeWindowID == rhs.activeWindowID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, islands, selectedIslandID, selectedWorktreeIDByIsland
+        case schemaVersion, islands, selectedIslandID, selectedWorktreeIDByIsland, windows, activeWindowID
     }
 
     private struct LegacyKeys: CodingKey {
@@ -42,12 +62,41 @@ public struct Workspace: Codable, Equatable, Sendable {
         schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
         let islands = try c.decode([Island].self, forKey: .islands)
         self.islands = islands
+        let savedIslandID = try c.decodeIfPresent(Island.ID.self, forKey: .selectedIslandID)
+        let savedWorktrees = try c.decode([Island.ID: Worktree.ID].self, forKey: .selectedWorktreeIDByIsland)
         // A missing or stale selection falls back to the first island, as in a fresh workspace, so
         // nothing above the model has to guess which island is meant.
-        let selectedIslandID = try c.decodeIfPresent(Island.ID.self, forKey: .selectedIslandID)
-        self.selectedIslandID = selectedIslandID.flatMap { id in islands.contains { $0.id == id } ? id : nil }
-            ?? islands.first?.id
-        selectedWorktreeIDByIsland = try c.decode([Island.ID: Worktree.ID].self, forKey: .selectedWorktreeIDByIsland)
+        func validIsland(_ id: Island.ID?) -> Island.ID? {
+            id.flatMap { id in islands.contains { $0.id == id } ? id : nil } ?? islands.first?.id
+        }
+        let legacyWindow = WindowPlace(selectedIslandID: validIsland(savedIslandID), selectedWorktreeIDByIsland: savedWorktrees)
+
+        // The windows are a nicety on top of the old keys. A bad value must not fail the decode,
+        // because the store would then quarantine the whole workspace over a window list.
+        var seen = Set<WindowPlace.ID>()
+        let saved = ((try? c.decodeIfPresent([WindowPlace].self, forKey: .windows)) ?? nil)?
+            .filter { seen.insert($0.id).inserted } ?? []
+        if saved.isEmpty {
+            windows = [legacyWindow]
+            activeWindowID = legacyWindow.id
+        } else {
+            var places = saved
+            let savedActive = (try? c.decodeIfPresent(WindowPlace.ID.self, forKey: .activeWindowID)) ?? nil
+            let active = places.firstIndex { $0.id == savedActive } ?? 0
+            // The old keys are written from the active window, so a mismatch means an older build
+            // saved the file since, and what the user last did there wins.
+            if places[active].selectedIslandID != savedIslandID || places[active].selectedWorktreeIDByIsland != savedWorktrees {
+                places[active].selectedIslandID = savedIslandID
+                places[active].selectedWorktreeIDByIsland = savedWorktrees
+            }
+            for i in places.indices {
+                places[i].selectedIslandID = validIsland(places[i].selectedIslandID)
+                Self.prune(&places[i], in: islands)
+            }
+            windows = places
+            activeWindowID = places[active].id
+        }
+        restoreHolders()
 
         // Version 2 remembered one selected session per worktree; it becomes the synthesized pane's selected tab.
         let legacy = try decoder.container(keyedBy: LegacyKeys.self)
@@ -67,8 +116,11 @@ public struct Workspace: Codable, Equatable, Sendable {
         let written = allOrchestratorRunIDs.isEmpty ? schemaVersion : max(schemaVersion, Self.currentSchemaVersion)
         try c.encode(written, forKey: .schemaVersion)
         try c.encode(islands, forKey: .islands)
+        // Older builds read only these two, so they open on whatever the active window showed.
         try c.encodeIfPresent(selectedIslandID, forKey: .selectedIslandID)
         try c.encode(selectedWorktreeIDByIsland, forKey: .selectedWorktreeIDByIsland)
+        try c.encode(windows, forKey: .windows)
+        try c.encode(activeWindowID, forKey: .activeWindowID)
     }
 
     /// One default island, because the sidebar needs somewhere to put the first project.
@@ -201,10 +253,10 @@ public struct Workspace: Codable, Equatable, Sendable {
     public mutating func removeIsland(id: Island.ID) -> Bool {
         guard islands.count > 1, let i = islands.firstIndex(where: { $0.id == id }) else { return false }
         islands.remove(at: i)
-        if selectedIslandID == id || selectedIslandID == nil {
-            selectedIslandID = islands[min(i, islands.count - 1)].id
+        let neighbour = islands[min(i, islands.count - 1)].id
+        fixSelections { window in
+            if window.selectedIslandID == id || window.selectedIslandID == nil { window.selectedIslandID = neighbour }
         }
-        pruneSelections()
         return true
     }
 
@@ -254,10 +306,12 @@ public struct Workspace: Codable, Equatable, Sendable {
         guard let loc = locate(projectID: id) else { return }
         let islandID = islands[loc.island].id
         let removed = islands[loc.island].projects.remove(at: loc.project)
-        if let selected = selectedWorktreeIDByIsland[islandID], removed.worktrees.contains(where: { $0.id == selected }) {
-            selectedWorktreeIDByIsland[islandID] = Self.landing(in: islands[loc.island].projects, near: loc.project)
+        let landing = Self.landing(in: islands[loc.island].projects, near: loc.project)
+        fixSelections { window in
+            if let selected = window.selectedWorktreeIDByIsland[islandID], removed.worktrees.contains(where: { $0.id == selected }) {
+                window.selectedWorktreeIDByIsland[islandID] = landing
+            }
         }
-        pruneSelections()
     }
 
     /// Moves within an island or to another one. `index` is the position among the destination's
@@ -269,15 +323,15 @@ public struct Workspace: Codable, Equatable, Sendable {
         let project = islands[loc.island].projects.remove(at: loc.project)
         // The old island may have remembered one of this project's worktrees. It moves on to the
         // project that took this one's place rather than showing nothing while it still has some.
-        if dest != loc.island, let selected = selectedWorktreeIDByIsland[source],
-           project.worktrees.contains(where: { $0.id == selected }) {
-            let remaining = islands[loc.island].projects
-            let neighbour = remaining.isEmpty ? nil : remaining[min(loc.project, remaining.count - 1)]
-            selectedWorktreeIDByIsland[source] = (neighbour?.worktrees.first(where: \.isMain) ?? neighbour?.worktrees.first)?.id
-        }
+        let landing = Self.landing(in: islands[loc.island].projects, near: loc.project)
         let count = islands[dest].projects.count
         islands[dest].projects.insert(project, at: min(max(index ?? count, 0), count))
-        pruneSelections()
+        fixSelections { window in
+            if dest != loc.island, let selected = window.selectedWorktreeIDByIsland[source],
+               project.worktrees.contains(where: { $0.id == selected }) {
+                window.selectedWorktreeIDByIsland[source] = landing
+            }
+        }
     }
 
     /// Moves the project `offset` places within its island, stopping at either end.
@@ -384,10 +438,10 @@ public struct Workspace: Codable, Equatable, Sendable {
         if dismiss {
             islands[loc.island].projects[loc.project].dismissedWorktreePaths.insert(Project.worktreeKey(removed.path))
         }
-        if selectedWorktreeIDByIsland[islandID] == id {
-            selectedWorktreeIDByIsland[islandID] = project.worktrees.first(where: \.isMain)?.id
+        let main = project.worktrees.first(where: \.isMain)?.id
+        fixSelections { window in
+            if window.selectedWorktreeIDByIsland[islandID] == id { window.selectedWorktreeIDByIsland[islandID] = main }
         }
-        pruneSelections()
     }
 
     /// Stops detection from suggesting a worktree the user does not want in the sidebar.
@@ -491,17 +545,37 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     // MARK: Selection
 
+    // The selection belongs to the active window. These forward to it, so everything written
+    // before there were several windows still acts on the one the user is in.
+
+    public var selectedIslandID: Island.ID? {
+        get { activeWindow.selectedIslandID }
+        set { windows[activeIndex].selectedIslandID = newValue }
+    }
+
+    public var selectedWorktreeIDByIsland: [Island.ID: Worktree.ID] {
+        get { activeWindow.selectedWorktreeIDByIsland }
+        set { windows[activeIndex].selectedWorktreeIDByIsland = newValue }
+    }
+
+    /// Takes the island's remembered worktree only if no other window has it: swiping through
+    /// islands in one window must never blank the other.
     public mutating func selectIsland(_ id: Island.ID) {
         guard islands.contains(where: { $0.id == id }) else { return }
         selectedIslandID = id
     }
 
-    /// Selects the worktree and switches to the island that owns it.
+    /// Selects the worktree and switches to the island that owns it. The active window takes the
+    /// worktree from any other that shows it, even when it had it selected already, because
+    /// picking it is how the user asks to see it here.
     public mutating func selectWorktree(_ id: Worktree.ID) {
         guard let loc = locate(worktreeID: id) else { return }
         let islandID = islands[loc.island].id
-        selectedIslandID = islandID
-        selectedWorktreeIDByIsland[islandID] = id
+        var window = activeWindow
+        window.selectedIslandID = islandID
+        window.selectedWorktreeIDByIsland[islandID] = id
+        windows[activeIndex] = window
+        holders[id] = activeWindowID
     }
 
     /// Selects the session's tab (focusing its pane), plus that worktree and island.
@@ -511,7 +585,104 @@ public struct Workspace: Codable, Equatable, Sendable {
     }
 
     public var selectedWorktreeID: Worktree.ID? {
-        selectedIslandID.flatMap { selectedWorktreeIDByIsland[$0] }
+        activeWindow.selectedWorktreeID
+    }
+
+    // MARK: Windows
+
+    public var activeWindow: WindowPlace {
+        windows[activeIndex]
+    }
+
+    public func window(id: WindowPlace.ID) -> WindowPlace? {
+        windows.first { $0.id == id }
+    }
+
+    public func window(holding worktreeID: Worktree.ID) -> WindowPlace? {
+        holders[worktreeID].flatMap { window(id: $0) }
+    }
+
+    /// The worktree whose panes the window shows: its selection, unless another window holds that.
+    public func openWorktreeID(in windowID: WindowPlace.ID) -> Worktree.ID? {
+        guard let worktreeID = window(id: windowID)?.selectedWorktreeID, holders[worktreeID] == windowID else { return nil }
+        return worktreeID
+    }
+
+    /// True while the window has a worktree selected that another window shows.
+    public func isBlocked(_ windowID: WindowPlace.ID) -> Bool {
+        guard let worktreeID = window(id: windowID)?.selectedWorktreeID else { return false }
+        return holders[worktreeID] != windowID
+    }
+
+    /// The worktrees on screen, in window order.
+    public var openWorktreeIDs: [Worktree.ID] {
+        windows.compactMap { openWorktreeID(in: $0.id) }
+    }
+
+    /// Where a jump to the worktree from outside any window (a notification, the menu bar) should
+    /// land: the window showing it, else one already on its island, else the one last used.
+    public func windowForJump(to worktreeID: Worktree.ID) -> WindowPlace.ID {
+        if let holder = holders[worktreeID], window(id: holder) != nil { return holder }
+        if let islandID = island(containingWorktree: worktreeID)?.id {
+            if activeWindow.selectedIslandID == islandID { return activeWindowID }
+            if let window = windows.first(where: { $0.selectedIslandID == islandID }) { return window.id }
+        }
+        return activeWindowID
+    }
+
+    /// Runs the change with the window active, then makes the previous one active again. Slow work
+    /// remembers the window it started in, and that window may have been closed by the time it
+    /// finishes, so an unknown id runs against the active window instead.
+    public mutating func inWindow<T>(_ id: WindowPlace.ID, _ body: (inout Workspace) throws -> T) rethrows -> T {
+        let previous = activeWindowID
+        if window(id: id) != nil { activeWindowID = id }
+        defer { if window(id: previous) != nil { activeWindowID = previous } }
+        return try body(&self)
+    }
+
+    /// Adds a window and makes it active. Given a worktree, it takes it from whichever window shows
+    /// it and opens on its island. Otherwise it opens on the given island, else the first island no
+    /// window shows, else the active window's. It remembers what the active window remembers,
+    /// except worktrees another window shows.
+    @discardableResult
+    public mutating func openWindow(on islandID: Island.ID? = nil, worktree worktreeID: Worktree.ID? = nil) -> WindowPlace.ID {
+        var window = WindowPlace(selectedWorktreeIDByIsland: activeWindow.selectedWorktreeIDByIsland)
+        if let worktreeID, locate(worktreeID: worktreeID) != nil {
+            windows.append(window)
+            activeWindowID = window.id
+            selectWorktree(worktreeID)
+            return window.id
+        }
+        let shown = Set(windows.compactMap(\.selectedIslandID))
+        let target = islandID.flatMap { id in islands.contains { $0.id == id } ? id : nil }
+            ?? islands.first { !shown.contains($0.id) }?.id
+            ?? activeWindow.selectedIslandID
+        window.selectedIslandID = target
+        if let target, let remembered = window.selectedWorktreeIDByIsland[target], holders[remembered] != nil {
+            window.selectedWorktreeIDByIsland[target] = freeWorktree(on: target)
+        }
+        windows.append(window)
+        activeWindowID = window.id
+        return window.id
+    }
+
+    /// Returns false, changing nothing, for the last window: closing it keeps its place, so the
+    /// next window opens where it was.
+    @discardableResult
+    public mutating func closeWindow(_ id: WindowPlace.ID) -> Bool {
+        guard windows.count > 1, let i = windows.firstIndex(where: { $0.id == id }) else { return false }
+        if activeWindowID == id {
+            activeWindowID = windows[i == 0 ? 1 : 0].id
+        }
+        windows.remove(at: i)
+        return true
+    }
+
+    /// Only changes where mutations act. It claims nothing, so a window coming forward shows what
+    /// it showed before, overlay included.
+    public mutating func setActiveWindow(_ id: WindowPlace.ID) {
+        guard window(id: id) != nil else { return }
+        activeWindowID = id
     }
 
     // MARK: Private
@@ -571,10 +742,54 @@ public struct Workspace: Codable, Equatable, Sendable {
         return nil
     }
 
-    /// Drops remembered selections that no longer point at something that exists where it is remembered.
-    private mutating func pruneSelections() {
-        selectedWorktreeIDByIsland = selectedWorktreeIDByIsland.filter { islandID, worktreeID in
-            island(containingWorktree: worktreeID)?.id == islandID
+    /// Applies `fix` to every window, then drops remembered selections that no longer point at
+    /// something that exists where it is remembered. One write, so the holders are worked out once
+    /// from where every window ended up.
+    private mutating func fixSelections(_ fix: (inout WindowPlace) -> Void) {
+        var places = windows
+        for i in places.indices {
+            fix(&places[i])
+            Self.prune(&places[i], in: islands)
+        }
+        windows = places
+    }
+
+    private static func prune(_ window: inout WindowPlace, in islands: [Island]) {
+        window.selectedWorktreeIDByIsland = window.selectedWorktreeIDByIsland.filter { islandID, worktreeID in
+            islands.first { $0.id == islandID }?.projects.contains { $0.worktrees.contains { $0.id == worktreeID } } ?? false
+        }
+    }
+
+    private var activeIndex: Int {
+        windows.firstIndex { $0.id == activeWindowID } ?? 0
+    }
+
+    /// The first worktree on the island no window shows, main checkouts before the rest since they
+    /// are what an island opens on.
+    private func freeWorktree(on islandID: Island.ID) -> Worktree.ID? {
+        guard let island = island(id: islandID) else { return nil }
+        let worktrees = island.projects.flatMap { $0.worktrees.filter(\.isMain) }
+            + island.projects.flatMap { $0.worktrees.filter { !$0.isMain } }
+        return worktrees.first { holders[$0.id] == nil }?.id
+    }
+
+    /// Every change to `windows` ends up here, the selection setters included, so the holders
+    /// cannot drift from the list.
+    private mutating func windowsChanged() {
+        if windows.isEmpty { windows = [WindowPlace(selectedIslandID: islands.first?.id)] }
+        if window(id: activeWindowID) == nil { activeWindowID = windows[0].id }
+        restoreHolders()
+    }
+
+    /// A holder keeps its worktree only while it still has it selected. A worktree that is selected
+    /// but unheld goes to a window on it, the active one first, which is also how a window waiting
+    /// behind the overlay gets the worktree back once the other window moves on or closes.
+    private mutating func restoreHolders() {
+        let current = Dictionary(windows.map { ($0.id, $0.selectedWorktreeID) }, uniquingKeysWith: { first, _ in first })
+        holders = holders.filter { worktreeID, windowID in current[windowID] == worktreeID }
+        let byPreference = [activeWindow] + windows.filter { $0.id != activeWindowID }
+        for window in byPreference {
+            if let worktreeID = window.selectedWorktreeID, holders[worktreeID] == nil { holders[worktreeID] = window.id }
         }
     }
 }

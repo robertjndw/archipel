@@ -6,6 +6,8 @@ import SwiftUI
 struct RunSummaryView: View {
     let run: OrchestratorRun
 
+    /// Optional, so the previews can go without one.
+    @Environment(WindowModel.self) private var window: WindowModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShown: Bool
 
@@ -65,7 +67,7 @@ struct RunSummaryView: View {
                 }
 
                 VStack(spacing: 10) {
-                    Button("Show Changes", systemImage: "plus.forwardslash.minus") { RunWorkspaceActions.showChanges() }
+                    Button("Show Changes", systemImage: "plus.forwardslash.minus") { RunWorkspaceActions.showChanges(in: window) }
                         .buttonStyle(.glassProminent)
                         .controlSize(.large)
                         .accessibilityIdentifier("orchestrator.action.changes")
