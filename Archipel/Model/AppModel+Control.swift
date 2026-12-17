@@ -354,7 +354,7 @@ extension AppModel {
             guard text.utf8.count <= ControlProtocol.maxPromptBytes else {
                 throw ControlError("The prompt is longer than \(ControlProtocol.maxPromptBytes / 1024) KB.")
             }
-            // A shell would run it as a command, which is exactly what the command must not do.
+            // A shell would run the prompt as a command line.
             guard !adapter.initialPromptArguments(text).isEmpty else {
                 throw ControlError(adapter.capabilities.acceptsPrompts ? "\(adapter.displayName) can't be started with a prompt." : "A shell can't be started with a prompt.")
             }

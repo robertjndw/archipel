@@ -125,7 +125,7 @@ private final class Connections: @unchecked Sendable {
 }
 
 /// One client, from reading its request to writing the reply. Only touched on the server queue,
-/// which is what makes the unchecked Sendable conformance sound.
+/// hence the unchecked Sendable.
 private final class ControlConnection: @unchecked Sendable {
     private enum Phase {
         case reading
