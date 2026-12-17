@@ -32,16 +32,6 @@ struct IssueTracker: Sendable {
 }
 
 extension AppModel {
-    /// What an issue row starts. Every agent that accepts prompts takes one on its command line or
-    /// in its chat. The default agent comes first even when it is not installed, as with ⌘T: its
-    /// session then says what is missing. A shell cannot take the issue, so the next agent in the
-    /// menu that can and is installed stands in.
-    var issueAgent: (any AgentAdapter)? {
-        let preferred = defaultAgent
-        if preferred.capabilities.acceptsPrompts { return preferred }
-        return agentsInMenuOrder.first { $0.capabilities.acceptsPrompts && canStartSession(with: $0) }
-    }
-
     /// The same switch that keeps the sidebar and the clone sheet from asking about pull requests:
     /// someone who turned it off does not want the app talking to the tracker at all.
     var readsIssues: Bool { settings.showsPullRequests }
@@ -97,13 +87,13 @@ extension AppModel {
         let isTaken = try await newWorktreeNameCheck(in: project)
         // Picking the same issue again is how to get a second worktree for it, so a taken name gets
         // a number instead of failing.
-        guard let branch = ([base] + (2...100).map { "\(base)-\($0)" }).first(where: { !isTaken($0, worktreePath(for: project, branch: $0)) }) else {
+        guard let branch = GitClient.numberedBranchNames(base).first(where: { !isTaken($0, worktreePath(for: project, branch: $0)) }) else {
             throw GitError(message: String(localized: "Every branch name for this issue up to \(base)-100 is taken."))
         }
         let creation = try await createWorktree(in: project, branch: branch, createBranch: true)
         // No await between the worktree appearing and this, so the setup script's tab, started
         // with the worktree, is never left selected over the agent.
-        let agent = issueAgent
+        let agent = promptAgent
         if let agent { newSession(in: creation.worktreeID, agent: agent, initialPrompt: prompt) }
         return IssueWorktreeCreation(creation: creation, agent: agent)
     }

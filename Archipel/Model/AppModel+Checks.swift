@@ -18,6 +18,13 @@ extension AppModel {
         } ?? false
     }
 
+    /// Selects the worktree and opens its Pull Request tab.
+    func showPullRequest(of worktreeID: Worktree.ID) {
+        guard gitState(for: worktreeID)?.pullRequest != nil else { return }
+        select(worktree: worktreeID)
+        LayoutDefaults.revealInspector(.pullRequest)
+    }
+
     /// Sends every failing check of the worktree's pull request, with its unresolved review threads.
     func fixFailingChecks(in worktreeID: Worktree.ID, to target: AgentSendTarget) {
         guard let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
@@ -36,8 +43,9 @@ extension AppModel {
               let pullRequest = state.pullRequest, pullRequest.state == .open,
               !isSendingPullRequestFeedback(in: worktreeID)
         else { return }
-        // A shell would run the prompt's lines as commands; the menu doesn't offer this case.
-        if target == .newSession, !defaultAgent.capabilities.acceptsPrompts { return }
+        // Read before the logs download, so the agent that starts is the one the menu named.
+        let newSessionAgent = promptAgent
+        if target == .newSession, newSessionAgent == nil { return }
         feedbackInFlight.insert(worktreeID)
         // Shown at once, so the click visibly did something while the logs download.
         if case .session(let id) = target { select(session: id) }
@@ -78,7 +86,7 @@ extension AppModel {
                 guard self.workspace.session(id: id) != nil else { return }
                 sessionID = id
             case .newSession:
-                guard let id = self.newSession(in: worktreeID, agent: self.defaultAgent) else { return }
+                guard let agent = newSessionAgent, let id = self.newSession(in: worktreeID, agent: agent) else { return }
                 sessionID = id
             }
             self.queueDelivery(.prompt(text, kind: checks.isEmpty ? .reviewThreads : .pullRequestFeedback), to: sessionID)

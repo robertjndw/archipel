@@ -20,6 +20,16 @@ extension AppModel {
             ?? agentRegistry.adapters.first { $0.capabilities.acceptsPrompts } ?? ShellAdapter()
     }
 
+    /// The agent for a new session that starts with a prompt, such as an issue or failing checks.
+    /// Usually the default agent, even if it isn't installed: its session then says what is
+    /// missing, as with ⌘T. If the default is a shell, which would run the prompt as commands,
+    /// this is the next installed agent in menu order.
+    var promptAgent: (any AgentAdapter)? {
+        let preferred = defaultAgent
+        if preferred.capabilities.acceptsPrompts { return preferred }
+        return agentsInMenuOrder.first { $0.capabilities.acceptsPrompts && canStartSession(with: $0) }
+    }
+
     /// The order of the File menu and the palette: the default agent gets ⌘T, the others follow.
     var agentsInMenuOrder: [any AgentAdapter] {
         let defaultAgent = defaultAgent

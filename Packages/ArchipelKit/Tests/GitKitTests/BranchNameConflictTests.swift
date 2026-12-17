@@ -26,4 +26,17 @@ struct BranchNameConflictTests {
         #expect(!GitClient.branchNameConflicts("features", with: existing))
         #expect(!GitClient.branchNameConflicts("mai", with: existing))
     }
+
+    @Test func numberedNamesStartWithTheBaseAndStopAtAHundred() {
+        let names = Array(GitClient.numberedBranchNames("42-fix-login"))
+        #expect(names.prefix(3) == ["42-fix-login", "42-fix-login-2", "42-fix-login-3"])
+        #expect(names.last == "42-fix-login-100")
+        #expect(names.count == 100)
+    }
+
+    @Test func theFirstFreeNumberedNameSkipsConflicts() {
+        let taken: Set<String> = ["42-fix-login", "42-fix-login-2/old"]
+        let free = GitClient.numberedBranchNames("42-fix-login").first { !GitClient.branchNameConflicts($0, with: taken) }
+        #expect(free == "42-fix-login-3")
+    }
 }

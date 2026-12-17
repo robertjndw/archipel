@@ -12,6 +12,14 @@ enum LayoutDefaults {
     /// How large chats are drawn, one of `ChatZoom`'s stops. One value for every chat, as a
     /// browser keeps one zoom for a site.
     static let chatZoom = "chatZoom"
+
+    /// Shows the inspector on `tab`. Both are written straight to the defaults the window's and the
+    /// inspector's AppStorage read. An @AppStorage for the tab on the App itself made the App body
+    /// depend on it, and the window locked up re-rendering on launch.
+    static func revealInspector(_ tab: InspectorView.Tab) {
+        UserDefaults.standard.set(true, forKey: showsInspector)
+        UserDefaults.standard.set(tab.rawValue, forKey: InspectorView.selectedTabKey)
+    }
 }
 
 struct RootView: View {
@@ -281,16 +289,20 @@ struct RootView: View {
     }
 
     /// The Pull Request tab's way to the worktree's agents, offered the way the sidebar's Fix
-    /// Failing Checks is: the sessions that take prompts, and a new session of the default agent
-    /// unless that agent is a plain shell, which would run the prompt's lines as commands.
+    /// Failing Checks is: the sessions that take prompts, and a new session of `promptAgent`.
     private func pullRequestActions(for worktree: Worktree) -> PullRequestActions {
         let worktreeID = worktree.id
-        let agent = model.defaultAgent
+        let agent = model.promptAgent
+        // Same condition as the archive button in the sidebar row.
+        var archive: (@MainActor () -> Void)?
+        if model.suggestsArchiving(worktree) {
+            archive = { [model] in model.requestArchive(of: [worktree]) }
+        }
         return PullRequestActions(
             agentTargets: model.reviewTargets(in: worktree).map {
                 PullRequestAgentTarget(id: $0.id, title: $0.title, symbolName: $0.symbolName)
             },
-            newSessionTitle: agent.capabilities.acceptsPrompts ? String(localized: "New \(agent.displayName) Session") : nil,
+            newSessionTitle: agent.map { String(localized: "New \($0.displayName) Session") },
             isSendingFeedback: model.isSendingPullRequestFeedback(in: worktreeID),
             deliveredFeedback: model.feedbackDeliveries[worktreeID] ?? 0,
             send: { checks, threads, target in
@@ -305,7 +317,8 @@ struct RootView: View {
                 // Asked for before opening: the editor claims the line as it loads the file.
                 if let line { EditorReveal.request(url, line: line, column: nil) }
                 model.openFile(url, in: worktreeID, preview: false)
-            }
+            },
+            archive: archive
         )
     }
 

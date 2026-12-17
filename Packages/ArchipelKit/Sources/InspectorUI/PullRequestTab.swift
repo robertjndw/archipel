@@ -38,6 +38,10 @@ struct PullRequestTab: View {
 
     private var isSending: Bool { pullRequestActions?.isSendingFeedback ?? false }
 
+    private var bottomBarTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom))
+    }
+
     /// A new head commit means new checks and possibly outdated threads, so it refetches at once
     /// rather than at the next tick.
     private var refreshKey: String { "\(pullRequest.number) \(pullRequest.headCommit ?? "")" }
@@ -46,6 +50,9 @@ struct PullRequestTab: View {
         let overview = PullRequestOverview(pullRequest)
         let listed = threads.threads ?? []
         let step = PullRequestNextStep(failedChecks: overview.failed, comments: listed.count)
+        let bottomBar = PullRequestBottomBar(
+            state: pullRequest.state, step: step, menu: sendMenu, canArchive: pullRequestActions?.archive != nil
+        )
         VStack(spacing: 0) {
             InspectorHeader(refresh: refresh) {
                 PullRequestReference(pullRequest: pullRequest)
@@ -78,7 +85,8 @@ struct PullRequestTab: View {
             .scrollEdgeFade()
             .animation(reduceMotion ? nil : Motion.disclosure, value: threads.threads?.map(\.id))
             .animation(reduceMotion ? nil : Motion.disclosure, value: rows(overview).map(\.rowID))
-            if let step, let sendMenu {
+            switch bottomBar {
+            case .nextStep(let step, let sendMenu):
                 PullRequestActionBar(
                     step: step, menu: sendMenu, isSending: isSending, deliveries: pullRequestActions?.deliveredFeedback ?? 0
                 ) { target in
@@ -88,10 +96,17 @@ struct PullRequestTab: View {
                     case .addressComments: pullRequestActions?.send([], listed, target)
                     }
                 }
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                .transition(bottomBarTransition)
+            case .archive:
+                if let archive = pullRequestActions?.archive {
+                    PullRequestArchiveBar(archive: archive)
+                        .transition(bottomBarTransition)
+                }
+            case nil:
+                EmptyView()
             }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: step == nil || sendMenu == nil)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: bottomBar?.kind)
         .background {
             // Its own identity per key, so a new head commit restarts the polling with a fetch.
             Color.clear
@@ -249,6 +264,25 @@ struct PullRequestTab: View {
     }
 }
 
+/// Same place and size as `PullRequestActionBar`, but not prominent, since archiving is optional.
+private struct PullRequestArchiveBar: View {
+    let archive: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: archive) {
+            Label("Archive Worktree", systemImage: "archivebox")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
+        .help("Deletes the folder but keeps the branch, sessions and uncommitted changes. Ignored files are lost.")
+        .accessibilityIdentifier("pullRequest.archive")
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+    }
+}
+
 /// Review threads by the host's id, or by position for the rare one without, which would
 /// otherwise share the empty id with every other such thread.
 private struct ListedThread: Identifiable {
@@ -368,6 +402,18 @@ private struct LoadErrorLine: View {
         source: PreviewSamples.threadSource([]),
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Merged, Offers Archive") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.merged, checks: PreviewSamples.passingChecks),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1, archive: {})
     )
     .frame(width: 300, height: 480)
     .background(Color.inspectorBackground)

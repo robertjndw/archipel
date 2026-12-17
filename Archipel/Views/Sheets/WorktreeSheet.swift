@@ -301,8 +301,8 @@ struct WorktreeSheet: View {
         case .archived:
             return Text("Restores \(name(selected?.title ?? "")) from the archive with its sessions.")
         case .issue(let issue):
-            let branch = name(issueBranch(issue))
-            guard let agent = model.issueAgent else {
+            let branch = name(issueBranch(issue, taken: takenIssueBranchNames))
+            guard let agent = model.promptAgent else {
                 return Text("Creates \(branch) from \(baseBranch) in a new worktree.")
             }
             return Text("Creates \(branch) from \(baseBranch) and starts \(name(agent.displayName)) on the issue.")
@@ -552,11 +552,15 @@ struct WorktreeSheet: View {
             }
         }
 
-        var rows = FuzzyMatcher.rank(candidates, query: typed, limit: 50) { $0.title }.map { ranked in
+        let ranked = FuzzyMatcher.rank(candidates, query: typed, limit: 50) { $0.title }
+        // Built once, not per row.
+        let hasIssueRow = typedIssueID != nil || ranked.contains { if case .issue = $0.item.kind { true } else { false } }
+        let taken = hasIssueRow ? takenIssueBranchNames : []
+        var rows = ranked.map { ranked in
             var row = ranked.item
             row.matches = ranked.match.positions
             // Only for the rows that made it, since each one has its branch name worked out.
-            if case .issue(let issue) = row.kind { row.help = issueHelp(issue) }
+            if case .issue(let issue) = row.kind { row.help = issueHelp(issue, taken: taken) }
             return row
         }
         if let typedIssueID {
@@ -564,7 +568,7 @@ struct WorktreeSheet: View {
             // the issue is known nothing else is either, so Return can't add something not meant.
             guard filter.includes(.issue), let issue = knownIssue(typedIssueID) else { return [] }
             var row = Self.issueSuggestion(issue)
-            row.help = issueHelp(issue)
+            row.help = issueHelp(issue, taken: taken)
             return [row] + rows
         }
         // Needs nothing from the branch list, so it is there before the list has loaded and Return
@@ -599,13 +603,21 @@ struct WorktreeSheet: View {
         Suggestion(kind: .issue(issue), title: "\(issue.label) \(issue.title)", detail: String(localized: "Issue"))
     }
 
-    private func issueBranch(_ issue: Issue) -> String {
-        model.newBranchName(fromTyped: issue.branchName) ?? issue.branchName
+    /// Names an issue's branch can't have. Creating the worktree also checks folders on disk, so
+    /// in rare cases the real branch gets a higher number than the footer shows.
+    private var takenIssueBranchNames: Set<String> {
+        allBranches.union(remoteOnlyNames).union(archivedWorktrees.compactMap(\.worktree.branch))
     }
 
-    private func issueHelp(_ issue: Issue) -> String {
-        let branch = issueBranch(issue)
-        guard let agent = model.issueAgent else {
+    /// Numbered the way `AppModel.createWorktree(in:issue:...)` does it when the name is taken.
+    private func issueBranch(_ issue: Issue, taken: Set<String>) -> String {
+        let base = model.newBranchName(fromTyped: issue.branchName) ?? issue.branchName
+        return GitClient.numberedBranchNames(base).first { !GitClient.branchNameConflicts($0, with: taken) } ?? base
+    }
+
+    private func issueHelp(_ issue: Issue, taken: Set<String>) -> String {
+        let branch = issueBranch(issue, taken: taken)
+        guard let agent = model.promptAgent else {
             return String(localized: "Creates \(branch) from \(baseBranch)")
         }
         return String(localized: "Creates \(branch) from \(baseBranch) and starts \(agent.displayName) on the issue")

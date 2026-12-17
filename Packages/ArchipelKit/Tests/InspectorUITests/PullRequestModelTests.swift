@@ -137,6 +137,24 @@ struct PullRequestOverviewTests {
         #expect(PullRequestNextStep(failedChecks: 0, comments: 0) == nil)
     }
 
+    @Test func theBottomBarSendsFeedbackWhileOpenAndOffersArchivingOnceMerged() {
+        let menu = PullRequestSendMenu.direct(.newSession)
+        #expect(PullRequestBottomBar(state: .open, step: .fixChecks(1), menu: menu, canArchive: false) == .nextStep(.fixChecks(1), menu))
+        #expect(PullRequestBottomBar(state: .open, step: nil, menu: menu, canArchive: true) == nil)
+        #expect(PullRequestBottomBar(state: .open, step: .fixChecks(1), menu: nil, canArchive: true) == nil)
+        #expect(PullRequestBottomBar(state: .merged, step: nil, menu: nil, canArchive: true) == .archive)
+        #expect(PullRequestBottomBar(state: .merged, step: nil, menu: nil, canArchive: false) == nil)
+        #expect(PullRequestBottomBar(state: .closed, step: nil, menu: nil, canArchive: true) == nil)
+    }
+
+    @Test func aChangedCountKeepsTheBarsKind() {
+        let menu = PullRequestSendMenu.direct(.newSession)
+        let before = PullRequestBottomBar(state: .open, step: .fixChecks(2), menu: menu, canArchive: false)
+        let after = PullRequestBottomBar(state: .open, step: .addressComments(1), menu: menu, canArchive: false)
+        #expect(before?.kind == after?.kind)
+        #expect(before?.kind != PullRequestBottomBar.Kind.archive)
+    }
+
     @Test func aDurationNeedsAStartAndAnEnd() {
         let start = Date(timeIntervalSince1970: 1_000)
         func text(_ started: Date?, _ completed: Date?) -> String? {

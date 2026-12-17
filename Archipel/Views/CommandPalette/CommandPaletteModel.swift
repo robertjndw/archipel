@@ -177,6 +177,12 @@ struct PaletteCommand: Identifiable {
                 actions.revealInspector(.changes)
             },
             PaletteCommand(
+                id: "show-pull-request", title: String(localized: "Show Pull Request"), symbol: "arrow.triangle.pull", shortcutHint: "⌥⌘3",
+                isAvailable: actions.hasPullRequestToShow
+            ) {
+                actions.showPullRequest()
+            },
+            PaletteCommand(
                 id: "toggle-sidebar",
                 title: actions.isSidebarCollapsed ? String(localized: "Show Sidebar") : String(localized: "Hide Sidebar"),
                 symbol: "sidebar.leading",

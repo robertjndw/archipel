@@ -139,7 +139,7 @@ struct WelcomeView: View {
                         toolRow("Git", symbol: "terminal", installed: checks.isGitInstalled,
                                 missing: String(localized: "Run xcode-select --install in Terminal."), installURL: nil)
                         toolRow("GitHub CLI", symbol: "link", installed: checks.isGitHubCLIInstalled,
-                                missing: String(localized: "Optional. Shows pull requests for your branches."),
+                                missing: String(localized: "Optional. Shows pull requests, their checks and the repository's issues."),
                                 installURL: URL(string: "https://cli.github.com"))
                     }
                     if checks.isTranslocated {

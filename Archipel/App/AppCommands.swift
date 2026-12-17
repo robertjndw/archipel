@@ -375,11 +375,17 @@ struct AppActions {
     }
 
     func revealInspector(_ tab: InspectorView.Tab) {
-        // Both written straight to the defaults the window's and the inspector's AppStorage read. An
-        // @AppStorage for the tab on the App itself made the App body depend on it, and the window
-        // locked up re-rendering on launch.
-        UserDefaults.standard.set(true, forKey: LayoutDefaults.showsInspector)
-        UserDefaults.standard.set(tab.rawValue, forKey: InspectorView.selectedTabKey)
+        LayoutDefaults.revealInspector(tab)
+    }
+
+    /// Without a pull request the inspector has no such tab and would show Changes instead.
+    var hasPullRequestToShow: Bool {
+        model.selectedWorktree.flatMap { model.gitState(for: $0.id)?.pullRequest } != nil
+    }
+
+    func showPullRequest() {
+        guard hasPullRequestToShow else { return }
+        revealInspector(.pullRequest)
     }
 
     var isSidebarCollapsed: Bool {
@@ -618,6 +624,10 @@ private struct InspectorMenuItems: View {
             .keyboardShortcut("1", modifiers: [.command, .option])
         Button("Show Changes", systemImage: "plus.forwardslash.minus") { actions.revealInspector(.changes) }
             .keyboardShortcut("2", modifiers: [.command, .option])
+        // Read here and not in the App's body, which would redraw with every pull request change.
+        Button("Show Pull Request", systemImage: "arrow.triangle.pull") { actions.showPullRequest() }
+            .keyboardShortcut("3", modifiers: [.command, .option])
+            .disabled(!actions.hasPullRequestToShow)
     }
 }
 

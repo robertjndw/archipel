@@ -454,4 +454,30 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         let asked = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
         XCTAssertTrue(asked.contains("run view --job 42 --log-failed"), "The failed job's log should be what was downloaded: \(asked)")
     }
+
+    func testThePullRequestTabOpensFromTheRowMenuAndTheKeyboard() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.git("remote", "add", "origin", "https://github.com/o/r.git")
+        _ = try installFakeGitHub()
+        try launch(with: repository.workspace(), arguments: ["-settings.showsPullRequests", "YES"])
+
+        let status = mainWindow.descendants(matching: .any).matching(identifier: "pullRequest.status").firstMatch
+        XCTAssertFalse(status.exists, "The inspector should start on another tab.")
+        let show = app.menuItems.matching(NSPredicate(format: "title == %@", "Show Pull Request #7")).element(boundBy: 0)
+        waitUntil("the row's menu offers the pull request") {
+            self.sidebarWorktree("main").rightClick()
+            if show.waitForExistence(timeout: 1), show.isHittable { return true }
+            self.app.typeKey(.escape, modifierFlags: [])
+            return false
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        sidebarWorktree("main").rightClick()
+        chooseContextMenu("Show Pull Request #7")
+        assertExists(status, "Show Pull Request should bring up the Pull Request tab.")
+
+        app.typeKey("1", modifierFlags: [.command, .option])
+        assertGone(status, "⌥⌘1 should switch to Files.")
+        app.typeKey("3", modifierFlags: [.command, .option])
+        assertExists(status, "⌥⌘3 should come back to the Pull Request tab.")
+    }
 }

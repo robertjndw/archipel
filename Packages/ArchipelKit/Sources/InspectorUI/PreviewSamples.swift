@@ -133,14 +133,14 @@ enum PreviewSamples {
         resolve: { _, _ in }
     )
 
-    static func pullRequestActions(targets count: Int) -> PullRequestActions {
+    static func pullRequestActions(targets count: Int, archive: (@MainActor () -> Void)? = nil) -> PullRequestActions {
         let targets = [
             PullRequestAgentTarget(id: UUID(), title: "Claude Code", symbolName: "sparkle"),
             PullRequestAgentTarget(id: UUID(), title: "Codex", symbolName: "terminal"),
         ]
         return PullRequestActions(
             agentTargets: Array(targets.prefix(count)), newSessionTitle: "New Claude Code Session", isSendingFeedback: false,
-            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }
+            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }, archive: archive
         )
     }
 

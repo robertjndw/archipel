@@ -198,7 +198,8 @@ struct SidebarView: View {
                 isSelected: isSelected,
                 tint: tint,
                 removing: $removing,
-                renaming: $renaming
+                renaming: $renaming,
+                showPullRequest: { [model] in model.showPullRequest(of: worktree.id) }
             )
             .sidebarPeek(peek, worktree: worktree.id)
         }
