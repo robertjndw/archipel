@@ -1,32 +1,40 @@
 import Foundation
 
 public struct Workspace: Codable, Equatable, Sendable {
-    /// The newest version this build reads. Builds that shipped before orchestrator tabs cannot
-    /// decode that tab kind, so they must refuse such a file (`newerSchema`) instead of quarantining it.
-    public static let currentSchemaVersion = 4
-    /// What a workspace without an orchestrator tab is written as, so that users who never open the
-    /// feature can still go back to an older build.
+    /// The newest version this build reads. Older builds must refuse a file that uses something
+    /// they do not know (`newerSchema`) instead of quarantining it or silently dropping it on the next save.
+    public static let currentSchemaVersion = 5
+    /// Written while an orchestrator tab exists, which builds before it cannot decode.
+    public static let orchestratorSchemaVersion = 4
+    /// Written while anything is archived, which builds before it would drop on their next save.
+    public static let archiveSchemaVersion = 5
+    /// What a workspace without an orchestrator tab or an archive is written as, so that users who
+    /// never open those features can still go back to an older build.
     public static let baseSchemaVersion = 3
 
     public var schemaVersion: Int
     public var islands: [Island]
     public var selectedIslandID: Island.ID?
     public var selectedWorktreeIDByIsland: [Island.ID: Worktree.ID]
+    /// Islands hidden from the switcher. Archived worktrees are kept on their projects instead.
+    public var archivedIslands: [ArchivedIsland]
 
     public init(
         schemaVersion: Int = Workspace.baseSchemaVersion,
         islands: [Island],
         selectedIslandID: Island.ID? = nil,
-        selectedWorktreeIDByIsland: [Island.ID: Worktree.ID] = [:]
+        selectedWorktreeIDByIsland: [Island.ID: Worktree.ID] = [:],
+        archivedIslands: [ArchivedIsland] = []
     ) {
         self.schemaVersion = schemaVersion
         self.islands = islands
         self.selectedIslandID = selectedIslandID ?? islands.first?.id
         self.selectedWorktreeIDByIsland = selectedWorktreeIDByIsland
+        self.archivedIslands = archivedIslands
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, islands, selectedIslandID, selectedWorktreeIDByIsland
+        case schemaVersion, islands, selectedIslandID, selectedWorktreeIDByIsland, archivedIslands
     }
 
     private struct LegacyKeys: CodingKey {
@@ -48,6 +56,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         self.selectedIslandID = selectedIslandID.flatMap { id in islands.contains { $0.id == id } ? id : nil }
             ?? islands.first?.id
         selectedWorktreeIDByIsland = try c.decode([Island.ID: Worktree.ID].self, forKey: .selectedWorktreeIDByIsland)
+        archivedIslands = try c.decodeIfPresent([ArchivedIsland].self, forKey: .archivedIslands) ?? []
 
         // Version 2 remembered one selected session per worktree; it becomes the synthesized pane's selected tab.
         let legacy = try decoder.container(keyedBy: LegacyKeys.self)
@@ -62,13 +71,21 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        // Raised only while an orchestrator tab exists, and decided here rather than stored, so
-        // closing the last one makes the next save readable by older builds again.
-        let written = allOrchestratorRunIDs.isEmpty ? schemaVersion : max(schemaVersion, Self.currentSchemaVersion)
+        // Raised only while an archive or an orchestrator tab exists, and decided here rather than
+        // stored, so emptying the archive or closing the last tab makes the next save readable by
+        // older builds again.
+        let written = if hasArchive {
+            max(schemaVersion, Self.archiveSchemaVersion)
+        } else if !allOrchestratorRunIDs.isEmpty {
+            max(schemaVersion, Self.orchestratorSchemaVersion)
+        } else {
+            schemaVersion
+        }
         try c.encode(written, forKey: .schemaVersion)
         try c.encode(islands, forKey: .islands)
         try c.encodeIfPresent(selectedIslandID, forKey: .selectedIslandID)
         try c.encode(selectedWorktreeIDByIsland, forKey: .selectedWorktreeIDByIsland)
+        if !archivedIslands.isEmpty { try c.encode(archivedIslands, forKey: .archivedIslands) }
     }
 
     /// One default island, because the sidebar needs somewhere to put the first project.
@@ -305,7 +322,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Points a worktree at the folder it was moved to. Moving the primary checkout moves the
     /// repository, so the project folder follows, and so does every path of the project that sat
     /// inside it (worktrees kept in the repository, a worktrees folder in it, dismissed paths).
-    /// Returns the worktree paths that changed, old and new; empty when the worktree is unknown.
+    /// Returns the worktree paths that changed, archived ones included, old and new; empty when the worktree is unknown.
     @discardableResult
     public mutating func relocateWorktree(id: Worktree.ID, to folder: URL) -> [(old: URL, new: URL)] {
         guard let loc = locate(worktreeID: id) else { return [] }
@@ -325,6 +342,14 @@ public struct Workspace: Codable, Equatable, Sendable {
                 let old = project.worktrees[i].path
                 guard let new = project.worktrees[i].isMain ? folder : moved(old) else { continue }
                 project.worktrees[i].path = new
+                changes.append((old, new))
+            }
+            // Archived worktrees keep their path so restoring recreates the folder where it was;
+            // the caller moves their review comments with the returned changes.
+            for i in project.archivedWorktrees.indices {
+                let old = project.archivedWorktrees[i].worktree.path
+                guard let new = moved(old) else { continue }
+                project.archivedWorktrees[i].worktree.path = new
                 changes.append((old, new))
             }
             if let directory = project.worktreesDirectory, let new = moved(directory) { project.worktreesDirectory = new }

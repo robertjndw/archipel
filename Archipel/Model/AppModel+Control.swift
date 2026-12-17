@@ -355,7 +355,7 @@ extension AppModel {
                 throw ControlError("The prompt is longer than \(ControlProtocol.maxPromptBytes / 1024) KB.")
             }
             // A shell would run it as a command, which is exactly what the command must not do.
-            guard adapter.promptArguments(text) != nil else {
+            guard !adapter.initialPromptArguments(text).isEmpty else {
                 throw ControlError(adapter.capabilities.acceptsPrompts ? "\(adapter.displayName) can't be started with a prompt." : "A shell can't be started with a prompt.")
             }
             prompt = text
@@ -365,7 +365,7 @@ extension AppModel {
 
     /// A preset makes it a terminal, as it does for New Session with Preset.
     private func startAgent(_ start: AgentStart, in worktreeID: Worktree.ID, focus: Bool) throws(ControlError) -> ControlResult.SessionInfo {
-        guard let id = newSession(in: worktreeID, agent: start.adapter, preset: start.preset, startPrompt: start.prompt, select: focus),
+        guard let id = newSession(in: worktreeID, agent: start.adapter, preset: start.preset, initialPrompt: start.prompt, select: focus),
               let session = workspace.session(id: id), let worktree = workspace.worktree(id: worktreeID)
         else { throw ControlError("The worktree is no longer in Archipel.") }
         if focus { showMainWindow() }

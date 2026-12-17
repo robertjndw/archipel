@@ -109,7 +109,8 @@ extension AppModel {
     func removeOrphanedRuns() {
         guard persistsRuns, !workspace.allWorktrees.isEmpty else { return }
         let store = runStore
-        let kept = workspace.allOrchestratorRunIDs
+        // An archived worktree's run tabs come back when it is restored, and need their files then.
+        let kept = workspace.allOrchestratorRunIDs.union(workspace.archivedOrchestratorRunIDs)
         let git = git
         Task.detached(priority: .utility) {
             let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)

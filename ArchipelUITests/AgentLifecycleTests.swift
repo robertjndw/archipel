@@ -378,4 +378,106 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         assertExists(comments, "Restoring should count the comment as pending again.")
         assertExists(gutterButton("Comment on line 2, second line: Say which line this is"), "The line should show its comment again.")
     }
+
+    /// A `gh` that answers the three questions the app asks about a pull request, for the sandbox's
+    /// PATH to find before any real one. Every call is written to the returned file.
+    private func installFakeGitHub() throws -> URL {
+        let calls = sandbox.root.appending(path: "gh-calls.txt")
+        let script = """
+            #!/bin/sh
+            echo "$*" >> '\(calls.path)'
+            case "$1 $2" in
+            "pr view")
+              cat <<'JSON'
+            {"number":7,"url":"https://github.com/o/r/pull/7","title":"Add the thing","state":"OPEN","isDraft":false,
+             "headRefOid":"abc123","headRefName":"main","baseRefName":"trunk",
+             "statusCheckRollup":[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"FAILURE",
+             "workflowName":"CI","detailsUrl":"https://github.com/o/r/actions/runs/1/job/42"}]}
+            JSON
+              ;;
+            "run view")
+              printf 'build\\tRun tests\\t2026-01-01T00:00:00.0000000Z MARKER_LOG_LINE\\n'
+              ;;
+            "api graphql")
+              cat <<'JSON'
+            {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T1","isResolved":false,"isOutdated":false,
+             "path":"notes.txt","line":1,"originalLine":1,
+             "comments":{"nodes":[{"author":{"login":"reviewer"},"body":"MARKER_THREAD","url":"https://github.com/o/r/pull/7#r1",
+             "createdAt":"2026-01-01T00:00:00Z"}]}}]}}}}}
+            JSON
+              ;;
+            *)
+              exit 1
+              ;;
+            esac
+
+            """
+        let executable = sandbox.bin.appending(path: "gh")
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        return calls
+    }
+
+    func testFailingChecksAreSentToTheAgent() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        // gh is only asked about branches of a repository that has a remote.
+        try repository.git("remote", "add", "origin", "https://github.com/o/r.git")
+        let calls = try installFakeGitHub()
+        let stub = try sandbox.installRecordingAgentStub(named: "claude")
+        // The tests switch pull request lookups off, since the real gh would ask GitHub.
+        try launch(with: repository.workspace(sessions: [.claude()]), arguments: ["-settings.showsPullRequests", "YES"])
+
+        let started = try waitForLaunch(1, recordedIn: stub.launches)
+        let conversation = try XCTUnwrap(started.argument(after: "--session-id"))
+        try sendHook(["hook_event_name": "SessionStart", "session_id": conversation], hook: hookHelper.path, launch: started)
+        waitUntil("the window shows the agent idle at its prompt") { self.agentsStatus == "None working" }
+
+        // The item only exists once the lookup has found the pull request, and the menu is read
+        // when it opens, so it is opened until the item is there.
+        let fix = app.menuItems.matching(NSPredicate(format: "title == %@", "Fix Failing Checks")).element(boundBy: 0)
+        waitUntil("the row's menu offers to fix the failing checks") {
+            self.sidebarWorktree("main").rightClick()
+            if fix.waitForExistence(timeout: 1), fix.isHittable { return true }
+            self.app.typeKey(.escape, modifierFlags: [])
+            return false
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        sidebarWorktree("main").rightClick()
+        chooseContextMenu("Fix Failing Checks")
+
+        waitUntil("the failures are pasted into the agent") {
+            let pasted = (try? String(contentsOf: stub.input, encoding: .utf8)) ?? ""
+            return pasted.contains("CI is failing on pull request #7")
+                && pasted.contains("MARKER_LOG_LINE")
+                && pasted.contains("MARKER_THREAD")
+        }
+        let asked = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
+        XCTAssertTrue(asked.contains("run view --job 42 --log-failed"), "The failed job's log should be what was downloaded: \(asked)")
+    }
+
+    func testThePullRequestTabOpensFromTheRowMenuAndTheKeyboard() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.git("remote", "add", "origin", "https://github.com/o/r.git")
+        _ = try installFakeGitHub()
+        try launch(with: repository.workspace(), arguments: ["-settings.showsPullRequests", "YES"])
+
+        let status = mainWindow.descendants(matching: .any).matching(identifier: "pullRequest.status").firstMatch
+        XCTAssertFalse(status.exists, "The inspector should start on another tab.")
+        let show = app.menuItems.matching(NSPredicate(format: "title == %@", "Show Pull Request #7")).element(boundBy: 0)
+        waitUntil("the row's menu offers the pull request") {
+            self.sidebarWorktree("main").rightClick()
+            if show.waitForExistence(timeout: 1), show.isHittable { return true }
+            self.app.typeKey(.escape, modifierFlags: [])
+            return false
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        sidebarWorktree("main").rightClick()
+        chooseContextMenu("Show Pull Request #7")
+        assertExists(status, "Show Pull Request should bring up the Pull Request tab.")
+
+        app.typeKey("1", modifierFlags: [.command, .option])
+        assertGone(status, "⌥⌘1 should switch to Files.")
+        app.typeKey("3", modifierFlags: [.command, .option])
+        assertExists(status, "⌥⌘3 should come back to the Pull Request tab.")
+    }
 }

@@ -33,8 +33,6 @@ public struct ShellAdapter: AgentAdapter {
         LaunchCommand(executable: Self.loginShellPath, arguments: ["-l"], environment: hookEnvironment(context))
     }
 
-    public func promptArguments(_ prompt: String) -> [String]? { nil }
-
     public func resumeCommand(for context: LaunchContext, agentSessionID: String) -> LaunchCommand? { nil }
 
     /// Whatever runs in the shell and posts a notification is most likely asking something.

@@ -53,10 +53,9 @@ public protocol AgentAdapter: Sendable {
     /// The model the launch arguments ask for, as typed, or nil when they leave it to the agent.
     /// Defaults to the last `--model X`, `--model=X` or `-m X`.
     func launchedModel(in arguments: [String]) -> String?
-    /// The arguments that start an interactive session with `prompt` already sent. They go after
-    /// every other argument, so options and preset arguments before them still count. Nil when the
-    /// agent has no way to take a prompt on its command line. Defaults to nil.
-    func promptArguments(_ prompt: String) -> [String]?
+    /// What starts the agent with `prompt` already submitted as its first message. These come last on
+    /// the command line, after the preset's arguments. Empty when the agent takes none, as for a shell.
+    func initialPromptArguments(_ prompt: String) -> [String]
     /// Puts what the agent needs outside its command line into the support directory, such as a
     /// plugin it loads. Called once per app launch, before any session starts. Failing leaves the
     /// agent without it; `launchCommand(for:)` must then leave out whatever points at it.
@@ -103,11 +102,11 @@ extension AgentAdapter {
 
     public func prepare(_ context: PreparationContext) {}
 
+    public func initialPromptArguments(_ prompt: String) -> [String] { [] }
+
     public func hookTrustToken(link: URL) -> String? { nil }
 
     public func launchedModel(in arguments: [String]) -> String? { LaunchedModel.name(in: arguments) }
-
-    public func promptArguments(_ prompt: String) -> [String]? { nil }
 
     /// Nil when the agent cannot resume, no agent session id is known yet or the one that was
     /// saved does not look like an id; start fresh then.

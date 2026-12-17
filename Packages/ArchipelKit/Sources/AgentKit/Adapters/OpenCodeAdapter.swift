@@ -101,8 +101,8 @@ public struct OpenCodeAdapter: AgentAdapter {
         )
     }
 
-    /// Attached to its option so the prompt can never be read as another one, whatever it starts with.
-    public func promptArguments(_ prompt: String) -> [String]? { ["--prompt=\(prompt)"] }
+    /// Attached to its option, so a prompt that starts with a dash is never read as one.
+    public func initialPromptArguments(_ prompt: String) -> [String] { ["--prompt=\(prompt)"] }
 
     public func resumeCommand(for context: LaunchContext, agentSessionID: String) -> LaunchCommand? {
         guard acceptsSessionID(agentSessionID) else { return nil }

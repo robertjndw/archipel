@@ -115,7 +115,8 @@ enum PreviewFixtures {
             branch: "feat/offline-mode",
             pullRequest: GitPullRequest(
                 number: 128, url: URL(string: "https://github.com/example/orbit/pull/128")!,
-                title: "Offline mode", state: .open, isDraft: false
+                title: "Offline mode", state: .open, isDraft: false,
+                checks: [CICheck(name: "build", status: .failed), CICheck(name: "test", status: .passed)]
             ),
             checkedAt: .now
         ),
@@ -123,7 +124,8 @@ enum PreviewFixtures {
             branch: "fix/login-crash-on-cold-start-when-keychain-is-locked",
             pullRequest: GitPullRequest(
                 number: 131, url: URL(string: "https://github.com/example/orbit/pull/131")!,
-                title: "Fix login crash", state: .open, isDraft: true
+                title: "Fix login crash", state: .open, isDraft: true,
+                checks: [CICheck(name: "build", status: .pending), CICheck(name: "test", status: .passed)]
             ),
             checkedAt: .now
         ),

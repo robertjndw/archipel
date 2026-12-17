@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TestSupport
 @testable import GitKit
@@ -114,10 +115,66 @@ final class GitWorktreeStateTests {
         #expect(state.refreshError == nil)
     }
 
+    @Test func theLookupGoesThroughTheInjectedCodeHost() async throws {
+        try await git("remote", "add", "origin", "https://example.invalid/o/r.git")
+        let pullRequest = GitPullRequest(
+            number: 7, url: URL(string: "https://example.invalid/o/r/pull/7")!, title: "Stub", state: .open, isDraft: false,
+            checks: [CICheck(name: "build", status: .pending)]
+        )
+        let host = StubCodeHost(pullRequest: pullRequest)
+        let environment = GitStateEnvironment(looksUpPullRequests: { true }, codeHost: { _ in host })
+        let state = GitWorktreeState(root: repo, environment: environment)
+        await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
+        // The lookup runs after the refresh has landed.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while state.pullRequestLookup == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(state.pullRequest == pullRequest)
+        #expect(state.pullRequestLookup?.answer == .found(checksPending: true))
+        #expect(host.folders.withLock { $0 } == [repo])
+        #expect(await state.codeHost()?.kind == .gitHub)
+    }
+
+    @Test func aMissingCodeHostMeansNoPullRequest() async throws {
+        try await git("remote", "add", "origin", "https://example.invalid/o/r.git")
+        let environment = GitStateEnvironment(looksUpPullRequests: { true }, codeHost: { _ in nil })
+        let state = GitWorktreeState(root: repo, environment: environment)
+        await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while state.pullRequestLookup == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(state.pullRequest == nil)
+        #expect(state.pullRequestLookup?.answer == .failed(repeatedly: false))
+        #expect(await state.codeHost() == nil)
+    }
+
     @discardableResult
     private func git(_ arguments: String...) async throws -> String {
         let result = try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path] + arguments)
         guard result.status == 0 else { throw GitError(message: "git \(arguments.joined(separator: " ")) failed") }
         return result.text
     }
+}
+
+private final class StubCodeHost: CodeHost {
+    let pullRequest: GitPullRequest?
+    let folders = Mutex<[URL]>([])
+
+    init(pullRequest: GitPullRequest?) {
+        self.pullRequest = pullRequest
+    }
+
+    var kind: CodeHostKind { .gitHub }
+
+    func changeRequest(in folder: URL) async throws -> GitPullRequest? {
+        folders.withLock { $0.append(folder) }
+        return pullRequest
+    }
+
+    func failedLog(of check: CICheck, in folder: URL) async throws -> String? { nil }
+    func fullLogCommand(for check: CICheck) -> String? { nil }
+    func unresolvedReviewThreads(of request: GitPullRequest, in folder: URL) async throws -> [ReviewThread] { [] }
+    func resolveReviewThread(_ thread: ReviewThread, of request: GitPullRequest, in folder: URL) async throws {}
 }

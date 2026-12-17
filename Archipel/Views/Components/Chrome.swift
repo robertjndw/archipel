@@ -122,6 +122,9 @@ enum Motion {
     static let page = Animation.spring(duration: 0.25, bounce: 0.1)
     /// Expanding and collapsing a section in place.
     static let disclosure = Animation.snappy(duration: disclosureDuration)
+    /// A worktree leaving for the archive or coming back, and the notice about it. Slower than a
+    /// disclosure, or the row is gone before you notice which one it was.
+    static let archive = Animation.smooth(duration: 0.35)
     /// The disclosure timing for AppKit animations that arrive with an expanding section, such as
     /// a dropped project header fading in.
     static let disclosureDuration: TimeInterval = 0.2

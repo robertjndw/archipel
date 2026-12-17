@@ -510,12 +510,12 @@ struct SyncMenu: View {
 
 /// Lets the button reach the AppKit view it should open its menu from.
 @MainActor
-private final class MenuAnchor {
+final class MenuAnchor {
     weak var view: NSView?
 }
 
-/// Sits on top of the sync button and opens the menu on mouse down, like a native pull-down.
-private struct MenuTrigger: NSViewRepresentable {
+/// Sits on top of a button and opens its menu on mouse down, like a native pull-down.
+struct MenuTrigger: NSViewRepresentable {
     let anchor: MenuAnchor
     let tooltip: String
     /// SwiftUI's `disabled` doesn't reach AppKit views, so the trigger checks this itself.
@@ -542,14 +542,16 @@ private struct MenuTrigger: NSViewRepresentable {
     }
 }
 
-private final class ActionMenuItem: NSMenuItem {
+final class ActionMenuItem: NSMenuItem {
     private let handler: () -> Void
 
     init(_ title: String, symbol: String, isEnabled: Bool, action handler: @escaping () -> Void) {
         self.handler = handler
         super.init(title: title, action: #selector(runHandler), keyEquivalent: "")
         target = self
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        // Agent logos come from the app's asset catalog, not SF Symbols.
+        image = NSImage(symbolName: symbol, bundle: .main, variableValue: 0)
+            ?? NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         self.isEnabled = isEnabled
     }
 

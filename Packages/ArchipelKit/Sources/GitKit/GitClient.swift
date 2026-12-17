@@ -282,6 +282,12 @@ public struct GitClient: Sendable {
         return existing.contains { $0.hasPrefix(branch + "/") }
     }
 
+    /// `base`, then `base-2` up to `base-100`, for finding a free branch name. Lazy because the
+    /// first one is usually free.
+    public static func numberedBranchNames(_ base: String) -> LazyMapSequence<ClosedRange<Int>, String> {
+        (1...100).lazy.map { $0 == 1 ? base : "\(base)-\($0)" }
+    }
+
     /// Without `force` git refuses a worktree with uncommitted or untracked changes. Locked worktrees
     /// stay protected either way: git wants `--force` twice for those, and we never send that.
     public func removeWorktree(repository: URL, path: URL, force: Bool = false) async throws {

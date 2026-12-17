@@ -165,7 +165,18 @@ extension AppModel {
         case .merged: .merged
         case .closed: .closed
         }
-        return PullRequestBadge(number: pullRequest.number, state: state)
+        // A merged or closed pull request keeps its last checks, which say nothing useful anymore.
+        let checks: PullRequestBadge.Checks? = if pullRequest.state == .open {
+            switch pullRequest.checkSummary {
+            case .failing(let failed, let total): .failing(failed: failed, total: total)
+            case .running: .running
+            case .passing: .passing
+            case nil: nil
+            }
+        } else {
+            nil
+        }
+        return PullRequestBadge(number: pullRequest.number, state: state, checks: checks)
     }
 }
 

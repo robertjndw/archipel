@@ -1,0 +1,366 @@
+import Foundation
+import GitKit
+import Observation
+
+/// Where the Pull Request tab sends feedback. The host maps it onto its own sessions.
+public enum PullRequestSendTarget: Hashable, Sendable {
+    case session(UUID)
+    case newSession
+}
+
+/// An agent session the host can paste feedback into.
+public struct PullRequestAgentTarget: Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var symbolName: String
+
+    public init(id: UUID, title: String, symbolName: String) {
+        self.id = id
+        self.title = title
+        self.symbolName = symbolName
+    }
+}
+
+/// What the host lets the Pull Request tab do beyond showing the pull request. Without it the tab
+/// is read-only: links open in the default browser and comments open their file at the top.
+public struct PullRequestActions {
+    /// The worktree's agent sessions that take prompts.
+    public var agentTargets: [PullRequestAgentTarget]
+    /// The title of the choice that starts a new agent session, such as "New Claude Session". Nil
+    /// when no agent the host would start can take a prompt, which leaves the choice out.
+    public var newSessionTitle: String?
+    /// True from a send until its text is in the agent's prompt or has failed to get there, so a
+    /// second click can't send twice.
+    public var isSendingFeedback: Bool
+    /// Goes up each time feedback has landed in an agent's prompt. The end of `isSendingFeedback`
+    /// alone can also mean that it failed.
+    public var deliveredFeedback: Int
+    /// `threads` nil asks the host to fetch the unresolved threads itself; empty sends none.
+    public var send: @MainActor (_ checks: [CICheck], _ threads: [ReviewThread]?, _ target: PullRequestSendTarget) -> Void
+    public var openURL: @MainActor (_ url: URL) -> Void
+    /// `line` is 1-based; nil for a comment on the whole file.
+    public var openFileAtLine: @MainActor (_ url: URL, _ line: Int?) -> Void
+    /// Archives the worktree. Nil when it can't be archived, like the primary checkout.
+    public var archive: (@MainActor () -> Void)?
+
+    public init(
+        agentTargets: [PullRequestAgentTarget],
+        newSessionTitle: String?,
+        isSendingFeedback: Bool,
+        deliveredFeedback: Int = 0,
+        send: @escaping @MainActor (_ checks: [CICheck], _ threads: [ReviewThread]?, _ target: PullRequestSendTarget) -> Void,
+        openURL: @escaping @MainActor (_ url: URL) -> Void,
+        openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void,
+        archive: (@MainActor () -> Void)? = nil
+    ) {
+        self.agentTargets = agentTargets
+        self.newSessionTitle = newSessionTitle
+        self.isSendingFeedback = isSendingFeedback
+        self.deliveredFeedback = deliveredFeedback
+        self.send = send
+        self.openURL = openURL
+        self.openFileAtLine = openFileAtLine
+        self.archive = archive
+    }
+}
+
+/// How a Send to Agent control offers its targets, the same way the sidebar's Fix Failing Checks
+/// does: a single session gets the feedback straight away, several make the user pick, and with
+/// none a new session starts.
+enum PullRequestSendMenu: Equatable {
+    case direct(PullRequestSendTarget)
+    case choose(targets: [PullRequestAgentTarget], newSessionTitle: String?)
+
+    /// Nil when there is nowhere to send to: no session takes prompts and no new one can be started.
+    init?(targets: [PullRequestAgentTarget], newSessionTitle: String?) {
+        if targets.count == 1, let target = targets.first {
+            self = .direct(.session(target.id))
+        } else if targets.isEmpty {
+            guard newSessionTitle != nil else { return nil }
+            self = .direct(.newSession)
+        } else {
+            self = .choose(targets: targets, newSessionTitle: newSessionTitle)
+        }
+    }
+
+    /// Which of the tab's send controls show. Only an open pull request takes feedback: the host
+    /// refuses the rest, since an agent can't push fixes to a merged or closed one.
+    init?(pullRequest: GitPullRequest, actions: PullRequestActions?) {
+        guard let actions, pullRequest.state == .open else { return nil }
+        self.init(targets: actions.agentTargets, newSessionTitle: actions.newSessionTitle)
+    }
+}
+
+enum PullRequestChecks {
+    /// What needs the user first: failures, then checks still running, then the rest. Within a
+    /// group the host's order is kept, which is usually its workflow order.
+    static func sorted(_ checks: [CICheck]) -> [CICheck] {
+        checks.enumerated()
+            .sorted { lhs, rhs in
+                let (l, r) = (rank(lhs.element.status), rank(rhs.element.status))
+                return l != r ? l < r : lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    private static func rank(_ status: CICheck.Status) -> Int {
+        switch status {
+        case .failed: 0
+        case .pending: 1
+        // Skipped counts with passed, as in `CheckSummary`: neither blocks a merge.
+        case .passed, .skipped: 2
+        }
+    }
+
+    static func failed(_ checks: [CICheck]) -> [CICheck] {
+        checks.filter { $0.status == .failed }
+    }
+}
+
+/// What the status line and its ring show, and which checks get a row.
+struct PullRequestOverview: Equatable {
+    enum Phase: Equatable {
+        case noChecks, running, failing, passing, merged, closed
+    }
+
+    let phase: Phase
+    let failed: Int
+    let running: Int
+    /// Includes skipped checks, as in `CheckSummary`.
+    let passed: Int
+    /// Failed and running checks, always listed. Empty once merged or closed.
+    let needingAttention: [CICheck]
+    /// The rest, hidden until the status line is clicked.
+    let settled: [CICheck]
+    private let baseBranch: String?
+
+    init(_ pullRequest: GitPullRequest) {
+        let checks = PullRequestChecks.sorted(pullRequest.checks)
+        failed = checks.count { $0.status == .failed }
+        running = checks.count { $0.status == .pending }
+        passed = checks.count - failed - running
+        baseBranch = pullRequest.baseBranch
+        phase = switch pullRequest.state {
+        case .merged: .merged
+        case .closed: .closed
+        case .open:
+            switch pullRequest.checkSummary {
+            case .failing: .failing
+            case .running: .running
+            case .passing: .passing
+            case nil: .noChecks
+            }
+        }
+        let isOpen = pullRequest.state == .open
+        needingAttention = isOpen ? checks.filter { $0.status == .failed || $0.status == .pending } : []
+        settled = isOpen ? checks.filter { $0.status == .passed || $0.status == .skipped } : checks
+    }
+
+    var total: Int { failed + running + passed }
+
+    var title: String {
+        switch phase {
+        case .noChecks: String(localized: "No checks")
+        case .running: running == 1 ? String(localized: "1 check running") : String(localized: "\(running) checks running")
+        case .failing: failed == 1 ? String(localized: "1 check failing") : String(localized: "\(failed) checks failing")
+        case .passing: String(localized: "All checks passed")
+        case .merged: baseBranch.map { String(localized: "Merged into \($0)") } ?? String(localized: "Merged")
+        case .closed: String(localized: "Closed without merging")
+        }
+    }
+
+    /// The counts missing from the title, such as "1 running · 4 passed".
+    var detail: String? {
+        guard total > 0 else { return nil }
+        if phase == .passing { return total == 1 ? String(localized: "1 check") : String(localized: "\(total) checks") }
+        if passed == total { return String(localized: "All checks passed") }
+        var parts: [String] = []
+        if failed > 0, phase != .failing { parts.append(String(localized: "\(failed) failed")) }
+        if running > 0, phase != .running { parts.append(String(localized: "\(running) running")) }
+        if passed > 0 { parts.append(String(localized: "\(passed) passed")) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// What the button at the bottom of the tab does.
+enum PullRequestNextStep: Equatable {
+    /// Also sends the open review comments, so the agent can fix both in one push.
+    case fixChecks(Int)
+    case addressComments(Int)
+
+    init?(failedChecks: Int, comments: Int) {
+        if failedChecks > 0 {
+            self = .fixChecks(failedChecks)
+        } else if comments > 0 {
+            self = .addressComments(comments)
+        } else {
+            return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .fixChecks(let count): count == 1 ? String(localized: "Fix Failing Check") : String(localized: "Fix \(count) Failing Checks")
+        case .addressComments(let count): count == 1 ? String(localized: "Address Comment") : String(localized: "Address \(count) Comments")
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .fixChecks: String(localized: "Pastes the failing logs and open review comments into the agent's prompt. You press Return to send.")
+        case .addressComments: String(localized: "Pastes the open review comments into the agent's prompt. You press Return to send.")
+        }
+    }
+}
+
+/// The button at the bottom of the tab: send feedback while the pull request is open, archive the
+/// worktree once it is merged.
+enum PullRequestBottomBar: Equatable {
+    case nextStep(PullRequestNextStep, PullRequestSendMenu)
+    case archive
+
+    init?(state: GitPullRequest.State, step: PullRequestNextStep?, menu: PullRequestSendMenu?, canArchive: Bool) {
+        if let step, let menu {
+            self = .nextStep(step, menu)
+        } else if state == .merged, canArchive {
+            self = .archive
+        } else {
+            return nil
+        }
+    }
+
+    /// Ignores the counts, so the transition only plays when one button replaces the other.
+    var kind: Kind {
+        switch self {
+        case .nextStep: .nextStep
+        case .archive: .archive
+        }
+    }
+
+    enum Kind { case nextStep, archive }
+}
+
+extension CICheck {
+    /// Such as "2m 14s". Nil while running and for anything under a second, like skipped checks.
+    var durationText: String? {
+        guard let startedAt, let completedAt, completedAt.timeIntervalSince(startedAt) >= 1 else { return nil }
+        return Duration.seconds(completedAt.timeIntervalSince(startedAt))
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+    }
+}
+
+extension ReviewThread {
+    /// `path:line`, or the path alone for a comment on the whole file.
+    var location: String {
+        line.map { "\(path):\($0)" } ?? path
+    }
+
+    /// `location` without the folders, which don't fit in the inspector.
+    var shortLocation: String {
+        let name = (path as NSString).lastPathComponent
+        return line.map { "\(name):\($0)" } ?? name
+    }
+
+    /// Answers after the first comment.
+    var replyCount: Int { max(0, comments.count - 1) }
+
+    /// Only a thread the host gave an id can be resolved.
+    var isResolvable: Bool { !id.isEmpty }
+}
+
+/// Where the tab reads review threads from and resolves them. Previews and tests pass their own,
+/// so neither runs gh.
+struct ReviewThreadSource {
+    var load: @MainActor (GitPullRequest) async throws -> [ReviewThread]
+    var resolve: @MainActor (ReviewThread, GitPullRequest) async throws -> Void
+
+    @MainActor
+    static func live(_ git: GitWorktreeState) -> ReviewThreadSource {
+        let root = git.root
+        return ReviewThreadSource(
+            load: { request in
+                try await host(of: git).unresolvedReviewThreads(of: request, in: root)
+            },
+            resolve: { thread, request in
+                try await host(of: git).resolveReviewThread(thread, of: request, in: root)
+            }
+        )
+    }
+
+    @MainActor
+    private static func host(of git: GitWorktreeState) async throws -> any CodeHost {
+        guard let host = await git.codeHost() else {
+            throw GitError(message: String(localized: "Couldn't reach the pull request's host. Make sure its command line tool (gh for GitHub) is installed."))
+        }
+        return host
+    }
+}
+
+/// The unresolved review threads of the pull request on screen, with resolving done optimistically.
+@MainActor @Observable
+final class ReviewThreadsModel {
+    /// Nil until the first load succeeds.
+    private(set) var threads: [ReviewThread]?
+    /// The last load's failure. Threads from an earlier load stay listed under it.
+    private(set) var loadError: String?
+    private(set) var isLoading = false
+
+    @ObservationIgnored private let source: ReviewThreadSource
+    /// Counts loads, so only the newest one's answer is shown.
+    @ObservationIgnored private var generation = 0
+    /// Threads hidden because they are being or have been resolved, with the generation current at
+    /// the time. A load that started before a thread was resolved can still answer with it, and
+    /// must not bring it back.
+    @ObservationIgnored private var hidden: [String: Int] = [:]
+    @ObservationIgnored private var resolving: Set<String> = []
+
+    init(source: ReviewThreadSource) {
+        self.source = source
+    }
+
+    func load(_ request: GitPullRequest) async {
+        generation += 1
+        let started = generation
+        isLoading = true
+        defer { if started == generation { isLoading = false } }
+        do {
+            let fetched = try await source.load(request)
+            guard started == generation else { return }
+            threads = fetched.filter { thread in
+                if resolving.contains(thread.id) { return false }
+                guard let hiddenAt = hidden[thread.id] else { return true }
+                // A thread someone reopened on the host shows again with the next load after it.
+                return hiddenAt < started
+            }
+            loadError = nil
+        } catch {
+            guard started == generation, !(error is CancellationError) else { return }
+            loadError = error.localizedDescription
+        }
+    }
+
+    /// Takes the thread off the list at once and puts it back if the host refuses. Returns the
+    /// problem to show in that case.
+    func resolve(_ thread: ReviewThread, of request: GitPullRequest) async -> String? {
+        guard thread.isResolvable, !resolving.contains(thread.id),
+              let index = threads?.firstIndex(where: { $0.id == thread.id })
+        else { return nil }
+        resolving.insert(thread.id)
+        hidden[thread.id] = generation
+        threads?.remove(at: index)
+        do {
+            try await source.resolve(thread, request)
+            resolving.remove(thread.id)
+            hidden[thread.id] = generation
+            return nil
+        } catch {
+            resolving.remove(thread.id)
+            hidden[thread.id] = nil
+            if var threads, !threads.contains(where: { $0.id == thread.id }) {
+                threads.insert(thread, at: min(index, threads.count))
+                self.threads = threads
+            }
+            return String(localized: "Couldn't resolve the review comment on \(thread.location). \(error.localizedDescription)")
+        }
+    }
+}

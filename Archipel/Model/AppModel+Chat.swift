@@ -86,21 +86,7 @@ extension AppModel {
             // into the delivery timeout while a first install downloads.
             deliverPendingReview(to: id)
             await chat.start()
-            deliverStartPrompt(of: id, to: chat)
         }
-    }
-
-    /// Sends the prompt the session was started with once its conversation is open. Taken only
-    /// now, and only by the chat that is still the session's: one replaced by a restart while it
-    /// started leaves the prompt to the launch that replaced it. A chat that could not open keeps
-    /// the text in its composer, where the user sees it and can send it after trying again, which
-    /// is also what a sign-in on the way leads back to. Waiting for that inside the chat would
-    /// risk sending it on its own long after the user moved on, or twice.
-    private func deliverStartPrompt(of id: Session.ID, to chat: ChatSession) {
-        guard chats[id] === chat, let prompt = startPrompts.removeValue(forKey: id) else { return }
-        if chat.send(text: prompt) { return }
-        let typed = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        chat.draft = typed.isEmpty ? prompt : prompt + "\n\n" + chat.draft
     }
 
     /// The launcher Settings uses to show and update an agent's chat adapter, outside any session.
@@ -166,6 +152,13 @@ extension AppModel {
             }
             // The chat's agent writes the same logs as the CLI.
             if case .turnFinished = event { refreshUsage(of: session.agent.adapter) }
+            if event == .sessionStarted, let chat = chats[id], let prompt = initialPrompts.removeValue(forKey: id) {
+                // Taken first, so no later start can send it again. A chat that cannot take it now,
+                // such as one a review comment just began a turn in, gets it as its draft instead.
+                if !chat.send(text: prompt) {
+                    chat.draft = chat.draft.isEmpty ? prompt : chat.draft + "\n\n" + prompt
+                }
+            }
             if event == .promptSubmitted, let chat = chats[id] { suggestTitle(for: id, from: chat) }
 
         case .agentSessionIDConfirmed(let agentSessionID):

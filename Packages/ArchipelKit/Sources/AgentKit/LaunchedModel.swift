@@ -4,13 +4,13 @@ import Foundation
 enum LaunchedModel {
     /// The value of the last `--model X`, `--model=X` or `-m X`, as typed. `configOptions` are the
     /// options that take a `key=value` override, for an agent that also accepts `model=X` there.
-    /// The last one wins because that is the one the agent ends up using.
+    /// The last one wins because that is the one the agent ends up using. Reading stops at `--`.
     static func name(in arguments: [String], configOptions: Set<String> = []) -> String? {
         var found: String?
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
-            // Everything after a bare `--` is a prompt, not an option, however much it looks like one.
+            // Whatever follows `--` is the initial prompt, which may itself say `--model x`.
             if argument == "--" { break }
             let next = index + 1 < arguments.count ? arguments[index + 1] : nil
             index += 1

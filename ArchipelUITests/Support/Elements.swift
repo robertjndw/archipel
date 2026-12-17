@@ -122,6 +122,16 @@ extension ArchipelUITestCase {
         paletteRows.matching(NSPredicate(format: "label BEGINSWITH %@", title)).element(boundBy: 0)
     }
 
+    /// A row of the palette's archive list, by the branch or island name it is titled with.
+    func archiveRow(_ title: String) -> XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "palette.archive.row.\(title)").element(boundBy: 0)
+    }
+
+    /// Undo in the line above the island switcher, there for a few seconds after archiving.
+    var archiveNoticeUndo: XCUIElement {
+        mainWindow.descendants(matching: .any).matching(identifier: "sidebar.archiveNotice.undo").element(boundBy: 0)
+    }
+
     // MARK: Chat
 
     /// The text view prompts are typed into. The ended bar takes its place once the agent is gone.
@@ -316,6 +326,29 @@ extension ArchipelUITestCase {
     /// The first row of the Add Worktree sheet while its field is empty.
     var startWithoutBranchRow: XCUIElement {
         sheet.descendants(matching: .any).matching(identifier: "addWorktree.startWithoutBranch").element(boundBy: 0)
+    }
+
+    /// Every issue row of the Add Worktree sheet.
+    var issueRows: XCUIElementQuery {
+        sheet.descendants(matching: .any).matching(identifier: "addWorktree.issue")
+    }
+
+    /// The row of the issue whose title contains `title`. A row's label is the issue's number and
+    /// title, which tests rarely want to spell out.
+    func issueRow(_ title: String) -> XCUIElement {
+        let contains = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", title, title, title)
+        return issueRows.matching(contains).element(boundBy: 0)
+    }
+
+    /// The menu in the Add Worktree sheet's field that narrows the results. Named after the
+    /// filter in use, so it is found by the prefix.
+    var worktreeFilterMenu: XCUIElement {
+        sheet.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Filter:")).element(boundBy: 0)
+    }
+
+    /// The rows that offer to create the branch the field holds.
+    var createBranchRows: XCUIElementQuery {
+        sheet.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Create Branch"))
     }
 
     /// The Rename Branch and Publish Branch sheet.

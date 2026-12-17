@@ -157,6 +157,23 @@ final class AppModel {
     var worktreeAwaitingRemoval: Worktree?
     /// The worktrees the batch removal sheet is open for, from the sidebar's multi-selection.
     var worktreesAwaitingRemoval: WorktreeBatch?
+    /// Worktrees on their way into the archive, and archived ones on their way back. Observed so
+    /// the menus and the archive list can say so until git is done. See AppModel+Archive.
+    var archivingWorktrees: Set<Worktree.ID> = []
+    var restoringWorktrees: Set<Worktree.ID> = []
+    /// An archive waiting for confirmation, because it stops agents or discards edits.
+    var archiveConfirmation: ArchiveConfirmation?
+    /// Deleting from the archive always asks first.
+    var archiveDeletionRequest: ArchiveDeletionRequest?
+    /// Set while that question is up for an entry of the archive list, which comes back after it.
+    @ObservationIgnored var returnsToArchive = false
+    /// The line above the island switcher about the last archive. Nil most of the time.
+    var archiveNotice: ArchiveNotice?
+    @ObservationIgnored var archiveNoticeExpiry: Task<Void, Never>?
+    /// Archived worktrees being deleted from the archive, which may not be restored meanwhile.
+    var deletingArchivedWorktrees: Set<Worktree.ID> = []
+    /// The last archive, restore or deletion from the archive, which the next one waits for.
+    @ObservationIgnored var archiveQueue: Task<Void, Never>?
     /// The rows picked in the sidebar with ⌘- or ⇧-click, only used with two or more. Kept apart from
     /// the workspace's selection because picking rows does not change what the window shows. Cleared
     /// when the selected island or worktree changes.
@@ -171,9 +188,10 @@ final class AppModel {
     /// How gh clones, which decides the URL a picked repository is cloned from.
     var gitHubCloneProtocol = GitHubProtocol.https
     @ObservationIgnored var gitHubRepositoryRefresh: Task<Void, Never>?
-    /// The github.com repository each project's origin points at, for telling the clone sheet what
-    /// is already here. Projects without one are in `checkedProjectRemotes` only.
-    var projectGitHubRemotes: [Project.ID: GitHubRemote] = [:]
+    /// Where each project's origin points. The clone sheet uses it to spot repositories already
+    /// here, the project menu to link to them. Projects without a network origin are in
+    /// `checkedProjectRemotes` only.
+    var projectRemotes: [Project.ID: GitRemote] = [:]
     @ObservationIgnored var checkedProjectRemotes: Set<Project.ID> = []
     /// What the palette asked to edit, delete or remove. The sidebar and the switcher keep the same
     /// for their context menus in state of their own.
@@ -227,17 +245,28 @@ final class AppModel {
     /// Opens the command palette's branch list for a worktree, see `showBranches(of:)`. Set by the
     /// app for the same reason as `presentHistory`.
     @ObservationIgnored var presentBranches: ((Worktree.ID) -> Void)?
+    /// Opens the command palette's archive list. Set by the app for the same reason as `presentHistory`.
+    @ObservationIgnored var presentArchive: (() -> Void)?
 
     /// The script a session runs instead of its agent. Not persisted, unlike `Session.script`: after
     /// a relaunch a script tab is a plain shell until the user runs the script again, so a setup
     /// script or dev server never starts by itself.
     var scriptSessions: [Session.ID: ScriptRun] = [:]
-    /// Review comments waiting for their target session to be ready for input, by session.
-    @ObservationIgnored var pendingReviews: [Session.ID: PendingReview] = [:]
-    /// The prompt a session was started with from the command line, until its first launch has
-    /// taken it. Only in memory and dropped once used, so a restart, a relaunch of the app or a
-    /// resumed conversation never sends it a second time.
-    @ObservationIgnored var startPrompts: [Session.ID: String] = [:]
+    /// Review comments and prompts waiting for their target session to be ready for input, by session.
+    /// Observed for `isSendingPullRequestFeedback(in:)`.
+    var pendingReviews: [Session.ID: PendingReview] = [:]
+    /// Worktrees whose pull request feedback is being fetched for an agent. Observed, so the menu
+    /// item that started it stays disabled until the logs are in and a second click can't send twice.
+    var feedbackInFlight: Set<Worktree.ID> = []
+    /// Counts pull request feedback pasted into an agent, by worktree. The inspector shows a
+    /// confirmation when it goes up.
+    var feedbackDeliveries: [Worktree.ID: Int] = [:]
+    /// The first message of a session started from an issue, until the agent has it. In memory only:
+    /// issue text can be long and private, and a relaunched app must not send it again.
+    @ObservationIgnored var initialPrompts: [Session.ID: String] = [:]
+    /// The last issue list of each project. Add Worktree shows it right away, so the rows don't
+    /// jump when the fresh list arrives.
+    @ObservationIgnored var lastIssues: [Project.ID: [Issue]] = [:]
     @ObservationIgnored var terminalStartTimes: [Session.ID: ContinuousClock.Instant] = [:]
     /// Agents the user started by hand in shell tabs. See AppModel+DetectedAgents.
     var runtimeAgents: [Session.ID: RuntimeAgentState] = [:]
@@ -319,7 +348,7 @@ final class AppModel {
     @ObservationIgnored private var isAppActive = false
     /// False when the workspace file could not be read or comes from a newer version. Saving then
     /// would replace the user's real data with the empty default.
-    private var canSave = true
+    private(set) var canSave = true
     /// False in previews, which must not read or write the real runs.
     var persistsRuns: Bool { canSave }
     /// Where each run keeps its file, next to the workspace file.
@@ -993,13 +1022,28 @@ final class AppModel {
             changingSelection { $0.selectWorktree(main.id) }
             return
         }
+        // A second project for the same repository would come back beside the first one, with
+        // none of its sessions, once the island is restored.
+        if let archived = archivedIsland(holding: folder) {
+            reportArchivedFolder(folder, in: archived)
+            return
+        }
         if let main = await mainCheckout(ofLinkedWorktree: folder) {
+            if let archived = archivedIsland(holding: main) {
+                reportArchivedFolder(folder, in: archived)
+                return
+            }
             let worktree = Worktree(path: folder, branch: await git.currentBranch(in: folder))
             if let existing = project(atFolder: main) {
                 // Compared with symlinks followed, before adding: `addWorktree` only tells spellings
                 // apart, and the same folder picked through a symlink would become a second worktree.
                 let key = Self.resolvedKey(folder)
                 let tracked = existing.worktrees.first { Self.resolvedKey($0.path) == key }
+                // Left half archived. A second row for its folder would keep it from being restored.
+                if tracked == nil, let archived = existing.archivedWorktrees.first(where: { Self.resolvedKey($0.worktree.path) == key }) {
+                    problem = String(localized: "\(folder.abbreviatedPath) belongs to the archived worktree \(archived.worktree.displayName). Restore it from the archive to get it back.")
+                    return
+                }
                 changingSelection {
                     $0.updateProject(id: existing.id) { $0.isExpanded = true }
                     if let tracked {
@@ -1160,8 +1204,10 @@ final class AppModel {
         }
     }
 
+    /// Archived worktrees count as known. If the folder of one still exists, archiving was
+    /// interrupted, and it has to be restored from the archive instead of added again.
     static func untracked(_ entries: [GitWorktreeEntry], in project: Project) -> [GitWorktreeEntry] {
-        let known = Set(project.worktrees.map { Project.worktreeKey($0.path) })
+        let known = Set((project.worktrees + project.archivedWorktrees.map(\.worktree)).map { Project.worktreeKey($0.path) })
         return entries.filter { !$0.isPrunable && !known.contains(Project.worktreeKey($0.path)) }
     }
 
@@ -1197,17 +1243,12 @@ final class AppModel {
     func createPlaceholderWorktree(in project: Project, fetchDeadline: Duration? = nil, select: Bool = true) async throws -> WorktreeCreation {
         try requireGit()
         let project = workspace.project(id: project.id) ?? project
-        let taken = try await takenBranchNames(in: project)
-        // git keeps a worktree registered after its folder is deleted by hand, and adding another
-        // one at that path fails, so registered paths count as taken alongside folders on disk.
-        var registered = Set(try await git.worktrees(of: project.folderURL).map { Project.worktreeKey($0.path) })
-        registered.formUnion(project.worktrees.map { Project.worktreeKey($0.path) })
+        let isTaken = try await newWorktreeNameCheck(in: project)
         let parent = worktreesFolder(for: project)
         var generator = SystemRandomNumberGenerator()
         let words = PlaceholderName.unused(using: &generator) { words in
-            guard let branch = newBranchName(fromTyped: words), !GitClient.branchNameConflicts(branch, with: taken) else { return true }
-            let folder = parent.appending(path: words, directoryHint: .isDirectory)
-            return registered.contains(Project.worktreeKey(folder)) || FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
+            guard let branch = newBranchName(fromTyped: words) else { return true }
+            return isTaken(branch, parent.appending(path: words, directoryHint: .isDirectory))
         }
         guard let branch = newBranchName(fromTyped: words) else { throw GitError(message: String(localized: "No name could be generated for the branch.")) }
         return try await createWorktree(in: project, branch: branch, from: .newBranch, folderName: words, placeholder: true, fetchDeadline: fetchDeadline, select: select)
@@ -1278,6 +1319,10 @@ final class AppModel {
         // after a failed add, so the folder is checked first.
         if FileManager.default.fileExists(atPath: path.path) {
             throw GitError(message: String(localized: "The folder \(path.abbreviatedPath) already exists. Pick another branch name, or move or delete that folder."))
+        }
+        // Its folder is gone, but restoring it recreates the folder right there.
+        if let archived = archivedWorktree(atPath: path) {
+            throw GitError(message: String(localized: "The archived worktree \(archived.displayName) is kept for \(path.abbreviatedPath). Restore it from the archive, or pick another branch name."))
         }
         var start: (name: String, fetchFailure: String?)?
         switch source {
@@ -1537,7 +1582,10 @@ final class AppModel {
         // worktrees are not gone, and neither should their comments be. That holds for a workspace
         // that is never saved, and for the empty one after a quarantine until the user adds to it.
         if isStandInWorkspace, !workspace.allWorktrees.isEmpty { isStandInWorkspace = false }
-        if canSave, !isStandInWorkspace { reviewComments.retain(only: workspace.allWorktrees.map(\.path)) }
+        // Archived worktrees come back with their comments.
+        if canSave, !isStandInWorkspace {
+            reviewComments.retain(only: (workspace.allWorktrees + workspace.allArchivedWorktrees).map(\.path))
+        }
     }
 
     // MARK: Sessions
@@ -1546,9 +1594,10 @@ final class AppModel {
     /// change it. Without a preset the session follows the agent's default preset. A nil
     /// `interface` means the one the user prefers for the agent.
     ///
-    /// `startPrompt` goes to the agent when it first starts; see `startPrompts`. With `select`
+    /// `initialPrompt` goes to the agent when it first starts; see `initialPrompts`. With `select`
     /// false the tab is added behind the one the user is looking at and started right away, since
-    /// only sessions on screen start by themselves. Returns nil when the worktree is gone.
+    /// only sessions on screen start by themselves. Returns the new session, or nil when the
+    /// worktree is gone.
     @discardableResult
     func newSession(
         in worktreeID: Worktree.ID,
@@ -1556,7 +1605,7 @@ final class AppModel {
         preset: LaunchPreset? = nil,
         pane: Pane.ID? = nil,
         interface: SessionInterface? = nil,
-        startPrompt: String? = nil,
+        initialPrompt: String? = nil,
         select: Bool = true
     ) -> Session.ID? {
         guard let worktree = workspace.worktree(id: worktreeID) else { return nil }
@@ -1573,8 +1622,8 @@ final class AppModel {
                 usesPreset: preset != nil
             )
         )
-        // Before the session exists in the workspace, since adding it can start it.
-        if let startPrompt { startPrompts[session.id] = startPrompt }
+        // Before the session exists in the workspace, since adding or selecting it starts it.
+        if let initialPrompt { initialPrompts[session.id] = initialPrompt }
         guard select else {
             addSessionInBackground(session, to: worktreeID, pane: pane)
             return session.id
@@ -1959,6 +2008,8 @@ final class AppModel {
         }
         let adapter = session.agent.adapter
         let script = scriptSessions[id]
+        // A resumed conversation has had its first message, and sending it again would repeat it.
+        if session.agentSessionID != nil { initialPrompts[id] = nil }
 
         // Here and not at launch: starting an agent is what gives the question its context.
         if script == nil, adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
@@ -2024,11 +2075,6 @@ final class AppModel {
                 return
             }
             command.executable = executable
-            // Last of all: nothing after `--` is read as an option, and the preset's arguments
-            // before it still have to count. Kept until the process is running, so a launch that
-            // failed before that sends it when the user tries again.
-            let startPrompt = script == nil ? startPrompts[id] : nil
-            if let startPrompt, let promptArguments = adapter.promptArguments(startPrompt) { command.arguments += promptArguments }
             // Agents take their configuration folder, keys and proxies from what the shell profile
             // exports, none of which an app started from the Dock has.
             command.environment = LoginShellEnvironment.sessionVariables(from: exported).merging(command.environment) { $1 }
@@ -2050,7 +2096,8 @@ final class AppModel {
                     waitAfterCommand: true
                 ))
                 terminals[id] = terminal
-                if startPrompt != nil { startPrompts[id] = nil }
+                // Only now: a launch that failed above keeps it for Restart.
+                initialPrompts[id] = nil
                 terminalStartTimes[id] = .now
                 let launched = script == nil ? adapter.launchedModel(in: command.arguments) : nil
                 if launchedModels[id] != launched { launchedModels[id] = launched }
@@ -2098,6 +2145,10 @@ final class AppModel {
         }
         if adapter.capabilities.acceptsPrompts {
             command.arguments += session.arguments.map(ArgumentSplitter.split) ?? settings.extraArguments(for: adapter.id)
+            // Last, since the prompt ends the options. A resume never gets it.
+            if savedID == nil, let prompt = initialPrompts[session.id] {
+                command.arguments += adapter.initialPromptArguments(prompt)
+            }
         }
         return command
     }
@@ -2187,7 +2238,7 @@ final class AppModel {
             if closedChat == nil { stoppingChats[id] = nil }
             scriptSessions[id] = nil
             pendingReviews[id] = nil
-            startPrompts[id] = nil
+            initialPrompts[id] = nil
             forgetContext(of: id)
         }
         notifier.clear(sessionID: id)
@@ -2574,15 +2625,20 @@ final class AppModel {
         return ids
     }
 
-    func saveNow() {
+    /// True only when the workspace is on disk now. Archiving deletes a folder right after this
+    /// and must know that the entry needed to bring it back was really written.
+    @discardableResult
+    func saveNow() -> Bool {
         saveTask?.cancel()
         unsavedSince = nil
-        guard canSave else { return }
+        guard canSave else { return false }
         UserDefaults.standard.set(recentTabs.ids.map(\.uuidString), forKey: Self.recentTabsKey)
         do {
             try store.save(workspace)
+            return true
         } catch {
             problem = String(localized: "The workspace couldn't be saved. \(error.localizedDescription)")
+            return false
         }
     }
 

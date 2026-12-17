@@ -168,9 +168,9 @@ extension AppModel {
         progressTurns[id] = nil
         // Drop them before the status changes. The status change is what delivers pending reviews,
         // and they would now be typed into the shell.
-        if pendingReviews.removeValue(forKey: id) != nil {
+        if let pending = pendingReviews.removeValue(forKey: id) {
             let title = workspace.session(id: id)?.displayTitle ?? String(localized: "The session")
-            problem = String(localized: "\(title) is no longer running \(kind.adapter.displayName), so the review comments were not sent. Your comments are kept.")
+            problem = pending.payload.agentLeftProblem(title, agent: kind.adapter.displayName)
         }
         apply(.agentLeft, to: id)
     }

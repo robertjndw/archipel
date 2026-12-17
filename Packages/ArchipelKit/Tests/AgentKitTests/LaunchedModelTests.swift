@@ -51,3 +51,17 @@ struct LaunchedModelTests {
         #expect(codex.launchedModel(in: ["-c"]) == nil)
     }
 }
+
+struct LaunchedModelPromptTests {
+    @Test func aPromptAfterTheSeparatorIsNotRead() {
+        let prompt = "--model x"
+        for adapter in [ClaudeAdapter() as any AgentAdapter, CodexAdapter()] {
+            let arguments = ["--model", "opus"] + adapter.initialPromptArguments(prompt)
+            #expect(adapter.launchedModel(in: arguments) == "opus")
+            #expect(adapter.launchedModel(in: adapter.initialPromptArguments(prompt)) == nil)
+        }
+        let opencode = OpenCodeAdapter()
+        #expect(opencode.launchedModel(in: ["--model=opus"] + opencode.initialPromptArguments("--model=x")) == "opus")
+        #expect(opencode.launchedModel(in: opencode.initialPromptArguments("--model x")) == nil)
+    }
+}

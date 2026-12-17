@@ -31,6 +31,7 @@ struct AppCommands: Commands {
             openSettings: { [openSettings] in openSettings() }
         )
         let _ = model.presentHistory = { [actions] in actions.present(.history) }
+        let _ = model.presentArchive = { [actions] in actions.present(.archive) }
         let _ = model.presentBranches = { [actions] id in actions.present(.branches, worktree: id) }
         SidebarCommands()
         CommandGroup(after: .appInfo) { UpdateMenuItem(updater: updater) }
@@ -291,6 +292,19 @@ struct AppActions {
         model.requestRemoval(of: removableWorktrees)
     }
 
+    var archivableWorktrees: [Worktree] {
+        removableWorktrees.filter(model.canArchive)
+    }
+
+    var archiveWorktreesTitle: String {
+        let count = archivableWorktrees.count
+        return count > 1 ? String(localized: "Archive \(count) Worktrees") : String(localized: "Archive Worktree")
+    }
+
+    func archiveSelectedWorktrees() {
+        model.requestArchive(of: archivableWorktrees)
+    }
+
     private var worktreesToMarkRead: [Worktree] {
         let picked = model.multiSelectedWorktrees
         return picked.isEmpty ? [model.selectedWorktree].compactMap(\.self) : picked
@@ -361,11 +375,17 @@ struct AppActions {
     }
 
     func revealInspector(_ tab: InspectorView.Tab) {
-        // Both written straight to the defaults the window's and the inspector's AppStorage read. An
-        // @AppStorage for the tab on the App itself made the App body depend on it, and the window
-        // locked up re-rendering on launch.
-        UserDefaults.standard.set(true, forKey: LayoutDefaults.showsInspector)
-        UserDefaults.standard.set(tab.rawValue, forKey: InspectorView.selectedTabKey)
+        LayoutDefaults.revealInspector(tab)
+    }
+
+    /// Without a pull request the inspector has no such tab and would show Changes instead.
+    var hasPullRequestToShow: Bool {
+        model.selectedWorktree.flatMap { model.gitState(for: $0.id)?.pullRequest } != nil
+    }
+
+    func showPullRequest() {
+        guard hasPullRequestToShow else { return }
+        revealInspector(.pullRequest)
     }
 
     var isSidebarCollapsed: Bool {
@@ -604,6 +624,10 @@ private struct InspectorMenuItems: View {
             .keyboardShortcut("1", modifiers: [.command, .option])
         Button("Show Changes", systemImage: "plus.forwardslash.minus") { actions.revealInspector(.changes) }
             .keyboardShortcut("2", modifiers: [.command, .option])
+        // Read here and not in the App's body, which would redraw with every pull request change.
+        Button("Show Pull Request", systemImage: "arrow.triangle.pull") { actions.showPullRequest() }
+            .keyboardShortcut("3", modifiers: [.command, .option])
+            .disabled(!actions.hasPullRequestToShow)
     }
 }
 
@@ -722,8 +746,14 @@ private struct ProjectMenuItems: View {
             .disabled(actions.worktreeForBranchSwitch == nil)
         Button("Rename Branch…", systemImage: "pencil") { actions.renameBranch() }
             .disabled(actions.worktreeForBranchRename == nil)
+        Button(actions.archiveWorktreesTitle, systemImage: "archivebox") { actions.archiveSelectedWorktrees() }
+            // Mail's shortcut for Archive.
+            .keyboardShortcut("a", modifiers: [.command, .control])
+            .disabled(actions.archivableWorktrees.isEmpty)
         Button(actions.removeWorktreesTitle, systemImage: "minus.circle") { actions.removeSelectedWorktree() }
             .disabled(actions.removableWorktrees.isEmpty)
+        Button("Show Archive…", systemImage: "archivebox") { model.showArchive() }
+            .disabled(model.archiveEntries.isEmpty)
         Divider()
         Button("Commit…", systemImage: "checkmark.circle") { actions.startCommit() }
             .keyboardShortcut("c", modifiers: [.command, .option])

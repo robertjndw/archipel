@@ -32,12 +32,20 @@ public struct PullRequestBadge: Equatable, Sendable {
         case open, draft, merged, closed
     }
 
+    /// Mirrors the host's check summary without ArchipelCore knowing about GitKit.
+    public enum Checks: Equatable, Sendable {
+        case passing, running
+        case failing(failed: Int, total: Int)
+    }
+
     public var number: Int
     public var state: State
+    public var checks: Checks?
 
-    public init(number: Int, state: State) {
+    public init(number: Int, state: State, checks: Checks? = nil) {
         self.number = number
         self.state = state
+        self.checks = checks
     }
 
     public var title: String { "#\(number)" }
@@ -49,7 +57,33 @@ public struct PullRequestBadge: Equatable, Sendable {
         case .merged: String(localized: "merged", comment: "State of a pull request")
         case .closed: String(localized: "closed", comment: "State of a pull request")
         }
-        return String(localized: "Pull request \(number), \(state)")
+        let label = String(localized: "Pull request \(number), \(state)")
+        guard let checksLabel else { return label }
+        return String(localized: "\(label), \(checksLabel)", comment: "Pull request label followed by the state of its checks")
+    }
+
+    /// What the checks glyph means, for hover text. Nil without checks.
+    public var checksHelp: String? {
+        switch checks {
+        case nil: nil
+        case .passing: String(localized: "All checks passed")
+        case .running: String(localized: "Checks running")
+        case .failing(let failed, let total): failingText(failed: failed, total: total)
+        }
+    }
+
+    private var checksLabel: String? {
+        switch checks {
+        case .passing: String(localized: "checks passing")
+        case .running: String(localized: "checks running")
+        default: checksHelp
+        }
+    }
+
+    private func failingText(failed: Int, total: Int) -> String {
+        failed == 1
+            ? String(localized: "1 of \(total) checks failing")
+            : String(localized: "\(failed) of \(total) checks failing")
     }
 }
 

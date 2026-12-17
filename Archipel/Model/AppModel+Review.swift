@@ -4,11 +4,97 @@ import ChatUI
 import EditorUI
 import Foundation
 
-/// Review comments headed for a session that could not take input yet.
+/// Text headed for an agent session that could not take input yet: the diff's review comments, or
+/// a prompt made elsewhere, such as a pull request's failing checks.
 struct PendingReview {
-    /// The worktree whose comments are sent. Read again at delivery, so comments added meanwhile go too.
-    var root: URL
+    var payload: Payload
     var requestedAt: ContinuousClock.Instant
+
+    enum Payload {
+        /// The worktree whose comments are sent. Read again at delivery, so comments added meanwhile go too.
+        case diffComments(root: URL)
+        /// Pasted as given. Nothing is kept for it if delivery fails, so its problems say to try again
+        /// rather than that anything is waiting.
+        case prompt(String, kind: PromptKind)
+    }
+
+    /// What a prompt is about, so a failed delivery can name what wasn't sent.
+    enum PromptKind {
+        /// Failing checks, possibly with review comments.
+        case pullRequestFeedback
+        /// Review comments alone, sent from the Pull Request tab.
+        case reviewThreads
+    }
+}
+
+/// Each message is written out whole for each payload, rather than built from a shared sentence
+/// with the subject swapped in, so translators see complete sentences.
+extension PendingReview.Payload {
+    func notRunningProblem(_ title: String) -> String {
+        switch self {
+        case .diffComments:
+            String(localized: "\(title) isn't running, so the review comments weren't sent. Restart it and try again; your comments are kept.")
+        case .prompt(_, .pullRequestFeedback):
+            String(localized: "\(title) isn't running, so the CI failures weren't sent. Restart it and try again.")
+        case .prompt(_, .reviewThreads):
+            String(localized: "\(title) isn't running, so the review comments weren't sent. Restart it and try again.")
+        }
+    }
+
+    func stoppedProblem(_ title: String) -> String {
+        switch self {
+        case .diffComments:
+            String(localized: "\(title) stopped before the review comments could be sent. Your comments are kept.")
+        case .prompt(_, .pullRequestFeedback):
+            String(localized: "\(title) stopped before the CI failures could be sent. Restart it and try again.")
+        case .prompt(_, .reviewThreads):
+            String(localized: "\(title) stopped before the review comments could be sent. Restart it and try again.")
+        }
+    }
+
+    func noAgentProblem(_ title: String) -> String {
+        switch self {
+        case .diffComments:
+            String(localized: "\(title) is no longer running an agent, so the review comments were not sent. Your comments are kept.")
+        case .prompt(_, .pullRequestFeedback):
+            String(localized: "\(title) is no longer running an agent, so the CI failures were not sent. Start an agent there and try again.")
+        case .prompt(_, .reviewThreads):
+            String(localized: "\(title) is no longer running an agent, so the review comments were not sent. Start an agent there and try again.")
+        }
+    }
+
+    func agentLeftProblem(_ title: String, agent: String) -> String {
+        switch self {
+        case .diffComments:
+            String(localized: "\(title) is no longer running \(agent), so the review comments were not sent. Your comments are kept.")
+        case .prompt(_, .pullRequestFeedback):
+            String(localized: "\(title) is no longer running \(agent), so the CI failures were not sent. Start it and try again.")
+        case .prompt(_, .reviewThreads):
+            String(localized: "\(title) is no longer running \(agent), so the review comments were not sent. Start it and try again.")
+        }
+    }
+
+    func waitingForAnswerProblem(_ title: String) -> String {
+        switch self {
+        case .diffComments:
+            String(localized: "\(title) is waiting for you to answer a prompt, so the review comments were not sent. Answer it and send them again; your comments are kept.")
+        case .prompt(_, .pullRequestFeedback):
+            String(localized: "\(title) is waiting for you to answer a prompt, so the CI failures were not sent. Answer it and try again.")
+        case .prompt(_, .reviewThreads):
+            String(localized: "\(title) is waiting for you to answer a prompt, so the review comments were not sent. Answer it and try again.")
+        }
+    }
+
+    func notReadyProblem(_ title: String) -> String {
+        switch self {
+        case .diffComments:
+            String(localized: "\(title) didn't get ready for input, so the review comments weren't sent. Your comments are kept.")
+        case .prompt(_, .pullRequestFeedback):
+            String(localized: "\(title) didn't get ready for input, so the CI failures weren't sent. Try again once it's ready.")
+        case .prompt(_, .reviewThreads):
+            String(localized: "\(title) didn't get ready for input, so the review comments weren't sent. Try again once it's ready.")
+        }
+    }
 }
 
 extension AppModel {
@@ -40,14 +126,21 @@ extension AppModel {
     /// mid-turn, and the user should see the prompt before it is sent. A session that is showing a
     /// permission prompt or another menu gets nothing, and the comments are kept.
     func sendReviewComments(in worktreeID: Worktree.ID, to sessionID: Session.ID) {
-        guard let worktree = workspace.worktree(id: worktreeID), let session = workspace.session(id: sessionID),
+        guard let worktree = workspace.worktree(id: worktreeID),
               !reviewComments.comments(in: worktree.path).isEmpty
         else { return }
+        queueDelivery(.diffComments(root: worktree.path), to: sessionID)
+    }
+
+    /// Delivers the payload as soon as the session can take it, or gives up with a problem after
+    /// `reviewDeliveryTimeout`. A payload already waiting for the session is replaced.
+    func queueDelivery(_ payload: PendingReview.Payload, to sessionID: Session.ID) {
+        guard let session = workspace.session(id: sessionID) else { return }
         if case .exited = activity(for: sessionID).status {
-            problem = String(localized: "\(session.displayTitle) isn't running, so the review comments weren't sent. Restart it and try again; your comments are kept.")
+            problem = payload.notRunningProblem(session.displayTitle)
             return
         }
-        let pending = PendingReview(root: worktree.path, requestedAt: .now)
+        let pending = PendingReview(payload: payload, requestedAt: .now)
         pendingReviews[sessionID] = pending
         // Selecting starts a session that has not been shown yet.
         select(session: sessionID)
@@ -84,7 +177,7 @@ extension AppModel {
         let status = activity(for: id).status
         if case .exited = status {
             pendingReviews[id] = nil
-            problem = String(localized: "\(session.displayTitle) stopped before the review comments could be sent. Your comments are kept.")
+            problem = pending.payload.stoppedProblem(session.displayTitle)
             return
         }
         if let chat = chats[id] { return deliver(pending, to: chat, of: id) }
@@ -107,24 +200,24 @@ extension AppModel {
         }
 
         pendingReviews[id] = nil
-        let comments = reviewComments.comments(in: pending.root)
-        guard !comments.isEmpty else { return }
+        guard let text = text(of: pending.payload) else { return }
         // A hand-started Claude can exit or be suspended at any time, and the shell would then run
         // each line of the prompt as a command.
         guard agent.acceptsPrompts, detectedAgentHoldsTerminal(id) else {
-            problem = String(localized: "\(session.displayTitle) is no longer running an agent, so the review comments were not sent. Your comments are kept.")
+            problem = pending.payload.noAgentProblem(session.displayTitle)
             return
         }
         // A menu takes pasted text as key presses: letters and digits pick rows, and the comments
         // would be gone for nothing. The live grid, for the reason given in `answer(_:)`.
         let showsMenu = terminal.readActiveScreenText().map { ApprovalPrompt.trailingMenu(in: $0) != nil } ?? false
         if status == .needsAttention(.permission) || showsMenu {
-            problem = String(localized: "\(session.displayTitle) is waiting for you to answer a prompt, so the review comments were not sent. Answer it and send them again; your comments are kept.")
+            problem = pending.payload.waitingForAnswerProblem(session.displayTitle)
             return
         }
-        terminal.sendText(ReviewPrompt.text(for: comments))
+        terminal.sendText(text)
         // Only pasted, not submitted: an Esc in the agent would lose them, so they stay restorable.
-        reviewComments.markSent(in: pending.root)
+        if case .diffComments(let root) = pending.payload { reviewComments.markSent(in: root) }
+        noteFeedbackDelivery(pending.payload, to: id)
         // Selecting swapped tabs; the terminal view only accepts focus once SwiftUI has put it in the window.
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
@@ -138,11 +231,10 @@ extension AppModel {
     /// with Return in a terminal: the user should see the prompt before it is sent.
     private func deliver(_ pending: PendingReview, to chat: ChatSession, of id: Session.ID) {
         pendingReviews[id] = nil
-        let comments = reviewComments.comments(in: pending.root)
-        guard !comments.isEmpty else { return }
-        let prompt = ReviewPrompt.text(for: comments)
+        guard let prompt = text(of: pending.payload) else { return }
         chat.draft = chat.draft.isEmpty ? prompt : chat.draft + "\n\n" + prompt
-        reviewComments.removeAll(in: pending.root)
+        if case .diffComments(let root) = pending.payload { reviewComments.removeAll(in: root) }
+        noteFeedbackDelivery(pending.payload, to: id)
         // Selecting swapped tabs, and a composer that is not on screen yet misses the request.
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
@@ -151,15 +243,32 @@ extension AppModel {
         }
     }
 
+    private func noteFeedbackDelivery(_ payload: PendingReview.Payload, to id: Session.ID) {
+        guard case .prompt = payload, let worktree = workspace.worktree(containing: id) else { return }
+        feedbackDeliveries[worktree.id, default: 0] += 1
+    }
+
+    /// The text to paste, made at delivery so diff comments written while the session started go
+    /// too. Nil when there is nothing left to send, such as comments deleted meanwhile.
+    private func text(of payload: PendingReview.Payload) -> String? {
+        switch payload {
+        case .diffComments(let root):
+            let comments = reviewComments.comments(in: root)
+            return comments.isEmpty ? nil : ReviewPrompt.text(for: comments)
+        case .prompt(let text, _):
+            return text.isEmpty ? nil : text
+        }
+    }
+
     /// A session that never becomes ready (hooks unavailable, an agent stuck at a login screen) must not
-    /// swallow the comments silently, nor receive them unexpectedly minutes later.
+    /// swallow the text silently, nor receive it unexpectedly minutes later.
     private func scheduleReviewTimeout(for id: Session.ID, requestedAt: ContinuousClock.Instant) {
         Task { [weak self] in
             try? await Task.sleep(until: requestedAt.advanced(by: Self.reviewDeliveryTimeout), clock: .continuous)
-            guard let self, self.pendingReviews[id]?.requestedAt == requestedAt else { return }
+            guard let self, let pending = self.pendingReviews[id], pending.requestedAt == requestedAt else { return }
             self.pendingReviews[id] = nil
             let title = self.workspace.session(id: id)?.displayTitle ?? String(localized: "The session")
-            self.problem = String(localized: "\(title) didn't get ready for input, so the review comments weren't sent. Your comments are kept.")
+            self.problem = pending.payload.notReadyProblem(title)
         }
     }
 }
