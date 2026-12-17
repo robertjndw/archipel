@@ -142,8 +142,8 @@ extension AppModel {
         }
         let pending = PendingReview(payload: payload, requestedAt: .now)
         pendingReviews[sessionID] = pending
-        // Selecting starts a session that has not been shown yet. In the window that shows its
-        // worktree, where the comments or the pull request were looked at.
+        // Selecting starts a session that hasn't been shown yet. Do it in the window that has the
+        // worktree open, since that's where the user wrote the comments or read the pull request.
         let holder = workspace.worktree(containing: sessionID).flatMap { workspace.window(holding: $0.id) }
         select(session: sessionID, in: holder?.id ?? activeWindowID)
         deliverPendingReview(to: sessionID)

@@ -66,7 +66,7 @@ struct SidebarWorktreeRow: View {
                 if !density.showsSecondLine, !isMissing {
                     inlineMetadata
                 }
-                // Beside the slot only when that shows something; otherwise in it, see `trailing`.
+                // Next to the slot when it has something in it, inside the slot otherwise (see `trailing`).
                 if isOpenElsewhere, showsActions || content.trailing != .none {
                     openElsewhereGlyph
                 }

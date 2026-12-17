@@ -126,7 +126,7 @@ extension AppModel {
                 warnings.append("The worktree was created, but the agent wasn't started. \(error.message)")
             }
         }
-        // The new worktree was selected in the active window.
+        // createWorktree selected it in the active window, so that's the one to bring up.
         if command.focus, session == nil { showActiveWindow() }
         let worktree = workspace.worktree(id: creation.worktreeID).flatMap { worktreeInfo($0) }
         return ControlResponse(result: ControlResult(worktree: worktree, session: session, warnings: warnings.isEmpty ? nil : warnings))
@@ -374,9 +374,9 @@ extension AppModel {
         return sessionInfo(session, in: worktree)
     }
 
-    /// Where the command shows a worktree: the window that shows it, else one on its island, else
-    /// the active one, as for a jump from a notification. Taking it into the active window instead
-    /// would pull it out of the window the user has it in.
+    /// Same pick as a jump from a notification: the window showing the worktree, then one on its
+    /// island, then the active one. Always using the active window would yank the worktree out of
+    /// whatever window the user has it open in.
     private func controlWindow(for worktreeID: Worktree.ID) -> WindowModel {
         window(id: workspace.windowForJump(to: worktreeID)) ?? activeWindow
     }

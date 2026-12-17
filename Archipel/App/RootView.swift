@@ -138,7 +138,7 @@ struct RootView: View {
             Text(request.message)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { notification in
-            // Every window hears every sheet end; only this one's dialog brings its archive list back.
+            // This fires in every window for every sheet. Only our own dialog should reopen our list.
             guard window.contains(notification.object as? NSWindow) else { return }
             model.returnToArchive(in: window)
         }
