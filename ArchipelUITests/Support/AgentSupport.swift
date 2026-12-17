@@ -11,22 +11,34 @@ struct AgentLaunch {
 
     /// The record of `Sandbox.installAgentStub(named:)`, which holds the latest launch only.
     init(contentsOf record: URL) throws {
-        try self.init(lines: String(contentsOf: record, encoding: .utf8).split(separator: "\n"))
+        var lines = try String(contentsOf: record, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
+        // What follows the record's final line break is not an empty line of the last argument.
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        self.init(lines: lines)
     }
 
     private init(lines: some Sequence<Substring>) {
         for line in lines {
-            guard let separator = line.firstIndex(of: "=") else { continue }
+            guard let separator = line.firstIndex(of: "="), let key = Key(rawValue: String(line[..<separator])) else {
+                // The stub writes an argument with a line break in it over several lines, so a line
+                // that starts no record belongs to the argument before it. A line of such an
+                // argument that looks like `cwd=...` would be taken for a record of its own.
+                if !arguments.isEmpty, continuesArgument { arguments[arguments.count - 1] += "\n" + line }
+                continue
+            }
             let value = String(line[line.index(after: separator)...])
-            switch line[..<separator] {
-            case "session": sessionID = value
-            case "socket": socket = value
-            case "cwd": workingDirectory = value
-            case "argument": arguments.append(value)
-            default: break
+            continuesArgument = key == .argument
+            switch key {
+            case .session: sessionID = value
+            case .socket: socket = value
+            case .cwd: workingDirectory = value
+            case .argument: arguments.append(value)
             }
         }
     }
+
+    private enum Key: String { case session, socket, cwd, argument }
+    private var continuesArgument = false
 
     /// Every launch in the record of `Sandbox.installRecordingAgentStub(named:)`, oldest first. A
     /// launch only counts once its closing line is there: the stub writes it a line at a time, and
@@ -35,7 +47,8 @@ struct AgentLaunch {
         guard FileManager.default.fileExists(atPath: record.path) else { return [] }
         var launches: [AgentLaunch] = []
         var lines: [Substring] = []
-        for line in try String(contentsOf: record, encoding: .utf8).split(separator: "\n") {
+        // Empty lines are kept: inside an argument they are part of it.
+        for line in try String(contentsOf: record, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false) {
             if line == Sandbox.endOfLaunch {
                 launches.append(AgentLaunch(lines: lines))
                 lines = []

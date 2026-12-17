@@ -16,6 +16,8 @@ struct SidebarWorktreeRow: View {
     let tint: Color
     @Binding var removing: Worktree?
     @Binding var renaming: RenameTarget?
+    /// Called when the pull request badge is clicked. Nil in previews and the settings sample.
+    var showPullRequest: (() -> Void)?
     @Environment(\.sidebarDensity) private var density
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.projectReorder) private var reorder
@@ -139,13 +141,14 @@ struct SidebarWorktreeRow: View {
                 // By position on purpose: the variants are a fixed fullest-to-sparsest ladder, and
                 // a rung is the same rung whatever it currently holds.
                 ForEach(variants.indices, id: \.self) { index in
-                    SidebarMetadataLine(items: variants[index])
+                    SidebarMetadataLine(items: variants[index], showPullRequest: showPullRequest)
                 }
                 Color.clear.frame(width: 0, height: 0)
             }
             .padding(.trailing, 4)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(content.metadataAccessibilityLabel)
+            .modifier(ShowPullRequestAction(variants: variants, action: showPullRequest))
         }
     }
 
@@ -174,12 +177,13 @@ struct SidebarWorktreeRow: View {
             // the sidebar narrows instead of everything truncating at once.
             ViewThatFits(in: .horizontal) {
                 ForEach(variants.indices, id: \.self) { index in
-                    SidebarMetadataLine(items: variants[index])
+                    SidebarMetadataLine(items: variants[index], showPullRequest: showPullRequest)
                 }
             }
             .lineLimit(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(content.metadataAccessibilityLabel)
+            .modifier(ShowPullRequestAction(variants: variants, action: showPullRequest))
         case nil:
             EmptyView()
         }
@@ -226,9 +230,29 @@ struct SidebarWorktreeRow: View {
     }
 }
 
+/// VoiceOver reads the metadata line as one element and can't reach the badge's button, so the
+/// line gets an action for it.
+private struct ShowPullRequestAction: ViewModifier {
+    let variants: [[WorktreeRowContent.MetadataItem]]
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        let showsBadge = variants.contains { items in
+            items.contains { if case .pullRequest = $0 { true } else { false } }
+        }
+        content.accessibilityActions {
+            if let action, showsBadge {
+                Button("Show Pull Request", action: action)
+            }
+        }
+    }
+}
+
 /// The compact second line: pull request, line counts, files, ahead and behind, agents.
 struct SidebarMetadataLine: View {
     let items: [WorktreeRowContent.MetadataItem]
+    /// Makes the pull request badge a button. Nil leaves it a plain label.
+    var showPullRequest: (() -> Void)?
     @Environment(\.backgroundProminence) private var prominence
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -253,19 +277,17 @@ struct SidebarMetadataLine: View {
     private func view(for item: WorktreeRowContent.MetadataItem) -> some View {
         switch item {
         case .pullRequest(let badge):
-            HStack(spacing: 2) {
-                if let checks = badge.checks {
-                    Image(systemName: checks.symbol)
-                        .imageScale(.small)
-                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            Group {
+                if let showPullRequest {
+                    Button(action: showPullRequest) {
+                        PullRequestBadgeLabel(badge: badge, isProminent: isProminent)
+                    }
+                    .buttonStyle(PullRequestBadgeButtonStyle(color: badge.color, isProminent: isProminent))
+                } else {
+                    PullRequestBadgeLabel(badge: badge, isProminent: isProminent)
+                        .background(badge.color.opacity(PullRequestBadgeLabel.fill(isProminent: isProminent)), in: .capsule)
                 }
-                Text(badge.title)
             }
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.color))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(badge.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
             .animation(reduceMotion ? nil : Motion.hover, value: badge)
             .fixedSize()
         case .diff(let insertions, let deletions):
@@ -328,6 +350,64 @@ struct SidebarMetadataLine: View {
                 .countTransition(value, reduceMotion: reduceMotion)
         }
         .fixedSize()
+    }
+}
+
+/// The badge without its capsule, which the button style draws darker on hover.
+private struct PullRequestBadgeLabel: View {
+    let badge: PullRequestBadge
+    let isProminent: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Stronger on a selected row, where the capsule sits on the accent color.
+    static func fill(isProminent: Bool) -> Double { isProminent ? 0.3 : 0.15 }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if let checks = badge.checks {
+                Image(systemName: checks.symbol)
+                    .imageScale(.small)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            }
+            Text(badge.title)
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.color))
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+    }
+}
+
+/// Only the fill changes on hover and press. A change in size would move the rest of the line.
+private struct PullRequestBadgeButtonStyle: ButtonStyle {
+    let color: Color
+    let isProminent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Badge(configuration: configuration, color: color, isProminent: isProminent)
+    }
+
+    private struct Badge: View {
+        let configuration: Configuration
+        let color: Color
+        let isProminent: Bool
+        @State private var isHovered = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        private var fill: Double {
+            let base = PullRequestBadgeLabel.fill(isProminent: isProminent)
+            if configuration.isPressed { return base + 0.18 }
+            return isHovered ? base + 0.1 : base
+        }
+
+        var body: some View {
+            configuration.label
+                .background(color.opacity(fill), in: .capsule)
+                .contentShape(.capsule)
+                .onHover { isHovered = $0 }
+                .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
+                .animation(reduceMotion ? nil : Motion.hover, value: configuration.isPressed)
+        }
     }
 }
 
@@ -458,7 +538,10 @@ struct SidebarWorktreeMenu: View {
         }
         // Same source as the row's badge, so the item shows exactly when the badge does.
         if let pullRequest = model.gitState(for: worktree.id)?.pullRequest {
-            entries.append(.button(SidebarMenuButton(title: String(localized: "Open Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Show Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
+                model.showPullRequest(of: worktree.id)
+            }))
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Open on \(pullRequest.host.displayName)"), symbol: "safari") {
                 model.openWebLink(pullRequest.url, in: worktree.id)
             }))
             entries += fixFailingChecksEntries(model: model, worktree: worktree, pullRequest: pullRequest, isMissing: isMissing)
@@ -485,7 +568,7 @@ struct SidebarWorktreeMenu: View {
 
     /// Offered only while a check is failing, since that is what the agent is asked to fix. With
     /// one agent session the item goes straight to it; with several the user picks one, and with
-    /// none it starts the default agent, which the title says so the new tab isn't a surprise.
+    /// none it starts `promptAgent` and says so in the title.
     private static func fixFailingChecksEntries(
         model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
     ) -> [SidebarMenuEntry] {
@@ -493,9 +576,7 @@ struct SidebarWorktreeMenu: View {
         // Disabled until the last send has arrived, so a second click can't send the same failures twice.
         let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
         let targets = model.reviewTargets(in: worktree)
-        let agent = model.defaultAgent
-        // A shell would run each line of the prompt as a command.
-        let canStartAgent = agent.capabilities.acceptsPrompts
+        let agent = model.promptAgent
         let symbol = "wrench.adjustable"
         let send = { (target: AgentSendTarget) in model.fixFailingChecks(in: worktree.id, to: target) }
 
@@ -505,7 +586,7 @@ struct SidebarWorktreeMenu: View {
             })]
         }
         if targets.isEmpty {
-            guard canStartAgent else { return [] }
+            guard let agent else { return [] }
             return [.button(SidebarMenuButton(
                 title: String(localized: "Fix Failing Checks in New \(agent.displayName) Session"), symbol: symbol, isEnabled: isEnabled
             ) {
@@ -515,7 +596,7 @@ struct SidebarWorktreeMenu: View {
         var choices: [SidebarMenuEntry] = targets.map { target in
             .button(SidebarMenuButton(title: target.title, symbol: target.symbolName) { send(.session(target.id)) })
         }
-        if canStartAgent {
+        if let agent {
             choices.append(.divider)
             choices.append(.button(SidebarMenuButton(title: String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName) {
                 send(.newSession)

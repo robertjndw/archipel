@@ -37,6 +37,10 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
   or use New Worktree (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>N</kbd>). The branch gets a generated
   two-word name like `quiet-harbor`, publishing asks for the real name first, and Rename Branch
   works until the branch is published.
+- Start a worktree from a GitHub issue: Add Worktree lists the repository's open issues next to
+  its branches, and finds one by title, by `#42` or by its link. Picking it creates a branch named
+  after it, like `42-fix-login-crash`, and starts your default agent with the issue as its first
+  message. Issues come from `gh`, and the Pull Requests setting turns them off too.
 - Switch the branch a worktree has checked out with <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd>,
   from its context menu or by clicking the branch name in the Changes panel. Pick a
   local or remote branch, or type a name to create one. Uncommitted changes come
@@ -103,8 +107,11 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
 - Side-by-side diffs and an editor with syntax highlighting.
 - Leave comments on diff lines and send them to an agent in one go.
 - Stage, discard, commit, push and pull from the Changes panel. Pull only
-  fast-forwards. With `gh` installed, the branch's pull request shows up there
-  and in the sidebar.
+  fast-forwards.
+- With `gh` installed, the sidebar shows each branch's pull request and whether its checks
+  pass. Click it or press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>3</kbd> to see the checks and review
+  comments. You can send failing logs and comments to an agent, resolve comments, and archive
+  the worktree after the merge.
 - Open a worktree or file in VS Code, Cursor, Zed, Xcode or another editor.
 - Move files and folders to the trash from the Files tab.
 
@@ -155,7 +162,7 @@ Both are off until you turn them on under Settings > Features.
 | Run project | <kbd>⌘</kbd><kbd>R</kbd> |
 | Commit | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>C</kbd> |
 | Save all files | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd> |
-| Show Files / Changes / toggle inspector | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd> / <kbd>2</kbd> / <kbd>0</kbd> |
+| Show Files / Changes / Pull Request / toggle inspector | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>0</kbd> |
 | Open in external editor | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>E</kbd> |
 
 <kbd>⌘</kbd><kbd>K</kbd> belongs to the palette everywhere, so it does not clear the

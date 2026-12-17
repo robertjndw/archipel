@@ -27,7 +27,7 @@ public struct PullRequestActions {
     /// The worktree's agent sessions that take prompts.
     public var agentTargets: [PullRequestAgentTarget]
     /// The title of the choice that starts a new agent session, such as "New Claude Session". Nil
-    /// when the default agent can't take a prompt, which leaves the choice out.
+    /// when no agent the host would start can take a prompt, which leaves the choice out.
     public var newSessionTitle: String?
     /// True from a send until its text is in the agent's prompt or has failed to get there, so a
     /// second click can't send twice.
@@ -40,6 +40,8 @@ public struct PullRequestActions {
     public var openURL: @MainActor (_ url: URL) -> Void
     /// `line` is 1-based; nil for a comment on the whole file.
     public var openFileAtLine: @MainActor (_ url: URL, _ line: Int?) -> Void
+    /// Archives the worktree. Nil when it can't be archived, like the primary checkout.
+    public var archive: (@MainActor () -> Void)?
 
     public init(
         agentTargets: [PullRequestAgentTarget],
@@ -48,7 +50,8 @@ public struct PullRequestActions {
         deliveredFeedback: Int = 0,
         send: @escaping @MainActor (_ checks: [CICheck], _ threads: [ReviewThread]?, _ target: PullRequestSendTarget) -> Void,
         openURL: @escaping @MainActor (_ url: URL) -> Void,
-        openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void
+        openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void,
+        archive: (@MainActor () -> Void)? = nil
     ) {
         self.agentTargets = agentTargets
         self.newSessionTitle = newSessionTitle
@@ -57,17 +60,18 @@ public struct PullRequestActions {
         self.send = send
         self.openURL = openURL
         self.openFileAtLine = openFileAtLine
+        self.archive = archive
     }
 }
 
 /// How a Send to Agent control offers its targets, the same way the sidebar's Fix Failing Checks
 /// does: a single session gets the feedback straight away, several make the user pick, and with
-/// none the default agent starts.
+/// none a new session starts.
 enum PullRequestSendMenu: Equatable {
     case direct(PullRequestSendTarget)
     case choose(targets: [PullRequestAgentTarget], newSessionTitle: String?)
 
-    /// Nil when there is nowhere to send to: no session takes prompts and the default agent can't either.
+    /// Nil when there is nowhere to send to: no session takes prompts and no new one can be started.
     init?(targets: [PullRequestAgentTarget], newSessionTitle: String?) {
         if targets.count == 1, let target = targets.first {
             self = .direct(.session(target.id))
@@ -207,6 +211,33 @@ enum PullRequestNextStep: Equatable {
         case .addressComments: String(localized: "Pastes the open review comments into the agent's prompt. You press Return to send.")
         }
     }
+}
+
+/// The button at the bottom of the tab: send feedback while the pull request is open, archive the
+/// worktree once it is merged.
+enum PullRequestBottomBar: Equatable {
+    case nextStep(PullRequestNextStep, PullRequestSendMenu)
+    case archive
+
+    init?(state: GitPullRequest.State, step: PullRequestNextStep?, menu: PullRequestSendMenu?, canArchive: Bool) {
+        if let step, let menu {
+            self = .nextStep(step, menu)
+        } else if state == .merged, canArchive {
+            self = .archive
+        } else {
+            return nil
+        }
+    }
+
+    /// Ignores the counts, so the transition only plays when one button replaces the other.
+    var kind: Kind {
+        switch self {
+        case .nextStep: .nextStep
+        case .archive: .archive
+        }
+    }
+
+    enum Kind { case nextStep, archive }
 }
 
 extension CICheck {
