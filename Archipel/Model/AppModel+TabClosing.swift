@@ -13,7 +13,101 @@ struct QueuedTabCloses {
     var rest: [Tab.ID]
 }
 
-extension AppModel {
+/// What closing asks lives in the window it was asked in, and so does the queue behind the question.
+extension WindowModel {
+    /// Closing a session tab ends the session. A file with unsaved edits or a session in the
+    /// middle of something is not closed here; the user is asked first, in this window.
+    func close(tab id: Tab.ID) {
+        // Whatever was still to close after an earlier question went with that question.
+        queuedTabCloses = nil
+        guard let tab = app.workspace.tab(id: id) else { return }
+        // Only the last tab of a file takes its buffer along. While another tab still shows it the
+        // edits are not going anywhere, so there is nothing to ask.
+        if case .file(let url) = tab.content, app.documents.isDirty(url), app.isLastTab(tab, showing: url) {
+            tabAwaitingCloseDecision = tab
+            return
+        }
+        if case .session(let session) = tab.content, let interruption = app.interruption(of: session, by: .close(tab)) {
+            sessionAwaitingInterruptDecision = interruption
+            return
+        }
+        if case .orchestrator(let run) = tab.content, let request = app.stopRequest(forClosing: tab, run: run) {
+            runAwaitingStopDecision = request
+            return
+        }
+        app.closeNow(tab)
+    }
+
+    /// Tabs with unsaved edits stay open so the edits aren't lost. Saving recreates the file.
+    func closeFileTabs(under trashed: [URL]) {
+        let roots = trashed.map { $0.standardizedFileURL.path }
+        let tabs = app.workspace.allWorktrees.flatMap(\.panes).flatMap(\.tabs).filter { tab in
+            guard case .file(let url) = tab.content else { return false }
+            let path = url.standardizedFileURL.path
+            return roots.contains { path == $0 || path.hasPrefix($0 + "/") } && !app.documents.isDirty(url)
+        }
+        for tab in tabs { close(tab: tab.id) }
+    }
+
+    func resolveClose(of tab: Tab, saving: Bool) {
+        guard case .file(let url) = tab.content else { return }
+        if saving {
+            do {
+                try app.documents.save(url)
+            } catch {
+                // The tabs queued behind this one stay open with it.
+                queuedTabCloses = nil
+                app.problem = String(localized: "The file couldn't be saved, so its tab was kept open. \(error.localizedDescription)")
+                return
+            }
+        } else if app.isLastTab(tab, showing: url) {
+            // The file may have been opened in another tab while the dialog was up; "Don't Save" was
+            // about this tab and must not revert what that one shows.
+            app.documents.discardChanges(url)
+        }
+        app.closeNow(tab)
+        continueQueuedTabCloses(after: tab.id)
+    }
+
+    func resolve(_ interruption: AppModel.SessionInterruption) {
+        switch interruption.action {
+        case .close(let tab):
+            // The tab may have been closed some other way while the dialog was up.
+            if app.workspace.tab(id: tab.id) != nil { app.closeNow(tab) }
+            continueQueuedTabCloses(after: tab.id)
+        case .restart(let fresh):
+            app.restartSessionNow(interruption.sessionID, fresh: fresh)
+        case .switchInterface(let interface):
+            app.setInterface(interface, for: interruption.sessionID)
+        }
+    }
+
+    func resolve(_ request: AppModel.RunStopRequest) {
+        app.orchestrator.engine(for: request.runID)?.stop()
+        app.closeNow(request.tab)
+        // Close Other Tabs and the like wait behind this question, as behind any other.
+        continueQueuedTabCloses(after: request.tab.id)
+    }
+
+    /// Restarts the session, asking first when that would interrupt it.
+    func restartSession(_ id: Session.ID, fresh: Bool = false) {
+        if let interruption = app.interruption(of: id, by: .restart(fresh: fresh)) {
+            sessionAwaitingInterruptDecision = interruption
+            return
+        }
+        app.restartSessionNow(id, fresh: fresh)
+    }
+
+    /// Switches, asking first when that would stop a turn.
+    func requestInterfaceSwitch(_ interface: SessionInterface, for id: Session.ID) {
+        guard app.canSwitchInterface(id), app.workspace.session(id: id)?.effectiveInterface != interface else { return }
+        if let interruption = app.interruption(of: id, by: .switchInterface(to: interface)) {
+            sessionAwaitingInterruptDecision = interruption
+            return
+        }
+        app.setInterface(interface, for: id)
+    }
+
     /// Each tab goes through `close(tab:)`, so unsaved files and busy sessions still ask. The
     /// dialogs hold one question at a time, so the tabs behind the first one that raised a
     /// question wait for its answer: closing or saving goes on with them, Cancel leaves them open.

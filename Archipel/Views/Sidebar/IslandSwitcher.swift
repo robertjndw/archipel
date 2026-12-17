@@ -17,6 +17,7 @@ struct IslandSwitcher: View {
     /// Where the sidebar is heading, which the highlight follows. Without it, the selection.
     var swipe: IslandSwipeState?
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @State private var editor: IslandEditor.Mode?
     @State private var deleting: Island?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -48,7 +49,7 @@ struct IslandSwitcher: View {
 
     var body: some View {
         let islands = model.workspace.islands
-        let selectedID = model.selectedIsland?.id
+        let selectedID = window.selectedIsland?.id
         let drawnID = drawnID ?? selectedID
         // Known the moment a switch starts, while the selection only follows once the model has
         // changed and the views have caught up.
@@ -155,7 +156,7 @@ struct IslandSwitcher: View {
                     // Felt here, not on every switch: shortcuts and jumps are not under the trackpad,
                     // and a swipe has its own tick at halfway.
                     if island.id != selectedID { Haptics.levelChange() }
-                    model.select(island: island.id, holdingPane: true)
+                    window.select(island: island.id, holdingPane: true)
                 }
                 if isTemplate {
                     button
@@ -238,6 +239,8 @@ struct IslandSwitcher: View {
 
     @ViewBuilder
     private func menu(for island: Island) -> some View {
+        Button("Open in New Window", systemImage: "macwindow.badge.plus") { model.openNewWindow(on: island.id) }
+        Divider()
         Button("Edit Island…", systemImage: "pencil") { editor = .edit(island) }
         Button("New Island…", systemImage: "plus") { editor = .create }
         if model.workspace.islands.count > 1 {
@@ -245,7 +248,7 @@ struct IslandSwitcher: View {
             orderButtons(for: island)
         }
         Divider()
-        Button("Archive Island", systemImage: "archivebox") { model.requestArchive(of: island) }
+        Button("Archive Island", systemImage: "archivebox") { model.requestArchive(of: island, in: window) }
             .disabled(!model.canArchive(island))
         // The ellipsis promises a confirmation, which an empty island does not get.
         Button(island.projects.isEmpty ? "Delete Island" : "Delete Island…", systemImage: "trash", role: .destructive) {
@@ -676,10 +679,10 @@ private extension AppModel {
 
 private func previewIslandSwitchers() -> some View {
     VStack(spacing: 4) {
-        IslandSwitcher().environment(AppModel.preview())
-        IslandSwitcher().environment(AppModel.previewPersonalIsland())
-        IslandSwitcher().environment(AppModel.previewManyIslands())
-        IslandSwitcher().environment(AppModel.emptyPreview())
+        IslandSwitcher().previewEnvironment(AppModel.preview())
+        IslandSwitcher().previewEnvironment(AppModel.previewPersonalIsland())
+        IslandSwitcher().previewEnvironment(AppModel.previewManyIslands())
+        IslandSwitcher().previewEnvironment(AppModel.emptyPreview())
     }
     .frame(width: 280)
     .padding(.vertical)

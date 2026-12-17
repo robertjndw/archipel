@@ -70,20 +70,9 @@ extension AppModel {
         historyAgents.contains { $0.id == agent.id }
     }
 
-    /// Whether History has anything to look at: a selected worktree and an agent to ask.
-    var canShowHistory: Bool {
-        selectedWorktree != nil && !historyAgents.isEmpty
-    }
-
-    /// Opens History where it fits the focused tab: a ready chat shows its own agent's
-    /// conversations in the panel over its composer, where the conversation is. Anything else,
-    /// a terminal included, has no such place, so the command palette lists every agent's.
-    func showHistory() {
-        if let id = focusedSessionID, canShowChatHistory(for: id) {
-            chats[id]?.showHistory()
-        } else {
-            presentHistory?()
-        }
+    /// Whether History has anything to look at in the window: an open worktree and an agent to ask.
+    func canShowHistory(in window: WindowModel) -> Bool {
+        window.openWorktree != nil && !historyAgents.isEmpty
     }
 
     /// Whether the session's own history panel can open: a chat on screen whose agent lists its
@@ -378,30 +367,32 @@ extension AppModel {
     /// has opens as a new one, saying the earlier messages are not available.
     func openConversation(_ entry: ChatHistory.Entry, from sessionID: Session.ID) {
         guard let session = workspace.session(id: sessionID), let worktree = workspace.worktree(containing: sessionID) else { return }
-        openConversation(entry, agent: session.agent.adapter, in: worktree, interface: .acp, beside: sessionID)
+        // In the window that shows the chat it was picked in.
+        openConversation(entry, agent: session.agent.adapter, in: worktree, interface: .acp, beside: sessionID, window: workspace.window(holding: worktree.id)?.id)
     }
 
     /// Shows a conversation from History in the worktree: the tab that has it already, else the
     /// focused tab when it is a blank chat of the agent and the conversation opens as a chat, else
-    /// a new tab after the focused one. `interface` nil is the agent's usual one.
-    func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktreeID: Worktree.ID, interface: SessionInterface? = nil) {
+    /// a new tab after the focused one. `interface` nil is the agent's usual one. `window` is where
+    /// it is shown, nil for the active window.
+    func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktreeID: Worktree.ID, interface: SessionInterface? = nil, window: WindowPlace.ID? = nil) {
         guard let worktree = workspace.worktree(id: worktreeID) else { return }
         var focused: Session.ID?
         if case .session(let id)? = worktree.focusedPane?.selectedTab?.content { focused = id }
-        openConversation(entry, agent: agent, in: worktree, interface: interface ?? defaultInterface(for: agent), beside: focused)
+        openConversation(entry, agent: agent, in: worktree, interface: interface ?? defaultInterface(for: agent), beside: focused, window: window)
     }
 
-    private func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktree: Worktree, interface: SessionInterface, beside sessionID: Session.ID?) {
+    private func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktree: Worktree, interface: SessionInterface, beside sessionID: Session.ID?, window: WindowPlace.ID?) {
         let kind = AgentKind(rawValue: agent.id)
         if let holder = workspace.session(agent: kind, agentSessionID: entry.id, preferring: worktree.id) {
-            changingSelection { $0.selectSession(holder.id) }
+            changingSelection(in: window) { $0.selectSession(holder.id) }
             return
         }
         // A chat that has not confirmed its conversation yet is in no session record.
         if let holder = chats.first(where: { id, chat in
             chat.agentSessionID == entry.id && workspace.session(id: id)?.agent == kind
         })?.key {
-            changingSelection { $0.selectSession(holder) }
+            changingSelection(in: window) { $0.selectSession(holder) }
             return
         }
         guard historyInterfaces(for: entry.id, agent: agent).contains(interface) else { return }
@@ -431,7 +422,7 @@ extension AppModel {
         )
         let current = sessionID.flatMap { workspace.tab(showing: $0) }
         let pane = current.flatMap { workspace.pane(containingTab: $0.id) } ?? worktree.focusedPane
-        changingSelection {
+        changingSelection(in: window) {
             _ = $0.addSession(opened, to: worktree.id, pane: pane?.id)
             // Next to the tab it was opened from, not at the end of the pane.
             if let pane, let current, let index = pane.tabs.firstIndex(where: { $0.id == current.id }),
@@ -439,6 +430,19 @@ extension AppModel {
                 $0.moveTab(id: tab.id, toPane: pane.id, at: index + 1)
             }
             $0.selectSession(opened.id)
+        }
+    }
+}
+
+extension WindowModel {
+    /// Opens History where it fits the focused tab: a ready chat shows its own agent's
+    /// conversations in the panel over its composer, where the conversation is. Anything else,
+    /// a terminal included, has no such place, so the command palette lists every agent's.
+    func showHistory() {
+        if let id = focusedSessionID, app.canShowChatHistory(for: id) {
+            app.chats[id]?.showHistory()
+        } else {
+            presentHistory()
         }
     }
 }

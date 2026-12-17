@@ -643,20 +643,14 @@ final class FocusingTextField: NSTextField {
 #if DEBUG
 private func previewPalette(_ query: String) -> some View {
     let model = AppModel.preview()
-    let palette = CommandPaletteModel()
-    let actions = AppActions(
-        model: model,
-        palette: palette,
-        switcher: TabSwitcherModel(),
-        updater: Updater(),
-        isAddingProject: .constant(false),
-        openSettings: {}
-    )
+    let window = model.activeWindow
+    let actions = AppActions(model: model, pinnedWindow: window, updater: Updater(), openSettings: {})
     let commands = PaletteCommand.standard(model: model, actions: actions)
-    palette.present(.goTo, app: model, commands: commands)
-    palette.setQuery(query)
+    window.palette.present(.goTo, in: window, commands: commands)
+    window.palette.setQuery(query)
     return CommandPalette()
-        .environment(palette)
+        .environment(window.palette)
+        .previewEnvironment(model)
         .frame(width: 900, height: 600, alignment: .top)
         .background(.windowBackground)
 }
@@ -683,7 +677,8 @@ private func previewPalette(_ query: String) -> some View {
 }
 
 private func previewBranches(_ query: String = "", switchingTo: String? = nil, failure: String? = nil) -> some View {
-    let palette = CommandPaletteModel()
+    let model = AppModel.preview()
+    let palette = model.activeWindow.palette
     palette.previewBranches(
         BranchList(
             current: "feat/offline-mode",
@@ -691,10 +686,11 @@ private func previewBranches(_ query: String = "", switchingTo: String? = nil, f
             remote: ["origin/main", "origin/feat/sync-status", "origin/release/2.0"],
             elsewhere: ["fix/login-crash": PreviewFixtures.fixWorktree.path]
         ),
-        app: AppModel.preview(), query: query, switchingTo: switchingTo, failure: failure
+        in: model.activeWindow, query: query, switchingTo: switchingTo, failure: failure
     )
     return CommandPalette()
         .environment(palette)
+        .previewEnvironment(model)
         .frame(width: 900, height: 600, alignment: .top)
         .background(.windowBackground)
 }

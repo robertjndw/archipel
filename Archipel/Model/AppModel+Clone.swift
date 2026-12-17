@@ -22,12 +22,14 @@ enum GitHubAccess: Equatable {
     case failed(String)
 }
 
-extension AppModel {
+extension WindowModel {
     func cloneRepository(prefill: String? = nil) {
         guard readyForSheet() else { return }
         cloneRequest = CloneRequest(prefill: prefill)
     }
+}
 
+extension AppModel {
     /// Lists the user's GitHub repositories again. Whatever was listed before stays on screen
     /// until the new list is in, so a reopened sheet never starts empty.
     func refreshGitHubRepositories() {
@@ -107,9 +109,10 @@ extension AppModel {
         CloneLocation.suggestedParent(for: island, in: workspace, worktreesRoot: settings.worktreesRoot)
     }
 
-    /// Remembers where the clone went for the island's next one, and adds it as a project there.
-    func finishClone(at folder: URL, island: Island.ID) {
+    /// Remembers where the clone went for the island's next one, and adds it as a project there,
+    /// selected in `window`, the one the clone was started from.
+    func finishClone(at folder: URL, island: Island.ID, in window: WindowPlace.ID) {
         mutate { $0.setCloneDirectory(folder.deletingLastPathComponent(), ofIsland: island) }
-        addProjects(folders: [folder], to: island)
+        addProjects(folders: [folder], to: island, in: window)
     }
 }

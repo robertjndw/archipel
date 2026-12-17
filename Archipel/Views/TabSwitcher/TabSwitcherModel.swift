@@ -45,6 +45,8 @@ final class TabSwitcherModel {
     private(set) var previews: [ArchipelCore.Tab.ID: TabPreview] = [:]
 
     @ObservationIgnored private weak var app: AppModel?
+    /// The window the switcher is drawn over, which owns it.
+    @ObservationIgnored private weak var window: WindowModel?
     @ObservationIgnored private var revealTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
 
@@ -57,29 +59,36 @@ final class TabSwitcherModel {
 
     var isActive: Bool { gesture != nil }
 
-    /// Ctrl-Tab (`offset` 1) or Ctrl-Shift-Tab (-1). Starts the gesture on the first press.
-    func press(offset: Int, app: AppModel) {
+    /// Ctrl-Tab (`offset` 1) or Ctrl-Shift-Tab (-1) in `window`. Starts the gesture on the first press.
+    func press(offset: Int, in window: WindowModel) {
         if gesture != nil {
             gesture?.advance(by: offset)
             return
         }
+        let app = window.app
         // Of the tabs never visited, only running sessions are listed. Old file and diff tabs
         // would just be clutter.
-        let candidates = app.recentTabs.candidates(in: app.workspace, includesUnvisited: { (tab: ArchipelCore.Tab) in
+        let recent = app.recentTabs.candidates(in: app.workspace, includesUnvisited: { (tab: ArchipelCore.Tab) in
             if case .session(let id) = tab.content { return app.terminals[id] != nil || app.chats[id] != nil }
             // A run that is still going is as worth switching to as a running session.
             if case .orchestrator(let id) = tab.content { return app.orchestrator.engine(for: id)?.run.isActive == true }
             return false
-        }, limit: Self.limit)
-        guard var gesture = TabSwitch(candidates: candidates, current: app.focusedTab?.id) else {
+        }, limit: .max)
+        // Switching to one of those would take its worktree from the window that shows it.
+        let candidates = Array(recent.lazy.filter { id in
+            guard let holder = app.workspace.worktree(containingTab: id).flatMap({ app.workspace.window(holding: $0.id) }) else { return true }
+            return holder.id == window.id
+        }.prefix(Self.limit))
+        guard var gesture = TabSwitch(candidates: candidates, current: window.focusedTab?.id) else {
             NSSound.beep()
             return
         }
         // Shift on the first press walks from the other end, as Cmd-Shift-Tab does.
         if offset < 0 { gesture.advance(by: -1 - gesture.selection) }
         self.app = app
+        self.window = window
         self.gesture = gesture
-        startedFrom = app.focusedTab?.id
+        startedFrom = window.focusedTab?.id
         let listed = Set(gesture.candidates)
         previews = previews.filter { listed.contains($0.key) }
         loadTask = Task { @MainActor [weak self] in
@@ -109,11 +118,11 @@ final class TabSwitcherModel {
 
     /// Control let go, Return, or a click on a card.
     func commit() {
-        guard let id = gesture?.selectedID, let app else { return reset() }
+        guard let id = gesture?.selectedID, let window else { return reset() }
         reset()
-        guard id != app.focusedTab?.id else { return }
-        app.select(tab: id)
-        app.focusFocusedTabSoon()
+        guard id != window.focusedTab?.id else { return }
+        window.select(tab: id)
+        window.focusFocusedTabSoon()
     }
 
     func cancel() {
@@ -251,11 +260,11 @@ extension TabSwitcherModel {
 }
 #endif
 
-/// Takes Ctrl-Tab before the terminal does and watches for Control being let go. Lives in the main
+/// Takes Ctrl-Tab before the terminal does and watches for Control being let go. Lives in a main
 /// window's background so it only acts on that window's keys.
 struct TabSwitcherKeyMonitor: NSViewRepresentable {
     let switcher: TabSwitcherModel
-    let model: AppModel
+    let windowModel: WindowModel
     /// The palette owns the keyboard while it is open.
     let isBlocked: () -> Bool
 
@@ -267,13 +276,13 @@ struct TabSwitcherKeyMonitor: NSViewRepresentable {
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.switcher = switcher
-        view.model = model
+        view.windowModel = windowModel
         view.isBlocked = isBlocked
     }
 
     final class MonitorView: LocalKeyMonitorView {
         weak var switcher: TabSwitcherModel?
-        weak var model: AppModel?
+        weak var windowModel: WindowModel?
         var isBlocked: () -> Bool = { false }
         private var resignObserver: (any NSObjectProtocol)?
 
@@ -307,7 +316,7 @@ struct TabSwitcherKeyMonitor: NSViewRepresentable {
         }
 
         override func handle(_ event: NSEvent) -> Bool {
-            guard let switcher, let model else { return false }
+            guard let switcher, let windowModel else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
             if event.type == .flagsChanged {
@@ -333,7 +342,7 @@ struct TabSwitcherKeyMonitor: NSViewRepresentable {
             guard event.keyCode == Key.tab, modifiers.subtracting(.shift) == .control,
                   let window, event.window === window, window.attachedSheet == nil, !isBlocked()
             else { return false }
-            switcher.press(offset: modifiers.contains(.shift) ? -1 : 1, app: model)
+            switcher.press(offset: modifiers.contains(.shift) ? -1 : 1, in: windowModel)
             return true
         }
     }

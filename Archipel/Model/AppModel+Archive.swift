@@ -118,18 +118,19 @@ extension AppModel {
         return (worktrees + islands).sorted { $0.archivedAt > $1.archivedAt }
     }
 
-    func showArchive() {
-        presentArchive?()
+    /// `window` is the one the list opens in, nil for the active window.
+    func showArchive(in window: WindowModel? = nil) {
+        (window ?? activeWindow).present(.archive)
     }
 
     /// Called when the dialog that asks about a deletion has gone, whatever the answer was. The
     /// list had to make room for it and comes back, so several entries can go one after the other.
-    func returnToArchive() {
-        guard returnsToArchive else { return }
-        returnsToArchive = false
+    func returnToArchive(in window: WindowModel) {
+        guard window.returnsToArchive else { return }
+        window.returnsToArchive = false
         // A turn later: AppKit still counts the dialog as attached while it says it ended.
         Task {
-            if archiveEntries.isEmpty { focusFocusedTabSoon() } else { showArchive() }
+            if archiveEntries.isEmpty { window.focusFocusedTabSoon() } else { showArchive(in: window) }
         }
     }
 
@@ -195,15 +196,16 @@ extension AppModel {
 
     /// Archives the worktrees one after the other, asking first when that stops an agent at work
     /// or discards unsaved edits. Ones that cannot be archived are skipped. One undo brings back
-    /// all that were archived.
-    func requestArchive(of worktrees: [Worktree]) {
+    /// all that were archived. `window` is the one that asks, nil for the active window.
+    func requestArchive(of worktrees: [Worktree], in window: WindowModel? = nil) {
         let archivable = worktrees.filter(canArchive)
         guard !archivable.isEmpty else { return }
         let working = archivable.reduce(0) { $0 + busySessionCount(in: $1.id) }
         let unsaved = archivable.flatMap { unsavedDocuments(under: $0.path) }
         guard working > 0 || !unsaved.isEmpty else { return archive(archivable.map(\.id)) }
-        guard readyForSheet() else { return }
-        archiveConfirmation = Self.confirmation(archiving: archivable, working: working, unsaved: unsaved)
+        let window = window ?? activeWindow
+        guard window.readyForSheet() else { return }
+        window.archiveConfirmation = Self.confirmation(archiving: archivable, working: working, unsaved: unsaved)
     }
 
     func resolve(_ confirmation: ArchiveConfirmation) {
@@ -524,15 +526,16 @@ extension AppModel {
 
     /// Asks first only when an agent in it is at work. Unsaved edits are not lost: the files stay
     /// on disk, and the edits wait for the quit prompt as for any closed tab.
-    func requestArchive(of island: Island) {
+    func requestArchive(of island: Island, in window: WindowModel? = nil) {
         guard canArchive(island) else { return }
         let working = island.projects.flatMap(\.worktrees).flatMap(\.attentionIDs).count { activity(for: $0).hasWorkInFlight }
         guard working > 0 else { return archiveIsland(island.id) }
-        guard readyForSheet() else { return }
+        let window = window ?? activeWindow
+        guard window.readyForSheet() else { return }
         let stops = working == 1
             ? String(localized: "An agent that is still working in it is stopped.")
             : String(localized: "\(working) agents that are still working in it are stopped.")
-        archiveConfirmation = ArchiveConfirmation(
+        window.archiveConfirmation = ArchiveConfirmation(
             target: .island(island.id),
             title: String(localized: "Archive the island \(island.name)?"),
             message: stops + " " + String(localized: "Nothing is deleted from disk, and restoring the island brings its projects back."),
@@ -570,8 +573,9 @@ extension AppModel {
 
     // MARK: Deleting from the archive
 
-    func requestArchiveDeletion(ofWorktree id: Worktree.ID) {
-        guard let entry = workspace.archivedWorktree(id: id), !isBusyInArchive(id), readyForSheet() else { return }
+    func requestArchiveDeletion(ofWorktree id: Worktree.ID, in window: WindowModel? = nil) {
+        let window = window ?? activeWindow
+        guard let entry = workspace.archivedWorktree(id: id), !isBusyInArchive(id), window.readyForSheet() else { return }
         let name = entry.worktree.displayName
         var parts = [entry.snapshot == nil
             ? String(localized: "Its sessions are deleted.")
@@ -579,16 +583,17 @@ extension AppModel {
         if let branch = entry.worktree.branch {
             parts.append(String(localized: "The branch \(branch) is deleted too, unless it has commits that aren't merged."))
         }
-        archiveDeletionRequest = ArchiveDeletionRequest(
+        window.archiveDeletionRequest = ArchiveDeletionRequest(
             target: .worktree(id),
             title: String(localized: "Delete the archived worktree \(name)?"),
             message: parts.joined(separator: " ")
         )
     }
 
-    func requestArchiveDeletion(ofIsland id: Island.ID) {
-        guard let entry = workspace.archivedIslands.first(where: { $0.id == id }), readyForSheet() else { return }
-        archiveDeletionRequest = ArchiveDeletionRequest(
+    func requestArchiveDeletion(ofIsland id: Island.ID, in window: WindowModel? = nil) {
+        let window = window ?? activeWindow
+        guard let entry = workspace.archivedIslands.first(where: { $0.id == id }), window.readyForSheet() else { return }
+        window.archiveDeletionRequest = ArchiveDeletionRequest(
             target: .island(id),
             title: String(localized: "Delete the archived island \(entry.island.name)?"),
             message: deletionMessage(for: entry.island)

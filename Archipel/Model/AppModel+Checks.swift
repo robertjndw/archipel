@@ -18,11 +18,11 @@ extension AppModel {
         } ?? false
     }
 
-    /// Selects the worktree and opens its Pull Request tab.
-    func showPullRequest(of worktreeID: Worktree.ID) {
+    /// Selects the worktree in `window` and opens its Pull Request tab there.
+    func showPullRequest(of worktreeID: Worktree.ID, in window: WindowModel) {
         guard gitState(for: worktreeID)?.pullRequest != nil else { return }
-        select(worktree: worktreeID)
-        LayoutDefaults.revealInspector(.pullRequest)
+        window.select(worktree: worktreeID)
+        window.revealInspector(.pullRequest)
     }
 
     /// Sends every failing check of the worktree's pull request, with its unresolved review threads.
@@ -48,7 +48,7 @@ extension AppModel {
         if target == .newSession, newSessionAgent == nil { return }
         feedbackInFlight.insert(worktreeID)
         // Shown at once, so the click visibly did something while the logs download.
-        if case .session(let id) = target { select(session: id) }
+        if case .session(let id) = target { select(session: id, in: workspace.window(holding: worktreeID)?.id ?? activeWindowID) }
         let folder = worktree.path
 
         Task { [weak self] in

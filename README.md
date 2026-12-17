@@ -31,6 +31,9 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
   Agents in other islands keep running, and the island gets a badge when one needs you.
   If "Switch to Desktop N" is turned on in the macOS keyboard settings, it takes
   those keys first; <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>]</kbd> and <kbd>[</kbd> still work.
+- Open more than one window with <kbd>⌘</kbd><kbd>N</kbd>, each on its own island or
+  worktree and all sharing the same projects. A worktree is open in one window at a time:
+  pick it in another and it moves there, with its sessions still running.
 - Add a worktree from one search field: pick an existing local or remote branch,
   or type a name to create a new one. Worktrees you made with `git worktree` yourself are picked
   up too. To start before you know what to call the branch, press Return on the empty field
@@ -161,6 +164,7 @@ Settings > General.
 | Action | Shortcut |
 | --- | --- |
 | Go to island, worktree, session or command | <kbd>⌘</kbd><kbd>K</kbd> |
+| New window / close window | <kbd>⌘</kbd><kbd>N</kbd> / <kbd>⇧</kbd><kbd>⌘</kbd><kbd>W</kbd> |
 | Open file quickly | <kbd>⌘</kbd><kbd>P</kbd> |
 | New worktree without choosing a branch | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>N</kbd> |
 | New session with your default agent | <kbd>⌘</kbd><kbd>T</kbd> |

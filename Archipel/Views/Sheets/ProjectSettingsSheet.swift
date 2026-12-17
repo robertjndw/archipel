@@ -36,6 +36,7 @@ struct ProjectSettingsSheet: View {
     ]
 
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.dismiss) private var dismiss
     let project: Project
 
@@ -325,7 +326,7 @@ struct ProjectSettingsSheet: View {
     private func load() async {
         guard !didLoad else { return }
         didLoad = true
-        if model.projectSettingsShowsScripts {
+        if window.projectSettingsShowsScripts {
             page = .scripts
             openedByRun = true
         }
@@ -428,17 +429,17 @@ extension ProjectSettingsSheet {
 
 #Preview("General, symbol icon") {
     ProjectSettingsSheet(project: PreviewFixtures.appProject)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("General, automatic icon and tint") {
     ProjectSettingsSheet(project: PreviewFixtures.blogProject)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Worktrees, default folder") {
     ProjectSettingsSheet.onWorktreesPage(PreviewFixtures.appProject)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Worktrees, custom folder and base branch") {
@@ -446,20 +447,20 @@ extension ProjectSettingsSheet {
     project.worktreesDirectory = PreviewFixtures.root.appending(path: "orbit-worktrees", directoryHint: .isDirectory)
     project.baseBranch = "develop"
     return ProjectSettingsSheet.onWorktreesPage(project)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Scripts, filled") {
     let model = AppModel.preview()
-    model.projectSettingsShowsScripts = true
+    model.activeWindow.projectSettingsShowsScripts = true
     return ProjectSettingsSheet(project: PreviewFixtures.appProject)
-        .environment(model)
+        .previewEnvironment(model)
 }
 
 #Preview("Scripts, empty") {
     let model = AppModel.preview()
-    model.projectSettingsShowsScripts = true
+    model.activeWindow.projectSettingsShowsScripts = true
     return ProjectSettingsSheet(project: PreviewFixtures.blogProject)
-        .environment(model)
+        .previewEnvironment(model)
 }
 #endif

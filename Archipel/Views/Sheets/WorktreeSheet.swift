@@ -9,6 +9,7 @@ import UISupport
 /// was typed. Picking an issue creates a branch named after it and starts an agent on it.
 struct WorktreeSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let project: Project
@@ -752,23 +753,23 @@ struct WorktreeSheet: View {
             var agentMissing = false
             switch suggestion.kind {
             case .create:
-                creation = try await model.createWorktree(in: project, branch: suggestion.title, createBranch: true)
+                creation = try await model.createWorktree(in: project, branch: suggestion.title, createBranch: true, window: window.id)
             case .placeholder:
                 // No deadline, unlike New Worktree: the sheet has a spinner and Cancel, and tells
                 // the user when the base could not be fetched.
-                creation = try await model.createPlaceholderWorktree(in: project)
+                creation = try await model.createPlaceholderWorktree(in: project, window: window.id)
             case .branch:
-                creation = try await model.createWorktree(in: project, branch: suggestion.title, createBranch: false, releasingLeftover: releasingLeftover)
+                creation = try await model.createWorktree(in: project, branch: suggestion.title, createBranch: false, releasingLeftover: releasingLeftover, window: window.id)
             case .remoteBranch:
-                creation = try await model.createWorktree(in: project, tracking: suggestion.title)
+                creation = try await model.createWorktree(in: project, tracking: suggestion.title, window: window.id)
             case .worktree(let path):
                 guard let entry = worktrees.first(where: { $0.path == path }) else { return }
                 model.addExistingWorktrees([entry], to: project.id)
             case .open(let id):
-                model.select(worktree: id)
+                window.select(worktree: id)
             case .issue(let issue):
                 guard let tracker = issueTracker else { return }
-                let made = try await model.createWorktree(in: project, issue: issue, from: tracker) {
+                let made = try await model.createWorktree(in: project, issue: issue, from: tracker, window: window.id) {
                     workingLabel = String(localized: "Creating Worktree…")
                 }
                 creation = made.creation
@@ -1152,12 +1153,12 @@ private let previewIssues = [
 
 #Preview("Empty") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, branches: previewBranches, worktrees: previewWorktrees)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Typing") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, query: "rel", branches: previewBranches, worktrees: previewWorktrees)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Archived branch") {
@@ -1174,7 +1175,7 @@ private let previewIssues = [
         branches: previewBranches,
         remoteBranches: ["origin/feat/sync-status", "origin/sync"]
     )
-    .environment(AppModel.preview())
+    .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Created without fetching") {
@@ -1182,22 +1183,22 @@ private let previewIssues = [
         previewing: PreviewFixtures.appProject,
         note: "The worktree was created, but its starting point couldn't be fetched first, so it starts from what the last fetch brought.\n\nCould not resolve host: github.com"
     )
-    .environment(AppModel.preview())
+    .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Filtered to branches") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, filter: .branches, branches: previewBranches, worktrees: previewWorktrees)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Invalid name") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, query: "my~branch", createNameInvalid: true, branches: previewBranches)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("No matches in filter") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, query: "zzz", filter: .worktrees)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Git failed") {
@@ -1207,16 +1208,16 @@ private let previewIssues = [
         branches: previewBranches,
         failure: "fatal: '/tmp/archipel-preview/orbit-worktrees/feat-sync-status' already exists"
     )
-    .environment(AppModel.preview())
+    .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Loading") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, isLoaded: false)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Not a repository") {
     WorktreeSheet(previewing: PreviewFixtures.blogProject, isRepository: false)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 #endif

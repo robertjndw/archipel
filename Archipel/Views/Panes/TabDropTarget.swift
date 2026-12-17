@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 /// so you can drop a file into a session that's in the background.
 struct TabDropTarget: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tab: ArchipelCore.Tab
     @State private var isTargeted = false
@@ -35,7 +36,7 @@ struct TabDropTarget: ViewModifier {
             // to go away completely. It's an overlay so that removing it doesn't rebuild the tab
             // in the middle of its own drag.
             .overlay {
-                if !model.isDraggingTab {
+                if !window.isDraggingTab {
                     Color.clear.onDrop(
                         of: TabDropDelegate.types,
                         delegate: TabDropDelegate(model: model, tab: tab, isTargeted: $isTargeted, springLoad: springLoad(_:))
@@ -53,7 +54,7 @@ struct TabDropTarget: ViewModifier {
         springLoad = Task { @MainActor in
             try? await Task.sleep(for: Self.springLoadDelay)
             guard !Task.isCancelled else { return }
-            model.select(tab: id)
+            window.select(tab: id)
             Haptics.levelChange()
         }
     }

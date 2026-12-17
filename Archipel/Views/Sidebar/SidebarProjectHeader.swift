@@ -7,6 +7,7 @@ import UISupport
 /// the add button (on hover) or, while collapsed, whatever its hidden rows would be signalling.
 struct SidebarProjectHeader: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     let project: Project
     @Binding var renaming: RenameTarget?
     @Environment(\.sidebarDensity) private var density
@@ -76,7 +77,7 @@ struct SidebarProjectHeader: View {
         .accessibilityActions {
             // VoiceOver can't hover, so it gets the add button as an action instead.
             if canAddWorktree {
-                Button("Add Worktree") { model.addWorktreeProjectID = project.id }
+                Button("Add Worktree") { window.addWorktreeProjectID = project.id }
             }
             // Only the moves that can happen; a disabled action is just noise in the rotor.
             if model.canMoveProject(project.id, by: -1) {
@@ -126,7 +127,7 @@ struct SidebarProjectHeader: View {
     /// The "Needs Me" list ignores collapsing and lists the project's waiting rows right below this
     /// header, so a summary of hidden rows would only repeat them.
     private var showsCollapsedSignal: Bool {
-        !project.isExpanded && !model.showsOnlyNeedsMe
+        !project.isExpanded && !window.showsOnlyNeedsMe
     }
 
     /// Both states stay in the tree, stacked in one slot and cross-faded, so the project name does
@@ -143,7 +144,7 @@ struct SidebarProjectHeader: View {
                     .padding(.trailing, 4)
                     .help("Creating a worktree in \(project.name)")
             }
-            Button("Add Worktree", systemImage: "plus") { model.addWorktreeProjectID = project.id }
+            Button("Add Worktree", systemImage: "plus") { window.addWorktreeProjectID = project.id }
                 // Also while hidden: full keyboard access would otherwise stop on a button nobody can see.
                 .disabled(!canAddWorktree || !isHovered)
                 .labelStyle(.iconOnly)
@@ -202,9 +203,9 @@ struct SidebarProjectHeader: View {
 
     @ViewBuilder
     private var menu: some View {
-        Button("New Worktree", systemImage: "plus.square.dashed") { model.startPlaceholderWorktree(in: project) }
+        Button("New Worktree", systemImage: "plus.square.dashed") { model.startPlaceholderWorktree(in: project, window: window.id) }
             .disabled(!canAddWorktree || isCreatingWorktree)
-        Button("Add Worktree…", systemImage: "plus") { model.addWorktreeProjectID = project.id }
+        Button("Add Worktree…", systemImage: "plus") { window.addWorktreeProjectID = project.id }
             .disabled(!canAddWorktree)
         if !project.dismissedWorktreePaths.isEmpty {
             Button("Show Dismissed Worktrees", systemImage: "eye") { model.restoreDismissedWorktrees(in: project.id) }
@@ -216,7 +217,7 @@ struct SidebarProjectHeader: View {
         Button("Rename…", systemImage: "pencil") {
             renaming = RenameTarget(kind: .project(project.id), name: project.name)
         }
-        Button("Project Settings…", systemImage: "gearshape") { model.openProjectSettings(project.id) }
+        Button("Project Settings…", systemImage: "gearshape") { window.openProjectSettings(project.id) }
         Divider()
         let missingMain = project.worktrees.first { $0.isMain && model.missingWorktrees.contains($0.id) }
         if let missingMain {
@@ -311,7 +312,7 @@ private struct ProjectHeadersPreview: View {
             }
         }
         .listStyle(.sidebar)
-        .environment(model)
+        .previewEnvironment(model)
     }
 }
 

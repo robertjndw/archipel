@@ -255,16 +255,6 @@ extension AppModel {
         return ChatOpener.canCarryConversation(of: support, hasConversation: session.agentSessionID != nil)
     }
 
-    /// Switches, asking first when that would stop a turn.
-    func requestInterfaceSwitch(_ interface: SessionInterface, for id: Session.ID) {
-        guard canSwitchInterface(id), workspace.session(id: id)?.effectiveInterface != interface else { return }
-        if let interruption = interruption(of: id, by: .switchInterface(to: interface)) {
-            sessionAwaitingInterruptDecision = interruption
-            return
-        }
-        setInterface(interface, for: id)
-    }
-
     /// Restarts the session as `interface`. The agent's session id stays, so the terminal resumes
     /// the conversation through the adapter's resume command and the chat loads it. An agent whose
     /// id the app presets (Claude, OpenCode) has none saved until a first turn has proved the

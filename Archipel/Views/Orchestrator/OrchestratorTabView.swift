@@ -9,6 +9,7 @@ import UISupport
 /// placeholder for the tasks.
 struct OrchestratorTabView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     private let runID: UUID
     private let tabID: ArchipelCore.Tab.ID
     private let worktreeID: Worktree.ID
@@ -55,7 +56,7 @@ struct OrchestratorTabView: View {
         } description: {
             Text(reason)
         } actions: {
-            Button("Close Tab") { model.close(tab: tabID) }
+            Button("Close Tab") { window.close(tab: tabID) }
                 .buttonStyle(.glass)
                 .untinted()
                 .controlSize(.large)

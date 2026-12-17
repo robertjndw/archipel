@@ -4,6 +4,7 @@ import ArchipelCore
 import ChatUI
 import Foundation
 import GitKit
+import SwiftUI
 
 /// Sample data for SwiftUI previews. Paths point nowhere real on purpose, so a preview never reads
 /// or writes a repository on the machine it runs on.
@@ -207,6 +208,13 @@ extension AppModel {
         // Otherwise the stored default would show this Mac's real usage.
         model.usage = [:]
         return model
+    }
+}
+extension View {
+    /// The model and its active window, as a view inside a window finds them. The environment is
+    /// what keeps the model alive, since the window only refers to it.
+    func previewEnvironment(_ model: AppModel) -> some View {
+        environment(model).environment(model.activeWindow)
     }
 }
 #endif

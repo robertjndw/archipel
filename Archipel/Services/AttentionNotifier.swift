@@ -231,7 +231,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
             if let choice {
                 onResponse?(Response(sessionID: id, choice: choice, status: status, token: token))
             } else {
-                // The receiver brings the app and its window forward; see AppModel.showMainWindow().
+                // The receiver brings the app and its window forward; see AppModel.jump(to:).
                 onOpenSession?(id)
             }
         }

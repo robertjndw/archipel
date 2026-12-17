@@ -40,11 +40,6 @@ extension AppModel {
         return status.upstream == nil
     }
 
-    func requestBranchName(for id: Worktree.ID, purpose: BranchNameRequest.Purpose) {
-        guard readyForSheet() else { return }
-        branchNameRequest = BranchNameRequest(worktreeID: id, purpose: purpose)
-    }
-
     /// Renames the worktree's branch with `git branch -m`, which refuses a name that is taken, so
     /// a name claimed after the sheet checked it fails here instead of overwriting anything.
     func renameBranch(of id: Worktree.ID, to name: String) async throws {
@@ -75,5 +70,12 @@ extension AppModel {
     /// The user chose to publish under the generated name, so Publish stops asking.
     func keepGeneratedBranchName(of id: Worktree.ID) {
         mutate { $0.updateWorktree(id: id) { $0.placeholderBranch = nil } }
+    }
+}
+
+extension WindowModel {
+    func requestBranchName(for id: Worktree.ID, purpose: BranchNameRequest.Purpose) {
+        guard readyForSheet() else { return }
+        branchNameRequest = BranchNameRequest(worktreeID: id, purpose: purpose)
     }
 }

@@ -126,7 +126,8 @@ extension AppModel {
                 warnings.append("The worktree was created, but the agent wasn't started. \(error.message)")
             }
         }
-        if command.focus, session == nil { showMainWindow() }
+        // createWorktree selected it in the active window, so that's the one to bring up.
+        if command.focus, session == nil { showActiveWindow() }
         let worktree = workspace.worktree(id: creation.worktreeID).flatMap { worktreeInfo($0) }
         return ControlResponse(result: ControlResult(worktree: worktree, session: session, warnings: warnings.isEmpty ? nil : warnings))
     }
@@ -365,11 +366,19 @@ extension AppModel {
 
     /// A preset makes it a terminal, as it does for New Session with Preset.
     private func startAgent(_ start: AgentStart, in worktreeID: Worktree.ID, focus: Bool) throws(ControlError) -> ControlResult.SessionInfo {
-        guard let id = newSession(in: worktreeID, agent: start.adapter, preset: start.preset, initialPrompt: start.prompt, select: focus),
+        let target = controlWindow(for: worktreeID)
+        guard let id = newSession(in: worktreeID, agent: start.adapter, preset: start.preset, initialPrompt: start.prompt, select: focus, window: target.id),
               let session = workspace.session(id: id), let worktree = workspace.worktree(id: worktreeID)
         else { throw ControlError("The worktree is no longer in Archipel.") }
-        if focus { showMainWindow() }
+        if focus { target.bringForward() }
         return sessionInfo(session, in: worktree)
+    }
+
+    /// Same pick as a jump from a notification: the window showing the worktree, then one on its
+    /// island, then the active one. Always using the active window would yank the worktree out of
+    /// whatever window the user has it open in.
+    private func controlWindow(for worktreeID: Worktree.ID) -> WindowModel {
+        window(id: workspace.windowForJump(to: worktreeID)) ?? activeWindow
     }
 
     // MARK: Opening
@@ -383,8 +392,9 @@ extension AppModel {
                 else { throw ControlError("Only http and https addresses with a host can be opened.") }
                 let worktree = try resolver.worktree(command.worktree)
                 // Always a tab, whatever the setting for links says: the agent asked for Archipel.
-                open(.web(url), in: worktree.id, preview: false, select: command.focus)
-                if command.focus { showMainWindow() }
+                let target = controlWindow(for: worktree.id)
+                open(.web(url), in: worktree.id, window: target.id, preview: false, select: command.focus)
+                if command.focus { target.bringForward() }
                 return ControlResponse(result: ControlResult(opened: url.absoluteString))
 
             case .file(let path, let line, let column):
@@ -405,8 +415,9 @@ extension AppModel {
                 // Asked before opening: an editor already showing the file answers at once, a new one
                 // picks the request up when its text view is built.
                 if let line { EditorReveal.request(url, line: line, column: column) }
-                open(.file(url), in: worktree.id, preview: false, select: command.focus)
-                if command.focus { showMainWindow() }
+                let target = controlWindow(for: worktree.id)
+                open(.file(url), in: worktree.id, window: target.id, preview: false, select: command.focus)
+                if command.focus { target.bringForward() }
                 return ControlResponse(result: ControlResult(opened: url.path))
             }
         } catch {

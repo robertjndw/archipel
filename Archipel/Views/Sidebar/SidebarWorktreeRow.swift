@@ -7,6 +7,8 @@ import SwiftUI
 /// out and swaps the trailing state for a few actions while the pointer is over the row.
 struct SidebarWorktreeRow: View {
     @Environment(AppModel.self) private var model
+    /// Optional: Settings shows rows as a picture of the sidebar, outside any window.
+    @Environment(WindowModel.self) private var window: WindowModel?
     let worktree: Worktree
     let content: WorktreeRowContent
     /// The worktree's sessions when it has several. They are part of this row, so the selection
@@ -63,6 +65,10 @@ struct SidebarWorktreeRow: View {
                 Spacer(minLength: 6)
                 if !density.showsSecondLine, !isMissing {
                     inlineMetadata
+                }
+                // Next to the slot when it has something in it, inside the slot otherwise (see `trailing`).
+                if isOpenElsewhere, showsActions || content.trailing != .none {
+                    openElsewhereGlyph
                 }
                 // Zero height because the spinner is taller than the title's line. It would stretch
                 // the row, and the rows below would jump when the hover actions replace it.
@@ -199,7 +205,7 @@ struct SidebarWorktreeRow: View {
                 .help("New \(model.defaultAgent.displayName) Session")
                 .disabled(isMissing)
                 if model.suggestsArchiving(worktree) {
-                    Button("Archive Worktree", systemImage: "archivebox") { model.requestArchive(of: [worktree]) }
+                    Button("Archive Worktree", systemImage: "archivebox") { model.requestArchive(of: [worktree], in: window) }
                         .help("The pull request was merged. Archive the worktree")
                         .accessibilityIdentifier("sidebar.worktree.archive")
                 }
@@ -214,14 +220,30 @@ struct SidebarWorktreeRow: View {
             .transition(.opacity)
         } else if case .status(let activity) = content.trailing {
             StatusGlyph(activity: activity)
+        } else if isOpenElsewhere {
+            openElsewhereGlyph
         }
+    }
+
+    private var isOpenElsewhere: Bool {
+        window?.isOpenElsewhere(worktree.id) == true
+    }
+
+    private var openElsewhereGlyph: some View {
+        Image(systemName: "macwindow")
+            .imageScale(.small)
+            .foregroundStyle(.tertiary)
+            .help("Open in another window. Select to move it here.")
+            .accessibilityLabel("Open in another window")
+            .transition(.opacity)
     }
 
     /// An AppKit menu, not a SwiftUI `Menu`: the row renders again with every tick of its agents'
     /// activity, and an open `Menu` would be rebuilt each time and close its presets submenu.
     private func showMoreMenu() {
+        guard let window else { return }
         let actions = MenuActions()
-        let menu = SidebarWorktreeMenu.entries(model: model, worktree: worktree, openSettings: openSettings, removing: $removing)
+        let menu = SidebarWorktreeMenu.entries(window: window, worktree: worktree, openSettings: openSettings, removing: $removing)
             .menu(actions: actions)
         isMenuOpen = true
         // popUp blocks until the menu closes, so `actions` lives long enough.
@@ -424,6 +446,7 @@ private extension View {
 /// session; the list itself only ever selects worktrees.
 struct SidebarSessionRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(SidebarPeekModel.self) private var peek: SidebarPeekModel?
     let content: SessionRowContent
     let isInSelectedWorktree: Bool
@@ -433,7 +456,7 @@ struct SidebarSessionRow: View {
 
     var body: some View {
         Button {
-            model.select(session: content.id)
+            window.select(session: content.id)
         } label: {
             HStack(spacing: 7) {
                 Image(symbol: content.agent.adapter.symbolName)
@@ -469,11 +492,11 @@ struct SidebarSessionRow: View {
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("sidebar.session")
         .contextMenu {
-            Button("Show Session", systemImage: "terminal") { model.select(session: content.id) }
+            Button("Show Session", systemImage: "terminal") { window.select(session: content.id) }
             if let session = model.workspace.session(id: content.id) {
                 Divider()
-                SidebarMenuContent(entries: SessionMenuEntries.entries(model: model, session: session, renaming: $renaming) {
-                    model.select(session: content.id)
+                SidebarMenuContent(entries: SessionMenuEntries.entries(window: window, session: session, renaming: $renaming) {
+                    window.select(session: content.id)
                 })
             }
         }
@@ -484,18 +507,19 @@ struct SidebarSessionRow: View {
 
 /// The row's context menu. Its hover "More" button shows the same entries as an AppKit menu.
 struct SidebarWorktreeMenu: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.openSettings) private var openSettings
     let worktree: Worktree
     @Binding var removing: Worktree?
 
     var body: some View {
-        SidebarMenuContent(entries: Self.entries(model: model, worktree: worktree, openSettings: openSettings, removing: $removing))
+        SidebarMenuContent(entries: Self.entries(window: window, worktree: worktree, openSettings: openSettings, removing: $removing))
     }
 
     static func entries(
-        model: AppModel, worktree: Worktree, openSettings: OpenSettingsAction, removing: Binding<Worktree?>
+        window: WindowModel, worktree: Worktree, openSettings: OpenSettingsAction, removing: Binding<Worktree?>
     ) -> [SidebarMenuEntry] {
+        let model = window.app
         var entries: [SidebarMenuEntry] = []
         // Sessions, scripts and the folder actions all need the folder to be there.
         let isMissing = model.missingWorktrees.contains(worktree.id)
@@ -506,6 +530,16 @@ struct SidebarWorktreeMenu: View {
             entries.append(.divider)
         }
         entries += NewSessionButtons.entries(model: model, worktree: worktree.id, openSettings: openSettings).disabled(isMissing)
+        entries.append(.divider)
+        if window.isOpenElsewhere(worktree.id) {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Go to Window"), symbol: "macwindow.on.rectangle") {
+                window.goToWindow(showing: worktree.id)
+            }))
+        } else {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Open in New Window"), symbol: "macwindow.badge.plus") {
+                model.openNewWindow(worktree: worktree.id)
+            }))
+        }
         entries.append(.divider)
         let project = model.project(ofWorktree: worktree.id)
         entries.append(.button(SidebarMenuButton(title: String(localized: "Run"), symbol: "play", isEnabled: !isMissing) {
@@ -522,12 +556,12 @@ struct SidebarWorktreeMenu: View {
             entries.append(.button(SidebarMenuButton(
                 title: String(localized: "Switch Branch…"), symbol: "arrow.triangle.swap", isEnabled: model.isGitAvailable && !isMissing
             ) {
-                model.showBranches(of: worktree.id)
+                window.showBranches(of: worktree.id)
             }))
             // Never possible in the primary checkout, so it is left out there rather than shown dimmed for good.
             if !worktree.isMain {
                 entries.append(.button(SidebarMenuButton(title: String(localized: "Rename Branch…"), symbol: "pencil", isEnabled: model.canRenameBranch(worktree.id)) {
-                    model.requestBranchName(for: worktree.id, purpose: .rename)
+                    window.requestBranchName(for: worktree.id, purpose: .rename)
                 }))
             }
         }
@@ -539,7 +573,7 @@ struct SidebarWorktreeMenu: View {
         // Same source as the row's badge, so the item shows exactly when the badge does.
         if let pullRequest = model.gitState(for: worktree.id)?.pullRequest {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Show Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
-                model.showPullRequest(of: worktree.id)
+                model.showPullRequest(of: worktree.id, in: window)
             }))
             entries.append(.button(SidebarMenuButton(title: String(localized: "Open on \(pullRequest.host.displayName)"), symbol: "safari") {
                 model.openWebLink(pullRequest.url, in: worktree.id)
@@ -557,7 +591,7 @@ struct SidebarWorktreeMenu: View {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Primary Checkout Can't Be Removed"), symbol: "lock", isEnabled: false) {}))
         } else {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Archive Worktree"), symbol: "archivebox", isEnabled: model.canArchive(worktree)) {
-                model.requestArchive(of: [worktree])
+                model.requestArchive(of: [worktree], in: window)
             }))
             entries.append(.button(SidebarMenuButton(title: String(localized: "Remove Worktree…"), symbol: "trash", isDestructive: true) {
                 removing.wrappedValue = worktree
@@ -610,6 +644,7 @@ struct SidebarWorktreeMenu: View {
 /// session would switch the window to it.
 struct SidebarBatchMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     let worktrees: [Worktree]
 
     var body: some View {
@@ -650,11 +685,11 @@ struct SidebarBatchMenu: View {
             let archivable = removable.filter(model.canArchive)
             if !archivable.isEmpty {
                 Button(archivable.count == 1 ? "Archive 1 Worktree" : "Archive \(archivable.count) Worktrees", systemImage: "archivebox") {
-                    model.requestArchive(of: archivable)
+                    model.requestArchive(of: archivable, in: window)
                 }
             }
             Button(removable.count == 1 ? "Remove Worktree…" : "Remove \(removable.count) Worktrees…", systemImage: "trash", role: .destructive) {
-                model.requestRemoval(of: removable)
+                window.requestRemoval(of: removable)
             }
         }
     }
@@ -769,7 +804,7 @@ private struct WorktreeRowsPreview: View {
             }
         }
         .listStyle(.sidebar)
-        .environment(model)
+        .previewEnvironment(model)
     }
 }
 

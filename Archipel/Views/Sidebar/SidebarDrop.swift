@@ -6,8 +6,8 @@ extension View {
     /// Folders dragged from Finder become projects of the selected island, and project headers
     /// dragged along the list change the island's order. Anything else is refused, so the drop
     /// never highlights for files or for the app's own tab drags (which travel as plain strings).
-    func sidebarDrops(to model: AppModel, reorder: ProjectReorderState) -> some View {
-        modifier(SidebarDropModifier(model: model, reorder: reorder))
+    func sidebarDrops(to model: AppModel, window: WindowModel, reorder: ProjectReorderState) -> some View {
+        modifier(SidebarDropModifier(model: model, window: window, reorder: reorder))
     }
 
     /// The same drop for a part of the sidebar that has to take its drags itself. The island
@@ -36,6 +36,8 @@ private enum SidebarDropItem: Transferable {
 @MainActor @Observable
 final class SidebarDropController {
     @ObservationIgnored let model: AppModel
+    /// The window the sidebar is in. Weak, as a view of the window keeps this.
+    @ObservationIgnored weak var window: WindowModel?
     @ObservationIgnored let reorder: ProjectReorderState
     @ObservationIgnored private var lists: [Island.ID: ProjectListAnchor] = [:]
     @ObservationIgnored private var autoscroller = DragAutoscroller()
@@ -53,8 +55,9 @@ final class SidebarDropController {
     @ObservationIgnored private var isLetGo = false
     private(set) var folderTargets: Set<UUID> = []
 
-    init(model: AppModel, reorder: ProjectReorderState) {
+    init(model: AppModel, window: WindowModel, reorder: ProjectReorderState) {
         self.model = model
+        self.window = window
         self.reorder = reorder
     }
 
@@ -62,7 +65,8 @@ final class SidebarDropController {
 
     /// The island whose projects a header drag can reorder. None while the list spans all of them.
     private var island: Island? {
-        model.showsOnlyNeedsMe ? nil : model.selectedIsland
+        guard let window, !window.showsOnlyNeedsMe else { return nil }
+        return window.selectedIsland
     }
 
     /// The project a drag over the sidebar carries, if it is one of the island's. Worktree IDs are
@@ -264,10 +268,13 @@ final class SidebarDropController {
         // Back where it came from, or a drop that brought no project to put anywhere: nothing
         // is left to wait for.
         if landing != nil, !landed { endDrag() }
+        guard let window else { return }
+        // A drop from outside does not make the window key, but it is where the user is working.
+        model.setActiveWindow(window.id)
         if !folders.isEmpty {
-            model.addProjects(folders: folders)
+            model.addProjects(folders: folders, in: window.id)
         } else if let address = remoteRepositoryAddress(in: items) {
-            model.cloneRepository(prefill: address)
+            window.cloneRepository(prefill: address)
         }
     }
 
@@ -325,8 +332,8 @@ private struct SidebarDropModifier: ViewModifier {
     @Environment(\.windowCornerRadius) private var windowRadius
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(model: AppModel, reorder: ProjectReorderState) {
-        _controller = State(initialValue: SidebarDropController(model: model, reorder: reorder))
+    init(model: AppModel, window: WindowModel, reorder: ProjectReorderState) {
+        _controller = State(initialValue: SidebarDropController(model: model, window: window, reorder: reorder))
     }
 
     private static let inset: CGFloat = 4

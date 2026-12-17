@@ -17,7 +17,7 @@ private typealias TabSlot = ReorderDifference<ArchipelCore.Tab.ID, ReorderableSi
 
 struct PaneTabBar: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(LayoutDefaults.showsInspector) private var showInspector = true
+    @Environment(WindowModel.self) private var window
     let worktree: Worktree
     let pane: Pane
     let isFocused: Bool
@@ -169,7 +169,7 @@ struct PaneTabBar: View {
                             case .initial, .active, .ending: isDragSource = true
                             default: isDragSource = false
                             }
-                            model.isDraggingTab = isDragSource
+                            window.isDraggingTab = isDragSource
                         }
                         // reorderContainer only handles this pane's tabs. This picks up tabs
                         // dragged in from other panes.
@@ -177,7 +177,7 @@ struct PaneTabBar: View {
                             let foreign = items.map(\.id).filter { id in !pane.tabs.contains { $0.id == id } }
                             // Taking the last tab of a pane removes that pane and its row, whose
                             // drag session then never reports its end. The drag is over here.
-                            model.isDraggingTab = false
+                            window.isDraggingTab = false
                             move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end)
                         }
                         // One tick per slot the insertion point passes through, never while it stays put.
@@ -241,10 +241,10 @@ struct PaneTabBar: View {
                         Button("Run", systemImage: "play") { model.runProject(in: worktree.id) }
                             .help("Run this project's run script (⌘R)")
                     }
-                    Button(showInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing") { showInspector.toggle() }
+                    Button(window.showsInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing") { window.showsInspector.toggle() }
                         // The one tinted button in the group: it is a toggle, and the tint is its "on".
-                        .foregroundStyle(showInspector ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .help(showInspector ? "Hide Inspector (⌥⌘0)" : "Show Inspector (⌥⌘0)")
+                        .foregroundStyle(window.showsInspector ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .help(window.showsInspector ? "Hide Inspector (⌥⌘0)" : "Show Inspector (⌥⌘0)")
                 }
             }
             .padding(.trailing, 8)
@@ -268,7 +268,7 @@ struct PaneTabBar: View {
         .renameAlert($renaming)
         // The same flag for a source row that goes away by any other way mid-drag.
         .onDisappear {
-            if isDragSource { model.isDraggingTab = false }
+            if isDragSource { window.isDraggingTab = false }
         }
     }
 
@@ -323,8 +323,8 @@ struct PaneTabBar: View {
         }
         if case .session(let id) = tab.content, let session = worktree.sessions.first(where: { $0.id == id }) {
             Divider()
-            SidebarMenuContent(entries: SessionMenuEntries.entries(model: model, session: session, renaming: $renaming) {
-                model.select(tab: tab.id)
+            SidebarMenuContent(entries: SessionMenuEntries.entries(window: window, session: session, renaming: $renaming) {
+                window.select(tab: tab.id)
             })
         }
         if case .file(let url) = tab.content {
@@ -340,7 +340,7 @@ struct PaneTabBar: View {
         if case .diff(let path, _) = tab.content {
             let url = worktree.path.appending(path: path)
             Divider()
-            Button("Open File", systemImage: "doc.text") { model.openFile(url, preview: false) }
+            Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
                 // A deleted file has nothing to open or reveal.
                 .disabled(!FileManager.default.fileExists(atPath: url.path))
             Button("Show in Finder", systemImage: "folder") { model.revealInFinder(url) }
@@ -362,12 +362,12 @@ struct PaneTabBar: View {
             }
         }
         Divider()
-        Button("Close Tab", systemImage: "xmark") { model.close(tab: tab.id) }
+        Button("Close Tab", systemImage: "xmark") { window.close(tab: tab.id) }
         let others = pane.tabs.filter { $0.id != tab.id }
         let right = pane.tabs.drop { $0.id != tab.id }.dropFirst()
-        Button("Close Other Tabs", systemImage: "xmark.circle") { model.close(tabs: others.map(\.id)) }
+        Button("Close Other Tabs", systemImage: "xmark.circle") { window.close(tabs: others.map(\.id)) }
             .disabled(others.isEmpty)
-        Button("Close Tabs to the Right", systemImage: "xmark.rectangle") { model.close(tabs: right.map(\.id)) }
+        Button("Close Tabs to the Right", systemImage: "xmark.rectangle") { window.close(tabs: right.map(\.id)) }
             .disabled(right.isEmpty)
     }
 
@@ -497,6 +497,7 @@ private struct TabButton: View {
 /// would make every tab redraw whenever the bar does. The actions go to the model directly.
 private struct TabButtonContent: View, Equatable {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tab: ArchipelCore.Tab
     let label: TabLabel
@@ -543,14 +544,14 @@ private struct TabButtonContent: View, Equatable {
         // being closed and make closing it pick a neighbour. A background tap target would not
         // work instead: the title and icon sit on top of it and swallow the click.
         .gesture(TapGesture(count: 2).onEnded { if !isOverClose { model.pin(tab: tab.id) } })
-        .simultaneousGesture(TapGesture().onEnded { if !isOverClose { model.select(tab: tab.id) } })
+        .simultaneousGesture(TapGesture().onEnded { if !isOverClose { window.select(tab: tab.id) } })
         .onHover { hovering in
             isHovered = hovering
         }
         // SwiftUI has no middle-click gesture.
         .localEventMonitor(.otherMouseUp, while: isHovered) { event in
             guard event.buttonNumber == 2 else { return false }
-            model.close(tab: tab.id)
+            window.close(tab: tab.id)
             return true
         }
         .help(label.detail ?? label.title)
@@ -563,8 +564,8 @@ private struct TabButtonContent: View, Equatable {
         // On macOS 27.0.1 the activation point lands on the status glyph, right where the close
         // button shows up on hover, so XCUITest and VoiceOver clicks closed the tab.
         .accessibilityActivationPoint(.center)
-        .accessibilityAction(.default) { model.select(tab: tab.id) }
-        .accessibilityAction(named: "Close Tab") { model.close(tab: tab.id) }
+        .accessibilityAction(.default) { window.select(tab: tab.id) }
+        .accessibilityAction(named: "Close Tab") { window.close(tab: tab.id) }
     }
 
     private var title: some View {
@@ -634,7 +635,7 @@ private struct TabButtonContent: View, Equatable {
                 }
             }
             .modifier(SwapEffect(isShown: !isHovered, reduceMotion: reduceMotion))
-            Button { model.close(tab: tab.id) } label: {
+            Button { window.close(tab: tab.id) } label: {
                 Image(systemName: "xmark")
                     .imageScale(.small)
                     // The whole slot is the target, not just the glyph, so a click a little off
@@ -895,7 +896,7 @@ private struct PaneTabBarPreview: View {
     var background = Color(nsColor: .textBackgroundColor)
 
     var body: some View {
-        if let worktree = model.selectedWorktree {
+        if let worktree = model.activeWindow.openWorktree {
             let pane = worktree.panes[paneIndex]
             PaneTabBar(
                 worktree: worktree,
@@ -904,7 +905,7 @@ private struct PaneTabBarPreview: View {
                 isLeading: isLeading,
                 background: background
             )
-            .environment(model)
+            .previewEnvironment(model)
         }
     }
 }
@@ -960,7 +961,7 @@ private func previewTabBars() -> some View {
         TabButtonContent(tab: tab, label: unsaved, isSelected: false, isActive: true, width: 180)
     }
     .padding()
-    .environment(AppModel.preview())
+    .previewEnvironment(AppModel.preview())
 }
 #endif
 
@@ -973,6 +974,7 @@ private func previewTabBars() -> some View {
 /// Same items as `NewSessionButtons`. Change one, change the other.
 private struct NewSessionMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
     @Environment(\.openSettings) private var openSettings
     let worktree: Worktree.ID
     let pane: Pane.ID
@@ -985,7 +987,7 @@ private struct NewSessionMenu: View {
             .overlay(ContextMenuCatcher(menu: makeMenu))
             .help("New Session")
             .accessibilityIdentifier("pane.newSession")
-            .popoverTip(showsTip ? SidebarTips.group.currentTip as? ChatTip : nil, arrowEdge: .top)
+            .popoverTip(showsTip && window.isActive ? SidebarTips.group.currentTip as? ChatTip : nil, arrowEdge: .top)
             .tipViewStyle(CompactTipStyle())
     }
 
@@ -1057,7 +1059,7 @@ private struct NewSessionMenu: View {
         }
         if !model.historyAgents.isEmpty {
             menu.addItem(.separator())
-            let history = actions.item(String(localized: "History…")) { model.showHistory() }
+            let history = actions.item(String(localized: "History…")) { [window] in window.showHistory() }
             history.identifier = NSUserInterfaceItemIdentifier("pane.newSession.history")
             menu.addItem(history)
         }

@@ -10,8 +10,9 @@ import InspectorUI
 /// session-based routes do not know where they belong; these go by the run's worktree instead.
 @MainActor
 enum RunWorkspaceActions {
-    static func showChanges() {
-        LayoutDefaults.revealInspector(.changes)
+    /// Does nothing without a window, as in a preview.
+    static func showChanges(in window: WindowModel?) {
+        window?.revealInspector(.changes)
     }
 
     /// The working-tree diff of a file the run changed, or the file itself when git sees no change

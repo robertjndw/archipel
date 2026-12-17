@@ -53,10 +53,10 @@ extension AppModel {
     }
 
     /// A push of a branch that still has its generated name asks for the real one first, see
-    /// `needsBranchName(_:)`. The name sheet pushes once it is answered.
-    func sync(_ action: SyncAction, worktree id: Worktree.ID) {
+    /// `needsBranchName(_:)`, in `window`. The name sheet pushes once it is answered.
+    func sync(_ action: SyncAction, worktree id: Worktree.ID, askingIn window: WindowModel) {
         if action == .push, needsBranchName(id) {
-            requestBranchName(for: id, purpose: .publish)
+            window.requestBranchName(for: id, purpose: .publish)
             return
         }
         Task { await performSync(action, worktree: id) }

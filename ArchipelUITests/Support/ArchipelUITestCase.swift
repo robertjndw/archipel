@@ -145,13 +145,54 @@ class ArchipelUITestCase: XCTestCase {
 
     // MARK: Common elements
 
-    /// By identifier: the title follows the selected worktree.
-    var mainWindow: XCUIElement { app.windows.matching(identifier: "main").element(boundBy: 0) }
+    /// SwiftUI names the windows of the one `WindowGroup` `main-AppWindow-1`, `-2` and so on, in
+    /// the order they open, so the number says nothing about what a window shows. Settings and the
+    /// like never start this way.
+    private static let mainWindowPrefix = "main-AppWindow"
 
-    /// The title names the selected worktree as "project - branch", which makes it the quickest
-    /// way to tell which one the window shows.
+    /// In the order the accessibility tree lists them.
+    var mainWindows: XCUIElementQuery {
+        app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@", Self.mainWindowPrefix))
+    }
+
+    /// Found by identifier because the title follows the selected worktree. With several windows
+    /// open this is whichever the tree lists first; tests that open more use `mainWindow(titled:)`
+    /// or `window(identifier:)`.
+    var mainWindow: XCUIElement { mainWindows.element(boundBy: 0) }
+
+    /// The title is "project - branch" of the selected worktree. It is only unique while no other
+    /// window shows the same worktree, and a window waiting for one still carries its name.
     func mainWindow(titled title: String) -> XCUIElement {
-        app.windows.matching(NSPredicate(format: "identifier == %@ AND title == %@", "main", title)).element(boundBy: 0)
+        app.windows.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND title == %@", Self.mainWindowPrefix, title)).element(boundBy: 0)
+    }
+
+    /// The identifier lasts as long as the window, so a test can follow one window while worktrees
+    /// move between it and another.
+    func window(identifier: String) -> XCUIElement {
+        app.windows.matching(identifier: identifier).element(boundBy: 0)
+    }
+
+    var mainWindowIdentifiers: [String] {
+        mainWindows.allElementsBoundByIndex.map(\.identifier)
+    }
+
+    /// Opens a second window with ⌘N and returns both, the old one first. The new one is in front.
+    func openSecondWindow(file: StaticString = #filePath, line: UInt = #line) -> (first: XCUIElement, second: XCUIElement) {
+        let before = mainWindowIdentifiers
+        XCTAssertEqual(before.count, 1, "Expected a single window to start from.", file: file, line: line)
+        app.typeKey("n", modifierFlags: .command)
+        var added: String?
+        waitUntil("a second window is open", file: file, line: line) {
+            added = self.mainWindowIdentifiers.first { !before.contains($0) }
+            return added != nil
+        }
+        return (window(identifier: before[0]), window(identifier: added ?? ""))
+    }
+
+    /// Clicks the title bar, where no control can swallow the click. Typing and the menus act on
+    /// the front window.
+    func bringToFront(_ window: XCUIElement) {
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 10)).click()
     }
 
     func menuItem(_ menu: String, _ item: String) -> XCUIElement {

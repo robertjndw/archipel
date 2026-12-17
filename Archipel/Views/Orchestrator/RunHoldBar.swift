@@ -35,6 +35,8 @@ struct RunBars: View, Equatable {
             && lhs.shownTranscript == rhs.shownTranscript
     }
 
+    /// Optional, so the previews can go without one.
+    @Environment(WindowModel.self) private var window: WindowModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The height the bars take below the detail, which trails their own height while it animates.
     @State private var shownHeight: CGFloat = 0
@@ -162,14 +164,14 @@ struct RunBars: View, Equatable {
             return actions
         case .signOff:
             return [
-                RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges() },
+                RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges(in: window) },
                 RunBarAction(String(localized: "Continue"), id: "orchestrator.action.continue", isProminent: true) { engine.signOff() },
             ]
         case .stalled(let id):
             return (id.isEmpty ? [] : [retry(id, false)]) + [resume(String(localized: "Keep Waiting"))]
         case .reviewCapReached:
             return [
-                RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges() },
+                RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges(in: window) },
                 RunBarAction(String(localized: "Continue Anyway"), id: "orchestrator.action.continue", isProminent: true) { engine.resume() },
             ]
         case .checkFailed(let id):

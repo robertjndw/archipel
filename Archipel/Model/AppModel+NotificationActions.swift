@@ -163,8 +163,7 @@ extension AppModel {
     }
 
     private func bringForward(_ id: Session.ID) {
-        showMainWindow()
-        select(session: id)
+        jump(to: id)
     }
 
     // MARK: Holding back while sharing

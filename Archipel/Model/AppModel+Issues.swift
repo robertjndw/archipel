@@ -73,7 +73,9 @@ extension AppModel {
     ///
     /// Cancellable until git starts adding the worktree. After that the worktree exists and the
     /// agent starts with it, so a late Cancel never leaves a worktree without the issue's session.
-    func createWorktree(in project: Project, issue: Issue, from tracker: IssueTracker, creating: () -> Void = {}) async throws -> IssueWorktreeCreation {
+    /// `window` is where both are selected, nil for the active window.
+    func createWorktree(in project: Project, issue: Issue, from tracker: IssueTracker, window: WindowPlace.ID? = nil, creating: () -> Void = {}) async throws -> IssueWorktreeCreation {
+        let window = window ?? activeWindowID
         try requireGit()
         let current = try await self.issue(issue.id, for: project, from: tracker)
         try Task.checkCancellation()
@@ -90,11 +92,11 @@ extension AppModel {
         guard let branch = GitClient.numberedBranchNames(base).first(where: { !isTaken($0, worktreePath(for: project, branch: $0)) }) else {
             throw GitError(message: String(localized: "Every branch name for this issue up to \(base)-100 is taken."))
         }
-        let creation = try await createWorktree(in: project, branch: branch, createBranch: true)
+        let creation = try await createWorktree(in: project, branch: branch, createBranch: true, window: window)
         // No await between the worktree appearing and this, so the setup script's tab, started
         // with the worktree, is never left selected over the agent.
         let agent = promptAgent
-        if let agent { newSession(in: creation.worktreeID, agent: agent, initialPrompt: prompt) }
+        if let agent { newSession(in: creation.worktreeID, agent: agent, initialPrompt: prompt, window: window) }
         return IssueWorktreeCreation(creation: creation, agent: agent)
     }
 

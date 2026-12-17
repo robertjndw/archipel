@@ -53,9 +53,13 @@ extension AppModel {
 
     private func showDropTarget(of tabID: Tab.ID) -> Session.ID? {
         guard let tab = workspace.tab(id: tabID), let session = dropTargetSession(of: tab) else { return nil }
-        select(tab: tabID)
-        if let pane = workspace.worktree(containingTab: tabID)?.panes.first(where: { $0.tabs.contains { $0.id == tabID } }) {
-            focus(pane: pane.id)
+        // The window the tab is in, which a drop from another app does not make key.
+        let worktree = workspace.worktree(containingTab: tabID)
+        let window = worktree.flatMap { workspace.window(holding: $0.id) }.flatMap { self.window(id: $0.id) } ?? activeWindow
+        setActiveWindow(window.id)
+        window.select(tab: tabID)
+        if let pane = worktree?.panes.first(where: { $0.tabs.contains { $0.id == tabID } }) {
+            window.focus(pane: pane.id)
         }
         if let chat = chats[session] {
             chat.requestComposerFocus()
