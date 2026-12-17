@@ -23,6 +23,9 @@
 		AA000000000000000000010E /* ChatUI in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020A /* ChatUI */; };
 		AA000000000000000000010F /* SuggestionKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020B /* SuggestionKit */; };
 		AA0000000000000000000110 /* UISupport in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020C /* UISupport */; };
+		AA0000000000000000000111 /* archipel-cli in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000307 /* archipel-cli */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		AA0000000000000000000112 /* ControlKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020D /* ControlKit */; };
+		AA0000000000000000000113 /* ControlKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020E /* ControlKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -40,6 +43,13 @@
 			remoteGlobalIDString = AA0000000000000000000501;
 			remoteInfo = Archipel;
 		};
+		AA0000000000000000000403 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0000000000000000000504;
+			remoteInfo = "archipel-cli";
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -50,6 +60,7 @@
 			dstSubfolderSpec = 1;
 			files = (
 				AA0000000000000000000104 /* archipel-hook in Embed Helpers */,
+				AA0000000000000000000111 /* archipel-cli in Embed Helpers */,
 			);
 			name = "Embed Helpers";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -70,6 +81,7 @@
 /* Begin PBXFileReference section */
 		AA0000000000000000000301 /* Archipel.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Archipel.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000302 /* archipel-hook */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-hook"; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000307 /* archipel-cli */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-cli"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000303 /* ghostty */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ghostty; path = "Vendor/ghostty-resources/ghostty"; sourceTree = "<group>"; };
 		AA0000000000000000000304 /* terminfo */ = {isa = PBXFileReference; lastKnownFileType = folder; name = terminfo; path = "Vendor/ghostty-resources/terminfo"; sourceTree = "<group>"; };
 		AA0000000000000000000305 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Signing.xcconfig; path = Configs/Signing.xcconfig; sourceTree = "<group>"; };
@@ -106,6 +118,12 @@
 			path = ArchipelUITests;
 			sourceTree = "<group>";
 		};
+		AA0000000000000000000704 /* archipel-cli */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = "archipel-cli";
+			path = "Packages/ArchipelKit/Sources/archipel-cli";
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -123,6 +141,7 @@
 				AA000000000000000000010E /* ChatUI in Frameworks */,
 				AA000000000000000000010F /* SuggestionKit in Frameworks */,
 				AA0000000000000000000110 /* UISupport in Frameworks */,
+				AA0000000000000000000112 /* ControlKit in Frameworks */,
 				AA000000000000000000010B /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -142,6 +161,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000804 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000113 /* ControlKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -151,6 +178,7 @@
 				AA0000000000000000000305 /* Signing.xcconfig */,
 				AA0000000000000000000701 /* Archipel */,
 				AA0000000000000000000702 /* archipel-hook */,
+				AA0000000000000000000704 /* archipel-cli */,
 				AA0000000000000000000703 /* ArchipelUITests */,
 				AA0000000000000000000903 /* Ghostty Resources */,
 				AA0000000000000000000902 /* Products */,
@@ -162,6 +190,7 @@
 			children = (
 				AA0000000000000000000301 /* Archipel.app */,
 				AA0000000000000000000302 /* archipel-hook */,
+				AA0000000000000000000307 /* archipel-cli */,
 				AA0000000000000000000306 /* ArchipelUITests.xctest */,
 			);
 			name = Products;
@@ -193,6 +222,7 @@
 			);
 			dependencies = (
 				AA0000000000000000000D01 /* PBXTargetDependency */,
+				AA0000000000000000000D03 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000701 /* Archipel */,
@@ -209,6 +239,7 @@
 				AA000000000000000000020A /* ChatUI */,
 				AA000000000000000000020B /* SuggestionKit */,
 				AA000000000000000000020C /* UISupport */,
+				AA000000000000000000020D /* ControlKit */,
 				AA0000000000000000000207 /* Sparkle */,
 			);
 			productName = Archipel;
@@ -257,6 +288,28 @@
 			productReference = AA0000000000000000000306 /* ArchipelUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		AA0000000000000000000504 /* archipel-cli */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000A05 /* Build configuration list for PBXNativeTarget "archipel-cli" */;
+			buildPhases = (
+				AA0000000000000000000B04 /* Sources */,
+				AA0000000000000000000804 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AA0000000000000000000704 /* archipel-cli */,
+			);
+			name = "archipel-cli";
+			packageProductDependencies = (
+				AA000000000000000000020E /* ControlKit */,
+			);
+			productName = "archipel-cli";
+			productReference = AA0000000000000000000307 /* archipel-cli */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -288,6 +341,7 @@
 			targets = (
 				AA0000000000000000000501 /* Archipel */,
 				AA0000000000000000000502 /* archipel-hook */,
+				AA0000000000000000000504 /* archipel-cli */,
 				AA0000000000000000000503 /* ArchipelUITests */,
 			);
 		};
@@ -327,6 +381,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000B04 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -339,6 +400,11 @@
 			isa = PBXTargetDependency;
 			target = AA0000000000000000000501 /* Archipel */;
 			targetProxy = AA0000000000000000000402 /* PBXContainerItemProxy */;
+		};
+		AA0000000000000000000D03 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0000000000000000000504 /* archipel-cli */;
+			targetProxy = AA0000000000000000000403 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -561,6 +627,36 @@
 			};
 			name = UITests;
 		};
+		AA0000000000000000000F0D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).cli";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		AA0000000000000000000F0E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).cli";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		AA0000000000000000000F0F /* UITests */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).cli";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = UITests;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -600,6 +696,16 @@
 				AA0000000000000000000F0A /* Debug */,
 				AA0000000000000000000F0B /* Release */,
 				AA0000000000000000000F0C /* UITests */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000A05 /* Build configuration list for PBXNativeTarget "archipel-cli" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000F0D /* Debug */,
+				AA0000000000000000000F0E /* Release */,
+				AA0000000000000000000F0F /* UITests */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -677,6 +783,14 @@
 		AA000000000000000000020C /* UISupport */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = UISupport;
+		};
+		AA000000000000000000020D /* ControlKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ControlKit;
+		};
+		AA000000000000000000020E /* ControlKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ControlKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

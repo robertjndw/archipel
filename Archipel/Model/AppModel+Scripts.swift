@@ -45,7 +45,10 @@ extension AppModel {
     /// second dev server does not fight the first over its port). That includes a tab restored
     /// after a relaunch, which is a plain shell until the script is run in it again. The script is
     /// read again each time, so edits in the settings apply on the next run.
-    func startScript(_ kind: ScriptRun.Kind, in worktreeID: Worktree.ID) {
+    ///
+    /// With `select` false the script runs without its tab being brought forward, for a worktree
+    /// made from the command line.
+    func startScript(_ kind: ScriptRun.Kind, in worktreeID: Worktree.ID, select: Bool = true) {
         guard let worktree = workspace.worktree(id: worktreeID), let project = project(ofWorktree: worktreeID) else { return }
         let command = switch kind {
         case .setup: project.scripts.setupCommand
@@ -56,7 +59,7 @@ extension AppModel {
 
         if let existing = worktree.sessions.first(where: { $0.script == kind }) {
             scriptSessions[existing.id] = run
-            select(session: existing.id)
+            if select { self.select(session: existing.id) }
             // No confirmation: running the script again is itself the request to stop the last run.
             restartSessionNow(existing.id)
             return
@@ -66,6 +69,10 @@ extension AppModel {
         let session = Session(title: kind.title, hasCustomTitle: true, agent: .shell, script: kind)
         // Registered before the session exists in the workspace, since selecting it starts it.
         scriptSessions[session.id] = run
+        guard select else {
+            addSessionInBackground(session, to: worktreeID)
+            return
+        }
         changingSelection {
             _ = $0.addSession(session, to: worktreeID)
             $0.selectSession(session.id)

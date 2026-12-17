@@ -134,6 +134,28 @@ Both are off until you turn them on under Settings > Features.
   tasks, agents work through them and a reviewer checks their work. Start a run
   with <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd>.
 
+## Command line
+
+The `archipel` command lets a script or an agent ask the running app to do what you do
+by hand: make a worktree, start an agent in it, open a file.
+
+```sh
+archipel worktree list
+archipel worktree create fix/login --agent claude --prompt "Fix the login redirect"
+archipel session start --worktree fix/login --agent codex
+archipel open Sources/App/Login.swift:42
+```
+
+Every session Archipel starts has the command already, and `archipel guide` prints a
+guide for agents. For other terminals, Settings > General can link it into
+`~/.local/bin` and install a short skill that points Claude, Codex and OpenCode at the
+guide. Commands leave your selection alone unless you pass `--focus`.
+
+The command talks to Archipel over a Unix socket, the same way the hooks do, so any
+program running as you can use it. An agent can also start another agent, with your
+default or a preset you name. If you don't want that, turn the command off in
+Settings > General.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |
@@ -262,12 +284,12 @@ with your own team, copy `Configs/Local.xcconfig.example` to `Configs/Local.xcco
 ### Debug builds next to an installed copy
 
 Debug builds are a separate app, "Archipel Dev" with the bundle id
-`<bundle id>.debug`. They keep their own settings and their own workspace and hook
-socket in `~/Library/Application Support/Archipel Dev`, so they can run next to an
-installed release without touching its data.
+`<bundle id>.debug`. They keep their own settings and their own workspace, hook
+socket and control socket in `~/Library/Application Support/Archipel Dev`, so they
+can run next to an installed release without touching its data.
 
 Set `ARCHIPEL_SUPPORT_DIR` to run a build against a throwaway workspace file and
-hook socket instead. Keep the path short, because Unix socket paths
+sockets instead. Keep the path short, because Unix socket paths
 are limited to about 100 bytes and agent status stops working beyond that.
 
 ```sh
@@ -283,14 +305,15 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
   up without touching the project.
 - `Packages/ArchipelKit` - `ArchipelCore` (model, status logic, persistence),
   `AgentKit` (agent launch commands, hook decoding, hook socket server),
+  `ControlKit` (the `archipel` command's protocol, parser and socket server),
   `GitKit` (async wrapper over git: status, staging, diffs, branches, worktrees),
   `ACPKit` (the Agent Client Protocol client and the adapter registry),
   `ChatUI` (the chat view), `SuggestionKit` (the text Smart Suggestions writes),
   `InspectorUI` (the Files and Changes sidebar), `EditorUI` (the file editor
   and the side-by-side diff view; syntax highlighting comes from highlight.js
   through the HighlighterSwift package), `UISupport` (view helpers those two
-  share) and the `archipel-hook` helper that
-  agents call. Run `swift test` here. `editor-demo` opens an editor or diff
+  share) and the `archipel-hook` and `archipel-cli` helpers, which agents and
+  terminals call. Run `swift test` here. `editor-demo` opens an editor or diff
   in a window of its own.
 - `ArchipelUITests/` - end-to-end tests that drive the real app against a
   throwaway workspace and fixture git repositories. Run them with

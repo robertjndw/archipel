@@ -184,7 +184,7 @@ extension AppModel {
 
     private func makeRunChat(agent: AgentKind, folder: URL, resuming: String?) async -> ChatSession? {
         guard let adapter = agentRegistry.adapter(id: agent.rawValue), adapter.acp != nil,
-              let launcher = await chatLauncher(for: adapter)
+              let launcher = await chatLauncher(for: adapter, forSession: true)
         else { return nil }
         return ChatSession(configuration: chatOpener.configuration(
             for: .run(

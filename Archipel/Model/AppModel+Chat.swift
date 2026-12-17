@@ -66,7 +66,7 @@ extension AppModel {
                 apply(.processExited(code: 127), to: id)
                 return
             }
-            guard let launcher = chatLauncher(for: adapter, inPATH: path, exported: exported) else { return }
+            guard let launcher = chatLauncher(for: adapter, inPATH: path, exported: exported, forSession: true) else { return }
             let chat = ChatSession(configuration: chatOpener.configuration(
                 for: .conversation(
                     folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)),
@@ -91,14 +91,19 @@ extension AppModel {
 
     /// The launcher Settings uses to show and update an agent's chat adapter, outside any session.
     /// Nil for an agent without chat, and in previews, which have no registry.
-    func chatLauncher(for adapter: any AgentAdapter) async -> ChatLauncher? {
-        chatLauncher(for: adapter, inPATH: await loginPATH.value, exported: await LoginEnvironment.exported.value ?? [:])
+    ///
+    /// `forSession` is for an agent that works for the user, such as one of a run, which gets what
+    /// terminal sessions get to reach the app (`commandLineSessionEnvironment`). One that lists
+    /// conversations or writes a suggestion works for the app and has no use for it.
+    func chatLauncher(for adapter: any AgentAdapter, forSession: Bool = false) async -> ChatLauncher? {
+        chatLauncher(for: adapter, inPATH: await loginPATH.value, exported: await LoginEnvironment.exported.value ?? [:], forSession: forSession)
     }
 
     /// Synchronous once the PATH and the shell's exports are known, so `launchChat` can build it
     /// without a suspension between its staleness checks and storing the chat.
-    private func chatLauncher(for adapter: any AgentAdapter, inPATH path: String, exported: [String: String]) -> ChatLauncher? {
+    private func chatLauncher(for adapter: any AgentAdapter, inPATH path: String, exported: [String: String], forSession: Bool) -> ChatLauncher? {
         guard let sources = chatAgents, let support = adapter.acp else { return nil }
+        let commandLine: (variables: [String: String], pathPrefix: String?) = forSession ? commandLineSessionEnvironment : ([:], nil)
         let chosen = settings.executablePath(for: adapter.id).map { Self.locateExecutable(adapter, override: $0, inPATH: path) }
         let cliPath = chosen?.path ?? LoginEnvironment.locate(adapter.executableName, inPATH: path)
         return ChatLauncher(
@@ -107,6 +112,8 @@ extension AppModel {
             cliPath: cliPath.map { URL(fileURLWithPath: $0) },
             loginPATH: path,
             shellEnvironment: LoginShellEnvironment.sessionVariables(from: exported),
+            sessionEnvironment: commandLine.variables,
+            sessionPATHPrefix: commandLine.pathPrefix,
             locate: { name in LoginEnvironment.locate(name, inPATH: path).map { URL(fileURLWithPath: $0) } },
             registry: sources.registry,
             installer: sources.installer
