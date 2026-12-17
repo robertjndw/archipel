@@ -1,0 +1,752 @@
+import AppKit
+import ArchipelCore
+import Foundation
+import GitKit
+
+/// Something in the archive, for the list that restores and deletes it.
+struct ArchiveEntry: Identifiable {
+    enum Kind {
+        /// With the live project it belongs to, which is where it comes back.
+        case worktree(ArchivedWorktree, project: Project)
+        case island(ArchivedIsland)
+    }
+
+    let kind: Kind
+
+    var id: UUID {
+        switch kind {
+        case .worktree(let archived, _): archived.id
+        case .island(let archived): archived.id
+        }
+    }
+
+    var archivedAt: Date {
+        switch kind {
+        case .worktree(let archived, _): archived.archivedAt
+        case .island(let archived): archived.archivedAt
+        }
+    }
+
+    var title: String {
+        switch kind {
+        case .worktree(let archived, _): archived.worktree.displayName
+        case .island(let archived): archived.island.name
+        }
+    }
+}
+
+/// An archive waiting for confirmation. The text is fixed when it is requested, so the dialog does
+/// not change while it is open and agents finish.
+struct ArchiveConfirmation: Identifiable {
+    enum Target {
+        case worktrees([Worktree.ID])
+        case island(Island.ID)
+    }
+
+    let id = UUID()
+    let target: Target
+    let title: String
+    let message: String
+    let confirmLabel: String
+    /// Set when confirming loses something for good. Archiving alone can be undone, so its button
+    /// is not a red one.
+    let isDestructive: Bool
+}
+
+/// What the line above the island switcher says about the last archive: that it is under way, that
+/// it is done and can be undone, or that it is being undone.
+struct ArchiveNotice: Equatable {
+    enum Target: Equatable {
+        case worktrees([Worktree.ID])
+        case island(Island.ID)
+    }
+
+    enum Phase {
+        case archiving, archived, restoring
+    }
+
+    /// Tells an archive that finishes whether the notice is still about it.
+    var id = UUID()
+    var phase: Phase
+    var target: Target
+    /// The worktree or island, or how many worktrees.
+    var subject: String
+
+    var text: String {
+        switch phase {
+        case .archiving: String(localized: "Archiving \(subject)…")
+        case .archived: String(localized: "Archived \(subject)")
+        case .restoring: String(localized: "Restoring \(subject)…")
+        }
+    }
+}
+
+/// Deleting something from the archive, which cannot be undone.
+struct ArchiveDeletionRequest: Identifiable {
+    enum Target {
+        case worktree(Worktree.ID)
+        case island(Island.ID)
+    }
+
+    let id = UUID()
+    let target: Target
+    let title: String
+    let message: String
+}
+
+/// Archiving takes a worktree out of the sidebar and deletes its folder, after its uncommitted and
+/// untracked files went into a ref of the repository (see `GitClient+Archive`). Everything else
+/// about it stays on its project, so restoring brings it back with its sessions. An archived island
+/// is only hidden; nothing on disk changes.
+///
+/// Archives, restores and deletions run one at a time through `archiveQueue`. They take git's
+/// locks on the same repository (`git worktree` bookkeeping, packed refs), and the folder of one
+/// can be the path another is about to recreate.
+extension AppModel {
+    // MARK: Listing
+
+    /// Archived worktrees of live projects and archived islands, newest first. A worktree still on
+    /// its way in is left out: until its folder is gone it can neither be restored nor deleted. One
+    /// being deleted is left out too, and comes back if that fails.
+    var archiveEntries: [ArchiveEntry] {
+        let worktrees = workspace.islands.flatMap(\.projects).flatMap { project in
+            project.archivedWorktrees
+                .filter { !archivingWorktrees.contains($0.id) && !deletingArchivedWorktrees.contains($0.id) }
+                .map { ArchiveEntry(kind: .worktree($0, project: project)) }
+        }
+        let islands = workspace.archivedIslands.map { ArchiveEntry(kind: .island($0)) }
+        return (worktrees + islands).sorted { $0.archivedAt > $1.archivedAt }
+    }
+
+    /// `window` is the one the list opens in, nil for the active window.
+    func showArchive(in window: WindowModel? = nil) {
+        (window ?? activeWindow).present(.archive)
+    }
+
+    /// Called when the dialog that asks about a deletion has gone, whatever the answer was. The
+    /// list had to make room for it and comes back, so several entries can go one after the other.
+    func returnToArchive(in window: WindowModel) {
+        guard window.returnsToArchive else { return }
+        window.returnsToArchive = false
+        // A turn later: AppKit still counts the dialog as attached while it says it ended.
+        Task {
+            if archiveEntries.isEmpty { window.focusFocusedTabSoon() } else { showArchive(in: window) }
+        }
+    }
+
+    // MARK: The notice in the sidebar
+
+    /// How long an archive offers Undo before the notice goes. Edit > Undo still works after it.
+    private static let archiveNoticeDuration = Duration.seconds(8)
+
+    /// Shows `notice` in place of any other.
+    private func show(_ notice: ArchiveNotice) {
+        archiveNotice = notice
+        holdArchiveNotice(false)
+        // Only the outcome is worth interrupting VoiceOver for.
+        if notice.phase == .archived { CommandPaletteModel.announce(notice.text) }
+    }
+
+    /// The pointer on the notice keeps it up, and starts its time over when it leaves.
+    func holdArchiveNotice(_ isHeld: Bool) {
+        archiveNoticeExpiry?.cancel()
+        archiveNoticeExpiry = nil
+        guard !isHeld, let notice = archiveNotice, notice.phase == .archived else { return }
+        archiveNoticeExpiry = Task { [weak self] in
+            try? await Task.sleep(for: Self.archiveNoticeDuration)
+            guard !Task.isCancelled, self?.archiveNotice == notice else { return }
+            self?.archiveNotice = nil
+        }
+    }
+
+    /// Its Undo would find nothing once the thing was restored or deleted some other way.
+    private func dropArchiveNotice(about target: ArchiveNotice.Target) {
+        guard let notice = archiveNotice, notice.phase == .archived else { return }
+        let isStale = switch (notice.target, target) {
+        case (.worktrees(let shown), .worktrees(let gone)): !Set(shown).isDisjoint(with: gone)
+        case (.island(let shown), .island(let gone)): shown == gone
+        default: false
+        }
+        if isStale { archiveNotice = nil }
+    }
+
+    private static func noticeSubject(names: [String]) -> String {
+        names.count == 1 ? names[0] : String(localized: "\(names.count) worktrees")
+    }
+
+    // MARK: Archiving worktrees
+
+    /// True for a worktree whose branch was merged, so it is likely done with. Its row then
+    /// offers Archive next to New Session.
+    func suggestsArchiving(_ worktree: Worktree) -> Bool {
+        guard let lookup = gitState(for: worktree.id)?.pullRequestLookup, lookup.branch == worktree.branch,
+              lookup.pullRequest?.state == .merged
+        else { return false }
+        return canArchive(worktree)
+    }
+
+    /// Archiving deletes the folder, so it needs git, a folder, and a workspace that can be saved:
+    /// the entry on disk is the only thing that knows how to bring the folder back.
+    func canArchive(_ worktree: Worktree) -> Bool {
+        !worktree.isMain && canSave && isGitAvailable
+            && !missingWorktrees.contains(worktree.id)
+            && !archivingWorktrees.contains(worktree.id)
+            && workspace.worktree(id: worktree.id) != nil
+    }
+
+    /// Archives the worktrees one after the other, asking first when that stops an agent at work
+    /// or discards unsaved edits. Ones that cannot be archived are skipped. One undo brings back
+    /// all that were archived. `window` is the one that asks, nil for the active window.
+    func requestArchive(of worktrees: [Worktree], in window: WindowModel? = nil) {
+        let archivable = worktrees.filter(canArchive)
+        guard !archivable.isEmpty else { return }
+        let working = archivable.reduce(0) { $0 + busySessionCount(in: $1.id) }
+        let unsaved = archivable.flatMap { unsavedDocuments(under: $0.path) }
+        guard working > 0 || !unsaved.isEmpty else { return archive(archivable.map(\.id)) }
+        let window = window ?? activeWindow
+        guard window.readyForSheet() else { return }
+        window.archiveConfirmation = Self.confirmation(archiving: archivable, working: working, unsaved: unsaved)
+    }
+
+    func resolve(_ confirmation: ArchiveConfirmation) {
+        switch confirmation.target {
+        case .worktrees(let ids):
+            archive(ids)
+        case .island(let id):
+            // Checked again, since things may have changed while the dialog was open.
+            if let island = workspace.island(id: id), canArchive(island) { archiveIsland(id) }
+        }
+    }
+
+    private func archive(_ ids: [Worktree.ID]) {
+        let worktrees = ids.compactMap { workspace.worktree(id: $0) }.filter(canArchive)
+        guard !worktrees.isEmpty else { return }
+        archivingWorktrees.formUnion(worktrees.map(\.id))
+        let notice = ArchiveNotice(
+            phase: .archiving, target: .worktrees(worktrees.map(\.id)), subject: Self.noticeSubject(names: worktrees.map(\.displayName))
+        )
+        show(notice)
+        Task {
+            var archived: [Worktree.ID] = []
+            var failures: [(name: String, reason: String)] = []
+            for worktree in worktrees {
+                do {
+                    try await inArchiveQueue { try await self.archiveNow(worktree.id) }
+                    archived.append(worktree.id)
+                } catch is CancellationError {
+                    // Removed, or taken along with its project or island, while it was archived.
+                } catch {
+                    failures.append((name: worktree.displayName, reason: error.localizedDescription))
+                }
+                archivingWorktrees.remove(worktree.id)
+            }
+            if !archived.isEmpty { registerArchiveUndo(of: archived) }
+            // A later archive may have taken the line over.
+            if archiveNotice?.id == notice.id {
+                if archived.isEmpty {
+                    archiveNotice = nil
+                } else {
+                    let names = worktrees.filter { archived.contains($0.id) }.map(\.displayName)
+                    show(ArchiveNotice(id: notice.id, phase: .archived, target: .worktrees(archived), subject: Self.noticeSubject(names: names)))
+                }
+            }
+            if let message = Self.archiveFailureMessage(failures) { problem = message }
+        }
+    }
+
+    /// Archives one worktree without asking and without an undo. Throws, with the worktree back in
+    /// the sidebar, when it could not be archived; `CancellationError` when it was removed, or
+    /// went with its project or island, while git worked.
+    func archiveWorktree(_ id: Worktree.ID) async throws {
+        guard !archivingWorktrees.contains(id) else {
+            throw GitError(message: String(localized: "The worktree is already being archived."))
+        }
+        archivingWorktrees.insert(id)
+        defer { archivingWorktrees.remove(id) }
+        try await inArchiveQueue { try await self.archiveNow(id) }
+    }
+
+    /// The order matters: nothing is deleted until the files are in the ref and the entry that
+    /// points at it is on disk, and nothing writes into the folder while the snapshot is made.
+    private func archiveNow(_ id: Worktree.ID) async throws {
+        guard canSave else {
+            throw GitError(message: String(localized: "This workspace can't be saved, and archiving needs to save it before the folder is deleted."))
+        }
+        try requireGit()
+        guard let worktree = workspace.worktree(id: id), !worktree.isMain,
+              let project = workspace.project(containingWorktree: id)
+        else { throw CancellationError() }
+        let path = worktree.path
+        let repository = project.folderURL
+        guard FileManager.default.fileExists(atPath: path.path(percentEncoded: false)) else {
+            throw GitError(message: String(localized: "The folder \(path.abbreviatedPath) is missing."))
+        }
+        // Agents may still be at work, so this can read a state that changes before the snapshot.
+        // saveForArchive asks again once they are stopped; this one is for refusing while nothing
+        // has changed yet.
+        if let obstacle = await git.archiveObstacle(in: path) {
+            throw GitError(message: obstacle)
+        }
+        // Read before the worktree leaves, which drops its git state. Kept so a squash-merged
+        // branch can still be told merged when it is deleted from the archive.
+        let mergedHead = gitState(for: id)?.pullRequestLookup.flatMap { lookup in
+            lookup.branch == worktree.branch && lookup.pullRequest?.state == .merged ? lookup.pullRequest?.headCommit : nil
+        }
+        await stopRuns(in: worktree)
+        // The user may have removed it, or the repository may have moved, while the runs stopped.
+        guard let current = workspace.worktree(id: id), current.path == path else { throw CancellationError() }
+
+        // Closing a terminal only hangs up its pty. The program in the foreground is the one that
+        // may still be writing, so it is waited for, briefly, before the snapshot.
+        let processes = current.sessions.compactMap { terminals[$0.id]?.foregroundProcessID }
+        var entry: ArchivedWorktree?
+        changingSelection { entry = $0.archiveWorktree(id: id, mergedHead: mergedHead) }
+        guard entry != nil else { throw CancellationError() }
+        missingWorktrees.remove(id)
+        // Taken right away: a closed chat drops its entry by itself once its agent is gone.
+        let chatStops = current.sessions.compactMap { stoppingChats[$0.id] }
+        for stop in chatStops { await stop.value }
+        await Self.waitForExit(of: processes, within: Self.terminalExitLimit)
+
+        // The ref may still hold changes an earlier restore kept aside, so a failure drops it only
+        // once this archive has written it.
+        var wroteRef = false
+        do {
+            // Restoring checks the branch out by name, and the stored name lags behind a checkout
+            // made in a terminal.
+            let branch = await git.currentBranch(in: path)
+            let record = try await git.saveForArchive(id: id, in: path)
+            wroteRef = true
+            guard workspace.archivedWorktree(id: id)?.worktree.path == path else {
+                await dropRefOfVanishedEntry(id, repository: repository)
+                throw CancellationError()
+            }
+            mutate {
+                $0.updateArchivedWorktree(id: id) { archived in
+                    archived.head = record.head
+                    archived.snapshot = record.snapshot
+                    archived.worktree.branch = branch
+                }
+            }
+            guard saveNow() else {
+                throw GitError(message: String(localized: "The workspace couldn't be saved, so the folder was kept."))
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw await putBackAfterFailedArchive(id, repository: repository, droppingRef: wroteRef, error: error)
+        }
+
+        guard workspace.archivedWorktree(id: id)?.worktree.path == path,
+              let currentRepository = workspace.project(containingArchivedWorktree: id)?.folderURL
+        else {
+            await dropRefOfVanishedEntry(id, repository: repository)
+            throw CancellationError()
+        }
+        // Found while the folder is there, so a file opened through another spelling of its path
+        // (`/private/var` for `/var`) still resolves to it.
+        let resolvedRoot = Self.resolvedKey(path) + "/"
+        let unsaved = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(resolvedRoot) }.union(unsavedDocuments(under: path))
+        do {
+            try await git.removeWorktree(repository: currentRepository, path: path, force: true)
+        } catch {
+            if FileManager.default.fileExists(atPath: path.path(percentEncoded: false)) {
+                // git may have deleted part of the folder before it gave up, and the ref then holds
+                // the only copy of what is missing, so it stays.
+                let reason = String(localized: "The folder couldn't be deleted. \(error.localizedDescription) If files are missing from it, they are saved in the repository under \(GitClient.archiveRef(id)).")
+                throw await putBackAfterFailedArchive(id, repository: currentRepository, droppingRef: false, error: GitError(message: reason))
+            }
+            // The folder went and only git's bookkeeping failed. Restoring clears what is left of it.
+        }
+        // Edits to files that no longer exist cannot be saved anywhere, and kept they would hold
+        // up every Save All and the quit. Forgotten rather than closed, as `removeWorktree` does.
+        for url in unsaved { documents.forget(url) }
+        refreshWorktreeDiscovery()
+    }
+
+    /// Puts the worktree back in the sidebar after archiving failed, and returns the error to
+    /// throw. The ref is dropped only once nothing points at it any more.
+    private func putBackAfterFailedArchive(_ id: Worktree.ID, repository: URL, droppingRef: Bool, error: any Error) async -> any Error {
+        var restored = false
+        changingSelection { restored = $0.restoreArchivedWorktree(id: id) }
+        if restored {
+            refreshWorktreeDiscovery()
+            refreshGitStatus(of: [id], lookingUpPullRequests: false)
+        }
+        let isStillArchived = workspace.allArchivedWorktrees.contains { $0.id == id }
+        if droppingRef, !isStillArchived { try? await git.deleteArchiveRef(id: id, in: repository) }
+        guard !restored, workspace.archivedWorktree(id: id) != nil else { return error }
+        return GitError(message: error.localizedDescription + " " + String(localized: "The worktree couldn't be put back in the sidebar, so it stays in the archive."))
+    }
+
+    /// The entry went while git worked: its project was removed, or its island archived. The
+    /// folder is left as it is, like any worktree of a project that is not in the sidebar. A ref
+    /// still pointed at by the entry in an archived island stays.
+    private func dropRefOfVanishedEntry(_ id: Worktree.ID, repository: URL) async {
+        guard !workspace.allArchivedWorktrees.contains(where: { $0.id == id }) else { return }
+        try? await git.deleteArchiveRef(id: id, in: repository)
+    }
+
+    /// Long enough for an agent to notice the hangup and exit, short enough not to hold up
+    /// archiving for a program that ignores it.
+    private static let terminalExitLimit = Duration.seconds(2)
+
+    private static func waitForExit(of processes: [pid_t], within limit: Duration) async {
+        let own = getpid()
+        var waiting = processes.filter { $0 != own }
+        let deadline = ContinuousClock.now.advanced(by: limit)
+        while true {
+            waiting = waiting.filter(isRunning)
+            guard !waiting.isEmpty, ContinuousClock.now < deadline else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// A zombie counts as gone: it writes nothing, and it lingers until its parent reaps it.
+    private static func isRunning(_ pid: pid_t) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        return Int32(info.kp_proc.p_stat) != Int32(SZOMB)
+    }
+
+    // MARK: Restoring worktrees
+
+    /// Brings an archived worktree back where it was and selects it. Returns a note for the user
+    /// when it came back without its saved changes, which says where they are. Throws, leaving it
+    /// in the archive, when git refuses; `CancellationError` when its project was removed meanwhile,
+    /// in which case the recreated folder is left as it is, as `createWorktree` does.
+    func restoreArchivedWorktree(_ id: Worktree.ID) async throws -> String? {
+        guard !restoringWorktrees.contains(id), !archivingWorktrees.contains(id), !deletingArchivedWorktrees.contains(id) else {
+            throw GitError(message: String(localized: "The worktree is already being restored or deleted."))
+        }
+        restoringWorktrees.insert(id)
+        defer { restoringWorktrees.remove(id) }
+        return try await inArchiveQueue { try await self.restoreNow(id) }
+    }
+
+    private func restoreNow(_ id: Worktree.ID) async throws -> String? {
+        guard let project = workspace.project(containingArchivedWorktree: id),
+              let entry = project.archivedWorktrees.first(where: { $0.id == id })
+        else { throw GitError(message: String(localized: "The worktree is no longer in the archive.")) }
+        let path = entry.worktree.path
+        // Asked before git recreates anything, so a refusal leaves no folder behind.
+        var trial = workspace
+        guard trial.restoreArchivedWorktree(id: id) else {
+            throw GitError(message: String(localized: "\(project.name) already has a worktree at \(path.abbreviatedPath)."))
+        }
+        let folderExisted = FileManager.default.fileExists(atPath: path.path(percentEncoded: false))
+
+        guard let head = entry.head else {
+            // The app quit before the files were saved, so they are all still in the folder.
+            guard folderExisted else {
+                throw GitError(message: String(localized: "The folder \(path.abbreviatedPath) was deleted before its files were saved, so the worktree can't be restored."))
+            }
+            // A ref the snapshot may have left before the quit is not dropped: it can just as well
+            // hold changes an earlier restore kept aside.
+            try putBackRestored(id, at: path)
+            return nil
+        }
+
+        try requireGit()
+        let restoration = try await git.restoreFromArchive(
+            id: id, repository: project.folderURL, path: path, branch: entry.worktree.branch, head: head, snapshot: entry.snapshot
+        )
+        guard workspace.project(containingArchivedWorktree: id) != nil else { throw CancellationError() }
+        try putBackRestored(id, at: path)
+        // Ignored files went with the folder, and the setup script is what brings them back. Not
+        // for a folder that was there all along.
+        if !folderExisted, FileManager.default.fileExists(atPath: path.path(percentEncoded: false)),
+           workspace.project(containingWorktree: id)?.scripts.setupCommand != nil {
+            startScript(.setup, in: id)
+        }
+        guard case .changesKept(let commit) = restoration else { return nil }
+        return Self.keptChangesNote(commit: commit, entry: entry, folderExisted: folderExisted)
+    }
+
+    private func putBackRestored(_ id: Worktree.ID, at path: URL) throws {
+        var restored = false
+        changingSelection { restored = $0.restoreArchivedWorktree(id: id) }
+        guard restored else {
+            throw GitError(message: String(localized: "The worktree is back at \(path.abbreviatedPath), but it couldn't be put back in the sidebar. It stays in the archive, and restoring it again picks up the folder."))
+        }
+        dropArchiveNotice(about: .worktrees([id]))
+        missingWorktrees.remove(id)
+        refreshBranches()
+        refreshWorktreeDiscovery()
+        refreshGitStatus(of: [id], lookingUpPullRequests: true)
+    }
+
+    private static func keptChangesNote(commit: String, entry: ArchivedWorktree, folderExisted: Bool) -> String {
+        let short = String(commit.prefix(10))
+        let ref = GitClient.archiveRef(entry.id)
+        if folderExisted {
+            return String(localized: "The worktree \(entry.worktree.displayName) was left half archived, and some of its files differ from what was saved. The saved files are in commit \(short), kept under \(ref). Run git restore --source=\(short) --worktree -- . in the worktree to bring them back.")
+        }
+        if commit == entry.snapshot {
+            let branch = entry.worktree.branch ?? entry.worktree.displayName
+            return String(localized: "The branch \(branch) has new commits since the worktree was archived, so its uncommitted changes were not put back. They are in commit \(short), kept under \(ref). Run git cherry-pick -n \(short) in the worktree to apply them.")
+        }
+        return String(localized: "The branch \(entry.worktree.branch ?? entry.worktree.displayName) was rewritten since the worktree was archived. The commit it was on is \(short), kept under \(ref).")
+    }
+
+    /// For undoing a batch: restores each one, and reports what went wrong and any changes that
+    /// were kept aside.
+    func restoreArchivedWorktrees(_ ids: [Worktree.ID]) {
+        let names = ids.compactMap { workspace.archivedWorktree(id: $0)?.worktree.displayName }
+        let notice = ArchiveNotice(phase: .restoring, target: .worktrees(ids), subject: Self.noticeSubject(names: names))
+        show(notice)
+        Task {
+            defer { if archiveNotice?.id == notice.id { archiveNotice = nil } }
+            var notes: [String] = []
+            var failures: [(name: String, reason: String)] = []
+            for id in ids {
+                let name = workspace.archivedWorktree(id: id)?.worktree.displayName ?? String(localized: "Worktree")
+                do {
+                    if let note = try await restoreArchivedWorktree(id) { notes.append(note) }
+                } catch is CancellationError {
+                    // Its project was removed meanwhile.
+                } catch {
+                    failures.append((name: name, reason: error.localizedDescription))
+                }
+            }
+            if let message = Self.restoreFailureMessage(failures) { problem = message }
+            // Each in turn: `problem` queues what arrives while one is shown.
+            for note in notes { problem = note }
+        }
+    }
+
+    // MARK: Islands
+
+    /// Only an island with projects, since an empty one is simply deleted, and never the last one.
+    func canArchive(_ island: Island) -> Bool {
+        !island.projects.isEmpty && workspace.islands.count > 1 && workspace.island(id: island.id) != nil
+    }
+
+    /// Asks first only when an agent in it is at work. Unsaved edits are not lost: the files stay
+    /// on disk, and the edits wait for the quit prompt as for any closed tab.
+    func requestArchive(of island: Island, in window: WindowModel? = nil) {
+        guard canArchive(island) else { return }
+        let working = island.projects.flatMap(\.worktrees).flatMap(\.attentionIDs).count { activity(for: $0).hasWorkInFlight }
+        guard working > 0 else { return archiveIsland(island.id) }
+        let window = window ?? activeWindow
+        guard window.readyForSheet() else { return }
+        let stops = working == 1
+            ? String(localized: "An agent that is still working in it is stopped.")
+            : String(localized: "\(working) agents that are still working in it are stopped.")
+        window.archiveConfirmation = ArchiveConfirmation(
+            target: .island(island.id),
+            title: String(localized: "Archive the island \(island.name)?"),
+            message: stops + " " + String(localized: "Nothing is deleted from disk, and restoring the island brings its projects back."),
+            confirmLabel: String(localized: "Archive Island"),
+            isDestructive: false
+        )
+    }
+
+    func archiveIsland(_ id: Island.ID) {
+        var entry: ArchivedIsland?
+        changingSelection { entry = $0.archiveIsland(id: id) }
+        guard let entry else { return NSSound.beep() }
+        registerArchiveUndo(ofIsland: id)
+        show(ArchiveNotice(phase: .archived, target: .island(id), subject: entry.island.name))
+    }
+
+    /// Selects the island again. False, after saying why, when it cannot come back.
+    @discardableResult
+    func restoreArchivedIsland(_ id: Island.ID) -> Bool {
+        guard let entry = workspace.archivedIslands.first(where: { $0.id == id }) else { return false }
+        var restored = false
+        changingSelection { restored = $0.restoreArchivedIsland(id: id) }
+        guard restored else {
+            problem = String(localized: "The island \(entry.island.name) couldn't be restored, because some of its projects or worktrees are in the sidebar again.")
+            return false
+        }
+        dropArchiveNotice(about: .island(id))
+        // What was kept per project went while the island was hidden.
+        for project in entry.island.projects { loadIcon(of: project) }
+        refreshBranches()
+        refreshWorktreeDiscovery()
+        refreshGitStatus(lookingUpPullRequests: true)
+        return true
+    }
+
+    // MARK: Deleting from the archive
+
+    func requestArchiveDeletion(ofWorktree id: Worktree.ID, in window: WindowModel? = nil) {
+        let window = window ?? activeWindow
+        guard let entry = workspace.archivedWorktree(id: id), !isBusyInArchive(id), window.readyForSheet() else { return }
+        let name = entry.worktree.displayName
+        var parts = [entry.snapshot == nil
+            ? String(localized: "Its sessions are deleted.")
+            : String(localized: "Its sessions and its saved uncommitted changes are deleted.")]
+        if let branch = entry.worktree.branch {
+            parts.append(String(localized: "The branch \(branch) is deleted too, unless it has commits that aren't merged."))
+        }
+        window.archiveDeletionRequest = ArchiveDeletionRequest(
+            target: .worktree(id),
+            title: String(localized: "Delete the archived worktree \(name)?"),
+            message: parts.joined(separator: " ")
+        )
+    }
+
+    func requestArchiveDeletion(ofIsland id: Island.ID, in window: WindowModel? = nil) {
+        let window = window ?? activeWindow
+        guard let entry = workspace.archivedIslands.first(where: { $0.id == id }), window.readyForSheet() else { return }
+        window.archiveDeletionRequest = ArchiveDeletionRequest(
+            target: .island(id),
+            title: String(localized: "Delete the archived island \(entry.island.name)?"),
+            message: deletionMessage(for: entry.island)
+        )
+    }
+
+    func resolve(_ request: ArchiveDeletionRequest) {
+        switch request.target {
+        case .worktree(let id):
+            Task {
+                do {
+                    try await deleteArchivedWorktree(id)
+                } catch {
+                    problem = String(localized: "The archived worktree couldn't be deleted. \(error.localizedDescription)")
+                }
+            }
+        case .island(let id):
+            deleteArchivedIsland(id)
+        }
+    }
+
+    /// Drops the entry and its ref, then the branch, which git keeps when it has unmerged commits.
+    /// Throws, keeping the entry so it can be tried again, when the ref cannot be deleted; an entry
+    /// whose repository folder is gone is forgotten regardless.
+    func deleteArchivedWorktree(_ id: Worktree.ID) async throws {
+        guard !isBusyInArchive(id) else {
+            throw GitError(message: String(localized: "The worktree is being restored or deleted already."))
+        }
+        dropArchiveNotice(about: .worktrees([id]))
+        deletingArchivedWorktrees.insert(id)
+        defer { deletingArchivedWorktrees.remove(id) }
+        try await inArchiveQueue { try await self.deleteArchivedWorktreeNow(id) }
+    }
+
+    private func deleteArchivedWorktreeNow(_ id: Worktree.ID) async throws {
+        guard let project = workspace.project(containingArchivedWorktree: id),
+              let entry = project.archivedWorktrees.first(where: { $0.id == id })
+        else { return }
+        let repository = project.folderURL
+        guard FileManager.default.fileExists(atPath: repository.path(percentEncoded: false)) else {
+            // Nothing is left to clean up, and nothing could ever be restored.
+            mutate { _ = $0.deleteArchivedWorktree(id: id) }
+            return
+        }
+        try requireGit()
+        try await git.deleteArchiveRef(id: id, in: repository)
+        mutate { _ = $0.deleteArchivedWorktree(id: id) }
+
+        // A folder still there was left half archived and holds the branch checked out. It is the
+        // user's to keep, and the sidebar suggests it again from now on.
+        guard let branch = entry.worktree.branch,
+              !FileManager.default.fileExists(atPath: entry.worktree.path.path(percentEncoded: false)),
+              let branches = try? await git.localBranches(in: repository), branches.contains(branch),
+              // git refuses one checked out in another worktree, which the user did not ask about.
+              let checkedOut = try? await checkedOutBranches(of: project), !checkedOut.contains(branch)
+        else { return }
+        do {
+            // A branch kept for unmerged commits is what the confirmation promised.
+            _ = try await git.deleteBranch(branch, in: repository, mergedHead: entry.mergedHead)
+        } catch {
+            problem = String(localized: "The archived worktree was deleted, but its branch \(branch) couldn't be. \(error.localizedDescription)")
+        }
+    }
+
+    /// Forgets the island. Its folders stay, and so do the refs of archived worktrees in it.
+    func deleteArchivedIsland(_ id: Island.ID) {
+        dropArchiveNotice(about: .island(id))
+        mutate { _ = $0.deleteArchivedIsland(id: id) }
+    }
+
+    private func isBusyInArchive(_ id: Worktree.ID) -> Bool {
+        restoringWorktrees.contains(id) || archivingWorktrees.contains(id) || deletingArchivedWorktrees.contains(id)
+    }
+
+    // MARK: Taken folders
+
+    /// The archived worktree that keeps `path` for its return, from any project or archived island.
+    func archivedWorktree(atPath path: URL) -> Worktree? {
+        let key = Project.worktreeKey(path)
+        return workspace.allArchivedWorktrees.first { Project.worktreeKey($0.path) == key }
+    }
+
+    /// The archived island with a project at `folder`, or a worktree of one there. Touches the disk.
+    func archivedIsland(holding folder: URL) -> ArchivedIsland? {
+        let key = Self.resolvedKey(folder)
+        return workspace.archivedIslands.first { archived in
+            archived.island.projects.contains { project in
+                Self.resolvedKey(project.folderURL) == key || project.worktrees.contains { Self.resolvedKey($0.path) == key }
+            }
+        }
+    }
+
+    func reportArchivedFolder(_ folder: URL, in island: ArchivedIsland) {
+        problem = String(localized: "\(folder.abbreviatedPath) is in the archived island \(island.island.name). Restore the island from the archive to get it back.")
+    }
+
+    // MARK: Helpers
+
+    /// Runs `body` once everything queued before it is done.
+    private func inArchiveQueue<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        let previous = archiveQueue
+        let work = Task {
+            await previous?.value
+            return try await body()
+        }
+        archiveQueue = Task { _ = try? await work.value }
+        return try await work.value
+    }
+
+    private static func confirmation(archiving worktrees: [Worktree], working: Int, unsaved: [URL]) -> ArchiveConfirmation {
+        var parts: [String] = []
+        switch working {
+        case 0: break
+        case 1: parts.append(String(localized: "An agent that is still working is stopped."))
+        default: parts.append(String(localized: "\(working) agents that are still working are stopped."))
+        }
+        switch unsaved.count {
+        case 0: break
+        case 1: parts.append(String(localized: "Unsaved changes to \(unsaved[0].lastPathComponent) are discarded."))
+        default: parts.append(String(localized: "Unsaved changes to \(unsaved.count) files are discarded."))
+        }
+        let single = worktrees.count == 1
+        parts.append(single
+            ? String(localized: "Uncommitted files are kept and come back when you restore the worktree.")
+            : String(localized: "Uncommitted files are kept and come back when you restore the worktrees."))
+        return ArchiveConfirmation(
+            target: .worktrees(worktrees.map(\.id)),
+            title: single
+                ? String(localized: "Archive the worktree \(worktrees[0].displayName)?")
+                : String(localized: "Archive \(worktrees.count) worktrees?"),
+            message: parts.joined(separator: " "),
+            confirmLabel: single ? String(localized: "Archive Worktree") : String(localized: "Archive \(worktrees.count) Worktrees"),
+            isDestructive: !unsaved.isEmpty
+        )
+    }
+
+    private static func archiveFailureMessage(_ failures: [(name: String, reason: String)]) -> String? {
+        switch failures.count {
+        case 0: nil
+        case 1: String(localized: "The worktree \(failures[0].name) couldn't be archived. \(failures[0].reason)")
+        default: String(localized: "\(failures.count) worktrees couldn't be archived:\n\n") + Self.bulleted(failures)
+        }
+    }
+
+    private static func restoreFailureMessage(_ failures: [(name: String, reason: String)]) -> String? {
+        switch failures.count {
+        case 0: nil
+        case 1: String(localized: "The worktree \(failures[0].name) couldn't be restored. \(failures[0].reason)")
+        default: String(localized: "\(failures.count) worktrees couldn't be restored:\n\n") + Self.bulleted(failures)
+        }
+    }
+
+    private static func bulleted(_ failures: [(name: String, reason: String)]) -> String {
+        failures.map { "• \($0.name): \($0.reason)" }.joined(separator: "\n\n")
+    }
+}

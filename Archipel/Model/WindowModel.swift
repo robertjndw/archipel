@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import ChatUI
+import InspectorUI
 import Observation
 
 /// What one window owns: where it is looking, what it presents and how it is laid out. Everything
@@ -73,6 +74,12 @@ final class WindowModel {
     var islandBeingEdited: Island?
     var islandAwaitingDeletion: Island?
     var projectAwaitingRemoval: Project?
+    /// An archive waiting for confirmation, because it stops agents or discards edits.
+    var archiveConfirmation: ArchiveConfirmation?
+    /// Deleting from the archive always asks first.
+    var archiveDeletionRequest: ArchiveDeletionRequest?
+    /// Set while that question is up for an entry of the archive list, which comes back after it.
+    @ObservationIgnored var returnsToArchive = false
     /// Set while a tab is being dragged, in any pane of this window.
     var isDraggingTab = false
 
@@ -311,6 +318,14 @@ final class WindowModel {
     /// click on one lands inside a pane's frame without being meant for it.
     var isOverlayPresented: Bool {
         palette.isPresented || switcher.isActive
+    }
+
+    /// Shows the inspector on `tab`. The tab is written straight to the defaults the inspector's
+    /// AppStorage reads. An @AppStorage for it on the App itself made the App body depend on it,
+    /// and the window locked up re-rendering on launch.
+    func revealInspector(_ tab: InspectorView.Tab) {
+        showsInspector = true
+        UserDefaults.standard.set(tab.rawValue, forKey: InspectorView.selectedTabKey)
     }
 
     /// Whether `window` is this one or a sheet on it.

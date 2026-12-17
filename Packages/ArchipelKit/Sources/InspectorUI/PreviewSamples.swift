@@ -55,13 +55,92 @@ enum PreviewSamples {
         GitStatus(branch: branch, staged: [], unstaged: [], upstream: upstream, ahead: ahead, behind: behind)
     }
 
-    static func pullRequest(_ state: GitPullRequest.State, isDraft: Bool = false) -> GitPullRequest {
+    static func pullRequest(_ state: GitPullRequest.State, isDraft: Bool = false, checks: [CICheck] = []) -> GitPullRequest {
         GitPullRequest(
             number: 42,
             url: URL(string: "https://example.invalid/pull/42")!,
             title: "Add previews to the inspector",
             state: state,
-            isDraft: isDraft
+            isDraft: isDraft,
+            headBranch: "feat/inspector-previews",
+            baseBranch: "main",
+            checks: checks
+        )
+    }
+
+    // MARK: Pull request
+
+    /// `seconds` is how long the check took or has been running, nil if it hasn't started.
+    private static func check(_ name: String, _ workflow: String?, _ status: CICheck.Status, _ seconds: TimeInterval? = nil) -> CICheck {
+        let started = seconds.map { Date.now.addingTimeInterval(-$0) }
+        return CICheck(
+            name: name, workflow: workflow, status: status, detailsURL: URL(string: "https://example.invalid/checks/\(name)"),
+            startedAt: started, completedAt: status == .pending ? nil : started.map { _ in .now }
+        )
+    }
+
+    static let failingChecks = [
+        check("build", "CI", .passed, 194),
+        check("unit-tests", "CI", .failed, 134),
+        check("lint", "CI", .passed, 21),
+        check("ui-tests", "CI", .failed, 742),
+        check("docs", "Docs", .skipped),
+        check("package", "Release", .pending, 83),
+        check("ci/circleci", nil, .passed),
+    ]
+
+    static let runningChecks = [
+        check("build", "CI", .passed, 194),
+        check("unit-tests", "CI", .pending, 83),
+        check("ui-tests", "CI", .pending),
+    ]
+
+    static let passingChecks = [
+        check("build", "CI", .passed, 194),
+        check("unit-tests", "CI", .passed, 134),
+        check("docs", "Docs", .skipped),
+    ]
+
+    /// One pull request from its first running check to the merge.
+    static let liveRun: [GitPullRequest] = {
+        let names = ["build", "unit-tests", "ui-tests", "lint"]
+        return (0...names.count).map { done in
+            pullRequest(.open, checks: names.enumerated().map { check($1, "CI", $0 < done ? .passed : .pending, 60) })
+        } + [pullRequest(.merged, checks: passingChecks)]
+    }()
+
+    static let threads = [
+        ReviewThread(id: "PRRT_1", path: "Sources/App/AppModel.swift", line: 128, comments: [
+            .init(author: "octocat", body: "This runs on every keystroke. Could it be **debounced**, or moved off the main actor?", createdAt: .now.addingTimeInterval(-3_600 * 3)),
+            .init(author: "robert", body: "Good point, looking into it."),
+            .init(author: "octocat", body: "Thanks!"),
+        ]),
+        ReviewThread(id: "PRRT_2", path: "Packages/ArchipelKit/Sources/InspectorUI/Inspector/Some/Deeply/Nested/PullRequestTab.swift", line: 42, comments: [
+            .init(author: "hubot", body: "Nit: `stateColor` duplicates the sidebar's badge colors.", createdAt: .now.addingTimeInterval(-86_400 * 2)),
+            .init(author: "robert", body: "Kept apart on purpose."),
+        ]),
+        ReviewThread(id: "PRRT_3", path: "README.md", line: nil, comments: [
+            .init(author: "octocat", body: "Please mention the new tab here.", createdAt: .now.addingTimeInterval(-600)),
+        ]),
+    ]
+
+    static func threadSource(_ threads: [ReviewThread]) -> ReviewThreadSource {
+        ReviewThreadSource(load: { _ in threads }, resolve: { _, _ in })
+    }
+
+    static let failingThreadSource = ReviewThreadSource(
+        load: { _ in throw GitError(message: "gh: Could not resolve to a PullRequest with the number of 42.") },
+        resolve: { _, _ in }
+    )
+
+    static func pullRequestActions(targets count: Int, archive: (@MainActor () -> Void)? = nil) -> PullRequestActions {
+        let targets = [
+            PullRequestAgentTarget(id: UUID(), title: "Claude Code", symbolName: "sparkle"),
+            PullRequestAgentTarget(id: UUID(), title: "Codex", symbolName: "terminal"),
+        ]
+        return PullRequestActions(
+            agentTargets: Array(targets.prefix(count)), newSessionTitle: "New Claude Code Session", isSendingFeedback: false,
+            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }, archive: archive
         )
     }
 

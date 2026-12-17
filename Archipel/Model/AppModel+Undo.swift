@@ -81,6 +81,53 @@ extension AppModel {
         registerRestore(removal, comments: comments)
     }
 
+    // MARK: Archive
+
+    /// One undo for a whole batch. Restoring runs git and can fail, so there is no redo: archiving
+    /// again goes through the menu, which asks when it has to.
+    func registerArchiveUndo(of ids: [Worktree.ID]) {
+        registerUndo(Self.archiveUndoName(for: .worktrees(ids))) { model in
+            // Restored or deleted from the archive list since.
+            let archived = ids.filter { model.workspace.archivedWorktree(id: $0) != nil }
+            guard !archived.isEmpty else { return NSSound.beep() }
+            model.restoreArchivedWorktrees(archived)
+        }
+    }
+
+    private static func archiveUndoName(for target: ArchiveNotice.Target) -> String {
+        switch target {
+        case .worktrees(let ids) where ids.count > 1: String(localized: "Archive Worktrees")
+        case .worktrees: String(localized: "Archive Worktree")
+        case .island: String(localized: "Archive Island")
+        }
+    }
+
+    /// The notice's Undo. Through the undo manager while the archive is the last thing on it, so
+    /// Edit > Undo does not offer it a second time. Something done since keeps its own undo.
+    func undoArchive(_ notice: ArchiveNotice) {
+        guard notice.phase == .archived else { return }
+        if let undo = windowUndoManager, undo.canUndo, undo.undoActionName == Self.archiveUndoName(for: notice.target) {
+            return undo.undo()
+        }
+        switch notice.target {
+        case .worktrees(let ids): restoreArchivedWorktrees(ids)
+        case .island(let id): restoreArchivedIsland(id)
+        }
+    }
+
+    func registerArchiveUndo(ofIsland id: Island.ID) {
+        registerUndo(Self.archiveUndoName(for: .island(id))) { $0.restoreArchivedIslandForUndo(id) }
+    }
+
+    private func restoreArchivedIslandForUndo(_ id: Island.ID) {
+        guard restoreArchivedIsland(id) else { return }
+        // Through the request, so redoing it still asks while an agent is at work.
+        registerUndo(String(localized: "Archive Island")) { model in
+            guard let island = model.workspace.island(id: id), model.canArchive(island) else { return NSSound.beep() }
+            model.requestArchive(of: island)
+        }
+    }
+
     // MARK: Renames
 
     func setTitle(ofSession id: Session.ID, to title: String, custom: Bool) {

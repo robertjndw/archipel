@@ -14,7 +14,9 @@ let package = Package(
         .library(name: "ChatUI", targets: ["ChatUI"]),
         .library(name: "SuggestionKit", targets: ["SuggestionKit"]),
         .library(name: "UISupport", targets: ["UISupport"]),
+        .library(name: "ControlKit", targets: ["ControlKit"]),
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
+        .executable(name: "archipel-cli", targets: ["archipel-cli"]),
     ],
     dependencies: [
         // highlight.js 11 grammars; EditorUI runs its script directly to get token scopes.
@@ -49,10 +51,17 @@ let package = Package(
         // Manual verification harness; see Sources/editor-demo/main.swift for usage.
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
+        // The `archipel` command and the app's side of it: protocol, socket, argument parsing.
+        .target(name: "ControlKit", dependencies: ["ArchipelCore"]),
+        // Installed as `archipel`. Built under that name, its module would be the app's on a disk
+        // that ignores case.
+        .executableTarget(name: "archipel-cli", dependencies: ["ControlKit"]),
         // Helpers shared by the test targets; see Tests/TestSupport/Blocking.swift.
         .target(name: "TestSupport", path: "Tests/TestSupport"),
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "TestSupport"]),
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "TestSupport"]),
+        // The executable is a dependency so that it is built before the tests that run it.
+        .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "UISupportTests", dependencies: ["UISupport"]),

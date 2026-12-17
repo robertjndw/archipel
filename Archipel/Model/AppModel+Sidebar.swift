@@ -20,6 +20,16 @@ extension AppModel {
             ?? agentRegistry.adapters.first { $0.capabilities.acceptsPrompts } ?? ShellAdapter()
     }
 
+    /// The agent for a new session that starts with a prompt, such as an issue or failing checks.
+    /// Usually the default agent, even if it isn't installed: its session then says what is
+    /// missing, as with ⌘T. If the default is a shell, which would run the prompt as commands,
+    /// this is the next installed agent in menu order.
+    var promptAgent: (any AgentAdapter)? {
+        let preferred = defaultAgent
+        if preferred.capabilities.acceptsPrompts { return preferred }
+        return agentsInMenuOrder.first { $0.capabilities.acceptsPrompts && canStartSession(with: $0) }
+    }
+
     /// The order of the File menu and the palette: the default agent gets ⌘T, the others follow.
     var agentsInMenuOrder: [any AgentAdapter] {
         let defaultAgent = defaultAgent
@@ -79,9 +89,10 @@ extension AppModel {
 /// What the confirmations say, shared by the context menus and the palette.
 extension AppModel {
     func deletionMessage(for island: Island) -> String {
-        island.projects.count == 1
+        let removed = island.projects.count == 1
             ? String(localized: "Its project is removed from Archipel and its sessions are closed. Nothing is deleted from disk.")
             : String(localized: "Its \(island.projects.count) projects are removed from Archipel and their sessions are closed. Nothing is deleted from disk.")
+        return removed + Self.forgottenArchiveNote(count: island.projects.reduce(0) { $0 + $1.archivedWorktrees.count })
     }
 
     func removalMessage(for project: Project) -> String {
@@ -93,6 +104,16 @@ extension AppModel {
         default: String(localized: " and its sessions are closed, including \(working) agents that are still running")
         }
         return String(localized: "The project is removed from Archipel\(closing). Nothing is deleted from disk.")
+            + Self.forgottenArchiveNote(count: project.archivedWorktrees.count)
+    }
+
+    /// Archived worktrees live on their project and go with it. What git holds for them stays.
+    private static func forgottenArchiveNote(count: Int) -> String {
+        switch count {
+        case 0: ""
+        case 1: String(localized: " Its archived worktree is forgotten too. Its branch and saved changes stay in the repository.")
+        default: String(localized: " Its \(count) archived worktrees are forgotten too. Their branches and saved changes stay in the repository.")
+        }
     }
 
 }

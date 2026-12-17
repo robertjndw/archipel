@@ -1,4 +1,5 @@
 import ArchipelCore
+import GitKit
 import SwiftUI
 import UISupport
 
@@ -66,6 +67,9 @@ struct SidebarProjectHeader: View {
         .animation(reduceMotion || isPressed ? nil : Motion.hover, value: showsHoverControls)
         .animation(reduceMotion ? nil : .smooth, value: summary)
         .contextMenu { menu }
+        // The menu is built before it opens, so the remote has to be known by then. Projects
+        // already read are skipped, so calling this from every header is cheap.
+        .task(id: project.id) { model.refreshProjectRemotes() }
         // Dragged along the list, it reorders the projects; see ProjectReorderDrop.
         .projectDragHandle(project.id)
         .accessibilityElement(children: .contain)
@@ -180,6 +184,14 @@ struct SidebarProjectHeader: View {
         }
     }
 
+    private static func openRepositoryTitle(on forge: Forge) -> String {
+        if let name = forge.name {
+            String(localized: "Open Repository on \(name)", comment: "Project menu item; the name is a site such as GitHub or GitLab")
+        } else {
+            String(localized: "Open Repository Website", comment: "Project menu item for a host the app doesn't recognize")
+        }
+    }
+
     /// Dragging a header in the sidebar does the same; these work without a pointer.
     @ViewBuilder
     private var orderButtons: some View {
@@ -198,6 +210,9 @@ struct SidebarProjectHeader: View {
         if !project.dismissedWorktreePaths.isEmpty {
             Button("Show Dismissed Worktrees", systemImage: "eye") { model.restoreDismissedWorktrees(in: project.id) }
         }
+        if !project.archivedWorktrees.isEmpty {
+            Button("Show Archive…", systemImage: "archivebox") { model.showArchive() }
+        }
         Divider()
         Button("Rename…", systemImage: "pencil") {
             renaming = RenameTarget(kind: .project(project.id), name: project.name)
@@ -210,6 +225,11 @@ struct SidebarProjectHeader: View {
             Button("Locate Folder…", systemImage: "questionmark.folder") { model.locateFolder(of: missingMain.id) }
         }
         FolderActions(folder: project.folderURL, isMissing: missingMain != nil)
+        if let remote = model.projectRemotes[project.id], let url = remote.webURL {
+            Button(Self.openRepositoryTitle(on: remote.forge), systemImage: "globe") {
+                model.openWebLink(url, in: project.worktrees.first(where: \.isMain)?.id)
+            }
+        }
         Divider()
         orderButtons
         // The project's own island, not the selected one: the "Needs Me" list shows projects of every island.

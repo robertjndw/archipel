@@ -87,7 +87,7 @@ struct CloneRepositorySheet: View {
         .task {
             guard asksGit else { return }
             model.refreshGitHubRepositories()
-            model.refreshProjectGitHubRemotes()
+            model.refreshProjectRemotes()
         }
         // The name follows the source until the user edits it, and starts over when the source
         // changes. Keyed by repository rather than URL: gh's protocol arriving late changes the URL.
@@ -689,7 +689,7 @@ private func previewModel(access: GitHubAccess = .signedIn, repositories: [GitHu
     let model = AppModel.preview()
     model.gitHubAccess = access
     model.gitHubRepositories = repositories
-    model.projectGitHubRemotes = [PreviewFixtures.appProjectID: GitHubRemote(remoteURL: "https://github.com/example/orbit.git")!]
+    model.projectRemotes = [PreviewFixtures.appProjectID: GitRemote(remoteURL: "https://github.com/example/orbit.git")!]
     return model
 }
 

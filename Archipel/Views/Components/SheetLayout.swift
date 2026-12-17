@@ -24,14 +24,20 @@ struct SheetSearchField<Accessory: View>: View {
     @Binding var text: String
     var isFocused: FocusState<Bool>.Binding
     var identifier = ""
+    /// Replaces the magnifying glass when the text means something specific, like an issue.
+    var recognizedSymbol: String?
     /// Called with 1 for the down arrow and -1 for the up arrow.
     let onMove: (Int) -> Void
     @ViewBuilder var accessory: Accessory
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+            Image(systemName: recognizedSymbol ?? "magnifyingglass")
+                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(recognizedSymbol == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                // Fixed, so a wider symbol does not push the text while someone types.
+                .frame(width: 18)
+                .animation(Motion.crossfade, value: recognizedSymbol)
                 .accessibilityHidden(true)
             TextField(title, text: $text, prompt: Text(prompt))
                 .labelsHidden()
@@ -63,6 +69,10 @@ struct SheetSearchList<Item: Identifiable, Row: View, Empty: View>: View {
     let items: [Item]
     let selectedID: Item.ID?
     var rowHeight = SheetLayout.searchRowHeight
+    /// The headings of a grouped list, by the first item of each group.
+    var headings: [Item.ID: String] = [:]
+    /// The one item that isn't held to `rowHeight`.
+    var expandedID: Item.ID?
     let onSelect: (Item) -> Void
     let onConfirm: (Item) -> Void
     @ViewBuilder let row: (Item, _ isSelected: Bool) -> Row
@@ -75,12 +85,25 @@ struct SheetSearchList<Item: Identifiable, Row: View, Empty: View>: View {
                 LazyVStack(spacing: 0) {
                     ForEach(items) { item in
                         let isSelected = item.id == selectedID
-                        row(item, isSelected)
-                            .frame(height: rowHeight)
-                            .contentShape(.rect)
-                            .onTapGesture(count: 2) { onConfirm(item) }
-                            .onTapGesture { onSelect(item) }
-                            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                        // One view per item, so scrolling to a group's first row shows its heading too.
+                        VStack(spacing: 0) {
+                            if let heading = headings[item.id] {
+                                Text(heading)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 12)
+                                    .padding(.bottom, 4)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            row(item, isSelected)
+                                .frame(height: item.id == expandedID ? nil : rowHeight)
+                                .contentShape(.rect)
+                                .onTapGesture(count: 2) { onConfirm(item) }
+                                .onTapGesture { onSelect(item) }
+                                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                        }
                     }
                 }
             }
@@ -101,6 +124,36 @@ struct SheetSearchList<Item: Identifiable, Row: View, Empty: View>: View {
             }
             .onChange(of: selectedID) { _, id in
                 if let id { proxy.scrollTo(id) }
+            }
+        }
+    }
+}
+
+/// Shown when a search sheet can't list anything, with a button if there is something to do about it.
+struct SheetSearchUnavailable: View {
+    let title: String
+    let symbol: String
+    let message: String
+    var action: (title: String, perform: () -> Void)?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.title)
+                .foregroundStyle(.tertiary)
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.primary)
+            Text(message)
+                .textSelection(.enabled)
+            if let action {
+                Button(action.title, action: action.perform)
+                    .buttonStyle(.link)
+                    // Otherwise the link inherits the secondary color of the empty state.
+                    .foregroundStyle(.tint)
+                    .padding(.top, 4)
             }
         }
     }

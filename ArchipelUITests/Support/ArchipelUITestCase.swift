@@ -60,12 +60,21 @@ class ArchipelUITestCase: XCTestCase {
     /// The helper the app tells agents to run on their hook events.
     var hookHelper: URL { Self.builtApp.url.appending(path: "Contents/Helpers/archipel-hook") }
 
+    /// The `archipel` command agents run, as the app embeds it.
+    var commandLineTool: URL { Self.builtApp.url.appending(path: "Contents/Helpers/archipel-cli") }
+
     /// Starts the app with nothing of the previous launch but the sandbox. Pass `keepingState` to
     /// launch it again the way a user reopening the app would find it. `defaultAgent` is what ⌘T
     /// starts, the shell unless a test is about the agent New Session opens. `arguments` go after
-    /// the ones every test gets, for settings a test seeds as `-key value`.
+    /// the ones every test gets, for settings a test seeds as `-key value`. `showsPullRequests` is
+    /// off unless a test is about something that talks to gh, which also turns issues on.
     @discardableResult
-    func launch(keepingState: Bool = false, defaultAgent: String = "shell", arguments: [String] = []) throws -> XCUIApplication {
+    func launch(
+        keepingState: Bool = false,
+        defaultAgent: String = "shell",
+        showsPullRequests: Bool = false,
+        arguments: [String] = []
+    ) throws -> XCUIApplication {
         let built = Self.builtApp
         // XCUIApplication.launch() terminates every running app with the same bundle identifier.
         // Only the UITests configuration gives the app an id of its own; built any other way this
@@ -103,7 +112,7 @@ class ArchipelUITestCase: XCTestCase {
             "-settings.defaultAgentID", defaultAgent,
             "-settings.showsMenuBarExtra", "NO",
             "-settings.fetchesAutomatically", "NO",
-            "-settings.showsPullRequests", "NO",
+            "-settings.showsPullRequests", showsPullRequests ? "YES" : "NO",
             "-settings.notifiesWhenAttentionNeeded", "NO",
             "-settings.notifiesWhenFinished", "NO",
             "-settings.notifiesWhenExited", "NO",
@@ -118,9 +127,14 @@ class ArchipelUITestCase: XCTestCase {
 
     /// Seeds the workspace file, then launches.
     @discardableResult
-    func launch(with workspace: Workspace, defaultAgent: String = "shell", arguments: [String] = []) throws -> XCUIApplication {
+    func launch(
+        with workspace: Workspace,
+        defaultAgent: String = "shell",
+        showsPullRequests: Bool = false,
+        arguments: [String] = []
+    ) throws -> XCUIApplication {
         try sandbox.seed(workspace)
-        return try launch(defaultAgent: defaultAgent, arguments: arguments)
+        return try launch(defaultAgent: defaultAgent, showsPullRequests: showsPullRequests, arguments: arguments)
     }
 
     /// Ends the app the way the tests end it between two launches. The workspace is saved a moment

@@ -1,45 +1,24 @@
 import Foundation
 
-public struct GitPullRequest: Equatable, Sendable {
-    public var number: Int
-    public var url: URL
-    public var title: String
-    public var state: State
-    public var isDraft: Bool
-    /// The last commit of the head branch as GitHub has it. For a merged pull request that is the
-    /// last commit that went in, which is how a local branch is recognised as merged after a squash
-    /// or a rebase, when git itself cannot tell.
-    public var headCommit: String?
-
-    public enum State: String, Sendable {
-        case open, merged, closed
-    }
-
-    public init(number: Int, url: URL, title: String, state: State, isDraft: Bool, headCommit: String? = nil) {
-        self.number = number
-        self.url = url
-        self.title = title
-        self.state = state
-        self.isDraft = isDraft
-        self.headCommit = headCommit
-    }
-}
-
-public struct GitHubClient: Sendable {
+public struct GitHubClient: CodeHost {
     private let executable: URL
     private let searchPATH: String
 
     /// nil when `gh` is not installed.
     public init?(searchPATH: String) {
-        // The app is launched from Finder with launchd's bare PATH, so the caller's login-shell PATH is
-        // searched first and the usual Homebrew locations act as a safety net.
-        let directories = searchPATH.split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin"]
-        let found = directories
+        guard let found = Self.executable(searchPATH: searchPATH) else { return nil }
+        self.init(executable: found, searchPATH: searchPATH)
+    }
+
+    // The app is launched from Finder with launchd's bare PATH, so the caller's login-shell PATH is
+    // searched first and the usual Homebrew locations act as a safety net.
+    static let fallbackDirectories = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+    static func executable(searchPATH: String, fallbackDirectories: [String] = fallbackDirectories) -> URL? {
+        (searchPATH.split(separator: ":").map(String.init) + fallbackDirectories)
             .filter { $0.hasPrefix("/") }
             .map { URL(filePath: $0, directoryHint: .isDirectory).appending(path: "gh") }
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
-        guard let found else { return nil }
-        self.init(executable: found, searchPATH: searchPATH)
     }
 
     public init(executable: URL, searchPATH: String) {
@@ -47,15 +26,52 @@ public struct GitHubClient: Sendable {
         self.searchPATH = searchPATH
     }
 
-    /// The pull request whose head is the current branch of `folder`; nil when there is none.
-    public func pullRequest(in folder: URL) async throws -> GitPullRequest? {
-        let result = try await run(["pr", "view", "--json", "number,url,title,state,isDraft,headRefOid"], in: folder)
+    public var kind: CodeHostKind { .gitHub }
+
+    /// The pull request whose head is the current branch of `folder`; nil when there is none. gh
+    /// resolves the host from the remote itself, so GitHub Enterprise works without anything here.
+    public func changeRequest(in folder: URL) async throws -> GitPullRequest? {
+        let result = try await run(["pr", "view", "--json", GitHubParser.pullRequestFields], in: folder)
         guard result.status == 0 else {
             // gh has no dedicated exit code for this case, so the message is the only signal.
             if result.stderr.localizedCaseInsensitiveContains("no pull requests found") { return nil }
             throw GitError(command: "gh pr view", output: result)
         }
         return try GitHubParser.pullRequest(Data(result.stdout.utf8))
+    }
+
+    public func failedLog(of check: CICheck, in folder: URL) async throws -> String? {
+        guard let job = check.logReference else { return nil }
+        let result = try await run(["run", "view", "--job", job, "--log-failed"], in: folder, lane: .network)
+        guard result.status == 0 else { throw GitError(command: "gh run view --log-failed", output: result) }
+        return GitHubParser.cleanedLog(result.stdout)
+    }
+
+    public func fullLogCommand(for check: CICheck) -> String? {
+        // The job id is all digits (see `GitHubParser.jobID(from:)`), so it needs no shell quoting.
+        check.logReference.map { "gh run view --job \($0) --log-failed" }
+    }
+
+    public func unresolvedReviewThreads(of request: GitPullRequest, in folder: URL) async throws -> [ReviewThread] {
+        guard let address = GitHubParser.pullRequestAddress(request.url) else {
+            throw GitError(message: String(localized: "Not a GitHub pull request address: \(request.url.absoluteString)"))
+        }
+        let result = try await run([
+            // `gh api` talks to github.com unless told otherwise, even inside a GitHub Enterprise clone.
+            "api", "graphql", "--hostname", address.host,
+            "-f", "query=\(GitHubParser.reviewThreadsQuery)",
+            // -f keeps owner and name strings even when they look like numbers; -F makes the number an Int.
+            "-f", "owner=\(address.owner)", "-f", "name=\(address.name)", "-F", "number=\(request.number)",
+        ], in: folder, lane: .network)
+        guard result.status == 0 else { throw GitError(command: "gh api graphql", output: result) }
+        return try GitHubParser.unresolvedReviewThreads(Data(result.stdout.utf8))
+    }
+
+    public func resolveReviewThread(_ thread: ReviewThread, of request: GitPullRequest, in folder: URL) async throws {
+        let arguments = try GitHubParser.resolveThreadArguments(thread, of: request)
+        let result = try await run(arguments, in: folder, lane: .network)
+        guard result.status == 0 else { throw GitError(command: "gh api graphql", output: result) }
+        try GitHubParser.confirmResolved(Data(result.stdout.utf8))
     }
 
     /// Whether gh has an account for github.com.
@@ -100,7 +116,7 @@ public struct GitHubClient: Sendable {
     /// For commands about the account rather than a repository, which gh runs from any folder.
     private static var anywhere: URL { FileManager.default.homeDirectoryForCurrentUser }
 
-    private func run(_ arguments: [String], in folder: URL, lane: GitProcess.Lane = .lookup) async throws -> GitProcess.Output {
+    func run(_ arguments: [String], in folder: URL, lane: GitProcess.Lane = .lookup) async throws -> GitProcess.Output {
         try await GitProcess.run(executable, arguments, in: folder, environment: [
             // gh shells out to git, which also needs to be findable.
             "PATH": searchPATH,
@@ -142,6 +158,8 @@ public struct GitHubRepository: Identifiable, Equatable, Sendable {
 }
 
 enum GitHubParser {
+    static let pullRequestFields = "number,url,title,state,isDraft,headRefOid,headRefName,baseRefName,statusCheckRollup"
+
     private struct Payload: Decodable {
         var number: Int
         var url: URL
@@ -149,9 +167,70 @@ enum GitHubParser {
         var state: String
         var isDraft: Bool
         var headRefOid: String?
+        var headRefName: String?
+        var baseRefName: String?
+        var statusCheckRollup: [RollupEntry]
+
+        private enum CodingKeys: String, CodingKey {
+            case number, url, title, state, isDraft, headRefOid, headRefName, baseRefName, statusCheckRollup
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            number = try container.decode(Int.self, forKey: .number)
+            url = try container.decode(URL.self, forKey: .url)
+            title = try container.decode(String.self, forKey: .title)
+            state = try container.decode(String.self, forKey: .state)
+            isDraft = try container.decode(Bool.self, forKey: .isDraft)
+            headRefOid = try container.decodeIfPresent(String.self, forKey: .headRefOid)
+            // Only shown, never acted on, so a branch name gh writes differently is not worth failing for.
+            headRefName = (try? container.decodeIfPresent(String.self, forKey: .headRefName)).flatMap { $0.isEmpty ? nil : $0 }
+            baseRefName = (try? container.decodeIfPresent(String.self, forKey: .baseRefName)).flatMap { $0.isEmpty ? nil : $0 }
+            // A rollup gh changed the shape of must not take the pull request badge down with it.
+            statusCheckRollup = (try? container.decodeIfPresent([RollupEntry].self, forKey: .statusCheckRollup)) ?? []
+        }
     }
 
-    /// Decodes `gh pr view --json number,url,title,state,isDraft,headRefOid`.
+    /// One entry of `statusCheckRollup`. Never fails to decode: an entry it cannot read becomes a nil
+    /// `check` and is dropped, rather than failing the array and with it every other check.
+    private struct RollupEntry: Decodable {
+        var check: CICheck?
+
+        private enum CodingKeys: String, CodingKey {
+            case typename = "__typename"
+            case name, status, conclusion, detailsUrl, workflowName, context, state, targetUrl, startedAt, completedAt
+        }
+
+        init(from decoder: any Decoder) {
+            guard let container = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+            func string(_ key: CodingKeys) -> String? {
+                (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
+            }
+            switch string(.typename) {
+            case "CheckRun":
+                guard let name = string(.name), !name.isEmpty else { return }
+                let detailsURL = string(.detailsUrl).flatMap(URL.init(string:))
+                let workflow = string(.workflowName).flatMap { $0.isEmpty ? nil : $0 }
+                check = CICheck(
+                    name: name, workflow: workflow,
+                    status: GitHubParser.checkRunStatus(status: string(.status), conclusion: string(.conclusion)),
+                    detailsURL: detailsURL, logReference: detailsURL.flatMap(GitHubParser.jobID(from:)),
+                    startedAt: string(.startedAt).flatMap(GitHubParser.checkDate), completedAt: string(.completedAt).flatMap(GitHubParser.checkDate)
+                )
+            case "StatusContext":
+                guard let name = string(.context), !name.isEmpty else { return }
+                // A commit status comes from a service outside GitHub Actions, whose log gh cannot fetch.
+                check = CICheck(
+                    name: name, status: GitHubParser.statusContextStatus(string(.state)),
+                    detailsURL: string(.targetUrl).flatMap(URL.init(string:))
+                )
+            default:
+                return
+            }
+        }
+    }
+
+    /// Decodes `gh pr view --json` with `pullRequestFields`.
     static func pullRequest(_ json: Data) throws -> GitPullRequest {
         let payload: Payload
         do {
@@ -163,8 +242,182 @@ enum GitHubParser {
             throw GitError(message: String(localized: "Unknown pull request state \(payload.state)"))
         }
         return GitPullRequest(
-            number: payload.number, url: payload.url, title: payload.title, state: state, isDraft: payload.isDraft, headCommit: payload.headRefOid
+            number: payload.number, url: payload.url, title: payload.title, state: state, isDraft: payload.isDraft,
+            headCommit: payload.headRefOid, headBranch: payload.headRefName, baseBranch: payload.baseRefName,
+            host: .gitHub, checks: deduplicated(payload.statusCheckRollup.compactMap(\.check))
         )
+    }
+
+    /// gh writes Go's zero time (year 1) when a run hasn't started or finished yet.
+    static func checkDate(_ string: String) -> Date? {
+        guard let date = try? Date(string, strategy: .iso8601), date.timeIntervalSince1970 > 0 else { return nil }
+        return date
+    }
+
+    /// The rollup has the latest run of each check suite, but a check can still show up twice, for
+    /// example when a workflow was re-run under the same name. The later entry is the newer one.
+    static func deduplicated(_ checks: [CICheck]) -> [CICheck] {
+        struct Key: Hashable { var workflow: String?, name: String }
+        var seen = Set<Key>()
+        let lastFirst = checks.reversed().filter { seen.insert(Key(workflow: $0.workflow, name: $0.name)).inserted }
+        return lastFirst.reversed()
+    }
+
+    static func checkRunStatus(status: String?, conclusion: String?) -> CICheck.Status {
+        if let status, status.uppercased() != "COMPLETED" { return .pending }
+        switch conclusion?.uppercased() ?? "" {
+        case "": return .pending
+        case "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED": return .failed
+        case "SKIPPED": return .skipped
+        // SUCCESS and NEUTRAL, and anything GitHub adds later: a finished check with a conclusion we
+        // do not know is far more likely harmless than a failure, and calling it one would send an
+        // agent off to fix nothing.
+        default: return .passed
+        }
+    }
+
+    static func statusContextStatus(_ state: String?) -> CICheck.Status {
+        switch state?.uppercased() {
+        case "SUCCESS": .passed
+        case "ERROR", "FAILURE": .failed
+        // PENDING and EXPECTED, and a missing state, which has not reported a result either.
+        default: .pending
+        }
+    }
+
+    /// The job id in an Actions job page, `https://github.com/<owner>/<repo>/actions/runs/<run>/job/<job>`.
+    /// The host is not checked, so GitHub Enterprise addresses work too.
+    static func jobID(from url: URL) -> String? {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count >= 7, parts[2] == "actions", parts[3] == "runs", parts[5] == "job" else { return nil }
+        let job = parts[6]
+        guard !job.isEmpty, job.allSatisfy(\.isASCII), job.allSatisfy(\.isNumber) else { return nil }
+        return job
+    }
+
+    /// Strips what `gh run view --log-failed` puts before every line, `<job>\t<step>\t<timestamp> `,
+    /// leaving the job's own output. A line in another shape is kept as it is.
+    static func cleanedLog(_ log: String) -> String {
+        // \r\n is a single character to Swift, so splitting on \n alone would leave Windows runner logs whole.
+        log.replacing("\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).compactMap { line -> Substring? in
+            let fields = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard fields.count == 3 else { return line }
+            var text = fields[2]
+            // Actions logs often start with a byte order mark, which ends up right before the timestamp.
+            if text.first == "\u{FEFF}" { text = text.dropFirst() }
+            if let match = text.prefixMatch(of: timestamp) { text = text[match.range.upperBound...] }
+            // Fold markers for the web log view; to the agent they are lines of budget spent on nothing.
+            if text.hasPrefix("##[endgroup]") { return nil }
+            if text.hasPrefix("##[group]") { text = text.dropFirst("##[group]".count) }
+            return text
+        }.joined(separator: "\n")
+    }
+
+    nonisolated(unsafe) private static let timestamp = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z ?/
+
+    struct PullRequestAddress: Equatable {
+        var host: String
+        var owner: String
+        var name: String
+    }
+
+    /// Where a pull request lives, from its page `https://<host>/<owner>/<repo>/pull/<number>`.
+    static func pullRequestAddress(_ url: URL) -> PullRequestAddress? {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let host = url.host(), parts.count >= 4, parts[2] == "pull", Int(parts[3]) != nil else { return nil }
+        return PullRequestAddress(host: host, owner: parts[0], name: parts[1])
+    }
+
+    static let reviewThreadsQuery = """
+        query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){\
+        reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine \
+        comments(first:20){nodes{author{login} body url createdAt}}}}}}}
+        """
+
+    private struct ThreadsResponse: Decodable {
+        struct Data: Decodable { var repository: Repository? }
+        struct Repository: Decodable { var pullRequest: PullRequest? }
+        struct PullRequest: Decodable { var reviewThreads: Nodes<Thread> }
+        struct Nodes<Node: Decodable>: Decodable { var nodes: [Node?]? }
+        struct Thread: Decodable {
+            var id: String?
+            var isResolved: Bool
+            var isOutdated: Bool
+            var path: String
+            var line: Int?
+            var originalLine: Int?
+            var comments: Nodes<Comment>?
+        }
+        struct Comment: Decodable {
+            struct Author: Decodable { var login: String? }
+            var author: Author?
+            var body: String?
+            var url: String?
+            var createdAt: String?
+        }
+        var data: Data?
+    }
+
+    /// Decodes the answer to `reviewThreadsQuery`, keeping the threads still waiting on the author.
+    /// An outdated thread is left out too: the line it was about has changed since, so whether it
+    /// still applies is anyone's guess, and the agent would be chasing code that is gone.
+    static func unresolvedReviewThreads(_ json: Data) throws -> [ReviewThread] {
+        let response: ThreadsResponse
+        do {
+            response = try JSONDecoder().decode(ThreadsResponse.self, from: json)
+        } catch {
+            throw GitError(message: String(localized: "Unexpected output from gh: \(error.localizedDescription)"))
+        }
+        guard let pullRequest = response.data?.repository?.pullRequest else {
+            throw GitError(message: String(localized: "gh did not return the pull request's review threads"))
+        }
+        let dates = ISO8601DateFormatter()
+        return (pullRequest.reviewThreads.nodes ?? []).compactMap { $0 }.filter { !$0.isResolved && !$0.isOutdated }.map { thread in
+            ReviewThread(
+                id: thread.id ?? "", path: thread.path, line: thread.line ?? thread.originalLine,
+                comments: (thread.comments?.nodes ?? []).compactMap { $0 }.map { comment in
+                    ReviewThread.Comment(
+                        // GitHub reports a deleted account as no author at all and shows it as "ghost".
+                        author: comment.author?.login ?? "ghost", body: comment.body ?? "",
+                        url: comment.url.flatMap(URL.init(string:)), createdAt: comment.createdAt.flatMap(dates.date(from:))
+                    )
+                }
+            )
+        }
+    }
+
+    static let resolveThreadMutation = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"
+
+    /// The `gh` arguments that resolve `thread`. Throws for a thread without an id, which GitHub
+    /// would answer with an error anyway, and for a pull request whose host cannot be read.
+    static func resolveThreadArguments(_ thread: ReviewThread, of request: GitPullRequest) throws -> [String] {
+        guard !thread.id.isEmpty else {
+            throw GitError(message: String(localized: "GitHub didn't give this review thread an id, so it can't be resolved from here."))
+        }
+        guard let address = pullRequestAddress(request.url) else {
+            throw GitError(message: String(localized: "Not a GitHub pull request address: \(request.url.absoluteString)"))
+        }
+        return [
+            "api", "graphql", "--hostname", address.host,
+            "-f", "query=\(resolveThreadMutation)", "-f", "id=\(thread.id)",
+        ]
+    }
+
+    private struct ResolveResponse: Decodable {
+        struct Data: Decodable { var resolveReviewThread: Payload? }
+        struct Payload: Decodable { var thread: Thread? }
+        struct Thread: Decodable { var isResolved: Bool? }
+        var data: Data?
+    }
+
+    /// Checks the answer to `resolveThreadMutation`. Only an explicit true counts: the caller has
+    /// already hidden the thread, and an answer of any other shape would leave it hidden while it
+    /// is still open on GitHub.
+    static func confirmResolved(_ json: Data) throws {
+        let response = try? JSONDecoder().decode(ResolveResponse.self, from: json)
+        guard response?.data?.resolveReviewThread?.thread?.isResolved == true else {
+            throw GitError(message: String(localized: "GitHub didn't confirm that the review thread was resolved."))
+        }
     }
 
     private struct RepositoryPayload: Decodable {

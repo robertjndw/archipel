@@ -177,6 +177,42 @@ final class IslandTests: ArchipelUITestCase {
         waitUntil("the deletion is saved") { try sandbox.savedWorkspace().islands.map(\.name) == ["Personal"] }
     }
 
+    func testArchivingAnIslandHidesItAndRestoringBringsItBack() throws {
+        let alpha = try sandbox.makeRepository(named: "alpha")
+        let beta = try sandbox.makeRepository(named: "beta")
+        try launch(with: islandWorkspace([("Personal", [alpha]), ("Work", [beta])]))
+        assertExists(mainWindow.buttons["Work"], "The switcher should list both islands.")
+
+        mainWindow.buttons["Work"].rightClick()
+        chooseContextMenu("Archive Island")
+
+        assertGone(mainWindow.buttons["Work"], "An archived island should leave the switcher.")
+        XCTAssertFalse(sheet.exists, "Archiving an island nobody works in must not ask anything.")
+        assertExists(mainWindow(titled: "alpha - main"), "The island that is left stays shown.")
+        waitUntil("the archive is saved") {
+            let saved = try sandbox.savedWorkspace()
+            return saved.islands.map(\.name) == ["Personal"] && saved.archivedIslands.map(\.island.name) == ["Work"]
+        }
+        // Only hidden: nothing is deleted from disk.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: beta.url.appending(path: ".git").path), "Archiving an island must leave its folders alone.")
+        XCTAssertEqual(try beta.worktreePaths, [beta.url.path])
+
+        chooseMenu("Project", "Show Archive…")
+        assertExists(paletteField, "Show Archive… should open the palette.")
+        assertExists(archiveRow("Work"), "The archive should list the island.")
+        app.typeKey(.return, modifierFlags: [])
+
+        assertGone(paletteField, "Restoring should close the list.")
+        assertExists(mainWindow.buttons["Work"], "The island should be in the switcher again.")
+        assertExists(mainWindow(titled: "beta - main"), "A restored island should be the selected one.")
+        assertExists(sidebarProject("beta"), "The island should come back with its project.")
+        waitUntil("the restore is saved") {
+            let saved = try sandbox.savedWorkspace()
+            return saved.islands.map(\.name) == ["Personal", "Work"] && saved.archivedIslands.isEmpty
+                && saved.islands[1].projects.map(\.name) == ["beta"]
+        }
+    }
+
     func testMovingAnIslandChangesItsPlaceAndShortcut() throws {
         let alpha = try sandbox.makeRepository(named: "alpha")
         let beta = try sandbox.makeRepository(named: "beta")

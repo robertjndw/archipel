@@ -40,6 +40,10 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
   or use New Worktree (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>N</kbd>). The branch gets a generated
   two-word name like `quiet-harbor`, publishing asks for the real name first, and Rename Branch
   works until the branch is published.
+- Start a worktree from a GitHub issue: Add Worktree lists the repository's open issues next to
+  its branches, and finds one by title, by `#42` or by its link. Picking it creates a branch named
+  after it, like `42-fix-login-crash`, and starts your default agent with the issue as its first
+  message. Issues come from `gh`, and the Pull Requests setting turns them off too.
 - Switch the branch a worktree has checked out with <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd>,
   from its context menu or by clicking the branch name in the Changes panel. Pick a
   local or remote branch, or type a name to create one. Uncommitted changes come
@@ -49,8 +53,12 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
 - Islands and projects get an SF Symbol and any color. A project can also use an
   icon found in its repository (app icon, favicon or logo) or its owner's GitHub
   avatar. Archipel's own icon can be swapped under Settings > Appearance.
-- When you remove a worktree whose pull request was merged, its folder and branch
-  are ticked for deletion.
+- Archive a worktree when you're done with it. Its folder is deleted, but the branch,
+  sessions, tabs and uncommitted files are kept, and Undo or Show Archive… brings it back.
+  Ignored files such as `.env` are lost, so the setup script runs again on restore.
+  Archiving an island only hides it.
+- Removing a worktree still offers to delete its folder and branch, ticked when its
+  pull request was merged.
 - Each project can have a setup script that runs in new worktrees (installing
   dependencies, copying `.env`) and a run script for <kbd>⌘</kbd><kbd>R</kbd>.
 
@@ -102,8 +110,11 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
 - Side-by-side diffs and an editor with syntax highlighting.
 - Leave comments on diff lines and send them to an agent in one go.
 - Stage, discard, commit, push and pull from the Changes panel. Pull only
-  fast-forwards. With `gh` installed, the branch's pull request shows up there
-  and in the sidebar.
+  fast-forwards.
+- With `gh` installed, the sidebar shows each branch's pull request and whether its checks
+  pass. Click it or press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>3</kbd> to see the checks and review
+  comments. You can send failing logs and comments to an agent, resolve comments, and archive
+  the worktree after the merge.
 - Open a worktree or file in VS Code, Cursor, Zed, Xcode or another editor.
 - Move files and folders to the trash from the Files tab.
 
@@ -125,6 +136,28 @@ Both are off until you turn them on under Settings > Features.
 - **Orchestrator** (experimental). Give it a goal and a planner splits it into
   tasks, agents work through them and a reviewer checks their work. Start a run
   with <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd>.
+
+## Command line
+
+The `archipel` command lets a script or an agent ask the running app to do what you do
+by hand: make a worktree, start an agent in it, open a file.
+
+```sh
+archipel worktree list
+archipel worktree create fix/login --agent claude --prompt "Fix the login redirect"
+archipel session start --worktree fix/login --agent codex
+archipel open Sources/App/Login.swift:42
+```
+
+Every session Archipel starts has the command already, and `archipel guide` prints a
+guide for agents. For other terminals, Settings > General can link it into
+`~/.local/bin` and install a short skill that points Claude, Codex and OpenCode at the
+guide. Commands leave your selection alone unless you pass `--focus`.
+
+The command talks to Archipel over a Unix socket, the same way the hooks do, so any
+program running as you can use it. An agent can also start another agent, with your
+default or a preset you name. If you don't want that, turn the command off in
+Settings > General.
 
 ## Keyboard shortcuts
 
@@ -155,7 +188,7 @@ Both are off until you turn them on under Settings > Features.
 | Run project | <kbd>⌘</kbd><kbd>R</kbd> |
 | Commit | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>C</kbd> |
 | Save all files | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd> |
-| Show Files / Changes / toggle inspector | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd> / <kbd>2</kbd> / <kbd>0</kbd> |
+| Show Files / Changes / Pull Request / toggle inspector | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>0</kbd> |
 | Open in external editor | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>E</kbd> |
 
 <kbd>⌘</kbd><kbd>K</kbd> belongs to the palette everywhere, so it does not clear the
@@ -255,12 +288,12 @@ with your own team, copy `Configs/Local.xcconfig.example` to `Configs/Local.xcco
 ### Debug builds next to an installed copy
 
 Debug builds are a separate app, "Archipel Dev" with the bundle id
-`<bundle id>.debug`. They keep their own settings and their own workspace and hook
-socket in `~/Library/Application Support/Archipel Dev`, so they can run next to an
-installed release without touching its data.
+`<bundle id>.debug`. They keep their own settings and their own workspace, hook
+socket and control socket in `~/Library/Application Support/Archipel Dev`, so they
+can run next to an installed release without touching its data.
 
 Set `ARCHIPEL_SUPPORT_DIR` to run a build against a throwaway workspace file and
-hook socket instead. Keep the path short, because Unix socket paths
+sockets instead. Keep the path short, because Unix socket paths
 are limited to about 100 bytes and agent status stops working beyond that.
 
 ```sh
@@ -276,14 +309,15 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
   up without touching the project.
 - `Packages/ArchipelKit` - `ArchipelCore` (model, status logic, persistence),
   `AgentKit` (agent launch commands, hook decoding, hook socket server),
+  `ControlKit` (the `archipel` command's protocol, parser and socket server),
   `GitKit` (async wrapper over git: status, staging, diffs, branches, worktrees),
   `ACPKit` (the Agent Client Protocol client and the adapter registry),
   `ChatUI` (the chat view), `SuggestionKit` (the text Smart Suggestions writes),
   `InspectorUI` (the Files and Changes sidebar), `EditorUI` (the file editor
   and the side-by-side diff view; syntax highlighting comes from highlight.js
   through the HighlighterSwift package), `UISupport` (view helpers those two
-  share) and the `archipel-hook` helper that
-  agents call. Run `swift test` here. `editor-demo` opens an editor or diff
+  share) and the `archipel-hook` and `archipel-cli` helpers, which agents and
+  terminals call. Run `swift test` here. `editor-demo` opens an editor or diff
   in a window of its own.
 - `ArchipelUITests/` - end-to-end tests that drive the real app against a
   throwaway workspace and fixture git repositories. Run them with

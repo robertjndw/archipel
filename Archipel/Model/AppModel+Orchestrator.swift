@@ -109,7 +109,8 @@ extension AppModel {
     func removeOrphanedRuns() {
         guard persistsRuns, !workspace.allWorktrees.isEmpty else { return }
         let store = runStore
-        let kept = workspace.allOrchestratorRunIDs
+        // An archived worktree's run tabs come back when it is restored, and need their files then.
+        let kept = workspace.allOrchestratorRunIDs.union(workspace.archivedOrchestratorRunIDs)
         let git = git
         Task.detached(priority: .utility) {
             let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
@@ -183,7 +184,7 @@ extension AppModel {
 
     private func makeRunChat(agent: AgentKind, folder: URL, resuming: String?) async -> ChatSession? {
         guard let adapter = agentRegistry.adapter(id: agent.rawValue), adapter.acp != nil,
-              let launcher = await chatLauncher(for: adapter)
+              let launcher = await chatLauncher(for: adapter, forSession: true)
         else { return nil }
         return ChatSession(configuration: chatOpener.configuration(
             for: .run(

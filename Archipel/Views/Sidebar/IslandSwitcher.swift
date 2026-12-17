@@ -248,12 +248,18 @@ struct IslandSwitcher: View {
             orderButtons(for: island)
         }
         Divider()
+        Button("Archive Island", systemImage: "archivebox") { model.requestArchive(of: island, in: window) }
+            .disabled(!model.canArchive(island))
         // The ellipsis promises a confirmation, which an empty island does not get.
         Button(island.projects.isEmpty ? "Delete Island" : "Delete Island…", systemImage: "trash", role: .destructive) {
             // An empty island has nothing to lose, so it goes without asking.
             if island.projects.isEmpty { model.removeIsland(island.id) } else { deleting = island }
         }
         .disabled(model.workspace.islands.count < 2)
+        if !model.archiveEntries.isEmpty {
+            Divider()
+            Button("Show Archive…", systemImage: "archivebox") { model.showArchive() }
+        }
     }
 }
 

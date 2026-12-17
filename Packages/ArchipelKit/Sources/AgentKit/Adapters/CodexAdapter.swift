@@ -99,6 +99,10 @@ public struct CodexAdapter: AgentAdapter {
         )
     }
 
+    /// `--` ends the options, so one that takes several values (`--image` in a preset) cannot
+    /// swallow the prompt, and a prompt that starts with a dash is not read as an option.
+    public func initialPromptArguments(_ prompt: String) -> [String] { ["--", prompt] }
+
     /// The thread id has to be a word of its own here: `--` in front of it would also turn the
     /// preset's arguments, which follow, into positionals. A UUID cannot be taken for an option.
     public func resumeCommand(for context: LaunchContext, agentSessionID: String) -> LaunchCommand? {

@@ -18,6 +18,8 @@ struct SidebarWorktreeRow: View {
     let tint: Color
     @Binding var removing: Worktree?
     @Binding var renaming: RenameTarget?
+    /// Called when the pull request badge is clicked. Nil in previews and the settings sample.
+    var showPullRequest: (() -> Void)?
     @Environment(\.sidebarDensity) private var density
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.projectReorder) private var reorder
@@ -31,6 +33,8 @@ struct SidebarWorktreeRow: View {
     /// Icon column plus its gap, which is where the title and everything under it starts.
     private static let textInset: CGFloat = 28
     static let iconColumnWidth: CGFloat = textInset - 8
+    /// Room for the two hover actions, which are wider than any status glyph.
+    private static let trailingWidth: CGFloat = 26
     /// How much further left the list places a section header's content than a row's.
     static let headerAlignmentInset: CGFloat = 3
     /// Worktrees step in from their project, the way Mail nests mailboxes under an account. Only the
@@ -61,27 +65,22 @@ struct SidebarWorktreeRow: View {
                 Spacer(minLength: 6)
                 if !density.showsSecondLine, !isMissing {
                     inlineMetadata
-                        // It gives way to the hover actions, so it fades with them rather than
-                        // vanishing a frame before they start to fade in.
-                        .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
                 }
-                if window?.isOpenElsewhere(worktree.id) == true {
-                    Image(systemName: "macwindow")
-                        .imageScale(.small)
-                        .foregroundStyle(.tertiary)
-                        .padding(.trailing, showsActions || content.trailing != .none ? 5 : 0)
-                        .help("Open in another window. Select to move it here.")
-                        .accessibilityLabel("Open in another window")
-                        .transition(.opacity)
+                // Beside the slot only when that shows something; otherwise in it, see `trailing`.
+                if isOpenElsewhere, showsActions || content.trailing != .none {
+                    openElsewhereGlyph
                 }
-                // Only a fade, and only in here. The slot is not reserved (the buttons are wider than
-                // the glyph, and a compact row's metadata needs that room), so the layout still
-                // switches at once and the two just dissolve into each other at the trailing edge.
-                trailing
-                    .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
-                    // Out here and not on the glyph: the glyph often only appears with the change
-                    // that starts the glow, and a view that new would miss it.
-                    .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
+                // Zero height because the spinner is taller than the title's line. It would stretch
+                // the row, and the rows below would jump when the hover actions replace it.
+                Color.clear
+                    .frame(width: Self.trailingWidth, height: 0)
+                    .overlay(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) {
+                        trailing
+                            .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
+                            // Out here and not on the glyph: the glyph often only appears with the
+                            // change that starts the glow, and a view that new would miss it.
+                            .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
+                    }
             }
             if !sessions.isEmpty {
                 VStack(spacing: 0) {
@@ -95,7 +94,8 @@ struct SidebarWorktreeRow: View {
         .padding(.leading, Self.indent)
         .padding(.vertical, density.rowPadding)
         .help(hiddenMessage ?? "")
-        .opacity(isMissing ? 0.6 : 1)
+        .opacity(isMissing || isArchiving ? 0.6 : 1)
+        .animation(reduceMotion ? nil : Motion.hover, value: isArchiving)
         // As for the project headers: a project drag passing over must not leave the row hovered.
         .onHover { isHovered = $0 && reorder?.lifted == nil }
         .onChange(of: reorder?.lifted) { isHovered = false }
@@ -105,7 +105,10 @@ struct SidebarWorktreeRow: View {
 
     private var isMissing: Bool { model.missingWorktrees.contains(worktree.id) }
 
-    private var showsActions: Bool { isHovered || isMenuOpen }
+    /// On its way out: nothing can be started in it any more.
+    private var isArchiving: Bool { model.archivingWorktrees.contains(worktree.id) }
+
+    private var showsActions: Bool { (isHovered || isMenuOpen) && !isArchiving }
 
     private var showsSpinner: Bool {
         guard case .status(let activity) = content.trailing else { return false }
@@ -139,18 +142,19 @@ struct SidebarWorktreeRow: View {
     @ViewBuilder
     private var inlineMetadata: some View {
         let variants = content.metadataVariants
-        if !variants.isEmpty, !showsActions {
+        if !variants.isEmpty {
             ViewThatFits(in: .horizontal) {
                 // By position on purpose: the variants are a fixed fullest-to-sparsest ladder, and
                 // a rung is the same rung whatever it currently holds.
                 ForEach(variants.indices, id: \.self) { index in
-                    SidebarMetadataLine(items: variants[index])
+                    SidebarMetadataLine(items: variants[index], showPullRequest: showPullRequest)
                 }
                 Color.clear.frame(width: 0, height: 0)
             }
             .padding(.trailing, 4)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(content.metadataAccessibilityLabel)
+            .modifier(ShowPullRequestAction(variants: variants, action: showPullRequest))
         }
     }
 
@@ -179,12 +183,13 @@ struct SidebarWorktreeRow: View {
             // the sidebar narrows instead of everything truncating at once.
             ViewThatFits(in: .horizontal) {
                 ForEach(variants.indices, id: \.self) { index in
-                    SidebarMetadataLine(items: variants[index])
+                    SidebarMetadataLine(items: variants[index], showPullRequest: showPullRequest)
                 }
             }
             .lineLimit(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(content.metadataAccessibilityLabel)
+            .modifier(ShowPullRequestAction(variants: variants, action: showPullRequest))
         case nil:
             EmptyView()
         }
@@ -199,6 +204,11 @@ struct SidebarWorktreeRow: View {
                 }
                 .help("New \(model.defaultAgent.displayName) Session")
                 .disabled(isMissing)
+                if model.suggestsArchiving(worktree) {
+                    Button("Archive Worktree", systemImage: "archivebox") { model.requestArchive(of: [worktree], in: window) }
+                        .help("The pull request was merged. Archive the worktree")
+                        .accessibilityIdentifier("sidebar.worktree.archive")
+                }
                 Button("More", systemImage: "ellipsis", action: showMoreMenu)
                     .background(MenuAnchorView(anchor: moreAnchor))
                     .help("More")
@@ -210,7 +220,22 @@ struct SidebarWorktreeRow: View {
             .transition(.opacity)
         } else if case .status(let activity) = content.trailing {
             StatusGlyph(activity: activity)
+        } else if isOpenElsewhere {
+            openElsewhereGlyph
         }
+    }
+
+    private var isOpenElsewhere: Bool {
+        window?.isOpenElsewhere(worktree.id) == true
+    }
+
+    private var openElsewhereGlyph: some View {
+        Image(systemName: "macwindow")
+            .imageScale(.small)
+            .foregroundStyle(.tertiary)
+            .help("Open in another window. Select to move it here.")
+            .accessibilityLabel("Open in another window")
+            .transition(.opacity)
     }
 
     /// An AppKit menu, not a SwiftUI `Menu`: the row renders again with every tick of its agents'
@@ -227,9 +252,29 @@ struct SidebarWorktreeRow: View {
     }
 }
 
+/// VoiceOver reads the metadata line as one element and can't reach the badge's button, so the
+/// line gets an action for it.
+private struct ShowPullRequestAction: ViewModifier {
+    let variants: [[WorktreeRowContent.MetadataItem]]
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        let showsBadge = variants.contains { items in
+            items.contains { if case .pullRequest = $0 { true } else { false } }
+        }
+        content.accessibilityActions {
+            if let action, showsBadge {
+                Button("Show Pull Request", action: action)
+            }
+        }
+    }
+}
+
 /// The compact second line: pull request, line counts, files, ahead and behind, agents.
 struct SidebarMetadataLine: View {
     let items: [WorktreeRowContent.MetadataItem]
+    /// Makes the pull request badge a button. Nil leaves it a plain label.
+    var showPullRequest: (() -> Void)?
     @Environment(\.backgroundProminence) private var prominence
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -254,13 +299,19 @@ struct SidebarMetadataLine: View {
     private func view(for item: WorktreeRowContent.MetadataItem) -> some View {
         switch item {
         case .pullRequest(let badge):
-            Text(badge.title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.state.color))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(badge.state.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
-                .fixedSize()
+            Group {
+                if let showPullRequest {
+                    Button(action: showPullRequest) {
+                        PullRequestBadgeLabel(badge: badge, isProminent: isProminent)
+                    }
+                    .buttonStyle(PullRequestBadgeButtonStyle(color: badge.color, isProminent: isProminent))
+                } else {
+                    PullRequestBadgeLabel(badge: badge, isProminent: isProminent)
+                        .background(badge.color.opacity(PullRequestBadgeLabel.fill(isProminent: isProminent)), in: .capsule)
+                }
+            }
+            .animation(reduceMotion ? nil : Motion.hover, value: badge)
+            .fixedSize()
         case .diff(let insertions, let deletions):
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 if insertions > 0 {
@@ -297,7 +348,7 @@ struct SidebarMetadataLine: View {
     private func help(for item: WorktreeRowContent.MetadataItem) -> String {
         switch item {
         case .pullRequest(let badge):
-            badge.title
+            badge.checksHelp.map { "\(badge.title) - \($0)" } ?? badge.title
         case .diff(let insertions, let deletions):
             String(localized: "\(insertions) \(insertions == 1 ? String(localized: "line") : String(localized: "lines")) added, \(deletions) removed, not committed yet")
         case .changedFiles(let count):
@@ -321,6 +372,64 @@ struct SidebarMetadataLine: View {
                 .countTransition(value, reduceMotion: reduceMotion)
         }
         .fixedSize()
+    }
+}
+
+/// The badge without its capsule, which the button style draws darker on hover.
+private struct PullRequestBadgeLabel: View {
+    let badge: PullRequestBadge
+    let isProminent: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Stronger on a selected row, where the capsule sits on the accent color.
+    static func fill(isProminent: Bool) -> Double { isProminent ? 0.3 : 0.15 }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if let checks = badge.checks {
+                Image(systemName: checks.symbol)
+                    .imageScale(.small)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            }
+            Text(badge.title)
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.color))
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+    }
+}
+
+/// Only the fill changes on hover and press. A change in size would move the rest of the line.
+private struct PullRequestBadgeButtonStyle: ButtonStyle {
+    let color: Color
+    let isProminent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Badge(configuration: configuration, color: color, isProminent: isProminent)
+    }
+
+    private struct Badge: View {
+        let configuration: Configuration
+        let color: Color
+        let isProminent: Bool
+        @State private var isHovered = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        private var fill: Double {
+            let base = PullRequestBadgeLabel.fill(isProminent: isProminent)
+            if configuration.isPressed { return base + 0.18 }
+            return isHovered ? base + 0.1 : base
+        }
+
+        var body: some View {
+            configuration.label
+                .background(color.opacity(fill), in: .capsule)
+                .contentShape(.capsule)
+                .onHover { isHovered = $0 }
+                .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
+                .animation(reduceMotion ? nil : Motion.hover, value: configuration.isPressed)
+        }
     }
 }
 
@@ -463,9 +572,13 @@ struct SidebarWorktreeMenu: View {
         }
         // Same source as the row's badge, so the item shows exactly when the badge does.
         if let pullRequest = model.gitState(for: worktree.id)?.pullRequest {
-            entries.append(.button(SidebarMenuButton(title: String(localized: "Open Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Show Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
+                model.showPullRequest(of: worktree.id, in: window)
+            }))
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Open on \(pullRequest.host.displayName)"), symbol: "safari") {
                 model.openWebLink(pullRequest.url, in: worktree.id)
             }))
+            entries += fixFailingChecksEntries(model: model, worktree: worktree, pullRequest: pullRequest, isMissing: isMissing)
         }
         if model.hasUnread(in: worktree) {
             entries.append(.divider)
@@ -477,11 +590,53 @@ struct SidebarWorktreeMenu: View {
         if worktree.isMain {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Primary Checkout Can't Be Removed"), symbol: "lock", isEnabled: false) {}))
         } else {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Archive Worktree"), symbol: "archivebox", isEnabled: model.canArchive(worktree)) {
+                model.requestArchive(of: [worktree], in: window)
+            }))
             entries.append(.button(SidebarMenuButton(title: String(localized: "Remove Worktree…"), symbol: "trash", isDestructive: true) {
                 removing.wrappedValue = worktree
             }))
         }
         return entries
+    }
+
+    /// Offered only while a check is failing, since that is what the agent is asked to fix. With
+    /// one agent session the item goes straight to it; with several the user picks one, and with
+    /// none it starts `promptAgent` and says so in the title.
+    private static func fixFailingChecksEntries(
+        model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
+    ) -> [SidebarMenuEntry] {
+        guard pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
+        // Disabled until the last send has arrived, so a second click can't send the same failures twice.
+        let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
+        let targets = model.reviewTargets(in: worktree)
+        let agent = model.promptAgent
+        let symbol = "wrench.adjustable"
+        let send = { (target: AgentSendTarget) in model.fixFailingChecks(in: worktree.id, to: target) }
+
+        if targets.count == 1, let target = targets.first {
+            return [.button(SidebarMenuButton(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled) {
+                send(.session(target.id))
+            })]
+        }
+        if targets.isEmpty {
+            guard let agent else { return [] }
+            return [.button(SidebarMenuButton(
+                title: String(localized: "Fix Failing Checks in New \(agent.displayName) Session"), symbol: symbol, isEnabled: isEnabled
+            ) {
+                send(.newSession)
+            })]
+        }
+        var choices: [SidebarMenuEntry] = targets.map { target in
+            .button(SidebarMenuButton(title: target.title, symbol: target.symbolName) { send(.session(target.id)) })
+        }
+        if let agent {
+            choices.append(.divider)
+            choices.append(.button(SidebarMenuButton(title: String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName) {
+                send(.newSession)
+            }))
+        }
+        return [.submenu(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled, entries: choices)]
     }
 }
 
@@ -527,10 +682,34 @@ struct SidebarBatchMenu: View {
         let removable = worktrees.filter { !$0.isMain }
         if !removable.isEmpty {
             Divider()
+            let archivable = removable.filter(model.canArchive)
+            if !archivable.isEmpty {
+                Button(archivable.count == 1 ? "Archive 1 Worktree" : "Archive \(archivable.count) Worktrees", systemImage: "archivebox") {
+                    model.requestArchive(of: archivable, in: window)
+                }
+            }
             Button(removable.count == 1 ? "Remove Worktree…" : "Remove \(removable.count) Worktrees…", systemImage: "trash", role: .destructive) {
                 window.requestRemoval(of: removable)
             }
         }
+    }
+}
+
+extension PullRequestBadge.Checks {
+    var symbol: String {
+        switch self {
+        case .passing: "checkmark"
+        case .running: "circle.dotted"
+        case .failing: "xmark"
+        }
+    }
+}
+
+extension PullRequestBadge {
+    /// One color for the whole badge, since a red cross on the green capsule clashed.
+    var color: Color {
+        if case .failing = checks { return .red }
+        return state.color
     }
 }
 

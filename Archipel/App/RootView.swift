@@ -1,4 +1,5 @@
 import ArchipelCore
+import EditorUI
 import InspectorUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -123,6 +124,23 @@ struct RootView: View {
             Button("Remove Project", role: .destructive) { model.removeProject(project) }
         } message: { project in
             Text(model.removalMessage(for: project))
+        }
+        .confirmationDialog(window.archiveConfirmation?.title ?? "", item: $window.archiveConfirmation) { confirmation in
+            Button(confirmation.confirmLabel, role: confirmation.isDestructive ? .destructive : nil) { model.resolve(confirmation) }
+            Button("Cancel", role: .cancel) {}
+        } message: { confirmation in
+            Text(confirmation.message)
+        }
+        .confirmationDialog(window.archiveDeletionRequest?.title ?? "", item: $window.archiveDeletionRequest) { request in
+            Button("Delete", role: .destructive) { model.resolve(request) }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { notification in
+            // Every window hears every sheet end; only this one's dialog brings its archive list back.
+            guard window.contains(notification.object as? NSWindow) else { return }
+            model.returnToArchive(in: window)
         }
         .confirmationDialog("Release \(window.branchReleaseRequest?.error.branch ?? "")?", item: $window.branchReleaseRequest) { request in
             Button("Release Branch", role: .destructive) { model.resolve(request, in: window) }
@@ -266,7 +284,8 @@ struct RootView: View {
                     await model.suggestCommitMessage(root: root, staged: staged)
                 } : nil,
                 onTrash: { urls in window.closeFileTabs(under: urls) },
-                onProblem: { message in model.problem = message }
+                onProblem: { message in model.problem = message },
+                pullRequestActions: window.openWorktree.map(pullRequestActions(for:))
             )
         } else {
             // The inspector starts git as soon as it is on screen, and without the developer
@@ -277,6 +296,40 @@ struct RootView: View {
                 Text(AppModel.gitMissingMessage)
             }
         }
+    }
+
+    /// The Pull Request tab's way to the worktree's agents, offered the way the sidebar's Fix
+    /// Failing Checks is: the sessions that take prompts, and a new session of `promptAgent`.
+    private func pullRequestActions(for worktree: Worktree) -> PullRequestActions {
+        let worktreeID = worktree.id
+        let agent = model.promptAgent
+        // Same condition as the archive button in the sidebar row.
+        var archive: (@MainActor () -> Void)?
+        if model.suggestsArchiving(worktree) {
+            archive = { [model, window] in model.requestArchive(of: [worktree], in: window) }
+        }
+        return PullRequestActions(
+            agentTargets: model.reviewTargets(in: worktree).map {
+                PullRequestAgentTarget(id: $0.id, title: $0.title, symbolName: $0.symbolName)
+            },
+            newSessionTitle: agent.map { String(localized: "New \($0.displayName) Session") },
+            isSendingFeedback: model.isSendingPullRequestFeedback(in: worktreeID),
+            deliveredFeedback: model.feedbackDeliveries[worktreeID] ?? 0,
+            send: { checks, threads, target in
+                let destination: AgentSendTarget = switch target {
+                case .session(let id): .session(id)
+                case .newSession: .newSession
+                }
+                model.sendPullRequestFeedback(in: worktreeID, checks: checks, threads: threads, to: destination)
+            },
+            openURL: { url in model.openWebLink(url, in: worktreeID) },
+            openFileAtLine: { url, line in
+                // Asked for before opening: the editor claims the line as it loads the file.
+                if let line { EditorReveal.request(url, line: line, column: nil) }
+                model.openFile(url, in: worktreeID, preview: false)
+            },
+            archive: archive
+        )
     }
 
     /// Brings the split view to what the flag says. The flag is what is stored, like the

@@ -48,6 +48,8 @@ struct SidebarView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             SidebarHeader()
         }
+        // Over the list instead of in the inset below, which would push a scrolled list up.
+        .overlay(alignment: .bottom) { ArchiveNoticeView() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Hidden rather than disabled: while the list spans every island there is no current one to move from.
             if !window.showsOnlyNeedsMe {
@@ -115,6 +117,9 @@ struct SidebarView: View {
         // view. The collapsed set rather than every flag in order, so a reorder or a new project,
         // which comes in expanded, is not animated by it.
         .animation(reduceMotion ? nil : Motion.disclosure, value: collapsedProjects(of: island))
+        // Rows close up behind an archived worktree and make room for a restored one. Keyed on the
+        // archive for the same reason: nothing else that changes the rows is animated by it.
+        .animation(reduceMotion ? nil : Motion.archive, value: archivedWorktrees(of: island))
         .accessibilityIdentifier("sidebar")
         .onDeleteCommand(perform: removeSelection)
         .overlay {
@@ -194,7 +199,8 @@ struct SidebarView: View {
                 isSelected: isSelected,
                 tint: tint,
                 removing: $removing,
-                renaming: $renaming
+                renaming: $renaming,
+                showPullRequest: { [model, window] in model.showPullRequest(of: worktree.id, in: window) }
             )
             .sidebarPeek(peek, worktree: worktree.id)
         }
@@ -249,6 +255,10 @@ struct SidebarView: View {
 
     private func collapsedProjects(of island: Island?) -> Set<Project.ID> {
         Set((island?.projects ?? []).lazy.filter { !$0.isExpanded }.map(\.id))
+    }
+
+    private func archivedWorktrees(of island: Island?) -> Set<Worktree.ID> {
+        Set((island?.projects ?? []).lazy.flatMap(\.archivedWorktrees).map(\.id))
     }
 
     private func expansion(of project: Project) -> Binding<Bool> {

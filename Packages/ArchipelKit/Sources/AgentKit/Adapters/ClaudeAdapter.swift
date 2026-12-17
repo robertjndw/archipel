@@ -124,6 +124,10 @@ public struct ClaudeAdapter: AgentAdapter {
         )
     }
 
+    /// `--` ends the options, so one that takes several values (`--allowedTools` in a preset) cannot
+    /// swallow the prompt, and a prompt that starts with a dash is not read as an option.
+    public func initialPromptArguments(_ prompt: String) -> [String] { ["--", prompt] }
+
     public func resumeCommand(for context: LaunchContext, agentSessionID: String) -> LaunchCommand? {
         guard acceptsSessionID(agentSessionID) else { return nil }
         return LaunchCommand(
