@@ -1,4 +1,5 @@
 import ArchipelCore
+import EditorUI
 import InspectorUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -114,6 +115,19 @@ struct RootView: View {
         } message: { project in
             Text(model.removalMessage(for: project))
         }
+        .confirmationDialog(model.archiveConfirmation?.title ?? "", item: $model.archiveConfirmation) { confirmation in
+            Button(confirmation.confirmLabel, role: confirmation.isDestructive ? .destructive : nil) { model.resolve(confirmation) }
+            Button("Cancel", role: .cancel) {}
+        } message: { confirmation in
+            Text(confirmation.message)
+        }
+        .confirmationDialog(model.archiveDeletionRequest?.title ?? "", item: $model.archiveDeletionRequest) { request in
+            Button("Delete", role: .destructive) { model.resolve(request) }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in model.returnToArchive() }
         .confirmationDialog("Release \(model.branchReleaseRequest?.error.branch ?? "")?", item: $model.branchReleaseRequest) { request in
             Button("Release Branch", role: .destructive) { model.resolve(request) }
         } message: { request in
@@ -252,7 +266,8 @@ struct RootView: View {
                     await model.suggestCommitMessage(root: root, staged: staged)
                 } : nil,
                 onTrash: { urls in model.closeFileTabs(under: urls) },
-                onProblem: { message in model.problem = message }
+                onProblem: { message in model.problem = message },
+                pullRequestActions: model.selectedWorktree.map(pullRequestActions(for:))
             )
         } else {
             // The inspector starts git as soon as it is on screen, and without the developer
@@ -263,6 +278,35 @@ struct RootView: View {
                 Text(AppModel.gitMissingMessage)
             }
         }
+    }
+
+    /// The Pull Request tab's way to the worktree's agents, offered the way the sidebar's Fix
+    /// Failing Checks is: the sessions that take prompts, and a new session of the default agent
+    /// unless that agent is a plain shell, which would run the prompt's lines as commands.
+    private func pullRequestActions(for worktree: Worktree) -> PullRequestActions {
+        let worktreeID = worktree.id
+        let agent = model.defaultAgent
+        return PullRequestActions(
+            agentTargets: model.reviewTargets(in: worktree).map {
+                PullRequestAgentTarget(id: $0.id, title: $0.title, symbolName: $0.symbolName)
+            },
+            newSessionTitle: agent.capabilities.acceptsPrompts ? String(localized: "New \(agent.displayName) Session") : nil,
+            isSendingFeedback: model.isSendingPullRequestFeedback(in: worktreeID),
+            deliveredFeedback: model.feedbackDeliveries[worktreeID] ?? 0,
+            send: { checks, threads, target in
+                let destination: AgentSendTarget = switch target {
+                case .session(let id): .session(id)
+                case .newSession: .newSession
+                }
+                model.sendPullRequestFeedback(in: worktreeID, checks: checks, threads: threads, to: destination)
+            },
+            openURL: { url in model.openWebLink(url, in: worktreeID) },
+            openFileAtLine: { url, line in
+                // Asked for before opening: the editor claims the line as it loads the file.
+                if let line { EditorReveal.request(url, line: line, column: nil) }
+                model.openFile(url, in: worktreeID, preview: false)
+            }
+        )
     }
 
     /// Brings the split view to what the flag says. The flag is what is stored, like the

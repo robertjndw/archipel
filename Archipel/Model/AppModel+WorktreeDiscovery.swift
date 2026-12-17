@@ -123,7 +123,8 @@ extension AppModel {
         for path in project.dismissedWorktreePaths {
             ours[resolvedKey(URL(filePath: path, directoryHint: .isDirectory))] = URL(filePath: path, directoryHint: .isDirectory)
         }
-        for worktree in project.worktrees { ours[resolvedKey(worktree.path)] = worktree.path }
+        // Archived ones too, since `untracked` counts them as known by the spelling we keep.
+        for worktree in project.archivedWorktrees.map(\.worktree) + project.worktrees { ours[resolvedKey(worktree.path)] = worktree.path }
         let folder = resolvedKey(project.folderURL)
         guard entries.contains(where: { resolvedKey($0.path) == folder }) else { return nil }
         return withoutBareRepository(entries).map { entry in
@@ -299,6 +300,9 @@ extension AppModel {
         let name = folder.lastPathComponent
         if workspace.allWorktrees.contains(where: { $0.id != worktree.id && WorktreeLocation.isSameFolder($0.path, folder) }) {
             return String(localized: "\(name) is already in the sidebar.")
+        }
+        if workspace.allArchivedWorktrees.contains(where: { WorktreeLocation.isSameFolder($0.path, folder) }) {
+            return String(localized: "\(name) belongs to an archived worktree or island. Restore that from the archive instead.")
         }
         let linked = project.worktrees.filter { !$0.isMain }
         if worktree.isMain {

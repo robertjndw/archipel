@@ -50,8 +50,12 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
 - Islands and projects get an SF Symbol and any color. A project can also use an
   icon found in its repository (app icon, favicon or logo) or its owner's GitHub
   avatar. Archipel's own icon can be swapped under Settings > Appearance.
-- When you remove a worktree whose pull request was merged, its folder and branch
-  are ticked for deletion.
+- Archive a worktree when you're done with it. Its folder is deleted, but the branch,
+  sessions, tabs and uncommitted files are kept, and Undo or Show Archive… brings it back.
+  Ignored files such as `.env` are lost, so the setup script runs again on restore.
+  Archiving an island only hides it.
+- Removing a worktree still offers to delete its folder and branch, ticked when its
+  pull request was merged.
 - Each project can have a setup script that runs in new worktrees (installing
   dependencies, copying `.env`) and a run script for <kbd>⌘</kbd><kbd>R</kbd>.
 

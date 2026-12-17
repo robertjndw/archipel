@@ -112,11 +112,14 @@ extension AppModel {
     /// same name, local or pushed, or a folder that is registered or on disk. Read once, then asked
     /// for as many candidates as needed.
     func newWorktreeNameCheck(in project: Project) async throws -> (_ branch: String, _ folder: URL) -> Bool {
-        let taken = try await takenBranchNames(in: project)
+        // An archived worktree's branch may have been deleted since; restoring recreates it.
+        let taken = try await takenBranchNames(in: project).union(project.archivedWorktrees.compactMap(\.worktree.branch))
         // git keeps a worktree registered after its folder is deleted by hand, and adding another
         // one at that path fails, so registered paths count as taken alongside folders on disk.
         var registered = Set(try await git.worktrees(of: project.folderURL).map { Project.worktreeKey($0.path) })
         registered.formUnion(project.worktrees.map { Project.worktreeKey($0.path) })
+        // Restoring brings an archived worktree back at its old path, which must still be free then.
+        registered.formUnion(workspace.allArchivedWorktrees.map { Project.worktreeKey($0.path) })
         return { branch, folder in
             GitClient.branchNameConflicts(branch, with: taken)
                 || registered.contains(Project.worktreeKey(folder))

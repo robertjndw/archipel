@@ -3,7 +3,7 @@ import ChatUI
 import SwiftUI
 import UISupport
 
-/// The floating "Go to…" / "Open Quickly…" / "History…" / "Switch Branch…" panel. Attach it as an overlay on the window content.
+/// The floating "Go to…" / "Open Quickly…" / "History…" / "Switch Branch…" / "Show Archive…" panel. Attach it as an overlay on the window content.
 struct CommandPalette: View {
     @Environment(CommandPaletteModel.self) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -95,7 +95,7 @@ private struct PalettePanel: View {
                     onSubmit: { palette.activateSelection() },
                     onCancel: { palette.dismiss() },
                     onAlternateSubmit: isHistory ? { palette.activateAlternate() } : nil,
-                    onDelete: isHistory ? { palette.deleteSelection() } : nil,
+                    onDelete: isHistory || isArchive ? { palette.deleteSelection() } : nil,
                     undo: { palette.undoDeletion() },
                     canUndo: isHistory && palette.pendingDeletion != nil
                 )
@@ -133,7 +133,14 @@ private struct PalettePanel: View {
         .onTapGesture {}
     }
 
+    /// While a row is being restored the others are dimmed, not the row itself.
+    private func opacity(of row: PaletteRow) -> Double {
+        if row.isWorking { return 1 }
+        return row.isEnabled && palette.restoringArchiveName == nil ? 1 : 0.5
+    }
+
     private var isHistory: Bool { palette.mode == .history }
+    private var isArchive: Bool { palette.mode == .archive }
 
     private var placeholder: String {
         switch palette.mode {
@@ -146,6 +153,7 @@ private struct PalettePanel: View {
             } else {
                 String(localized: "Switch to branch…")
             }
+        case .archive: String(localized: "Search archive…")
         }
     }
 
@@ -158,6 +166,12 @@ private struct PalettePanel: View {
                     .lineLimit(1)
                     .foregroundStyle(.tertiary)
                     .accessibilityIdentifier("palette.branches.footer")
+            } else if isArchive {
+                Text(verbatim: palette.archiveFooter)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityIdentifier("palette.archive.footer")
             } else {
                 // Only keys that are not obvious from the field itself.
                 Text("↩ to open  ·  ↑ ↓ or ⌃N ⌃P to move  ·  > for commands only")
@@ -185,7 +199,7 @@ private struct PalettePanel: View {
                         ForEach(Array(palette.rows.enumerated()), id: \.element.id) { index, row in
                             PaletteRowView(row: row, isSelected: index == palette.selection, cornerRadius: Chrome.panelRadius - rowInset)
                                 .frame(height: rowHeight)
-                                .opacity(row.isEnabled ? 1 : 0.5)
+                                .opacity(opacity(of: row))
                                 .help(row.help ?? "")
                                 .contentShape(.rect)
                                 .onTapGesture { palette.activate(index) }
@@ -250,6 +264,12 @@ private struct PalettePanel: View {
                 Text("This repository has no branches yet")
             } else {
                 Text("No branches match \u{201C}\(palette.query)\u{201D}")
+            }
+        } else if isArchive {
+            if palette.query.allSatisfy(\.isWhitespace) {
+                Text("Nothing is archived")
+            } else {
+                Text("Nothing in the archive matches \u{201C}\(palette.query)\u{201D}")
             }
         } else {
             Text(emptyMessage)
@@ -456,7 +476,7 @@ private struct PaletteRowView: View {
             if let trailing = row.trailingText {
                 Text(verbatim: trailing)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .shimmer(isActive: row.isWorking)
                     .monospacedDigit()
                     .lineLimit(1)
             }
@@ -709,5 +729,38 @@ private func previewBranches(_ query: String = "", switchingTo: String? = nil, f
 #Preview("Branches, Switching") {
     previewBranches("rel", switchingTo: "release/2.0")
         .preferredColorScheme(.dark)
+}
+
+/// Two worktrees of Orbit and the Personal island in the archive, at different ages.
+private func previewArchive(_ query: String = "", restoring: Bool = false) -> some View {
+    var workspace = PreviewFixtures.workspace
+    workspace.archiveWorktree(id: PreviewFixtures.fixWorktreeID, at: .now.addingTimeInterval(-3 * 86400))
+    workspace.archiveWorktree(id: PreviewFixtures.featureWorktreeID, at: .now.addingTimeInterval(-2 * 3600))
+    workspace.archiveIsland(id: PreviewFixtures.personalIslandID, at: .now.addingTimeInterval(-26 * 3600))
+    let model = AppModel(preview: workspace, activities: PreviewFixtures.activities)
+    if restoring { model.restoringWorktrees.insert(PreviewFixtures.featureWorktreeID) }
+    let palette = CommandPaletteModel()
+    palette.previewArchive(app: model, query: query, restoring: restoring ? PreviewFixtures.featureWorktree.displayName : nil)
+    return CommandPalette()
+        .environment(palette)
+        .frame(width: 900, height: 600, alignment: .top)
+        .background(.windowBackground)
+}
+
+#Preview("Archive") {
+    previewArchive()
+}
+
+#Preview("Archive, Searching by Project") {
+    previewArchive("orbit")
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Archive, Restoring") {
+    previewArchive(restoring: true)
+}
+
+#Preview("Archive, No Matches") {
+    previewArchive("qwxz")
 }
 #endif

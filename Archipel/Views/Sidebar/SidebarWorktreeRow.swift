@@ -29,6 +29,8 @@ struct SidebarWorktreeRow: View {
     /// Icon column plus its gap, which is where the title and everything under it starts.
     private static let textInset: CGFloat = 28
     static let iconColumnWidth: CGFloat = textInset - 8
+    /// Room for the two hover actions, which are wider than any status glyph.
+    private static let trailingWidth: CGFloat = 26
     /// How much further left the list places a section header's content than a row's.
     static let headerAlignmentInset: CGFloat = 3
     /// Worktrees step in from their project, the way Mail nests mailboxes under an account. Only the
@@ -59,18 +61,18 @@ struct SidebarWorktreeRow: View {
                 Spacer(minLength: 6)
                 if !density.showsSecondLine, !isMissing {
                     inlineMetadata
-                        // It gives way to the hover actions, so it fades with them rather than
-                        // vanishing a frame before they start to fade in.
-                        .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
                 }
-                // Only a fade, and only in here. The slot is not reserved (the buttons are wider than
-                // the glyph, and a compact row's metadata needs that room), so the layout still
-                // switches at once and the two just dissolve into each other at the trailing edge.
-                trailing
-                    .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
-                    // Out here and not on the glyph: the glyph often only appears with the change
-                    // that starts the glow, and a view that new would miss it.
-                    .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
+                // Zero height because the spinner is taller than the title's line. It would stretch
+                // the row, and the rows below would jump when the hover actions replace it.
+                Color.clear
+                    .frame(width: Self.trailingWidth, height: 0)
+                    .overlay(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) {
+                        trailing
+                            .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
+                            // Out here and not on the glyph: the glyph often only appears with the
+                            // change that starts the glow, and a view that new would miss it.
+                            .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
+                    }
             }
             if !sessions.isEmpty {
                 VStack(spacing: 0) {
@@ -84,7 +86,8 @@ struct SidebarWorktreeRow: View {
         .padding(.leading, Self.indent)
         .padding(.vertical, density.rowPadding)
         .help(hiddenMessage ?? "")
-        .opacity(isMissing ? 0.6 : 1)
+        .opacity(isMissing || isArchiving ? 0.6 : 1)
+        .animation(reduceMotion ? nil : Motion.hover, value: isArchiving)
         // As for the project headers: a project drag passing over must not leave the row hovered.
         .onHover { isHovered = $0 && reorder?.lifted == nil }
         .onChange(of: reorder?.lifted) { isHovered = false }
@@ -94,7 +97,10 @@ struct SidebarWorktreeRow: View {
 
     private var isMissing: Bool { model.missingWorktrees.contains(worktree.id) }
 
-    private var showsActions: Bool { isHovered || isMenuOpen }
+    /// On its way out: nothing can be started in it any more.
+    private var isArchiving: Bool { model.archivingWorktrees.contains(worktree.id) }
+
+    private var showsActions: Bool { (isHovered || isMenuOpen) && !isArchiving }
 
     private var showsSpinner: Bool {
         guard case .status(let activity) = content.trailing else { return false }
@@ -128,7 +134,7 @@ struct SidebarWorktreeRow: View {
     @ViewBuilder
     private var inlineMetadata: some View {
         let variants = content.metadataVariants
-        if !variants.isEmpty, !showsActions {
+        if !variants.isEmpty {
             ViewThatFits(in: .horizontal) {
                 // By position on purpose: the variants are a fixed fullest-to-sparsest ladder, and
                 // a rung is the same rung whatever it currently holds.
@@ -188,6 +194,11 @@ struct SidebarWorktreeRow: View {
                 }
                 .help("New \(model.defaultAgent.displayName) Session")
                 .disabled(isMissing)
+                if model.suggestsArchiving(worktree) {
+                    Button("Archive Worktree", systemImage: "archivebox") { model.requestArchive(of: [worktree]) }
+                        .help("The pull request was merged. Archive the worktree")
+                        .accessibilityIdentifier("sidebar.worktree.archive")
+                }
                 Button("More", systemImage: "ellipsis", action: showMoreMenu)
                     .background(MenuAnchorView(anchor: moreAnchor))
                     .help("More")
@@ -242,13 +253,21 @@ struct SidebarMetadataLine: View {
     private func view(for item: WorktreeRowContent.MetadataItem) -> some View {
         switch item {
         case .pullRequest(let badge):
-            Text(badge.title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.state.color))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(badge.state.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
-                .fixedSize()
+            HStack(spacing: 2) {
+                if let checks = badge.checks {
+                    Image(systemName: checks.symbol)
+                        .imageScale(.small)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                }
+                Text(badge.title)
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.color))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(badge.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
+            .animation(reduceMotion ? nil : Motion.hover, value: badge)
+            .fixedSize()
         case .diff(let insertions, let deletions):
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 if insertions > 0 {
@@ -285,7 +304,7 @@ struct SidebarMetadataLine: View {
     private func help(for item: WorktreeRowContent.MetadataItem) -> String {
         switch item {
         case .pullRequest(let badge):
-            badge.title
+            badge.checksHelp.map { "\(badge.title) - \($0)" } ?? badge.title
         case .diff(let insertions, let deletions):
             String(localized: "\(insertions) \(insertions == 1 ? String(localized: "line") : String(localized: "lines")) added, \(deletions) removed, not committed yet")
         case .changedFiles(let count):
@@ -442,6 +461,7 @@ struct SidebarWorktreeMenu: View {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Open Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
                 model.openWebLink(pullRequest.url, in: worktree.id)
             }))
+            entries += fixFailingChecksEntries(model: model, worktree: worktree, pullRequest: pullRequest, isMissing: isMissing)
         }
         if model.hasUnread(in: worktree) {
             entries.append(.divider)
@@ -453,11 +473,55 @@ struct SidebarWorktreeMenu: View {
         if worktree.isMain {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Primary Checkout Can't Be Removed"), symbol: "lock", isEnabled: false) {}))
         } else {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Archive Worktree"), symbol: "archivebox", isEnabled: model.canArchive(worktree)) {
+                model.requestArchive(of: [worktree])
+            }))
             entries.append(.button(SidebarMenuButton(title: String(localized: "Remove Worktree…"), symbol: "trash", isDestructive: true) {
                 removing.wrappedValue = worktree
             }))
         }
         return entries
+    }
+
+    /// Offered only while a check is failing, since that is what the agent is asked to fix. With
+    /// one agent session the item goes straight to it; with several the user picks one, and with
+    /// none it starts the default agent, which the title says so the new tab isn't a surprise.
+    private static func fixFailingChecksEntries(
+        model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
+    ) -> [SidebarMenuEntry] {
+        guard pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
+        // Disabled until the last send has arrived, so a second click can't send the same failures twice.
+        let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
+        let targets = model.reviewTargets(in: worktree)
+        let agent = model.defaultAgent
+        // A shell would run each line of the prompt as a command.
+        let canStartAgent = agent.capabilities.acceptsPrompts
+        let symbol = "wrench.adjustable"
+        let send = { (target: AgentSendTarget) in model.fixFailingChecks(in: worktree.id, to: target) }
+
+        if targets.count == 1, let target = targets.first {
+            return [.button(SidebarMenuButton(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled) {
+                send(.session(target.id))
+            })]
+        }
+        if targets.isEmpty {
+            guard canStartAgent else { return [] }
+            return [.button(SidebarMenuButton(
+                title: String(localized: "Fix Failing Checks in New \(agent.displayName) Session"), symbol: symbol, isEnabled: isEnabled
+            ) {
+                send(.newSession)
+            })]
+        }
+        var choices: [SidebarMenuEntry] = targets.map { target in
+            .button(SidebarMenuButton(title: target.title, symbol: target.symbolName) { send(.session(target.id)) })
+        }
+        if canStartAgent {
+            choices.append(.divider)
+            choices.append(.button(SidebarMenuButton(title: String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName) {
+                send(.newSession)
+            }))
+        }
+        return [.submenu(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled, entries: choices)]
     }
 }
 
@@ -502,10 +566,34 @@ struct SidebarBatchMenu: View {
         let removable = worktrees.filter { !$0.isMain }
         if !removable.isEmpty {
             Divider()
+            let archivable = removable.filter(model.canArchive)
+            if !archivable.isEmpty {
+                Button(archivable.count == 1 ? "Archive 1 Worktree" : "Archive \(archivable.count) Worktrees", systemImage: "archivebox") {
+                    model.requestArchive(of: archivable)
+                }
+            }
             Button(removable.count == 1 ? "Remove Worktree…" : "Remove \(removable.count) Worktrees…", systemImage: "trash", role: .destructive) {
                 model.requestRemoval(of: removable)
             }
         }
+    }
+}
+
+extension PullRequestBadge.Checks {
+    var symbol: String {
+        switch self {
+        case .passing: "checkmark"
+        case .running: "circle.dotted"
+        case .failing: "xmark"
+        }
+    }
+}
+
+extension PullRequestBadge {
+    /// One color for the whole badge, since a red cross on the green capsule clashed.
+    var color: Color {
+        if case .failing = checks { return .red }
+        return state.color
     }
 }
 
