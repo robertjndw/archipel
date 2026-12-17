@@ -1,0 +1,387 @@
+import AppKit
+import GitKit
+import SwiftUI
+import UISupport
+
+/// The worktree's pull request: its checks, the unresolved review comments and a button that sends
+/// them to an agent. Passed checks are hidden behind the status line.
+struct PullRequestTab: View {
+    let pullRequest: GitPullRequest
+    /// The worktree's folder, which review comment paths are relative to.
+    let root: URL
+    let actions: InspectorActions
+    let pullRequestActions: PullRequestActions?
+    /// Looks the pull request up again if the last answer is at least this old.
+    let refreshPullRequest: (Duration) async -> Void
+    @State private var threads: ReviewThreadsModel
+    @State private var showsSettled = false
+    /// Threads showing their checkmark before they are removed.
+    @State private var resolving: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        pullRequest: GitPullRequest, root: URL, source: ReviewThreadSource, actions: InspectorActions,
+        pullRequestActions: PullRequestActions?, refreshPullRequest: @escaping (Duration) async -> Void = { _ in }
+    ) {
+        self.pullRequest = pullRequest
+        self.root = root
+        self.actions = actions
+        self.pullRequestActions = pullRequestActions
+        self.refreshPullRequest = refreshPullRequest
+        // Only the first value is kept by @State, so the tab doesn't refetch whenever its parent redraws.
+        _threads = State(initialValue: ReviewThreadsModel(source: source))
+    }
+
+    private var sendMenu: PullRequestSendMenu? {
+        PullRequestSendMenu(pullRequest: pullRequest, actions: pullRequestActions)
+    }
+
+    private var isSending: Bool { pullRequestActions?.isSendingFeedback ?? false }
+
+    /// A new head commit means new checks and possibly outdated threads, so it refetches at once
+    /// rather than at the next tick.
+    private var refreshKey: String { "\(pullRequest.number) \(pullRequest.headCommit ?? "")" }
+
+    var body: some View {
+        let overview = PullRequestOverview(pullRequest)
+        let listed = threads.threads ?? []
+        let step = PullRequestNextStep(failedChecks: overview.failed, comments: listed.count)
+        VStack(spacing: 0) {
+            InspectorHeader(refresh: refresh) {
+                PullRequestReference(pullRequest: pullRequest)
+            } accessory: {
+                Button("Open on \(pullRequest.host.displayName)", systemImage: "safari") { open(pullRequest.url) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Open on \(pullRequest.host.displayName)")
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                Text(pullRequest.title)
+                    .font(.headline)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                PullRequestStatusLine(overview: overview, showsSettled: $showsSettled)
+                    // Switching to another pull request must not play the ring's animation.
+                    .id(pullRequest.number)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
+            List {
+                checksSection(overview)
+                threadsSection(overview: overview, step: step)
+            }
+            .listStyle(.sidebar)
+            .compactRows()
+            .scrollEdgeFade()
+            .animation(reduceMotion ? nil : Motion.disclosure, value: threads.threads?.map(\.id))
+            .animation(reduceMotion ? nil : Motion.disclosure, value: rows(overview).map(\.rowID))
+            if let step, let sendMenu {
+                PullRequestActionBar(
+                    step: step, menu: sendMenu, isSending: isSending, deliveries: pullRequestActions?.deliveredFeedback ?? 0
+                ) { target in
+                    switch step {
+                    // Nil makes the host fetch the threads, so it gets comments newer than our last load.
+                    case .fixChecks: pullRequestActions?.send(PullRequestChecks.failed(pullRequest.checks), nil, target)
+                    case .addressComments: pullRequestActions?.send([], listed, target)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: step == nil || sendMenu == nil)
+        .background {
+            // Its own identity per key, so a new head commit restarts the polling with a fetch.
+            Color.clear
+                .refreshing(every: .seconds(60)) { await threads.load(pullRequest) }
+                .id(refreshKey)
+        }
+        .background {
+            // Twice as often as the sidebar polls, since the user is watching the run.
+            if overview.phase == .running || overview.running > 0 {
+                Color.clear.refreshing(every: .seconds(15)) { await refreshPullRequest(.seconds(14)) }
+            }
+        }
+    }
+
+    // MARK: Checks
+
+    private func rows(_ overview: PullRequestOverview) -> [CICheck] {
+        overview.needingAttention + (showsSettled ? overview.settled : [])
+    }
+
+    @ViewBuilder
+    private func checksSection(_ overview: PullRequestOverview) -> some View {
+        // The status line above already acts as the header.
+        ForEach(rows(overview), id: \.rowID) { check in
+            HStack {
+                CheckRow(
+                    check: check, sendMenu: check.status == .failed ? sendMenu : nil, isSending: isSending,
+                    open: { if let url = check.detailsURL { open(url) } },
+                    send: { target in pullRequestActions?.send([check], [], target) }
+                )
+                .contextMenu { checkMenu(check) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func checkMenu(_ check: CICheck) -> some View {
+        if check.status == .failed, let sendMenu {
+            SendMenuItems(menu: sendMenu, isSending: isSending) { target in
+                pullRequestActions?.send([check], [], target)
+            }
+            Divider()
+        }
+        Button("Open in Browser", systemImage: "safari") { if let url = check.detailsURL { open(url) } }
+            .disabled(check.detailsURL == nil)
+    }
+
+    // MARK: Review comments
+
+    @ViewBuilder
+    private func threadsSection(overview: PullRequestOverview, step: PullRequestNextStep?) -> some View {
+        let listed = threads.threads ?? []
+        // "No open comments" is only useful while the pull request is open.
+        if !listed.isEmpty || threads.loadError != nil || pullRequest.state == .open {
+            Section {
+                if let shown = threads.threads {
+                    if shown.isEmpty, threads.loadError == nil {
+                        QuietLine("No open comments")
+                    }
+                    ForEach(ListedThread.list(shown)) { row in
+                        HStack {
+                            ThreadRow(
+                                thread: row.thread, isResolving: resolving.contains(row.id), sendMenu: sendMenu, isSending: isSending,
+                                jump: { jump(to: row.thread) }, resolve: { resolve(row.thread) },
+                                send: { target in pullRequestActions?.send([], [row.thread], target) }
+                            )
+                            .contextMenu { threadMenu(row.thread) }
+                        }
+                    }
+                } else if threads.loadError == nil {
+                    HStack(spacing: 6) {
+                        OrbitIndicator().controlSize(.small)
+                        Text("Loading comments…")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout)
+                }
+                if let error = threads.loadError {
+                    LoadErrorLine(message: error) { Task { await threads.load(pullRequest) } }
+                }
+            } header: {
+                HStack(spacing: 5) {
+                    Text("Review Comments")
+                    if !listed.isEmpty {
+                        Text(listed.count, format: .number)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .contentTransition(reduceMotion ? .identity : .numericText(value: Double(listed.count)))
+                    }
+                    Spacer(minLength: 4)
+                    // Without failures the button below already sends these.
+                    if case .fixChecks = step, let sendMenu, !listed.isEmpty {
+                        SendGlyph(title: "Send All Comments to Agent", menu: sendMenu, isSending: isSending) { target in
+                            pullRequestActions?.send([], listed, target)
+                        }
+                    }
+                }
+                // As in the Changes tab, so the header button ends where an overlay scroller can't cover it.
+                .padding(.trailing, 18)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func threadMenu(_ thread: ReviewThread) -> some View {
+        Button("Show in Editor", systemImage: "doc.text") { jump(to: thread) }
+        if let sendMenu {
+            Divider()
+            SendMenuItems(menu: sendMenu, isSending: isSending) { target in
+                pullRequestActions?.send([], [thread], target)
+            }
+        }
+        Divider()
+        Button("Resolve", systemImage: "checkmark.circle") { resolve(thread) }
+            .disabled(!thread.isResolvable)
+        Button("Open in Browser", systemImage: "safari") {
+            if let url = thread.comments.first?.url { open(url) }
+        }
+        .disabled(thread.comments.first?.url == nil)
+    }
+
+    // MARK: Actions
+
+    private func refresh() {
+        Task { await refreshPullRequest(.zero) }
+        Task { await threads.load(pullRequest) }
+    }
+
+    private func open(_ url: URL) {
+        if let openURL = pullRequestActions?.openURL {
+            openURL(url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func jump(to thread: ReviewThread) {
+        let url = root.appending(path: thread.path)
+        if let openFileAtLine = pullRequestActions?.openFileAtLine {
+            openFileAtLine(url, thread.line)
+        } else {
+            actions.openFile(url, false)
+        }
+    }
+
+    private func resolve(_ thread: ReviewThread) {
+        guard resolving.insert(thread.id).inserted else { return }
+        Task {
+            // Leaves time to see the checkmark.
+            try? await Task.sleep(for: .milliseconds(450))
+            let problem = await threads.resolve(thread, of: pullRequest)
+            resolving.remove(thread.id)
+            if let problem { actions.reportProblem(problem) }
+        }
+    }
+}
+
+/// Review threads by the host's id, or by position for the rare one without, which would
+/// otherwise share the empty id with every other such thread.
+private struct ListedThread: Identifiable {
+    let id: String
+    let thread: ReviewThread
+
+    static func list(_ threads: [ReviewThread]) -> [ListedThread] {
+        threads.enumerated().map { offset, thread in
+            ListedThread(id: thread.id.isEmpty ? "#\(offset)" : thread.id, thread: thread)
+        }
+    }
+}
+
+extension GitPullRequest {
+    /// The same names and colors as the badge in the sidebar row.
+    var stateTitle: LocalizedStringKey {
+        switch state {
+        case .open: isDraft ? "Draft" : "Open"
+        case .merged: "Merged"
+        case .closed: "Closed"
+        }
+    }
+
+    var stateColor: Color {
+        switch state {
+        case .open: isDraft ? .secondary : .green
+        case .merged: .purple
+        case .closed: .red
+        }
+    }
+}
+
+// MARK: - Pieces
+
+/// State, number and base branch, in the header where the Changes tab has its branch.
+private struct PullRequestReference: View {
+    let pullRequest: GitPullRequest
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: pullRequest.symbol)
+                .foregroundStyle(pullRequest.stateColor)
+                .accessibilityHidden(true)
+            Text(pullRequest.stateTitle)
+            Text(verbatim: pullRequest.displayNumber)
+                .monospacedDigit()
+            if let base = pullRequest.baseBranch, pullRequest.state == .open {
+                Text("into \(base)")
+            }
+        }
+        .help(branches ?? "")
+        .accessibilityElement(children: .combine)
+    }
+
+    private var branches: String? {
+        switch (pullRequest.headBranch, pullRequest.baseBranch) {
+        case let (head?, base?): "\(head) → \(base)"
+        case let (head?, nil): head
+        default: nil
+        }
+    }
+}
+
+private struct QuietLine: View {
+    let text: LocalizedStringKey
+
+    init(_ text: LocalizedStringKey) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct LoadErrorLine: View {
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(verbatim: message)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .help(message)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Retry", action: retry)
+                .buttonStyle(.borderless)
+        }
+        .font(.callout)
+        .padding(.trailing, 4)
+    }
+}
+
+#if DEBUG
+#Preview("Failing, With Comments") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.failingChecks),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource(PreviewSamples.threads),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 2)
+    )
+    .frame(width: 300, height: 640)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Running, No Comments") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, isDraft: true, checks: PreviewSamples.runningChecks),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Merged, Read-Only, Load Error") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.merged, checks: PreviewSamples.passingChecks),
+        root: PreviewSamples.root,
+        source: PreviewSamples.failingThreadSource,
+        actions: PreviewSamples.actions,
+        pullRequestActions: nil
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+#endif

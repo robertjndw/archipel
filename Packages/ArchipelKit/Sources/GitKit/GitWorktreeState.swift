@@ -21,7 +21,10 @@ public struct PullRequestLookup: Equatable, Sendable {
 
     public var answer: PullRequestFreshness.Answer {
         if failures > 0 { return .failed(repeatedly: failures > 1) }
-        return pullRequest == nil ? .none : .found
+        guard let pullRequest else { return .none }
+        // A merged or closed PR's checks no longer matter, even when some never finished.
+        let checksPending = if pullRequest.state == .open, case .running = pullRequest.checkSummary { true } else { false }
+        return .found(checksPending: checksPending)
     }
 }
 
@@ -48,7 +51,7 @@ public struct GitRefreshRequest: Equatable, Sendable {
     }
 }
 
-/// What the states of one store share: the git client, the app's settings and `gh`.
+/// What the states of one store share: the git client, the app's settings and the code host.
 @MainActor
 public final class GitStateEnvironment {
     let git: GitClient
@@ -57,34 +60,44 @@ public final class GitStateEnvironment {
     /// Off means no lookups and no pull request shown anywhere. Read in views, so an observable
     /// setting behind it redraws them when it changes.
     let looksUpPullRequests: @MainActor () -> Bool
-    private let searchPATH: @MainActor () async -> String
-    private var gitHub: Task<GitHubClient?, Never>?
+    private let resolveCodeHost: @MainActor (URL) async -> (any CodeHost)?
+    private var codeHosts: [URL: Task<(any CodeHost)?, Never>] = [:]
 
+    /// `codeHost` replaces the search for a host, for tests; without it `searchPATH` is where `gh` is looked for.
     public init(
         git: GitClient = GitClient(),
         countsLines: @escaping @MainActor () -> Bool = { false },
         looksUpPullRequests: @escaping @MainActor () -> Bool = { false },
-        searchPATH: @escaping @MainActor () async -> String = { "" }
+        searchPATH: @escaping @MainActor () async -> String = { "" },
+        codeHost: (@MainActor (URL) async -> (any CodeHost)?)? = nil
     ) {
         self.git = git
         self.countsLines = countsLines
         self.looksUpPullRequests = looksUpPullRequests
-        self.searchPATH = searchPATH
+        self.resolveCodeHost = codeHost ?? { _ in Self.defaultCodeHost(searchPATH: await searchPATH()) }
     }
 
-    /// Resolved once when found: whether `gh` is installed does not change often enough to justify
-    /// searching the PATH for every lookup.
-    func gitHubClient() -> Task<GitHubClient?, Never> {
-        if let gitHub { return gitHub }
-        let searchPATH = searchPATH
-        let task = Task { GitHubClient(searchPATH: await searchPATH()) }
-        gitHub = task
+    /// Every repository is treated as GitHub's as long as `gh` is installed, which also covers
+    /// GitHub Enterprise, since gh works out the host from the remote by itself. GitLab would branch
+    /// off here: a remote on gitlab.com or a host listed in glab's config would get a GitLab host
+    /// instead, which is why the root is passed in even though nothing reads it yet.
+    private static func defaultCodeHost(searchPATH: String) -> (any CodeHost)? {
+        GitHubClient(searchPATH: searchPATH)
+    }
+
+    /// Resolved once per worktree when found: whether `gh` is installed does not change often enough
+    /// to justify searching the PATH for every lookup.
+    func codeHost(for root: URL) -> Task<(any CodeHost)?, Never> {
+        if let task = codeHosts[root] { return task }
+        let resolve = resolveCodeHost
+        let task = Task { await resolve(root) }
+        codeHosts[root] = task
         return task
     }
 
-    /// A missing `gh` is looked for again next time, since it may be installed while the app runs.
-    func forgetMissingGitHub(_ task: Task<GitHubClient?, Never>) {
-        if gitHub == task { gitHub = nil }
+    /// A missing host is looked for again next time, since `gh` may be installed while the app runs.
+    func forgetMissingCodeHost(_ task: Task<(any CodeHost)?, Never>) {
+        codeHosts = codeHosts.filter { $0.value != task }
     }
 }
 
@@ -152,6 +165,15 @@ public final class GitWorktreeState {
               let branch = status?.branch, lookup.branch == branch
         else { return nil }
         return lookup.pullRequest
+    }
+
+    /// The host of this worktree's change requests, for actions that talk to it directly, such as
+    /// fetching CI logs; nil when there is none, for example without `gh`.
+    public func codeHost() async -> (any CodeHost)? {
+        let task = environment.codeHost(for: root)
+        let host = await task.value
+        if host == nil { environment.forgetMissingCodeHost(task) }
+        return host
     }
 
     // MARK: Operations
@@ -275,7 +297,7 @@ public final class GitWorktreeState {
         if let age = request.pullRequestAge { lookUpPullRequest(minimumAge: age) }
     }
 
-    /// A missing `gh` means no pull request. Any other failure keeps the one that was there.
+    /// A missing code host means no pull request. Any other failure keeps the one that was there.
     private func lookUpPullRequest(minimumAge: Duration) {
         guard environment.looksUpPullRequests() else { return }
         // No upstream is not enough to skip: `gh` matches the branch name, and a branch pushed
@@ -306,28 +328,28 @@ public final class GitWorktreeState {
             return
         }
         pullRequestInFlight = branch
-        let gitHub = environment.gitHubClient()
+        let codeHost = environment.codeHost(for: root)
         let root = root
         Task {
-            let client = await gitHub.value
+            let client = await codeHost.value
             var pullRequest: GitPullRequest?
-            // Counts as a failure so a missing `gh` backs off instead of being searched for every minute.
+            // Counts as a failure so a missing host backs off instead of being searched for every minute.
             var failed = client == nil
             if let client {
                 do {
-                    pullRequest = try await client.pullRequest(in: root)
+                    pullRequest = try await client.changeRequest(in: root)
                 } catch {
                     failed = true
                 }
             }
-            if client == nil { environment.forgetMissingGitHub(gitHub) }
+            if client == nil { environment.forgetMissingCodeHost(codeHost) }
             pullRequestInFlight = nil
             let queued = pullRequestQueued
             pullRequestQueued = nil
             var failures = 0
             if failed {
                 let previous = pullRequestLookup.flatMap { $0.branch == branch ? $0 : nil }
-                // Without `gh` there is nothing left to vouch for the old answer.
+                // Without a host there is nothing left to vouch for the old answer.
                 if client != nil { pullRequest = previous?.pullRequest }
                 failures = (previous?.failures ?? 0) + 1
             }

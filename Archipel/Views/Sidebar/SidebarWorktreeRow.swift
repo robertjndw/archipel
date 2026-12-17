@@ -253,13 +253,21 @@ struct SidebarMetadataLine: View {
     private func view(for item: WorktreeRowContent.MetadataItem) -> some View {
         switch item {
         case .pullRequest(let badge):
-            Text(badge.title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.state.color))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(badge.state.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
-                .fixedSize()
+            HStack(spacing: 2) {
+                if let checks = badge.checks {
+                    Image(systemName: checks.symbol)
+                        .imageScale(.small)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                }
+                Text(badge.title)
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(isProminent ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.color))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(badge.color.opacity(isProminent ? 0.3 : 0.15), in: .capsule)
+            .animation(reduceMotion ? nil : Motion.hover, value: badge)
+            .fixedSize()
         case .diff(let insertions, let deletions):
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 if insertions > 0 {
@@ -296,7 +304,7 @@ struct SidebarMetadataLine: View {
     private func help(for item: WorktreeRowContent.MetadataItem) -> String {
         switch item {
         case .pullRequest(let badge):
-            badge.title
+            badge.checksHelp.map { "\(badge.title) - \($0)" } ?? badge.title
         case .diff(let insertions, let deletions):
             String(localized: "\(insertions) \(insertions == 1 ? String(localized: "line") : String(localized: "lines")) added, \(deletions) removed, not committed yet")
         case .changedFiles(let count):
@@ -453,6 +461,7 @@ struct SidebarWorktreeMenu: View {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Open Pull Request #\(pullRequest.number)"), symbol: "arrow.triangle.pull") {
                 model.openWebLink(pullRequest.url, in: worktree.id)
             }))
+            entries += fixFailingChecksEntries(model: model, worktree: worktree, pullRequest: pullRequest, isMissing: isMissing)
         }
         if model.hasUnread(in: worktree) {
             entries.append(.divider)
@@ -472,6 +481,47 @@ struct SidebarWorktreeMenu: View {
             }))
         }
         return entries
+    }
+
+    /// Offered only while a check is failing, since that is what the agent is asked to fix. With
+    /// one agent session the item goes straight to it; with several the user picks one, and with
+    /// none it starts the default agent, which the title says so the new tab isn't a surprise.
+    private static func fixFailingChecksEntries(
+        model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
+    ) -> [SidebarMenuEntry] {
+        guard pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
+        // Disabled until the last send has arrived, so a second click can't send the same failures twice.
+        let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
+        let targets = model.reviewTargets(in: worktree)
+        let agent = model.defaultAgent
+        // A shell would run each line of the prompt as a command.
+        let canStartAgent = agent.capabilities.acceptsPrompts
+        let symbol = "wrench.adjustable"
+        let send = { (target: AgentSendTarget) in model.fixFailingChecks(in: worktree.id, to: target) }
+
+        if targets.count == 1, let target = targets.first {
+            return [.button(SidebarMenuButton(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled) {
+                send(.session(target.id))
+            })]
+        }
+        if targets.isEmpty {
+            guard canStartAgent else { return [] }
+            return [.button(SidebarMenuButton(
+                title: String(localized: "Fix Failing Checks in New \(agent.displayName) Session"), symbol: symbol, isEnabled: isEnabled
+            ) {
+                send(.newSession)
+            })]
+        }
+        var choices: [SidebarMenuEntry] = targets.map { target in
+            .button(SidebarMenuButton(title: target.title, symbol: target.symbolName) { send(.session(target.id)) })
+        }
+        if canStartAgent {
+            choices.append(.divider)
+            choices.append(.button(SidebarMenuButton(title: String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName) {
+                send(.newSession)
+            }))
+        }
+        return [.submenu(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled, entries: choices)]
     }
 }
 
@@ -526,6 +576,24 @@ struct SidebarBatchMenu: View {
                 model.requestRemoval(of: removable)
             }
         }
+    }
+}
+
+extension PullRequestBadge.Checks {
+    var symbol: String {
+        switch self {
+        case .passing: "checkmark"
+        case .running: "circle.dotted"
+        case .failing: "xmark"
+        }
+    }
+}
+
+extension PullRequestBadge {
+    /// One color for the whole badge, since a red cross on the green capsule clashed.
+    var color: Color {
+        if case .failing = checks { return .red }
+        return state.color
     }
 }
 

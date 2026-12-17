@@ -1,0 +1,250 @@
+import GitKit
+import SwiftUI
+import UISupport
+
+extension CICheck {
+    /// The rollup keeps one check per workflow and name, so the pair tells rows apart.
+    var rowID: String { "\(workflow ?? "")\u{1F}\(name)" }
+
+    fileprivate var statusDescription: LocalizedStringKey {
+        switch status {
+        case .failed: "Failed"
+        case .pending: startedAt == nil ? "Waiting" : "Running"
+        case .passed: "Passed"
+        case .skipped: "Skipped"
+        }
+    }
+}
+
+struct CheckRow: View {
+    let check: CICheck
+    /// Nil when the check can't be sent.
+    let sendMenu: PullRequestSendMenu?
+    let isSending: Bool
+    let open: () -> Void
+    let send: (PullRequestSendTarget) -> Void
+    @State private var isHovered = false
+    @State private var isMenuOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsActions: Bool { sendMenu != nil && (isHovered || isMenuOpen) }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: open) {
+                HStack(spacing: 6) {
+                    status
+                        .frame(width: 16, height: 16)
+                    Text(check.name)
+                        .foregroundStyle(check.status == .skipped ? .secondary : .primary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    if let workflow = check.workflow {
+                        Text(workflow)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(check.detailsURL == nil)
+            .help(check.detailsURL == nil ? Text(check.name) : Text("Open \(check.name) in the browser"))
+            .accessibilityElement(children: .combine)
+            ZStack(alignment: .trailing) {
+                if showsActions, let sendMenu {
+                    SendGlyph(title: "Send This Check to Agent", menu: sendMenu, isSending: isSending, isMenuOpen: $isMenuOpen, send: send)
+                        .transition(.opacity)
+                } else {
+                    time
+                        .transition(.opacity)
+                }
+            }
+        }
+        .padding(.trailing, 4)
+        .onHover { hovering in withAnimation(reduceMotion ? nil : Motion.hover) { isHovered = hovering } }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch check.status {
+        case .failed: symbol("xmark", .red)
+        case .passed: symbol("checkmark", .green)
+        case .skipped: symbol("minus", .secondary)
+        case .pending:
+            if check.startedAt == nil {
+                symbol("clock", .secondary)
+            } else {
+                OrbitIndicator().controlSize(.small)
+            }
+        }
+    }
+
+    private func symbol(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name)
+            .fontWeight(.semibold)
+            .imageScale(.small)
+            .foregroundStyle(color)
+            .accessibilityLabel(check.statusDescription)
+    }
+
+    private var time: some View {
+        Group {
+            if check.status == .pending, let started = check.startedAt {
+                // The host's clock can be ahead of ours, which would make the timer count down.
+                Text(min(started, .now), style: .timer)
+            } else if let duration = check.durationText {
+                Text(verbatim: duration)
+            }
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .fixedSize()
+    }
+}
+
+/// One unresolved review thread. Clicking it opens the file at the commented line.
+struct ThreadRow: View {
+    let thread: ReviewThread
+    /// Shows the checkmark until the row is removed.
+    let isResolving: Bool
+    let sendMenu: PullRequestSendMenu?
+    let isSending: Bool
+    let jump: () -> Void
+    let resolve: () -> Void
+    let send: (PullRequestSendTarget) -> Void
+    @State private var isHovered = false
+    @State private var isMenuOpen = false
+    @State private var isExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsActions: Bool { isHovered || isMenuOpen || isResolving }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ZStack(alignment: .topTrailing) {
+                Button(action: jump) {
+                    if let first = thread.comments.first {
+                        CommentText(comment: first, lineLimit: isExpanded ? nil : 4, showsDate: !showsActions)
+                    } else {
+                        Text(verbatim: thread.shortLocation)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(Text("Show \(thread.location) in the editor"))
+                if showsActions {
+                    actions
+                        .transition(.opacity)
+                }
+            }
+            footer
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(thread.comments.dropFirst().enumerated()), id: \.offset) { _, reply in
+                        CommentText(comment: reply, lineLimit: nil, showsDate: true)
+                    }
+                }
+                .padding(.top, 5)
+                .transition(reduceMotion ? .identity : .disclosure)
+            }
+        }
+        .padding(.vertical, 5)
+        .padding(.trailing, 4)
+        .opacity(isResolving ? 0.5 : 1)
+        .contentShape(.rect)
+        .onHover { hovering in withAnimation(reduceMotion ? nil : Motion.hover) { isHovered = hovering } }
+        .animation(reduceMotion ? nil : Motion.hover, value: isResolving)
+        .accessibilityElement(children: .contain)
+        .accessibilityActions {
+            if thread.isResolvable { Button("Resolve", action: resolve) }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            if let sendMenu, !isResolving {
+                SendGlyph(title: "Send This Comment to Agent", menu: sendMenu, isSending: isSending, isMenuOpen: $isMenuOpen, send: send)
+            }
+            if thread.isResolvable {
+                Button("Resolve", systemImage: isResolving ? "checkmark.circle.fill" : "checkmark.circle", action: resolve)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(isResolving ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: reduceMotion ? false : isResolving)
+                    .allowsHitTesting(!isResolving)
+                    .help("Resolve")
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 4) {
+            Text(verbatim: thread.shortLocation)
+                .truncationMode(.middle)
+                .help(thread.location)
+            if thread.replyCount > 0 {
+                Text(verbatim: "·")
+                Button {
+                    withAnimation(reduceMotion ? nil : Motion.disclosure) { isExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(thread.replyCount == 1 ? "1 reply" : "\(thread.replyCount) replies")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            // Mouse clicks skip the button's withAnimation.
+                            .animation(reduceMotion ? nil : Motion.disclosure, value: isExpanded)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(isExpanded ? "Hide replies" : "Show replies")
+            }
+        }
+        .font(.subheadline)
+        .lineLimit(1)
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct CommentText: View {
+    let comment: ReviewThread.Comment
+    let lineLimit: Int?
+    /// False while the hover actions cover the date.
+    let showsDate: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: comment.author)
+                    .fontWeight(.semibold)
+                Spacer(minLength: 4)
+                if let date = comment.createdAt {
+                    Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .opacity(showsDate ? 1 : 0)
+                }
+            }
+            .lineLimit(1)
+            Text(Self.styled(comment.body))
+                .lineLimit(lineLimit)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.callout)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Only inline Markdown is rendered. Blocks such as code fences don't fit in a few lines.
+    private static func styled(_ markdown: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+    }
+}

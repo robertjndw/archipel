@@ -5,6 +5,7 @@ import UISupport
 public struct InspectorView: View {
     private let git: GitWorktreeState?
     private let actions: InspectorActions
+    private let pullRequestActions: PullRequestActions?
     @Binding private var focusCommitMessage: Bool
     @AppStorage(InspectorView.selectedTabKey) private var tab: Tab = .files
 
@@ -21,6 +22,8 @@ public struct InspectorView: View {
     /// With `onPublishBranch`, publishing a branch that has no upstream calls it instead of pushing,
     /// for the host to ask for a name first and push itself.
     /// With `onSuggestCommitMessage`, the commit message field gets a button that fills it in.
+    /// The Pull Request tab shows while the worktree has one; `pullRequestActions` lets it send
+    /// feedback to agents and open links and lines through the host, and without it the tab is read-only.
     public init(
         git: GitWorktreeState?,
         focusCommitMessage: Binding<Bool> = .constant(false),
@@ -30,9 +33,11 @@ public struct InspectorView: View {
         onPublishBranch: (() -> Void)? = nil,
         onSuggestCommitMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil,
         onTrash: @escaping (_ urls: [URL]) -> Void = { _ in },
-        onProblem: @escaping (_ message: String) -> Void = { _ in }
+        onProblem: @escaping (_ message: String) -> Void = { _ in },
+        pullRequestActions: PullRequestActions? = nil
     ) {
         self.git = git
+        self.pullRequestActions = pullRequestActions
         _focusCommitMessage = focusCommitMessage
         actions = InspectorActions(
             openFile: onOpenFile, openDiff: onOpenDiff, switchBranch: onSwitchBranch, publishBranch: onPublishBranch,
@@ -41,26 +46,31 @@ public struct InspectorView: View {
         )
     }
 
+    private var tabs: InspectorTabs {
+        InspectorTabs(stored: tab, hasPullRequest: git?.pullRequest != nil)
+    }
+
     public var body: some View {
+        let tabs = tabs
         // A plain stack instead of safeAreaBar or safeAreaInset. With a bar the system draws a
         // hairline on hover, and with an inset the rows show through the header.
         VStack(spacing: 0) {
-            InspectorTabSwitcher(selection: $tab)
+            InspectorTabSwitcher(tabs: tabs.available, shown: tabs.shown, selection: $tab)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 12)
                 // Lines the switcher up with the app's pane tab row, 36pt tall.
                 .frame(height: 36)
-            content
+            content(showing: tabs.shown)
                 // The switcher changes the tab inside the spring that slides its selection. The
                 // lists should swap at once: animated with it, they cross-fade for the whole
                 // spring.
-                .transaction(value: tab) { $0.animation = nil }
+                .transaction(value: tabs.shown) { $0.animation = nil }
         }
         .background(Color.inspectorBackground)
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(showing tab: Tab) -> some View {
         Group {
             if let git {
                 // A new identity per worktree throws away the old models, tasks and expansion
@@ -69,6 +79,7 @@ public struct InspectorView: View {
                     git: git,
                     tab: tab,
                     actions: actions,
+                    pullRequestActions: pullRequestActions,
                     focusCommitMessage: $focusCommitMessage
                 )
                     .id(ObjectIdentifier(git))
@@ -97,16 +108,47 @@ public struct InspectorView: View {
     }
 
     public enum Tab: String, CaseIterable, Identifiable {
-        case files, changes
+        case files, changes, pullRequest
         public var id: Self { self }
-        var title: LocalizedStringKey { self == .files ? "Files" : "Changes" }
-        var symbol: String { self == .files ? "folder" : "plus.forwardslash.minus" }
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .files: "Files"
+            case .changes: "Changes"
+            case .pullRequest: "Pull Request"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .files: "folder"
+            case .changes: "plus.forwardslash.minus"
+            case .pullRequest: "arrow.triangle.pull"
+            }
+        }
+    }
+}
+
+/// Which tabs the switcher offers and which one is on screen. The Pull Request tab only exists
+/// while the worktree has a pull request. Without one, a stored choice of it shows Changes, the
+/// closest thing, but stays stored, so the tab comes back by itself once a pull request appears
+/// (after a push, or on switching back to a worktree that has one).
+struct InspectorTabs: Equatable {
+    let available: [InspectorView.Tab]
+    let shown: InspectorView.Tab
+
+    init(stored: InspectorView.Tab, hasPullRequest: Bool) {
+        available = hasPullRequest ? InspectorView.Tab.allCases : InspectorView.Tab.allCases.filter { $0 != .pullRequest }
+        shown = available.contains(stored) ? stored : .changes
     }
 }
 
 /// Files / Changes as one glass capsule with a selection that slides between the two, the same
 /// shape the island switcher has at the other end of the window. A segmented picker stays flat here.
 private struct InspectorTabSwitcher: View {
+    let tabs: [InspectorView.Tab]
+    /// The highlighted tab, which differs from `selection` while the stored tab isn't available.
+    let shown: InspectorView.Tab
     @Binding var selection: InspectorView.Tab
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -119,15 +161,18 @@ private struct InspectorTabSwitcher: View {
         }
         .padding(3)
         .glassEffect(.regular, in: .capsule)
-        .frame(maxWidth: 240)
+        // Wider with a third segment, which would otherwise never have room for its title.
+        .frame(maxWidth: tabs.count > 2 ? 340 : 240)
+        // The Pull Request segment comes and goes with the pull request, outside any transaction.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: tabs)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("View")
     }
 
     private func segments(showsTitle: Bool) -> some View {
         HStack(spacing: 2) {
-            ForEach(InspectorView.Tab.allCases) { tab in
-                let isSelected = tab == selection
+            ForEach(tabs) { tab in
+                let isSelected = tab == shown
                 Button {
                     withAnimation(reduceMotion ? nil : Motion.selection) { selection = tab }
                 } label: {
@@ -151,6 +196,7 @@ private struct InspectorTabSwitcher: View {
                 .help(tab.title)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .transition(.opacity)
             }
         }
         // One highlight behind the row, placed on the selected segment's frame, as in the island
@@ -167,7 +213,7 @@ private struct InspectorTabSwitcher: View {
                         .offset(x: rect.minX, y: rect.minY)
                         // Needed on top of the button's withAnimation, which a mouse click skips:
                         // the fill then jumps to the other segment instead of sliding there.
-                        .animation(reduceMotion ? nil : Motion.selection, value: selection)
+                        .animation(reduceMotion ? nil : Motion.selection, value: shown)
                 }
             }
         }
@@ -187,6 +233,7 @@ private struct InspectorContent: View {
     let git: GitWorktreeState
     let tab: InspectorView.Tab
     let actions: InspectorActions
+    let pullRequestActions: PullRequestActions?
     @Binding var focusCommitMessage: Bool
     /// Made on appear rather than in init: the parent rebuilds this struct on every update, and a
     /// model made in init would be allocated, along with its GitClient, each time and thrown away.
@@ -195,17 +242,20 @@ private struct InspectorContent: View {
     private struct Models {
         let files: FileTreeModel
         let changes: ChangesModel
+        let threads: ReviewThreadSource
     }
 
     init(
         git: GitWorktreeState,
         tab: InspectorView.Tab,
         actions: InspectorActions,
+        pullRequestActions: PullRequestActions?,
         focusCommitMessage: Binding<Bool>
     ) {
         self.git = git
         self.tab = tab
         self.actions = actions
+        self.pullRequestActions = pullRequestActions
         _focusCommitMessage = focusCommitMessage
     }
 
@@ -216,6 +266,16 @@ private struct InspectorContent: View {
                 case .files: FilesTab(model: models.files, actions: actions)
                 case .changes:
                     ChangesTab(model: models.changes, actions: actions, focusCommitMessage: $focusCommitMessage)
+                case .pullRequest:
+                    // `InspectorTabs` only picks this tab with a pull request; `git` is read again here
+                    // in case it went away in between.
+                    if let pullRequest = git.pullRequest {
+                        PullRequestTab(
+                            pullRequest: pullRequest, root: git.root, source: models.threads, actions: actions,
+                            pullRequestActions: pullRequestActions,
+                            refreshPullRequest: { await git.refresh(GitRefreshRequest(pullRequestAge: $0)) }
+                        )
+                    }
                 }
             } else {
                 Color.clear
@@ -225,7 +285,10 @@ private struct InspectorContent: View {
             guard models == nil else { return }
             // The Changes model of an earlier visit, if it still has a commit, push or pull running
             // or an error from one to show.
-            models = Models(files: FileTreeModel(root: git.root), changes: ChangesModelStore.shared.model(for: git))
+            models = Models(
+                files: FileTreeModel(root: git.root), changes: ChangesModelStore.shared.model(for: git),
+                threads: .live(git)
+            )
         }
     }
 }
@@ -304,17 +367,42 @@ extension InspectorHeader where Accessory == EmptyView {
     @Previewable @State var tab = InspectorView.Tab.changes
     @Previewable @State var files = PreviewSamples.fileTree(expanding: ["Sources", "Sources/App"])
     @Previewable @State var changes = ChangesModel.previewSample(message: "Add previews to the inspector")
+    let tabs = InspectorTabs(stored: tab, hasPullRequest: true)
     VStack(spacing: 0) {
-        InspectorTabSwitcher(selection: $tab)
+        InspectorTabSwitcher(tabs: tabs.available, shown: tabs.shown, selection: $tab)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
             .frame(height: 36)
         switch tab {
         case .files: FilesTab(model: files, actions: PreviewSamples.actions)
         case .changes: ChangesTab(model: changes, actions: PreviewSamples.actions, focusCommitMessage: .constant(false))
+        case .pullRequest:
+            PullRequestTab(
+                pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.failingChecks), root: PreviewSamples.root,
+                source: PreviewSamples.threadSource(PreviewSamples.threads), actions: PreviewSamples.actions,
+                pullRequestActions: PreviewSamples.pullRequestActions(targets: 2)
+            )
         }
     }
     .frame(width: 300, height: 600)
+    .background(Color.inspectorBackground)
+}
+
+// The switcher alone at inspector widths, to check where the titles give way to icons.
+#Preview("Tab Switcher Widths") {
+    @Previewable @State var tab = InspectorView.Tab.pullRequest
+    VStack(spacing: 12) {
+        ForEach([220.0, 280, 340, 420], id: \.self) { width in
+            ForEach([true, false], id: \.self) { hasPullRequest in
+                let tabs = InspectorTabs(stored: tab, hasPullRequest: hasPullRequest)
+                InspectorTabSwitcher(tabs: tabs.available, shown: tabs.shown, selection: $tab)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
+                    .frame(width: width, height: 36)
+            }
+        }
+    }
+    .padding(.vertical)
     .background(Color.inspectorBackground)
 }
 
