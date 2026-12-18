@@ -340,10 +340,10 @@ extension ArchipelUITestCase {
         return issueRows.matching(contains).element(boundBy: 0)
     }
 
-    /// The menu in the Add Worktree sheet's field that narrows the results. Named after the
-    /// filter in use, so it is found by the prefix.
+    /// The menu in the Add Worktree sheet's field that narrows the results. Looked up by
+    /// identifier, since some macOS versions put its accessibility label in the title instead.
     var worktreeFilterMenu: XCUIElement {
-        sheet.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Filter:")).element(boundBy: 0)
+        sheet.descendants(matching: .any).matching(identifier: "addWorktree.filter").element(boundBy: 0)
     }
 
     /// The rows that offer to create the branch the field holds.

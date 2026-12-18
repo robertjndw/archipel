@@ -199,6 +199,7 @@ struct WorktreeSheet: View {
         .fixedSize()
         .help("Show only some kinds of results")
         .accessibilityLabel("Filter: \(filter.title)")
+        .accessibilityIdentifier("addWorktree.filter")
         .onChange(of: filter) {
             selection = Self.initialSelection(query: query, filter: filter)
             queryFocused = true

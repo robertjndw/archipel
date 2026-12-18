@@ -19,10 +19,15 @@ final class IssueWorktreeTests: ArchipelUITestCase {
         assertExists(branchField, "The Add Worktree sheet did not come up.")
     }
 
-    /// Finds the issue by part of its title, selects its row and creates.
-    private func createWorktreeFromIssue(typing text: String, titled title: String) {
+    /// Finds the issue by part of its title, selects its row and creates. `listedAbove` is a
+    /// worktree that also matches `text`. Its row shows up late, once the worktrees have loaded,
+    /// and pushes the issue row down, so a click before then can hit the worktree.
+    private func createWorktreeFromIssue(typing text: String, titled title: String, listedAbove worktree: String? = nil) {
         openAddWorktreeSheet()
         app.typeText(text)
+        if let worktree {
+            assertExists(sheet.buttons[worktree], "Typing \(text) should list the worktree \(worktree).")
+        }
         // Below the row that would create a branch named after the text, which is selected first.
         let row = issueRow(title)
         assertExists(row, "Typing part of \(title) should list the issue.")
@@ -84,7 +89,7 @@ final class IssueWorktreeTests: ArchipelUITestCase {
         assertExists(sidebarWorktree("42-fix-login-crash"), "The first worktree should be in the sidebar.")
         _ = try waitForLaunch(1, recordedIn: stub.launches)
 
-        createWorktreeFromIssue(typing: "login", titled: "Fix login crash")
+        createWorktreeFromIssue(typing: "login", titled: "Fix login crash", listedAbove: "42-fix-login-crash")
         assertGone(sheet, "The sheet should close once the second worktree exists.")
         assertExists(sidebarWorktree("42-fix-login-crash-2"), "The second worktree should carry a number.")
 
