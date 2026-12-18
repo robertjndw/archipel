@@ -28,9 +28,20 @@ final class IssueWorktreeTests: ArchipelUITestCase {
         if let worktree {
             assertExists(sheet.buttons[worktree], "Typing \(text) should list the worktree \(worktree).")
         }
-        // Below the row that would create a branch named after the text, which is selected first.
+        // Issues load separately and often show up before the branches. When loading finishes,
+        // the Create Branch row and the branch rows land above them and push the issue row down.
+        // XCUITest reads the frame a moment before it clicks, so a click while the list is still
+        // moving selects the wrong row.
+        assertExists(createBranchRows.firstMatch, "Typing \(text) should offer a branch of that name once the sheet has loaded.")
         let row = issueRow(title)
         assertExists(row, "Typing part of \(title) should list the issue.")
+        // Issues slide in with an animation.
+        var lastFrame = CGRect.null
+        waitUntil("the issue row stops moving") {
+            let frame = row.frame
+            defer { lastFrame = frame }
+            return frame == lastFrame
+        }
         row.click()
         waitUntil("the issue row is selected") { row.isSelected }
         let create = sheet.buttons["Create"]
