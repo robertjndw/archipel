@@ -18,6 +18,8 @@ struct WorktreeSheet: View {
     @State private var filter = Filter.all
     /// See `initialSelection(query:filter:)`.
     @State private var selection = WorktreeSheet.initialSelection(query: "", filter: .all)
+    /// Set when a click or an arrow key chose the row, not just the best match for the query.
+    @State private var selectionIsPicked = false
     @State private var createNameInvalid = false
     @FocusState private var queryFocused: Bool
     @State private var branches: [String] = []
@@ -169,6 +171,7 @@ struct WorktreeSheet: View {
         }
         .onChange(of: query) {
             selection = Self.initialSelection(query: query, filter: filter)
+            selectionIsPicked = false
             failure = nil
         }
         .task(id: createName) { if asksGit { await checkCreateName() } }
@@ -202,6 +205,7 @@ struct WorktreeSheet: View {
         .accessibilityIdentifier("addWorktree.filter")
         .onChange(of: filter) {
             selection = Self.initialSelection(query: query, filter: filter)
+            selectionIsPicked = false
             queryFocused = true
         }
     }
@@ -215,9 +219,13 @@ struct WorktreeSheet: View {
             selectedID: rows.indices.contains(selection) ? rows[selection].id : nil,
             headings: isBrowsing ? Self.headings(of: rows) : [:],
             expandedID: card,
-            onSelect: { row in selection = rows.firstIndex { $0.id == row.id } ?? selection },
+            onSelect: { row in
+                selection = rows.firstIndex { $0.id == row.id } ?? selection
+                selectionIsPicked = true
+            },
             onConfirm: { row in
                 selection = rows.firstIndex { $0.id == row.id } ?? selection
+                selectionIsPicked = true
                 startAdd()
             }
         ) { row, isSelected in
@@ -445,6 +453,16 @@ struct WorktreeSheet: View {
     private func moveSelection(_ delta: Int, count: Int) {
         guard count > 0 else { return }
         selection = min(max(selection + delta, 0), count - 1)
+        selectionIsPicked = true
+    }
+
+    /// For changes that can insert rows above the selection, like the Create Branch row showing up
+    /// once loading is done. A picked row stays selected. Otherwise the selection stays on the
+    /// first row, so Return still takes the best match.
+    private func keepingPickedRow(_ change: () -> Void) {
+        let kept = selectionIsPicked ? selectedSuggestion?.id : nil
+        change()
+        if let kept, let index = suggestions.firstIndex(where: { $0.id == kept }) { selection = index }
     }
 
     /// What typing would create, or nil when that branch already exists. A remote branch counts as
@@ -628,7 +646,7 @@ struct WorktreeSheet: View {
     // MARK: Git
 
     private func load() async {
-        defer { isLoaded = true }
+        defer { keepingPickedRow { isLoaded = true } }
         // Every call below would bring up the system's install dialog.
         guard model.isGitAvailable else {
             loadFailure = AppModel.gitMissingMessage
@@ -647,7 +665,8 @@ struct WorktreeSheet: View {
         remoteDefaultBranch = await model.git.remoteDefaultBranch(in: project.folderURL)
         do {
             try await loadBranches()
-            worktrees = try await model.availableWorktrees(for: project)
+            let available = try await model.availableWorktrees(for: project)
+            keepingPickedRow { worktrees = available }
             loadFailure = nil
         } catch {
             loadFailure = error.localizedDescription
