@@ -328,7 +328,8 @@ struct RootView: View {
                 if let line { EditorReveal.request(url, line: line, column: nil) }
                 model.openFile(url, in: worktreeID, preview: false)
             },
-            archive: archive
+            archive: archive,
+            sendsChecks: model.settings.fixChecksEnabled
         )
     }
 

@@ -1,11 +1,13 @@
 import SuggestionKit
 import SwiftUI
 
-/// An optional part of Archipel, turned on in the Features pane. Every feature starts off, so the
-/// setting behind a new case must default to false.
+/// An optional part of Archipel, turned on in the Features pane. A new feature starts off, so the
+/// setting behind a new case must default to false. Fix Failing Checks is the exception: it was
+/// there before it could be turned off.
 enum Feature: String, CaseIterable, Identifiable {
     case orchestrator
     case suggestions
+    case fixChecks
 
     var id: Self { self }
 
@@ -13,6 +15,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: String(localized: "Orchestrator")
         case .suggestions: String(localized: "Smart Suggestions")
+        case .fixChecks: String(localized: "Fix Failing Checks")
         }
     }
 
@@ -22,6 +25,8 @@ enum Feature: String, CaseIterable, Identifiable {
             String(localized: "Give a goal and a planner splits it into tasks, agents work through them and a reviewer checks their work. Experimental, expect bugs.")
         case .suggestions:
             String(localized: "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents.")
+        case .fixChecks:
+            String(localized: "When a pull request's checks fail, one click pastes their logs and the open review comments into an agent's prompt, followed by your own instructions.")
         }
     }
 
@@ -29,6 +34,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: OrchestratorTab.symbolName
         case .suggestions: SuggestionsFeaturePreview.symbolName
+        case .fixChecks: FixChecksFeaturePreview.symbolName
         }
     }
 
@@ -36,6 +42,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: .indigo
         case .suggestions: .purple
+        case .fixChecks: .orange
         }
     }
 
@@ -44,6 +51,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: \.orchestratorEnabled
         case .suggestions: \.suggestionsEnabled
+        case .fixChecks: \.fixChecksEnabled
         }
     }
 
@@ -52,6 +60,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: "settings.orchestrator.enabled"
         case .suggestions: "settings.suggestions.enabled"
+        case .fixChecks: "settings.fixChecks.enabled"
         }
     }
 
@@ -60,6 +69,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: true
         case .suggestions: true
+        case .fixChecks: true
         }
     }
 
@@ -67,6 +77,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: OrchestratorFeaturePreview(isOn: isOn)
         case .suggestions: SuggestionsFeaturePreview(isOn: isOn)
+        case .fixChecks: FixChecksFeaturePreview(isOn: isOn)
         }
     }
 
@@ -74,6 +85,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: OrchestratorSettingsView()
         case .suggestions: SuggestionsSettingsView()
+        case .fixChecks: FixChecksSettingsView()
         }
     }
 
@@ -82,6 +94,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: AnyHashable(settings.orchestratorEnabled)
         case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
+        case .fixChecks: AnyHashable(settings.fixChecksEnabled)
         }
     }
 
@@ -91,6 +104,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: return nil
         case .suggestions: return await model.suggestionsUnavailableReason()
+        case .fixChecks: return nil
         }
     }
 }
@@ -449,6 +463,104 @@ struct SuggestionsFeaturePreview: View {
     }
 }
 
+/// A pull request's checks in miniature: one fails, is sent to an agent and comes back passing. It
+/// plays when the feature is turned on and again on hover. Off, it waits in gray.
+struct FixChecksFeaturePreview: View {
+    static let symbolName = "wrench.adjustable"
+
+    let isOn: Bool
+    @State private var step: Int
+    @State private var playback = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(isOn: Bool) {
+        self.isOn = isOn
+        // Opened with the feature on, the check shows as fixed instead of playing every time.
+        _step = State(initialValue: isOn ? Self.lastStep : 0)
+    }
+
+    /// Failing, then with the agent, then passing.
+    private static let lastStep = 2
+    private static let checkWidths: [CGFloat] = [52, 70, 40]
+    private static let failingIndex = 1
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.pull")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .frame(width: 12)
+                Capsule().fill(.secondary).frame(width: 84, height: 4)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Self.checkWidths.indices, id: \.self) { index in
+                    let isFailing = index == Self.failingIndex
+                    HStack(spacing: 6) {
+                        Image(systemName: isFailing ? symbol : "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(isFailing ? color : AnyShapeStyle(.green))
+                            .contentTransition(.symbolEffect(.replace))
+                            .symbolEffect(.pulse, isActive: isFailing && step == 1 && !reduceMotion)
+                            .frame(width: 12)
+                        Capsule().fill(.tertiary).frame(width: Self.checkWidths[index], height: 4)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
+        .saturation(isOn ? 1 : 0)
+        .opacity(isOn ? 1 : 0.6)
+        .animation(reduceMotion ? nil : .smooth, value: isOn)
+        .onChange(of: isOn) {
+            if isOn {
+                playback += 1
+            } else {
+                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
+            }
+        }
+        .onHover { inside in
+            if inside, isOn, step == Self.lastStep { playback += 1 }
+        }
+        .task(id: playback) { await play() }
+    }
+
+    private var symbol: String {
+        switch step {
+        case 0: "xmark.circle.fill"
+        case 1: Self.symbolName
+        default: "checkmark.circle.fill"
+        }
+    }
+
+    private var color: AnyShapeStyle {
+        switch step {
+        case 0: AnyShapeStyle(.red)
+        case 1: AnyShapeStyle(.tint)
+        default: AnyShapeStyle(.green)
+        }
+    }
+
+    private func play() async {
+        guard playback > 0, isOn else { return }
+        if reduceMotion {
+            step = Self.lastStep
+            return
+        }
+        withAnimation(.smooth(duration: 0.2)) { step = 0 }
+        for next in 1...Self.lastStep {
+            // The agent's turn is held longer, since a fix takes a while.
+            do { try await Task.sleep(for: next == 1 ? .milliseconds(600) : .milliseconds(1100)) } catch { return }
+            guard isOn else { return }
+            withAnimation(Motion.selection) { step = next }
+        }
+    }
+}
+
 #if DEBUG
 #Preview("Features") {
     FeatureSettingsView()
@@ -488,6 +600,14 @@ struct SuggestionsFeaturePreview: View {
     .formStyle(.grouped)
     .fixedSize(horizontal: false, vertical: true)
     .frame(width: 640)
+}
+
+#Preview("Fix Failing Checks animation") {
+    HStack(spacing: 16) {
+        FixChecksFeaturePreview(isOn: false)
+        FixChecksFeaturePreview(isOn: true)
+    }
+    .padding()
 }
 
 #Preview("Smart Suggestions animation") {

@@ -29,7 +29,7 @@ struct PullRequestTab: View {
         self.pullRequestActions = pullRequestActions
         self.refreshPullRequest = refreshPullRequest
         // Only the first value is kept by @State, so the tab doesn't refetch whenever its parent redraws.
-        _threads = State(initialValue: ReviewThreadsModel(source: source))
+        _threads = State(initialValue: ReviewThreadsModel(source: source, showing: pullRequest))
     }
 
     private var sendMenu: PullRequestSendMenu? {
@@ -37,6 +37,12 @@ struct PullRequestTab: View {
     }
 
     private var isSending: Bool { pullRequestActions?.isSendingFeedback ?? false }
+
+    /// Where a failing check can be sent. Nil while checks can't be sent, which leaves their send
+    /// buttons out and lets the bottom button fall back to the review comments.
+    private var checkSendMenu: PullRequestSendMenu? {
+        pullRequestActions?.sendsChecks == false ? nil : sendMenu
+    }
 
     private var bottomBarTransition: AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom))
@@ -49,7 +55,7 @@ struct PullRequestTab: View {
     var body: some View {
         let overview = PullRequestOverview(pullRequest)
         let listed = threads.threads ?? []
-        let step = PullRequestNextStep(failedChecks: overview.failed, comments: listed.count)
+        let step = PullRequestNextStep(failedChecks: checkSendMenu == nil ? 0 : overview.failed, comments: listed.count)
         let bottomBar = PullRequestBottomBar(
             state: pullRequest.state, step: step, menu: sendMenu, canArchive: pullRequestActions?.archive != nil
         )
@@ -133,7 +139,7 @@ struct PullRequestTab: View {
         ForEach(rows(overview), id: \.rowID) { check in
             HStack {
                 CheckRow(
-                    check: check, sendMenu: check.status == .failed ? sendMenu : nil, isSending: isSending,
+                    check: check, sendMenu: check.status == .failed ? checkSendMenu : nil, isSending: isSending,
                     open: { if let url = check.detailsURL { open(url) } },
                     send: { target in pullRequestActions?.send([check], [], target) }
                 )
@@ -144,7 +150,7 @@ struct PullRequestTab: View {
 
     @ViewBuilder
     private func checkMenu(_ check: CICheck) -> some View {
-        if check.status == .failed, let sendMenu {
+        if check.status == .failed, let sendMenu = checkSendMenu {
             SendMenuItems(menu: sendMenu, isSending: isSending) { target in
                 pullRequestActions?.send([check], [], target)
             }
@@ -159,30 +165,27 @@ struct PullRequestTab: View {
     @ViewBuilder
     private func threadsSection(overview: PullRequestOverview, step: PullRequestNextStep?) -> some View {
         let listed = threads.threads ?? []
+        let isFirstLoad = threads.threads == nil
         // "No open comments" is only useful while the pull request is open.
         if !listed.isEmpty || threads.loadError != nil || pullRequest.state == .open {
             Section {
-                if let shown = threads.threads {
-                    if shown.isEmpty, threads.loadError == nil {
-                        QuietLine("No open comments")
+                if listed.isEmpty, threads.loadError == nil {
+                    // Invisible during the first load, so the row is already there and the text
+                    // only fades in. A loading row was replaced by this line right away on most
+                    // pull requests, which looked like a glitch.
+                    QuietLine("No open comments")
+                        .opacity(isFirstLoad ? 0 : 1)
+                        .accessibilityHidden(isFirstLoad)
+                }
+                ForEach(ListedThread.list(listed)) { row in
+                    HStack {
+                        ThreadRow(
+                            thread: row.thread, isResolving: resolving.contains(row.id), sendMenu: sendMenu, isSending: isSending,
+                            jump: { jump(to: row.thread) }, resolve: { resolve(row.thread) },
+                            send: { target in pullRequestActions?.send([], [row.thread], target) }
+                        )
+                        .contextMenu { threadMenu(row.thread) }
                     }
-                    ForEach(ListedThread.list(shown)) { row in
-                        HStack {
-                            ThreadRow(
-                                thread: row.thread, isResolving: resolving.contains(row.id), sendMenu: sendMenu, isSending: isSending,
-                                jump: { jump(to: row.thread) }, resolve: { resolve(row.thread) },
-                                send: { target in pullRequestActions?.send([], [row.thread], target) }
-                            )
-                            .contextMenu { threadMenu(row.thread) }
-                        }
-                    }
-                } else if threads.loadError == nil {
-                    HStack(spacing: 6) {
-                        OrbitIndicator().controlSize(.small)
-                        Text("Loading comments…")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
                 }
                 if let error = threads.loadError {
                     LoadErrorLine(message: error) { Task { await threads.load(pullRequest) } }
@@ -197,6 +200,10 @@ struct PullRequestTab: View {
                             .contentTransition(reduceMotion ? .identity : .numericText(value: Double(listed.count)))
                     }
                     Spacer(minLength: 4)
+                    // Never next to the send button, which only shows once comments are listed.
+                    if isFirstLoad, threads.isLoading {
+                        LateOrbit()
+                    }
                     // Without failures the button below already sends these.
                     if case .fixChecks = step, let sendMenu, !listed.isEmpty {
                         SendGlyph(title: "Send All Comments to Agent", menu: sendMenu, isSending: isSending) { target in
@@ -360,6 +367,22 @@ private struct QuietLine: View {
     }
 }
 
+/// Waits half a second before showing, so a quick load doesn't flash an indicator.
+private struct LateOrbit: View {
+    @State private var isShown = false
+
+    var body: some View {
+        OrbitIndicator()
+            .controlSize(.mini)
+            .opacity(isShown ? 1 : 0)
+            .accessibilityHidden(!isShown)
+            .accessibilityLabel("Loading comments")
+            .onAppear {
+                withAnimation(.easeIn(duration: 0.2).delay(0.5)) { isShown = true }
+            }
+    }
+}
+
 private struct LoadErrorLine: View {
     let message: String
     let retry: () -> Void
@@ -400,6 +423,24 @@ private struct LoadErrorLine: View {
         pullRequest: PreviewSamples.pullRequest(.open, isDraft: true, checks: PreviewSamples.runningChecks),
         root: PreviewSamples.root,
         source: PreviewSamples.threadSource([]),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Open, Comments Still Loading") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.passingChecks),
+        root: PreviewSamples.root,
+        source: ReviewThreadSource(
+            load: { _ in
+                try await Task.sleep(for: .seconds(3))
+                return []
+            },
+            resolve: { _, _ in }
+        ),
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
     )
