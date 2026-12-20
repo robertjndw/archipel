@@ -56,6 +56,11 @@ public struct InspectorView: View {
         // hairline on hover, and with an inset the rows show through the header.
         VStack(spacing: 0) {
             InspectorTabSwitcher(tabs: tabs.available, shown: tabs.shown, selection: $tab)
+                // Rebuilt per worktree, like the content below. One kept across an island switch
+                // gets a new tint and often a different set of tabs at once, and SwiftUI left
+                // parts of it stale: the highlight at its old position, or the label in the
+                // previous island's color.
+                .id(git.map(ObjectIdentifier.init))
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 12)
                 // Lines the switcher up with the app's pane tab row, 36pt tall.
