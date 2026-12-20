@@ -28,8 +28,13 @@ public protocol AgentAdapter: Sendable {
     /// still come back, so the app learns the agent session id or the lifecycle from it.
     func decodeHook(source: String, payload: [String: Any], receivedAt date: Date) -> DecodedHook?
     /// What a desktop notification the agent printed to its terminal asks of the user. Only used
-    /// while the session does not report through hooks, since hooks say the same with more detail.
+    /// while the session does not report through hooks, since hooks say the same with more detail,
+    /// unless `announcesPromptsInTerminal`.
     func attentionReason(forTerminalNotification body: String) -> AttentionReason?
+    /// Whether the terminal's notifications still count once the hooks report. True for an agent
+    /// whose hooks describe a request before it is known whether the user will be asked: the
+    /// notification is then the only sign that a prompt is on screen.
+    var announcesPromptsInTerminal: Bool { get }
     /// A fresh conversation id for `SessionIDStrategy.presetByApp`, in whatever shape the agent accepts.
     func makePresetSessionID() -> String
     /// Whether `id` has the shape of this agent's conversation ids. Asked before an id from a hook
@@ -90,6 +95,7 @@ public protocol AgentAdapter: Sendable {
 extension AgentAdapter {
     public var executableToLocate: String { executableName }
     public var fallbackHookSources: Set<String> { [] }
+    public var announcesPromptsInTerminal: Bool { false }
     public var acp: ACPSupport? { nil }
     public var transcriptReader: (any TranscriptReader)? { nil }
     public var localConversations: LocalConversations? { nil }

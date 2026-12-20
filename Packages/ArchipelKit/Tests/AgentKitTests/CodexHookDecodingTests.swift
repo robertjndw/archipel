@@ -61,11 +61,12 @@ struct CodexHookDecodingTests {
 
     @Test func permissionRequestNamesTheTool() throws {
         let result = try decodeHooks(#"{\#(common), "hook_event_name": "PermissionRequest", "turn_id": "t1", "tool_name": "Bash", "tool_input": {"command": "rm x", "description": "d"}}"#)
-        #expect(result.event == .attentionRequested(.permission, message: "Bash: rm x"))
+        // Codex sends this before it decides whether the user or its own reviewer answers.
+        #expect(result.event == .attentionPrepared(.permission, message: "Bash: rm x"))
 
         // A subagent's request says which one asked, and Codex passes a command as its argv.
         let nested = try decodeHooks(#"{\#(common), "hook_event_name": "PermissionRequest", "agent_id": "a1", "tool_name": "shell", "tool_input": {"command": ["git", "push"]}}"#)
-        #expect(nested.event == .attentionRequested(.permission, message: "shell: git push", subagent: "a1"))
+        #expect(nested.event == .attentionPrepared(.permission, message: "shell: git push", subagent: "a1"))
     }
 
     @Test func stopFinishesTheTurn() throws {

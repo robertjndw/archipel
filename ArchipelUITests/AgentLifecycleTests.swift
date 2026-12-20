@@ -31,10 +31,10 @@ final class AgentLifecycleTests: ArchipelUITestCase {
             try sandbox.savedWorkspace().allSessions.map(\.id.uuidString) == [started.sessionID]
         }
         XCTAssertNotEqual(started.arguments.first, "resume", "A new session has no conversation to resume.")
-        // Turn ends come through notify, and the terminal notifications are kept to approvals so
-        // the app can read every one of them as a request for permission.
+        // Turn ends come through notify, and the terminal notifications are kept to prompts so
+        // the app can read every one of them as a request for the user.
         let overrides = started.configOverrides
-        XCTAssertTrue(overrides.contains(#"tui.notifications=["approval-requested"]"#), "Codex should only notify about approvals: \(overrides)")
+        XCTAssertTrue(overrides.contains(#"tui.notifications=["approval-requested", "plan-mode-prompt", "async-question"]"#), "Codex should only notify about prompts: \(overrides)")
         XCTAssertTrue(overrides.contains(#"tui.notification_method="osc9""#), "Codex should notify through the terminal: \(overrides)")
         XCTAssertTrue(overrides.contains(#"tui.notification_condition="always""#), "Codex should notify while focused too: \(overrides)")
         let notify = try XCTUnwrap(started.codexNotifyCommand, "Codex should be given a notify command: \(overrides)")
@@ -293,7 +293,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         try launch(with: repository.workspace(sessions: [Session(title: "Codex", agent: .codex)]))
         waitUntil("the window shows Codex idle") { self.agentsStatus == "None working" }
 
-        // A permission request arrives through the hook, not through a terminal notification.
+        // The hook describes the request, and the terminal notification says the user is asked.
         try stub.ask()
         waitUntil("the request is waiting") { self.agentsStatus == "1 waiting for you" }
 

@@ -132,7 +132,7 @@ public struct HookIntake: Sendable {
         // An agent that has only started has no conversation on disk yet, and
         // resuming that id would fail. Wait for proof of a first turn.
         let hasConversation = switch decoded.event {
-        case .promptSubmitted, .activity, .attentionRequested, .attentionReminder, .turnFinished: true
+        case .promptSubmitted, .activity, .attentionRequested, .attentionReminder, .attentionPrepared, .turnFinished: true
         default: false
         }
         // The workspace file outlives this check, and the id becomes a word on the agent's
