@@ -23,6 +23,10 @@ struct AgentSettingsView: View {
                     .frame(maxWidth: .infinity)
             }
         }
+        // The list and the form each draw their own toolbar background. Left on automatic they
+        // can disagree, and the toolbar splits in two at the list's edge. Hiding it is not an
+        // option because the form scrolls under the tabs.
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     }
 
     /// The stored id can name an agent that no longer exists, or nothing yet. The default agent
