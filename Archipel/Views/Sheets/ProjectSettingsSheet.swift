@@ -364,7 +364,7 @@ struct ProjectSettingsSheet: View {
 
 /// A plain NSTextView, because SwiftUI's TextEditor follows the system's smart quotes and dashes
 /// setting, which would silently turn `"$VAR"` and `--flag` into something no shell understands.
-private struct ScriptEditor: View {
+struct ScriptEditor: View {
     @Binding var text: String
     let label: LocalizedStringKey
 

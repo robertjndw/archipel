@@ -42,6 +42,9 @@ public struct PullRequestActions {
     public var openFileAtLine: @MainActor (_ url: URL, _ line: Int?) -> Void
     /// Archives the worktree. Nil when it can't be archived, like the primary checkout.
     public var archive: (@MainActor () -> Void)?
+    /// Whether failing checks can be sent, the host's Fix Failing Checks feature. Off, the tab still
+    /// shows the checks and sends review comments.
+    public var sendsChecks: Bool
 
     public init(
         agentTargets: [PullRequestAgentTarget],
@@ -51,7 +54,8 @@ public struct PullRequestActions {
         send: @escaping @MainActor (_ checks: [CICheck], _ threads: [ReviewThread]?, _ target: PullRequestSendTarget) -> Void,
         openURL: @escaping @MainActor (_ url: URL) -> Void,
         openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void,
-        archive: (@MainActor () -> Void)? = nil
+        archive: (@MainActor () -> Void)? = nil,
+        sendsChecks: Bool = true
     ) {
         self.agentTargets = agentTargets
         self.newSessionTitle = newSessionTitle
@@ -61,6 +65,7 @@ public struct PullRequestActions {
         self.openURL = openURL
         self.openFileAtLine = openFileAtLine
         self.archive = archive
+        self.sendsChecks = sendsChecks
     }
 }
 

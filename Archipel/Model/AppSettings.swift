@@ -377,6 +377,19 @@ final class AppSettings {
         suggestionsEnabled && self[keyPath: kind.isOn] && kind.isSupported(by: suggestionsProvider)
     }
 
+    // MARK: Fix Failing Checks
+
+    /// On by default, unlike the other features: sending failing checks to an agent was there before
+    /// it could be turned off, and an update shouldn't take it away.
+    var fixChecksEnabled: Bool {
+        didSet { defaults.set(fixChecksEnabled, forKey: Key.fixChecksEnabled) }
+    }
+
+    /// Added to the end of every prompt that sends failing checks. Empty adds nothing.
+    var fixChecksInstructions: String {
+        didSet { defaults.set(fixChecksInstructions, forKey: Key.fixChecksInstructions) }
+    }
+
     // MARK: Agents
 
     /// Named argument sets for File > New Session with Preset, in the user's order.
@@ -529,6 +542,8 @@ final class AppSettings {
         suggestsCommitMessages = bool(Key.suggestsCommitMessages, true)
         suggestsSessionTitles = bool(Key.suggestsSessionTitles, true)
         suggestsNotificationText = bool(Key.suggestsNotificationText, true)
+        fixChecksEnabled = bool(Key.fixChecksEnabled, true)
+        fixChecksInstructions = defaults.string(forKey: Key.fixChecksInstructions) ?? ""
         let presets = defaults.data(forKey: Key.launchPresets)
             .flatMap { try? JSONDecoder().decode([LaunchPreset].self, from: $0) } ?? LaunchPreset.defaults
         if let stored = defaults.dictionary(forKey: Key.defaultPresetIDs) as? [String: String] {
@@ -604,6 +619,8 @@ final class AppSettings {
         static let suggestsCommitMessages = "settings.suggestions.commitMessages"
         static let suggestsSessionTitles = "settings.suggestions.sessionTitles"
         static let suggestsNotificationText = "settings.suggestions.notificationText"
+        static let fixChecksEnabled = "settings.fixChecks.enabled"
+        static let fixChecksInstructions = "settings.fixChecks.instructions"
     }
 }
 

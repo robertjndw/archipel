@@ -38,6 +38,12 @@ struct PullRequestTab: View {
 
     private var isSending: Bool { pullRequestActions?.isSendingFeedback ?? false }
 
+    /// Where a failing check can be sent. Nil while checks can't be sent, which leaves their send
+    /// buttons out and lets the bottom button fall back to the review comments.
+    private var checkSendMenu: PullRequestSendMenu? {
+        pullRequestActions?.sendsChecks == false ? nil : sendMenu
+    }
+
     private var bottomBarTransition: AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom))
     }
@@ -49,7 +55,7 @@ struct PullRequestTab: View {
     var body: some View {
         let overview = PullRequestOverview(pullRequest)
         let listed = threads.threads ?? []
-        let step = PullRequestNextStep(failedChecks: overview.failed, comments: listed.count)
+        let step = PullRequestNextStep(failedChecks: checkSendMenu == nil ? 0 : overview.failed, comments: listed.count)
         let bottomBar = PullRequestBottomBar(
             state: pullRequest.state, step: step, menu: sendMenu, canArchive: pullRequestActions?.archive != nil
         )
@@ -133,7 +139,7 @@ struct PullRequestTab: View {
         ForEach(rows(overview), id: \.rowID) { check in
             HStack {
                 CheckRow(
-                    check: check, sendMenu: check.status == .failed ? sendMenu : nil, isSending: isSending,
+                    check: check, sendMenu: check.status == .failed ? checkSendMenu : nil, isSending: isSending,
                     open: { if let url = check.detailsURL { open(url) } },
                     send: { target in pullRequestActions?.send([check], [], target) }
                 )
@@ -144,7 +150,7 @@ struct PullRequestTab: View {
 
     @ViewBuilder
     private func checkMenu(_ check: CICheck) -> some View {
-        if check.status == .failed, let sendMenu {
+        if check.status == .failed, let sendMenu = checkSendMenu {
             SendMenuItems(menu: sendMenu, isSending: isSending) { target in
                 pullRequestActions?.send([check], [], target)
             }
