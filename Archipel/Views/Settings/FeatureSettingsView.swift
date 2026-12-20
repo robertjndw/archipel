@@ -8,6 +8,7 @@ enum Feature: String, CaseIterable, Identifiable {
     case orchestrator
     case suggestions
     case fixChecks
+    case resolveConflicts
 
     var id: Self { self }
 
@@ -16,6 +17,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: String(localized: "Orchestrator")
         case .suggestions: String(localized: "Smart Suggestions")
         case .fixChecks: String(localized: "Fix Failing Checks")
+        case .resolveConflicts: String(localized: "Resolve Conflicts")
         }
     }
 
@@ -27,6 +29,8 @@ enum Feature: String, CaseIterable, Identifiable {
             String(localized: "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents.")
         case .fixChecks:
             String(localized: "When a pull request's checks fail, one click pastes their logs and the open review comments into an agent's prompt, followed by your own instructions.")
+        case .resolveConflicts:
+            String(localized: "When a pull request conflicts with its base branch, one click sends an agent the conflicting files and how to bring the branch up to date, followed by your own instructions.")
         }
     }
 
@@ -35,6 +39,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorTab.symbolName
         case .suggestions: SuggestionsFeaturePreview.symbolName
         case .fixChecks: FixChecksFeaturePreview.symbolName
+        case .resolveConflicts: ResolveConflictsFeaturePreview.symbolName
         }
     }
 
@@ -43,6 +48,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: .indigo
         case .suggestions: .purple
         case .fixChecks: .orange
+        case .resolveConflicts: .teal
         }
     }
 
@@ -52,6 +58,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: \.orchestratorEnabled
         case .suggestions: \.suggestionsEnabled
         case .fixChecks: \.fixChecksEnabled
+        case .resolveConflicts: \.resolveConflictsEnabled
         }
     }
 
@@ -61,6 +68,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: "settings.orchestrator.enabled"
         case .suggestions: "settings.suggestions.enabled"
         case .fixChecks: "settings.fixChecks.enabled"
+        case .resolveConflicts: "settings.resolveConflicts.enabled"
         }
     }
 
@@ -70,6 +78,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: true
         case .suggestions: true
         case .fixChecks: true
+        case .resolveConflicts: true
         }
     }
 
@@ -78,6 +87,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorFeaturePreview(isOn: isOn)
         case .suggestions: SuggestionsFeaturePreview(isOn: isOn)
         case .fixChecks: FixChecksFeaturePreview(isOn: isOn)
+        case .resolveConflicts: ResolveConflictsFeaturePreview(isOn: isOn)
         }
     }
 
@@ -86,6 +96,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorSettingsView()
         case .suggestions: SuggestionsSettingsView()
         case .fixChecks: FixChecksSettingsView()
+        case .resolveConflicts: ResolveConflictsSettingsView()
         }
     }
 
@@ -95,6 +106,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: AnyHashable(settings.orchestratorEnabled)
         case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
         case .fixChecks: AnyHashable(settings.fixChecksEnabled)
+        case .resolveConflicts: AnyHashable(settings.resolveConflictsEnabled)
         }
     }
 
@@ -105,6 +117,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: return nil
         case .suggestions: return await model.suggestionsUnavailableReason()
         case .fixChecks: return nil
+        case .resolveConflicts: return nil
         }
     }
 }
@@ -561,6 +574,141 @@ struct FixChecksFeaturePreview: View {
     }
 }
 
+/// A pull request's files in miniature: one conflicts, is sent to an agent and comes back merged. It
+/// plays when the feature is turned on and again on hover. Off, it waits in gray.
+struct ResolveConflictsFeaturePreview: View {
+    static let symbolName = "arrow.triangle.merge"
+
+    let isOn: Bool
+    @State private var step: Int
+    @State private var playback = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(isOn: Bool) {
+        self.isOn = isOn
+        // Opened with the feature on, the conflict shows as resolved instead of playing every time.
+        _step = State(initialValue: isOn ? Self.lastStep : 0)
+    }
+
+    /// Conflicted, then with the agent, then resolved.
+    private static let lastStep = 2
+    private static let fileWidths: [CGFloat] = [52, 70, 40]
+    private static let conflictedIndex = 1
+    /// The two sides of the conflict, thinner than a file's line so both fit in its height.
+    private static let sideWidths: (ours: CGFloat, theirs: CGFloat) = (62, 44)
+    private static let sideHeight: CGFloat = 2.5
+    private static let sideGap: CGFloat = 1.5
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.pull")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .frame(width: 12)
+                Capsule().fill(.secondary).frame(width: 84, height: 4)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Self.fileWidths.indices, id: \.self) { index in
+                    if index == Self.conflictedIndex {
+                        conflictedRow(width: Self.fileWidths[index])
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 12)
+                            Capsule().fill(.tertiary).frame(width: Self.fileWidths[index], height: 4)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
+        .saturation(isOn ? 1 : 0)
+        .opacity(isOn ? 1 : 0.6)
+        .animation(reduceMotion ? nil : .smooth, value: isOn)
+        .onChange(of: isOn) {
+            if isOn {
+                playback += 1
+            } else {
+                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
+            }
+        }
+        .onHover { inside in
+            if inside, isOn, step == Self.lastStep { playback += 1 }
+        }
+        .task(id: playback) { await play() }
+    }
+
+    /// The glyph's frame is as tall as in the other rows, so the row keeps its height in every step.
+    /// Both sides share one stack that closes up and one of them fades, so the lines read as
+    /// merging into one rather than being swapped.
+    private func conflictedRow(width: CGFloat) -> some View {
+        let isResolved = step >= Self.lastStep
+        return HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(color)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.pulse, isActive: step == 1 && !reduceMotion)
+                .frame(width: 12)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.tint)
+                    .frame(width: isResolved ? width : Self.sideWidths.ours, height: isResolved ? 4 : Self.sideHeight)
+                    .offset(y: isResolved ? 0 : -(Self.sideHeight + Self.sideGap) / 2)
+                    .opacity(isResolved ? 0 : 1)
+                Capsule()
+                    .fill(.orange)
+                    .frame(width: isResolved ? width : Self.sideWidths.theirs, height: isResolved ? 4 : Self.sideHeight)
+                    .offset(y: isResolved ? 0 : (Self.sideHeight + Self.sideGap) / 2)
+                    .opacity(isResolved ? 0 : 1)
+                Capsule()
+                    .fill(.tertiary)
+                    .frame(width: width, height: 4)
+                    .opacity(isResolved ? 1 : 0)
+            }
+            .frame(height: 12)
+        }
+    }
+
+    private var symbol: String {
+        switch step {
+        case 0: "exclamationmark.triangle.fill"
+        case 1: Self.symbolName
+        default: "checkmark.circle.fill"
+        }
+    }
+
+    private var color: AnyShapeStyle {
+        switch step {
+        case 0: AnyShapeStyle(.orange)
+        case 1: AnyShapeStyle(.tint)
+        default: AnyShapeStyle(.green)
+        }
+    }
+
+    private func play() async {
+        guard playback > 0, isOn else { return }
+        if reduceMotion {
+            step = Self.lastStep
+            return
+        }
+        withAnimation(.smooth(duration: 0.2)) { step = 0 }
+        for next in 1...Self.lastStep {
+            // The agent's turn is held longer, since a merge takes a while.
+            do { try await Task.sleep(for: next == 1 ? .milliseconds(600) : .milliseconds(1100)) } catch { return }
+            guard isOn else { return }
+            withAnimation(Motion.selection) { step = next }
+        }
+    }
+}
+
 #if DEBUG
 #Preview("Features") {
     FeatureSettingsView()
@@ -606,6 +754,14 @@ struct FixChecksFeaturePreview: View {
     HStack(spacing: 16) {
         FixChecksFeaturePreview(isOn: false)
         FixChecksFeaturePreview(isOn: true)
+    }
+    .padding()
+}
+
+#Preview("Resolve Conflicts animation") {
+    HStack(spacing: 16) {
+        ResolveConflictsFeaturePreview(isOn: false)
+        ResolveConflictsFeaturePreview(isOn: true)
     }
     .padding()
 }

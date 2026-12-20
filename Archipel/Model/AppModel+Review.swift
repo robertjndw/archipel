@@ -24,6 +24,8 @@ struct PendingReview {
         case pullRequestFeedback
         /// Review comments alone, sent from the Pull Request tab.
         case reviewThreads
+        /// The files that conflict with the base branch, sent from the Pull Request tab or the sidebar.
+        case conflicts
     }
 }
 
@@ -38,6 +40,8 @@ extension PendingReview.Payload {
             String(localized: "\(title) isn't running, so the CI failures weren't sent. Restart it and try again.")
         case .prompt(_, .reviewThreads):
             String(localized: "\(title) isn't running, so the review comments weren't sent. Restart it and try again.")
+        case .prompt(_, .conflicts):
+            String(localized: "\(title) isn't running, so the conflicts weren't sent. Restart it and try again.")
         }
     }
 
@@ -49,6 +53,8 @@ extension PendingReview.Payload {
             String(localized: "\(title) stopped before the CI failures could be sent. Restart it and try again.")
         case .prompt(_, .reviewThreads):
             String(localized: "\(title) stopped before the review comments could be sent. Restart it and try again.")
+        case .prompt(_, .conflicts):
+            String(localized: "\(title) stopped before the conflicts could be sent. Restart it and try again.")
         }
     }
 
@@ -60,6 +66,8 @@ extension PendingReview.Payload {
             String(localized: "\(title) is no longer running an agent, so the CI failures were not sent. Start an agent there and try again.")
         case .prompt(_, .reviewThreads):
             String(localized: "\(title) is no longer running an agent, so the review comments were not sent. Start an agent there and try again.")
+        case .prompt(_, .conflicts):
+            String(localized: "\(title) is no longer running an agent, so the conflicts were not sent. Start an agent there and try again.")
         }
     }
 
@@ -71,6 +79,8 @@ extension PendingReview.Payload {
             String(localized: "\(title) is no longer running \(agent), so the CI failures were not sent. Start it and try again.")
         case .prompt(_, .reviewThreads):
             String(localized: "\(title) is no longer running \(agent), so the review comments were not sent. Start it and try again.")
+        case .prompt(_, .conflicts):
+            String(localized: "\(title) is no longer running \(agent), so the conflicts were not sent. Start it and try again.")
         }
     }
 
@@ -82,6 +92,8 @@ extension PendingReview.Payload {
             String(localized: "\(title) is waiting for you to answer a prompt, so the CI failures were not sent. Answer it and try again.")
         case .prompt(_, .reviewThreads):
             String(localized: "\(title) is waiting for you to answer a prompt, so the review comments were not sent. Answer it and try again.")
+        case .prompt(_, .conflicts):
+            String(localized: "\(title) is waiting for you to answer a prompt, so the conflicts were not sent. Answer it and try again.")
         }
     }
 
@@ -93,6 +105,8 @@ extension PendingReview.Payload {
             String(localized: "\(title) didn't get ready for input, so the CI failures weren't sent. Try again once it's ready.")
         case .prompt(_, .reviewThreads):
             String(localized: "\(title) didn't get ready for input, so the review comments weren't sent. Try again once it's ready.")
+        case .prompt(_, .conflicts):
+            String(localized: "\(title) didn't get ready for input, so the conflicts weren't sent. Try again once it's ready.")
         }
     }
 }

@@ -213,6 +213,40 @@ struct ThreadRow: View {
     }
 }
 
+/// A file that conflicts with the base branch, drawn like a row of the Changes tab. Clicking it
+/// opens the file. It has no send button: the files of one merge are resolved together.
+struct ConflictRow: View {
+    /// Relative to the repository's top.
+    let path: String
+    let open: () -> Void
+
+    var body: some View {
+        let name = (path as NSString).lastPathComponent
+        let directory = (path as NSString).deletingLastPathComponent
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Image(systemName: FileIcon.symbol(for: name))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(verbatim: name)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(verbatim: directory)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 4)
+        .help(Text("Show \(path) in the editor"))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct CommentText: View {
     let comment: ReviewThread.Comment
     let lineLimit: Int?

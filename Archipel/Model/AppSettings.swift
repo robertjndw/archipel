@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import Foundation
+import GitKit
 import Observation
 
 /// App-wide preferences, kept in UserDefaults. Per-project choices live on `Project` in the workspace file.
@@ -390,6 +391,23 @@ final class AppSettings {
         didSet { defaults.set(fixChecksInstructions, forKey: Key.fixChecksInstructions) }
     }
 
+    // MARK: Resolve Conflicts
+
+    /// Off by default, like every feature that came after the Features pane.
+    var resolveConflictsEnabled: Bool {
+        didSet { defaults.set(resolveConflictsEnabled, forKey: Key.resolveConflictsEnabled) }
+    }
+
+    /// How the agent is told to bring the branch up to date with its base.
+    var resolveConflictsStrategy: ConflictPrompt.Strategy {
+        didSet { defaults.set(resolveConflictsStrategy.rawValue, forKey: Key.resolveConflictsStrategy) }
+    }
+
+    /// Added to the end of every prompt that sends conflicts. Empty adds nothing.
+    var resolveConflictsInstructions: String {
+        didSet { defaults.set(resolveConflictsInstructions, forKey: Key.resolveConflictsInstructions) }
+    }
+
     // MARK: Agents
 
     /// Named argument sets for File > New Session with Preset, in the user's order.
@@ -544,6 +562,9 @@ final class AppSettings {
         suggestsNotificationText = bool(Key.suggestsNotificationText, true)
         fixChecksEnabled = bool(Key.fixChecksEnabled, true)
         fixChecksInstructions = defaults.string(forKey: Key.fixChecksInstructions) ?? ""
+        resolveConflictsEnabled = bool(Key.resolveConflictsEnabled, false)
+        resolveConflictsStrategy = defaults.string(forKey: Key.resolveConflictsStrategy).flatMap(ConflictPrompt.Strategy.init) ?? .merge
+        resolveConflictsInstructions = defaults.string(forKey: Key.resolveConflictsInstructions) ?? ""
         let presets = defaults.data(forKey: Key.launchPresets)
             .flatMap { try? JSONDecoder().decode([LaunchPreset].self, from: $0) } ?? LaunchPreset.defaults
         if let stored = defaults.dictionary(forKey: Key.defaultPresetIDs) as? [String: String] {
@@ -621,6 +642,9 @@ final class AppSettings {
         static let suggestsNotificationText = "settings.suggestions.notificationText"
         static let fixChecksEnabled = "settings.fixChecks.enabled"
         static let fixChecksInstructions = "settings.fixChecks.instructions"
+        static let resolveConflictsEnabled = "settings.resolveConflicts.enabled"
+        static let resolveConflictsStrategy = "settings.resolveConflicts.strategy"
+        static let resolveConflictsInstructions = "settings.resolveConflicts.instructions"
     }
 }
 

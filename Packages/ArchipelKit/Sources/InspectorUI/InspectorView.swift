@@ -248,6 +248,7 @@ private struct InspectorContent: View {
         let files: FileTreeModel
         let changes: ChangesModel
         let threads: ReviewThreadSource
+        let conflicts: ConflictSource
     }
 
     init(
@@ -276,8 +277,8 @@ private struct InspectorContent: View {
                     // in case it went away in between.
                     if let pullRequest = git.pullRequest {
                         PullRequestTab(
-                            pullRequest: pullRequest, root: git.root, source: models.threads, actions: actions,
-                            pullRequestActions: pullRequestActions,
+                            pullRequest: pullRequest, root: git.root, source: models.threads, conflicts: models.conflicts,
+                            actions: actions, pullRequestActions: pullRequestActions,
                             refreshPullRequest: { await git.refresh(GitRefreshRequest(pullRequestAge: $0)) }
                         )
                     }
@@ -292,7 +293,7 @@ private struct InspectorContent: View {
             // or an error from one to show.
             models = Models(
                 files: FileTreeModel(root: git.root), changes: ChangesModelStore.shared.model(for: git),
-                threads: .live(git)
+                threads: .live(git), conflicts: .live(git)
             )
         }
     }
@@ -384,8 +385,8 @@ extension InspectorHeader where Accessory == EmptyView {
         case .pullRequest:
             PullRequestTab(
                 pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.failingChecks), root: PreviewSamples.root,
-                source: PreviewSamples.threadSource(PreviewSamples.threads), actions: PreviewSamples.actions,
-                pullRequestActions: PreviewSamples.pullRequestActions(targets: 2)
+                source: PreviewSamples.threadSource(PreviewSamples.threads), conflicts: PreviewSamples.conflictSource([]),
+                actions: PreviewSamples.actions, pullRequestActions: PreviewSamples.pullRequestActions(targets: 2)
             )
         }
     }

@@ -182,7 +182,7 @@ extension AppModel {
         } else {
             nil
         }
-        return PullRequestBadge(number: pullRequest.number, state: state, checks: checks)
+        return PullRequestBadge(number: pullRequest.number, state: state, checks: checks, hasConflicts: pullRequest.hasConflicts)
     }
 }
 

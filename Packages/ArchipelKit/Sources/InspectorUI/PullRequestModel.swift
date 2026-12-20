@@ -45,6 +45,9 @@ public struct PullRequestActions {
     /// Whether failing checks can be sent, the host's Fix Failing Checks feature. Off, the tab still
     /// shows the checks and sends review comments.
     public var sendsChecks: Bool
+    /// Asks an agent to resolve the pull request's conflicts with its base, the host's Resolve
+    /// Conflicts feature. Nil while that is off: the tab still shows the conflicts.
+    public var resolveConflicts: (@MainActor (_ target: PullRequestSendTarget) -> Void)?
 
     public init(
         agentTargets: [PullRequestAgentTarget],
@@ -55,7 +58,8 @@ public struct PullRequestActions {
         openURL: @escaping @MainActor (_ url: URL) -> Void,
         openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void,
         archive: (@MainActor () -> Void)? = nil,
-        sendsChecks: Bool = true
+        sendsChecks: Bool = true,
+        resolveConflicts: (@MainActor (_ target: PullRequestSendTarget) -> Void)? = nil
     ) {
         self.agentTargets = agentTargets
         self.newSessionTitle = newSessionTitle
@@ -66,6 +70,7 @@ public struct PullRequestActions {
         self.openFileAtLine = openFileAtLine
         self.archive = archive
         self.sendsChecks = sendsChecks
+        self.resolveConflicts = resolveConflicts
     }
 }
 
@@ -125,6 +130,10 @@ enum PullRequestChecks {
 /// What the status line and its ring show, and which checks get a row.
 struct PullRequestOverview: Equatable {
     enum Phase: Equatable {
+        /// An open pull request that conflicts with its base. It comes before every check phase:
+        /// GitHub doesn't run `pull_request` workflows on a conflicting pull request, so its checks
+        /// may be stale or missing, and nothing merges until the conflict is gone.
+        case conflicts
         case noChecks, running, failing, passing, merged, closed
     }
 
@@ -148,6 +157,7 @@ struct PullRequestOverview: Equatable {
         phase = switch pullRequest.state {
         case .merged: .merged
         case .closed: .closed
+        case .open where pullRequest.hasConflicts: .conflicts
         case .open:
             switch pullRequest.checkSummary {
             case .failing: .failing
@@ -165,6 +175,7 @@ struct PullRequestOverview: Equatable {
 
     var title: String {
         switch phase {
+        case .conflicts: baseBranch.map { String(localized: "Conflicts with \($0)") } ?? String(localized: "Has conflicts")
         case .noChecks: String(localized: "No checks")
         case .running: running == 1 ? String(localized: "1 check running") : String(localized: "\(running) checks running")
         case .failing: failed == 1 ? String(localized: "1 check failing") : String(localized: "\(failed) checks failing")
@@ -189,12 +200,17 @@ struct PullRequestOverview: Equatable {
 
 /// What the button at the bottom of the tab does.
 enum PullRequestNextStep: Equatable {
+    /// Sends only the conflicts. Checks don't run on a conflicting pull request, so their failures
+    /// may be stale, and comments are best addressed on top of the merged code.
+    case resolveConflicts
     /// Also sends the open review comments, so the agent can fix both in one push.
     case fixChecks(Int)
     case addressComments(Int)
 
-    init?(failedChecks: Int, comments: Int) {
-        if failedChecks > 0 {
+    init?(hasConflicts: Bool = false, failedChecks: Int, comments: Int) {
+        if hasConflicts {
+            self = .resolveConflicts
+        } else if failedChecks > 0 {
             self = .fixChecks(failedChecks)
         } else if comments > 0 {
             self = .addressComments(comments)
@@ -205,6 +221,7 @@ enum PullRequestNextStep: Equatable {
 
     var title: String {
         switch self {
+        case .resolveConflicts: String(localized: "Resolve Conflicts")
         case .fixChecks(let count): count == 1 ? String(localized: "Fix Failing Check") : String(localized: "Fix \(count) Failing Checks")
         case .addressComments(let count): count == 1 ? String(localized: "Address Comment") : String(localized: "Address \(count) Comments")
         }
@@ -212,6 +229,7 @@ enum PullRequestNextStep: Equatable {
 
     var help: String {
         switch self {
+        case .resolveConflicts: String(localized: "Pastes the conflicting files and how to resolve them into the agent's prompt. You press Return to send.")
         case .fixChecks: String(localized: "Pastes the failing logs and open review comments into the agent's prompt. You press Return to send.")
         case .addressComments: String(localized: "Pastes the open review comments into the agent's prompt. You press Return to send.")
         }
@@ -388,6 +406,59 @@ final class ReviewThreadsModel {
                 source.memory?[request] = threads
             }
             return String(localized: "Couldn't resolve the review comment on \(thread.location). \(error.localizedDescription)")
+        }
+    }
+}
+
+/// Where the tab lists the files that conflict with the base branch. Previews and tests pass their
+/// own, so neither fetches.
+struct ConflictSource {
+    var load: @MainActor (GitPullRequest) async throws -> [String]
+
+    @MainActor
+    static func live(_ git: GitWorktreeState) -> ConflictSource {
+        ConflictSource(load: { request in try await git.conflicts(with: request).files })
+    }
+}
+
+/// The files of the local checkout that conflict with the pull request's base branch.
+@MainActor @Observable
+final class ConflictsModel {
+    /// Nil until the first load succeeds. Relative to the repository's top.
+    private(set) var files: [String]?
+    /// The last load's failure. Files from an earlier load stay listed under it.
+    private(set) var loadError: String?
+    private(set) var isLoading = false
+
+    @ObservationIgnored private let source: ConflictSource
+    /// Counts loads, so only the newest one's answer is shown.
+    @ObservationIgnored private var generation = 0
+
+    init(source: ConflictSource) {
+        self.source = source
+    }
+
+    func load(_ request: GitPullRequest) async {
+        generation += 1
+        let started = generation
+        guard request.hasConflicts else {
+            // Every load fetches the base branch, so there is nothing to ask once the host says
+            // the pull request merges. Bumping the generation drops a load still on its way.
+            files = nil
+            loadError = nil
+            isLoading = false
+            return
+        }
+        isLoading = true
+        defer { if started == generation { isLoading = false } }
+        do {
+            let fetched = try await source.load(request)
+            guard started == generation else { return }
+            files = fetched
+            loadError = nil
+        } catch {
+            guard started == generation, !(error is CancellationError) else { return }
+            loadError = error.localizedDescription
         }
     }
 }

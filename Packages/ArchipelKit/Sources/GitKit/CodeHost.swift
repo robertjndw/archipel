@@ -63,14 +63,25 @@ public struct GitPullRequest: Equatable, Sendable {
     public var host: CodeHostKind
     /// The checks on the head commit as the host reports them, in its order.
     public var checks: [CICheck]
+    public var mergeability: Mergeability
 
     public enum State: String, Sendable {
         case open, merged, closed
     }
 
+    /// Whether the head branch merges into the base without conflicts, as the host worked it out.
+    public enum Mergeability: Sendable, Equatable {
+        /// The host has not worked it out yet, which it does lazily after every push to either
+        /// branch, or it did not say.
+        case unknown
+        case mergeable
+        case conflicting
+    }
+
     public init(
         number: Int, url: URL, title: String, state: State, isDraft: Bool, headCommit: String? = nil,
-        headBranch: String? = nil, baseBranch: String? = nil, host: CodeHostKind = .gitHub, checks: [CICheck] = []
+        headBranch: String? = nil, baseBranch: String? = nil, host: CodeHostKind = .gitHub, checks: [CICheck] = [],
+        mergeability: Mergeability = .unknown
     ) {
         self.number = number
         self.url = url
@@ -82,9 +93,13 @@ public struct GitPullRequest: Equatable, Sendable {
         self.baseBranch = baseBranch
         self.host = host
         self.checks = checks
+        self.mergeability = mergeability
     }
 
     public var checkSummary: CheckSummary? { CheckSummary(checks) }
+
+    /// Only an open change request: the host stops working out conflicts once it is merged or closed.
+    public var hasConflicts: Bool { state == .open && mergeability == .conflicting }
 
     public var displayNumber: String { host.displayNumber(number) }
 }

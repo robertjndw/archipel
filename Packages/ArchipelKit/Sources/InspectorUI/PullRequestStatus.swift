@@ -42,7 +42,9 @@ struct PullRequestRing: View {
         .background { ripple }
         .animation(reduceMotion ? nil : .spring(duration: 0.6, bounce: 0.1), value: overview)
         .onChange(of: overview.phase) { old, new in
-            let finished = new == .passing && (old == .running || old == .failing) || new == .merged
+            // Conflicts that clear into no checks get no celebration: without checks the ring has
+            // no checkmark to land on, and only its symbol would vanish.
+            let finished = new == .passing && [.running, .failing, .conflicts].contains(old) || new == .merged
             if finished, !reduceMotion { celebrations += 1 }
         }
         // The title next to it says the same.
@@ -86,6 +88,7 @@ struct PullRequestRing: View {
     private var symbol: String? {
         switch overview.phase {
         case .noChecks, .running: nil
+        case .conflicts: "exclamationmark"
         case .failing, .closed: "xmark"
         case .passing: "checkmark"
         case .merged: "arrow.triangle.merge"
@@ -95,6 +98,7 @@ struct PullRequestRing: View {
     private var color: Color {
         switch overview.phase {
         case .noChecks, .running, .closed: .secondary
+        case .conflicts: .orange
         case .failing: .red
         case .passing: .green
         case .merged: .purple
@@ -112,7 +116,10 @@ struct PullRequestRing: View {
         switch overview.phase {
         case .noChecks, .closed: return [Arc(from: 0, to: 0, color: color), Arc(from: 1, to: 1, color: color)]
         case .merged: return [Arc(from: 0, to: 1, color: color), Arc(from: 1, to: 1, color: color)]
-        case .running, .failing, .passing: break
+        // The checks still show around a conflict, but a pull request without any has nothing
+        // to divide.
+        case .conflicts where overview.total == 0: return [Arc(from: 0, to: 0, color: color), Arc(from: 1, to: 1, color: color)]
+        case .conflicts, .running, .failing, .passing: break
         }
         let passed = Double(overview.passed) / Double(overview.total)
         let failed = Double(overview.failed) / Double(overview.total)
@@ -209,7 +216,7 @@ struct PullRequestStatusLine: View {
 }
 
 #if DEBUG
-// Plays a run from its first check to the merge.
+// Plays a run from its first check to the merge, after its conflicts are resolved.
 #Preview("Ring, Live") {
     @Previewable @State var step = 0
     let steps = PreviewSamples.liveRun

@@ -158,7 +158,7 @@ public struct GitHubRepository: Identifiable, Equatable, Sendable {
 }
 
 enum GitHubParser {
-    static let pullRequestFields = "number,url,title,state,isDraft,headRefOid,headRefName,baseRefName,statusCheckRollup"
+    static let pullRequestFields = "number,url,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup"
 
     private struct Payload: Decodable {
         var number: Int
@@ -169,10 +169,11 @@ enum GitHubParser {
         var headRefOid: String?
         var headRefName: String?
         var baseRefName: String?
+        var mergeable: String?
         var statusCheckRollup: [RollupEntry]
 
         private enum CodingKeys: String, CodingKey {
-            case number, url, title, state, isDraft, headRefOid, headRefName, baseRefName, statusCheckRollup
+            case number, url, title, state, isDraft, headRefOid, headRefName, baseRefName, mergeable, statusCheckRollup
         }
 
         init(from decoder: any Decoder) throws {
@@ -186,6 +187,7 @@ enum GitHubParser {
             // Only shown, never acted on, so a branch name gh writes differently is not worth failing for.
             headRefName = (try? container.decodeIfPresent(String.self, forKey: .headRefName)).flatMap { $0.isEmpty ? nil : $0 }
             baseRefName = (try? container.decodeIfPresent(String.self, forKey: .baseRefName)).flatMap { $0.isEmpty ? nil : $0 }
+            mergeable = (try? container.decodeIfPresent(String.self, forKey: .mergeable)) ?? nil
             // A rollup gh changed the shape of must not take the pull request badge down with it.
             statusCheckRollup = (try? container.decodeIfPresent([RollupEntry].self, forKey: .statusCheckRollup)) ?? []
         }
@@ -244,8 +246,18 @@ enum GitHubParser {
         return GitPullRequest(
             number: payload.number, url: payload.url, title: payload.title, state: state, isDraft: payload.isDraft,
             headCommit: payload.headRefOid, headBranch: payload.headRefName, baseBranch: payload.baseRefName,
-            host: .gitHub, checks: deduplicated(payload.statusCheckRollup.compactMap(\.check))
+            host: .gitHub, checks: deduplicated(payload.statusCheckRollup.compactMap(\.check)),
+            mergeability: mergeability(payload.mergeable)
         )
+    }
+
+    /// GitHub's `MergeableState`. Anything else, including a value added later, is not known.
+    static func mergeability(_ mergeable: String?) -> GitPullRequest.Mergeability {
+        switch mergeable {
+        case "MERGEABLE": .mergeable
+        case "CONFLICTING": .conflicting
+        default: .unknown
+        }
     }
 
     /// gh writes Go's zero time (year 1) when a run hasn't started or finished yet.

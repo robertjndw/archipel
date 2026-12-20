@@ -303,10 +303,20 @@ struct RootView: View {
     private func pullRequestActions(for worktree: Worktree) -> PullRequestActions {
         let worktreeID = worktree.id
         let agent = model.promptAgent
+        let destination = { (target: PullRequestSendTarget) -> AgentSendTarget in
+            switch target {
+            case .session(let id): .session(id)
+            case .newSession: .newSession
+            }
+        }
         // Same condition as the archive button in the sidebar row.
         var archive: (@MainActor () -> Void)?
         if model.suggestsArchiving(worktree) {
             archive = { [model, window] in model.requestArchive(of: [worktree], in: window) }
+        }
+        var resolveConflicts: (@MainActor (PullRequestSendTarget) -> Void)?
+        if model.settings.resolveConflictsEnabled {
+            resolveConflicts = { [model] target in model.resolveConflicts(in: worktreeID, to: destination(target)) }
         }
         return PullRequestActions(
             agentTargets: model.reviewTargets(in: worktree).map {
@@ -316,11 +326,7 @@ struct RootView: View {
             isSendingFeedback: model.isSendingPullRequestFeedback(in: worktreeID),
             deliveredFeedback: model.feedbackDeliveries[worktreeID] ?? 0,
             send: { checks, threads, target in
-                let destination: AgentSendTarget = switch target {
-                case .session(let id): .session(id)
-                case .newSession: .newSession
-                }
-                model.sendPullRequestFeedback(in: worktreeID, checks: checks, threads: threads, to: destination)
+                model.sendPullRequestFeedback(in: worktreeID, checks: checks, threads: threads, to: destination(target))
             },
             openURL: { url in model.openWebLink(url, in: worktreeID) },
             openFileAtLine: { url, line in
@@ -329,7 +335,8 @@ struct RootView: View {
                 model.openFile(url, in: worktreeID, preview: false)
             },
             archive: archive,
-            sendsChecks: model.settings.fixChecksEnabled
+            sendsChecks: model.settings.fixChecksEnabled,
+            resolveConflicts: resolveConflicts
         )
     }
 

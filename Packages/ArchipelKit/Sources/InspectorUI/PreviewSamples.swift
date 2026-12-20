@@ -55,7 +55,9 @@ enum PreviewSamples {
         GitStatus(branch: branch, staged: [], unstaged: [], upstream: upstream, ahead: ahead, behind: behind)
     }
 
-    static func pullRequest(_ state: GitPullRequest.State, isDraft: Bool = false, checks: [CICheck] = []) -> GitPullRequest {
+    static func pullRequest(
+        _ state: GitPullRequest.State, isDraft: Bool = false, checks: [CICheck] = [], mergeability: GitPullRequest.Mergeability = .unknown
+    ) -> GitPullRequest {
         GitPullRequest(
             number: 42,
             url: URL(string: "https://example.invalid/pull/42")!,
@@ -64,7 +66,8 @@ enum PreviewSamples {
             isDraft: isDraft,
             headBranch: "feat/inspector-previews",
             baseBranch: "main",
-            checks: checks
+            checks: checks,
+            mergeability: mergeability
         )
     }
 
@@ -101,10 +104,14 @@ enum PreviewSamples {
         check("docs", "Docs", .skipped),
     ]
 
-    /// One pull request from its first running check to the merge.
+    /// One pull request from its conflicts being resolved, through a new run of its checks, to the merge.
     static let liveRun: [GitPullRequest] = {
         let names = ["build", "unit-tests", "ui-tests", "lint"]
-        return (0...names.count).map { done in
+        let passed = names.map { check($0, "CI", .passed, 60) }
+        return [
+            pullRequest(.open, checks: passed, mergeability: .conflicting),
+            pullRequest(.open, checks: passed, mergeability: .mergeable),
+        ] + (0...names.count).map { done in
             pullRequest(.open, checks: names.enumerated().map { check($1, "CI", $0 < done ? .passed : .pending, 60) })
         } + [pullRequest(.merged, checks: passingChecks)]
     }()
@@ -133,14 +140,34 @@ enum PreviewSamples {
         resolve: { _, _ in }
     )
 
-    static func pullRequestActions(targets count: Int, archive: (@MainActor () -> Void)? = nil) -> PullRequestActions {
+    static let conflictingFiles = [
+        "Sources/App/AppModel.swift",
+        "Packages/ArchipelKit/Sources/InspectorUI/Inspector/Some/Deeply/Nested/PullRequestTab.swift",
+        "Package.resolved",
+    ]
+
+    static func conflictSource(_ files: [String]) -> ConflictSource {
+        ConflictSource(load: { _ in files })
+    }
+
+    static let failingConflictSource = ConflictSource(
+        load: { _ in throw GitError(message: "Couldn't fetch main from origin. Check your network connection.") }
+    )
+
+    /// `resolvesConflicts` false leaves the host's Resolve Conflicts feature off.
+    static func pullRequestActions(
+        targets count: Int, archive: (@MainActor () -> Void)? = nil, resolvesConflicts: Bool = true
+    ) -> PullRequestActions {
         let targets = [
             PullRequestAgentTarget(id: UUID(), title: "Claude Code", symbolName: "sparkle"),
             PullRequestAgentTarget(id: UUID(), title: "Codex", symbolName: "terminal"),
         ]
+        var resolveConflicts: (@MainActor (PullRequestSendTarget) -> Void)?
+        if resolvesConflicts { resolveConflicts = { _ in } }
         return PullRequestActions(
             agentTargets: Array(targets.prefix(count)), newSessionTitle: "New Claude Code Session", isSendingFeedback: false,
-            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }, archive: archive
+            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }, archive: archive,
+            resolveConflicts: resolveConflicts
         )
     }
 
