@@ -10,7 +10,7 @@ struct CodexAdapterTests {
         #expect(fresh.executable == "codex")
         #expect(fresh.arguments == [
             "-c", #"notify=["/Applications/Archipel's Copy.app/Contents/Helpers/archipel-hook", "codex-notify"]"#,
-            "-c", "tui.notifications=[\"approval-requested\"]",
+            "-c", #"tui.notifications=["approval-requested", "plan-mode-prompt", "async-question"]"#,
             "-c", #"tui.notification_method="osc9""#,
             "-c", #"tui.notification_condition="always""#,
         ] + Self.hookArguments)
@@ -101,8 +101,14 @@ struct CodexAdapterTests {
         #expect(codex.fallbackHookSources == ["codex"])
     }
 
-    @Test func everyTerminalNotificationIsAnApproval() {
+    @Test func terminalNotificationsAreApprovalsOrQuestions() {
         #expect(codex.attentionReason(forTerminalNotification: "Approval requested: rm -rf build") == .permission)
+        #expect(codex.attentionReason(forTerminalNotification: "Codex wants to edit a.swift") == .permission)
         #expect(codex.attentionReason(forTerminalNotification: "") == .permission)
+        #expect(codex.attentionReason(forTerminalNotification: "Plan mode prompt: Implement this plan?") == .question)
+        #expect(codex.attentionReason(forTerminalNotification: "Question: Which database?") == .question)
+        // A command that happens to mention a question is still an approval.
+        #expect(codex.attentionReason(forTerminalNotification: "Approval requested: echo Question: why") == .permission)
+        #expect(codex.announcesPromptsInTerminal)
     }
 }

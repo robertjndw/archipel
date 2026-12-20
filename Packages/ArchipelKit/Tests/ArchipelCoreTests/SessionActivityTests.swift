@@ -291,6 +291,44 @@ struct SessionActivityTests {
         #expect(activity.needsUser)
     }
 
+    @Test func aPreparedRequestNeverShownLeavesTheSessionWorking() {
+        var activity = SessionActivity(status: .working)
+        // Codex with automatic review: the request is described, decided without the user, run.
+        activity.apply(.attentionPrepared(.permission, message: "Bash: git push"), isBeingViewed: false)
+        #expect(activity.status == .working)
+        #expect(!activity.unread)
+        #expect(activity.lastMessage == nil)
+        activity.apply(.activity, isBeingViewed: false)
+        // A prompt that comes up later is not that request.
+        activity.apply(.attentionConfirmed(.permission, message: "Approval requested by docs"), isBeingViewed: false)
+        #expect(activity.pendingRequest == .init(reason: .permission, summary: "Approval requested by docs", requester: .unknown, isPartial: true))
+    }
+
+    @Test func aConfirmedPromptShowsTheRequestPreparedForIt() {
+        var activity = turnWithSubagents("a")
+        activity.apply(.attentionPrepared(.permission, message: "Bash: ls"), isBeingViewed: false)
+        activity.apply(.attentionPrepared(.permission, message: "Bash: make deploy", subagent: "a", isPartial: true), isBeingViewed: false)
+        activity.apply(.attentionConfirmed(.permission, message: "Approval requested: make deploy"), isBeingViewed: false)
+        #expect(activity.status == .needsAttention(.permission))
+        #expect(activity.unread)
+        #expect(activity.pendingRequest == .init(reason: .permission, summary: "Bash: make deploy", requester: .subagent("a"), isPartial: true))
+        // The main agent's own tool call does not answer the subagent's prompt.
+        activity.apply(.activity, isBeingViewed: false)
+        #expect(activity.needsUser)
+        activity.apply(.subagentActivity(id: "a"), isBeingViewed: false)
+        #expect(activity.status == .working)
+    }
+
+    @Test func aPreparedRequestDoesNotOutliveItsTurn() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.attentionPrepared(.permission, message: "Bash: git push"), isBeingViewed: false)
+        activity.apply(.turnFinished(message: "Done."), isBeingViewed: false)
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        activity.apply(.attentionConfirmed(.permission, message: "Codex wants to edit a.swift"), isBeingViewed: false)
+        #expect(activity.lastMessage == "Codex wants to edit a.swift")
+        #expect(!activity.canAnswerUnseen)
+    }
+
     @Test func aReminderStandsInForAMissingRequest() {
         var activity = SessionActivity(status: .working)
         activity.apply(.attentionReminder(.permission, message: "Claude needs your permission to use Bash"), isBeingViewed: false)

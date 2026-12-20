@@ -2107,16 +2107,21 @@ final class AppModel {
     }
 
     private func receiveTerminalNotification(_ body: String, for id: Session.ID) {
-        guard let agent = effectiveAgent(for: id),
-              // Hooks report the same moments with more detail, and Claude's
-              // "waiting for input" notification would turn a finished turn
-              // back into an attention state.
-              !agent.reportsLifecycleThroughHooks
-        else { return }
+        guard let agent = effectiveAgent(for: id) else { return }
+        let hooked = agent.reportsLifecycleThroughHooks
+        // Hooks report the same moments with more detail, and Claude's
+        // "waiting for input" notification would turn a finished turn
+        // back into an attention state.
+        guard !hooked || agent.adapter.announcesPromptsInTerminal else { return }
         // A detected agent resolves to its own adapter too, so a hand-started Claude reads its
         // notifications the way Claude writes them.
         guard let reason = agent.adapter.attentionReason(forTerminalNotification: body) else { return }
-        apply(.attentionRequested(reason, message: body), to: id)
+        // With hooks the approval was described already, and the notification only says that
+        // the user is asked about it.
+        let event: AgentEvent = hooked && reason == .permission
+            ? .attentionConfirmed(reason, message: body)
+            : .attentionRequested(reason, message: body)
+        apply(event, to: id)
     }
 
     /// Agents name their conversation through the terminal title, usually

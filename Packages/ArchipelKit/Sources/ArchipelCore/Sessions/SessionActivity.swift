@@ -23,6 +23,9 @@ public struct SessionActivity: Equatable, Sendable {
     /// independently of each other and of the main agent. A status of `needsAttention` set from
     /// outside comes without one and is treated as a request nobody claimed.
     public private(set) var pendingRequests: [PendingRequest] = []
+    /// Requests the agent described without saying whether the user gets to see them, oldest
+    /// first and one per asker. One becomes pending when the agent confirms its prompt.
+    private var preparedRequests: [PendingRequest] = []
     /// The user sent something into the terminal and no turn has been reported to end since. For
     /// an agent whose hooks say nothing about its turns this is the one sign that a turn may be
     /// running: such an agent only ever reports the end of one.
@@ -143,6 +146,7 @@ public struct SessionActivity: Equatable, Sendable {
             completedTurn = false
             backgroundTasks = 0
             awaitsTurnEnd = false
+            preparedRequests = []
         case .sessionStarted:
             // Hooks can arrive late, so this must not pull a busy session back to idle.
             // It is also not a result worth badging, hence the early return.
@@ -156,6 +160,7 @@ public struct SessionActivity: Equatable, Sendable {
             // ready, which the check below picks up. A subagent that leaves also takes its
             // request with it.
             settleRequests { $0 == .subagent(id) }
+            preparedRequests.removeAll { $0.requester == .subagent(id) }
         case .subagentActivity(let id, _):
             // A background subagent keeps calling tools after the main turn has ended, and that
             // must not reopen the turn. The one status it does change is its own request: a
@@ -164,12 +169,16 @@ public struct SessionActivity: Equatable, Sendable {
             // nothing about a request someone else is known to have made. One nobody claimed is
             // taken as answered by whoever acts next.
             settleRequests { $0 == .subagent(id) || $0 == .unknown }
+            preparedRequests.removeAll { $0.requester == .subagent(id) }
         case .promptSubmitted:
+            preparedRequests = []
             completedTurn = false
             status = .working
             // Typing the next prompt is the clearest sign the last result was seen.
             unread = false
         case .activity:
+            // A request the main agent described was decided without the user if it is calling tools.
+            preparedRequests.removeAll { $0.requester == .main }
             completedTurn = false
             // The main agent can go on calling tools while one of its subagents waits for an
             // answer, and the session is still blocked on that.
@@ -179,14 +188,23 @@ public struct SessionActivity: Equatable, Sendable {
                 status = .working
             }
         case .attentionRequested(let reason, let message, let subagent, let isPartial):
-            let message = Self.displayed(message)
             let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
-            // An agent shows one prompt at a time, so a second request from the same one replaces
-            // its first. A stand-in is for a request that has now arrived itself.
-            pendingRequests.removeAll { $0.requester == requester || $0.requester == .unknown }
-            pendingRequests.append(PendingRequest(reason: reason, summary: message, requester: requester, isPartial: isPartial))
-            status = .needsAttention(reason)
-            lastMessage = message ?? lastMessage
+            ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial))
+        case .attentionPrepared(let reason, let message, let subagent, let isPartial):
+            let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
+            preparedRequests.removeAll { $0.requester == requester }
+            preparedRequests.append(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial))
+            // A request the same asker already has on screen stays: no report says it was answered.
+            return
+        case .attentionConfirmed(let reason, let message):
+            // The agent asks about a request right after describing it, so the newest one is the
+            // one on screen. Without one there is only the notice, which says too little to answer
+            // from.
+            if let index = preparedRequests.lastIndex(where: { $0.reason == reason }) {
+                ask(preparedRequests.remove(at: index))
+            } else {
+                ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: .unknown, isPartial: true))
+            }
         case .attentionReminder(let reason, let message):
             // The request itself said what is being asked and by whom, and this must not replace
             // either. It stands in for the request only when the agent sent none.
@@ -197,6 +215,7 @@ public struct SessionActivity: Equatable, Sendable {
                 lastMessage = message ?? lastMessage
             }
         case .turnFinished(let message, let backgroundTasks, _, _):
+            preparedRequests = []
             status = .finished
             completedTurn = true
             awaitsTurnEnd = false
@@ -207,6 +226,7 @@ public struct SessionActivity: Equatable, Sendable {
             backgroundTasks = count
             return
         case .turnInterrupted:
+            preparedRequests = []
             status = .finished
             completedTurn = false
             // The user did this at the terminal, so there is no result to point them to.
@@ -220,6 +240,7 @@ public struct SessionActivity: Equatable, Sendable {
             if !isBeingViewed { unread = true }
         case .processExited(let code):
             status = .exited(code: code)
+            preparedRequests = []
             backgroundTasks = 0
             awaitsTurnEnd = false
         case .agentLeft:
@@ -229,11 +250,21 @@ public struct SessionActivity: Equatable, Sendable {
             completedTurn = false
             backgroundTasks = 0
             awaitsTurnEnd = false
+            preparedRequests = []
         }
 
         markUnreadIfSettled(from: previous, wasBusy: wasBusy)
         // A request that takes another's place is as much news as the first one was.
         if needsUser, pendingRequest != previousRequest { unread = true }
+    }
+
+    private mutating func ask(_ request: PendingRequest) {
+        // An agent shows one prompt at a time, so a second request from the same one replaces
+        // its first. A stand-in is for a request that has now arrived itself.
+        pendingRequests.removeAll { $0.requester == request.requester || $0.requester == .unknown }
+        pendingRequests.append(request)
+        status = .needsAttention(request.reason)
+        lastMessage = request.summary ?? lastMessage
     }
 
     /// Takes the requests of the matching askers as answered.

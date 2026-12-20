@@ -75,7 +75,7 @@ public struct SubagentRoster: Equatable, Sendable {
             let waiting = lastSeen.filter { ownTasks[$0.key] != nil && !running.contains($0.key) }
             lastSeen = Dictionary(running.map { ($0, now) }) { first, _ in first }.merging(waiting) { listed, _ in listed }
             ownTasks = ownTasks.filter { lastSeen[$0.key] != nil }
-        case .promptSubmitted, .activity, .attentionRequested, .attentionReminder, .backgroundTasksChanged, .terminalNotification, .bell:
+        case .promptSubmitted, .activity, .attentionRequested, .attentionReminder, .attentionPrepared, .attentionConfirmed, .backgroundTasksChanged, .terminalNotification, .bell:
             break
         }
     }

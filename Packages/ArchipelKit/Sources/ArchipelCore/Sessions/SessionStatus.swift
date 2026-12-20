@@ -47,6 +47,13 @@ public enum AgentEvent: Equatable, Sendable {
     /// The agent's own notice about a request it has usually reported already, with less detail and
     /// without saying who asked. It only counts when no request is pending yet.
     case attentionReminder(AttentionReason, message: String?)
+    /// The agent is deciding on a request that may never reach the user: it reports the request
+    /// before it knows whether a person or its own reviewer will answer. Nothing the user sees
+    /// changes until `attentionConfirmed`.
+    case attentionPrepared(AttentionReason, message: String?, subagent: String? = nil, isPartial: Bool = false)
+    /// The agent put a prompt in front of the user. It does not say what is asked or by whom; the
+    /// latest `attentionPrepared` did. `message` is only shown when no such request is known.
+    case attentionConfirmed(AttentionReason, message: String?)
     /// `backgroundTasks` is how many shells, monitors and the like the agent left running, or nil
     /// when the agent does not say. Subagents are not among them: they report themselves.
     /// `subagents` are the ids of those still running when the turn ends, or nil when the agent

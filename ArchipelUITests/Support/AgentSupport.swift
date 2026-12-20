@@ -173,7 +173,8 @@ struct CodexHooksStub {
 extension Sandbox {
     /// A `codex` that reports through hooks the way a trusted Codex does: it runs the stable
     /// `archipel-hook` link with `event codex-hooks` and the payload on standard input. It sends
-    /// SessionStart at once, then a PermissionRequest on `ask()` and a Stop on `finishTurn()`.
+    /// SessionStart at once, then a PermissionRequest and the terminal notification for its prompt
+    /// on `ask()`, and a Stop on `finishTurn()`.
     func installCodexHooksStub(named name: String) throws -> CodexHooksStub {
         let stub = CodexHooksStub(root: root, name: name)
         let hook = support.appending(path: "bin/archipel-hook").path
@@ -183,6 +184,7 @@ extension Sandbox {
             send '{"session_id":"codex-stub-1","hook_event_name":"SessionStart","source":"startup"}'
             while [ ! -e '\(root.path)/\(name)-ask' ]; do sleep 0.2; done
             send '{"session_id":"codex-stub-1","turn_id":"t1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}'
+            printf '\\033]9;Approval requested: ls\\007'
             while [ ! -e '\(root.path)/\(name)-finish' ]; do sleep 0.2; done
             send '{"session_id":"codex-stub-1","turn_id":"t1","hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"Done."}'
             while :; do sleep 1; done

@@ -122,12 +122,20 @@ public struct CodexAdapter: AgentAdapter {
     /// Codex names its threads with UUIDs.
     public func acceptsSessionID(_ id: String) -> Bool { AgentSessionID.isUUID(id) }
 
+    /// Codex runs the PermissionRequest hook before it decides who answers, and with automatic
+    /// review that is never the user. Only the terminal notification says a prompt came up.
+    public var announcesPromptsInTerminal: Bool { true }
+
     public func attentionReason(forTerminalNotification body: String) -> AttentionReason? {
-        // The launch overrides restrict Codex to approval notifications, so this only holds for a
-        // Codex the app launched. One started by hand notifies under the user's own config, which
-        // is why Codex declares no `processLabels` until its notifications are read for real.
-        .permission
+        // The launch overrides restrict Codex to notifications about prompts, so this only holds
+        // for a Codex the app launched. One started by hand notifies under the user's own config,
+        // which is why Codex declares no `processLabels` until its notifications are read for real.
+        Self.questionNotificationPrefixes.contains(where: body.hasPrefix) ? .question : .permission
     }
+
+    /// How Codex starts the text of its `plan-mode-prompt` and `async-question` notifications.
+    /// No hook reports either.
+    static let questionNotificationPrefixes = ["Plan mode prompt:", "Question:"]
 
     public func decodeHook(source: String, payload: [String: Any], receivedAt date: Date) -> DecodedHook? {
         if source == Self.hooksSource {
@@ -159,7 +167,8 @@ public struct CodexAdapter: AgentAdapter {
             return agentID.map { .subagentActivity(id: $0) } ?? .activity
         case "PermissionRequest":
             let summary = ToolRequestSummary(toolName: payload["tool_name"], toolInput: payload["tool_input"])
-            return .attentionRequested(
+            // Not a request for the user yet: see `announcesPromptsInTerminal`.
+            return .attentionPrepared(
                 .permission,
                 message: summary?.text,
                 subagent: agentID,
@@ -187,8 +196,8 @@ public struct CodexAdapter: AgentAdapter {
             // Codex appends the JSON payload as one extra argv element after these.
             "-c", "notify=[\(tomlString(hook.path)), \"codex-notify\"]",
             // Turn completion already arrives through notify. Limiting the terminal
-            // notifications to approvals lets the app read every one as "needs approval".
-            "-c", "tui.notifications=[\"approval-requested\"]",
+            // notifications to prompts lets the app read every one as "needs the user".
+            "-c", "tui.notifications=[\"approval-requested\", \"plan-mode-prompt\", \"async-question\"]",
             "-c", "tui.notification_method=\"osc9\"",
             "-c", "tui.notification_condition=\"always\"",
         ]

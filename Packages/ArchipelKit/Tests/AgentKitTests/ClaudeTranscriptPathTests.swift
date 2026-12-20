@@ -59,25 +59,36 @@ struct PartialRequestTests {
         return payload
     }
 
-    @Test(arguments: ["claude", CodexAdapter.hooksSource])
-    func aRequestShownWholeIsNotPartial(source: String) {
-        #expect(event(source, request(tool: "Bash", input: ["command": "rm x"]))
-            == .attentionRequested(.permission, message: "Bash: rm x", subagent: nil, isPartial: false))
+    /// What a request says and whether that is all of it. Claude reports one when it asks the
+    /// user, Codex before it knows whether it will.
+    private func described(_ source: String, _ payload: [String: Any]) -> (message: String?, isPartial: Bool)? {
+        switch event(source, payload) {
+        case .attentionRequested(.permission, let message, nil, let isPartial) where source == "claude",
+             .attentionPrepared(.permission, let message, nil, let isPartial) where source == CodexAdapter.hooksSource:
+            (message, isPartial)
+        default:
+            nil
+        }
     }
 
     @Test(arguments: ["claude", CodexAdapter.hooksSource])
-    func aRequestThatHidesSomethingIsPartial(source: String) {
+    func aRequestShownWholeIsNotPartial(source: String) throws {
+        let request = try #require(described(source, request(tool: "Bash", input: ["command": "rm x"])))
+        #expect(request.message == "Bash: rm x")
+        #expect(!request.isPartial)
+    }
+
+    @Test(arguments: ["claude", CodexAdapter.hooksSource])
+    func aRequestThatHidesSomethingIsPartial(source: String) throws {
         let long = "ls " + String(repeating: "a", count: 300)
         let hidden = "ls" + String(repeating: "\u{3164}", count: 200) + "; rm -rf ~"
         for command in [long, hidden] {
-            guard case .attentionRequested(.permission, _, nil, let isPartial)? = event(source, request(tool: "Bash", input: ["command": command])) else {
-                Issue.record("Expected a permission request")
-                continue
-            }
-            #expect(isPartial)
+            let request = try #require(described(source, request(tool: "Bash", input: ["command": command])))
+            #expect(request.isPartial)
         }
         // Nothing at all is known about a request without a tool name.
-        #expect(event(source, request(tool: nil, input: ["command": "ls"]))
-            == .attentionRequested(.permission, message: nil, subagent: nil, isPartial: true))
+        let unnamed = try #require(described(source, request(tool: nil, input: ["command": "ls"])))
+        #expect(unnamed.message == nil)
+        #expect(unnamed.isPartial)
     }
 }
