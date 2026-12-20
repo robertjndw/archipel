@@ -219,6 +219,25 @@ struct ReviewThreadsModelTests {
         #expect(model.loadError == nil)
     }
 
+    @Test func aRememberedPullRequestListsItsThreadsBeforeLoading() async {
+        let memory = ReviewThreadMemory()
+        var answer = threads
+        let source = ReviewThreadSource(load: { _ in answer }, resolve: { _, _ in }, memory: memory)
+        let first = ReviewThreadsModel(source: source, showing: request)
+        #expect(first.threads == nil)
+        await first.load(request)
+        _ = await first.resolve(threads[0], of: request)
+
+        let second = ReviewThreadsModel(source: source, showing: request)
+        #expect(second.threads?.map(\.id) == ["B", "C"])
+        answer = []
+        await second.load(request)
+        #expect(ReviewThreadsModel(source: source, showing: request).threads == [])
+
+        let other = GitPullRequest(number: 2, url: URL(string: "https://github.com/o/r/pull/2")!, title: "T", state: .open, isDraft: false)
+        #expect(ReviewThreadsModel(source: source, showing: other).threads == nil)
+    }
+
     @Test func resolvingRemovesTheThread() async {
         let calls = Calls()
         let threads = threads
