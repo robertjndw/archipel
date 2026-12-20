@@ -42,6 +42,9 @@ public struct PullRequestActions {
     public var openFileAtLine: @MainActor (_ url: URL, _ line: Int?) -> Void
     /// Archives the worktree. Nil when it can't be archived, like the primary checkout.
     public var archive: (@MainActor () -> Void)?
+    /// Whether failing checks can be sent, the host's Fix Failing Checks feature. Off, the tab still
+    /// shows the checks and sends review comments.
+    public var sendsChecks: Bool
 
     public init(
         agentTargets: [PullRequestAgentTarget],
@@ -51,7 +54,8 @@ public struct PullRequestActions {
         send: @escaping @MainActor (_ checks: [CICheck], _ threads: [ReviewThread]?, _ target: PullRequestSendTarget) -> Void,
         openURL: @escaping @MainActor (_ url: URL) -> Void,
         openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void,
-        archive: (@MainActor () -> Void)? = nil
+        archive: (@MainActor () -> Void)? = nil,
+        sendsChecks: Bool = true
     ) {
         self.agentTargets = agentTargets
         self.newSessionTitle = newSessionTitle
@@ -61,6 +65,7 @@ public struct PullRequestActions {
         self.openURL = openURL
         self.openFileAtLine = openFileAtLine
         self.archive = archive
+        self.sendsChecks = sendsChecks
     }
 }
 
@@ -273,6 +278,8 @@ extension ReviewThread {
 struct ReviewThreadSource {
     var load: @MainActor (GitPullRequest) async throws -> [ReviewThread]
     var resolve: @MainActor (ReviewThread, GitPullRequest) async throws -> Void
+    /// Nil keeps previews and tests from seeing each other's threads.
+    var memory: ReviewThreadMemory? = nil
 
     @MainActor
     static func live(_ git: GitWorktreeState) -> ReviewThreadSource {
@@ -283,7 +290,8 @@ struct ReviewThreadSource {
             },
             resolve: { thread, request in
                 try await host(of: git).resolveReviewThread(thread, of: request, in: root)
-            }
+            },
+            memory: .shared
         )
     }
 
@@ -296,10 +304,25 @@ struct ReviewThreadSource {
     }
 }
 
+/// The threads last listed for each pull request, so coming back to one shows them at once
+/// instead of an empty section. Kept in memory only. The tab still loads on every visit, so a
+/// stale list is replaced as soon as the host answers.
+@MainActor
+final class ReviewThreadMemory {
+    static let shared = ReviewThreadMemory()
+
+    private var kept: [URL: [ReviewThread]] = [:]
+
+    subscript(request: GitPullRequest) -> [ReviewThread]? {
+        get { kept[request.url] }
+        set { kept[request.url] = newValue }
+    }
+}
+
 /// The unresolved review threads of the pull request on screen, with resolving done optimistically.
 @MainActor @Observable
 final class ReviewThreadsModel {
-    /// Nil until the first load succeeds.
+    /// Nil until the first load succeeds, unless the pull request's threads were remembered.
     private(set) var threads: [ReviewThread]?
     /// The last load's failure. Threads from an earlier load stay listed under it.
     private(set) var loadError: String?
@@ -314,8 +337,9 @@ final class ReviewThreadsModel {
     @ObservationIgnored private var hidden: [String: Int] = [:]
     @ObservationIgnored private var resolving: Set<String> = []
 
-    init(source: ReviewThreadSource) {
+    init(source: ReviewThreadSource, showing request: GitPullRequest? = nil) {
         self.source = source
+        threads = request.flatMap { source.memory?[$0] }
     }
 
     func load(_ request: GitPullRequest) async {
@@ -333,6 +357,7 @@ final class ReviewThreadsModel {
                 return hiddenAt < started
             }
             loadError = nil
+            source.memory?[request] = threads
         } catch {
             guard started == generation, !(error is CancellationError) else { return }
             loadError = error.localizedDescription
@@ -348,6 +373,7 @@ final class ReviewThreadsModel {
         resolving.insert(thread.id)
         hidden[thread.id] = generation
         threads?.remove(at: index)
+        source.memory?[request] = threads
         do {
             try await source.resolve(thread, request)
             resolving.remove(thread.id)
@@ -359,6 +385,7 @@ final class ReviewThreadsModel {
             if var threads, !threads.contains(where: { $0.id == thread.id }) {
                 threads.insert(thread, at: min(index, threads.count))
                 self.threads = threads
+                source.memory?[request] = threads
             }
             return String(localized: "Couldn't resolve the review comment on \(thread.location). \(error.localizedDescription)")
         }

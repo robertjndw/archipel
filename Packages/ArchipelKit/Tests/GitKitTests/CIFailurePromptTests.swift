@@ -154,6 +154,22 @@ struct CIFailurePromptTests {
         #expect(firstKept > 5)
     }
 
+    @Test func instructionsCloseThePromptOnlyWhenChecksFail() {
+        let failure = CIFailurePrompt.Failure(check: build, log: "error: boom")
+        let text = CIFailurePrompt.text(request: request, failures: [failure], threads: [thread], instructions: "  Run `make test` first.\n\n")
+        #expect(text.hasSuffix("> me: Which name?\n\nRun `make test` first."))
+        #expect(CIFailurePrompt.text(request: request, failures: [failure], threads: [], instructions: " \n ")
+            == CIFailurePrompt.text(request: request, failures: [failure], threads: []))
+        #expect(!CIFailurePrompt.text(request: request, failures: [], threads: [thread], instructions: "Run `make test` first.").contains("make test"))
+    }
+
+    @Test func instructionsSurviveCuttingTheLogs() {
+        let long = (1...200).map { "log line \($0)" }.joined(separator: "\n")
+        let text = CIFailurePrompt.text(request: request, failures: [.init(check: build, log: long)], threads: [], instructions: "Keep it small.", maxCharacters: 800)
+        #expect(text.count <= 800)
+        #expect(text.hasSuffix("\n\nKeep it small."))
+    }
+
     @Test func onlyThreads() {
         let text = CIFailurePrompt.text(request: request, failures: [], threads: [ReviewThread(path: "b.swift", line: nil, comments: [.init(author: "x", body: "Hm")])])
         #expect(text == "Please address the unresolved review comments on pull request #86.\n\nUnresolved review comments:\n\nb.swift (x)\n> Hm")

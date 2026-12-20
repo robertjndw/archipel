@@ -27,7 +27,7 @@ extension AppModel {
 
     /// Sends every failing check of the worktree's pull request, with its unresolved review threads.
     func fixFailingChecks(in worktreeID: Worktree.ID, to target: AgentSendTarget) {
-        guard let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
+        guard settings.fixChecksEnabled, let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
         let failed = pullRequest.checks.filter { $0.status == .failed }
         sendPullRequestFeedback(in: worktreeID, checks: failed, threads: nil, to: target)
     }
@@ -41,8 +41,11 @@ extension AppModel {
     func sendPullRequestFeedback(in worktreeID: Worktree.ID, checks: [CICheck], threads: [ReviewThread]?, to target: AgentSendTarget) {
         guard let worktree = workspace.worktree(id: worktreeID), let state = gitState(for: worktreeID),
               let pullRequest = state.pullRequest, pullRequest.state == .open,
-              !isSendingPullRequestFeedback(in: worktreeID)
+              !isSendingPullRequestFeedback(in: worktreeID),
+              checks.isEmpty || settings.fixChecksEnabled
         else { return }
+        // Read before the logs download, like the agent below.
+        let instructions = settings.fixChecksInstructions
         // Read before the logs download, so the agent that starts is the one the menu named.
         let newSessionAgent = promptAgent
         if target == .newSession, newSessionAgent == nil { return }
@@ -79,7 +82,7 @@ extension AppModel {
             // The user may have removed the worktree or closed the session while the logs downloaded;
             // sending then would start a session they no longer want, or go nowhere.
             guard self.workspace.worktree(id: worktreeID) != nil else { return }
-            let text = CIFailurePrompt.text(request: pullRequest, failures: failures, threads: sentThreads)
+            let text = CIFailurePrompt.text(request: pullRequest, failures: failures, threads: sentThreads, instructions: instructions)
             let sessionID: Session.ID
             switch target {
             case .session(let id):

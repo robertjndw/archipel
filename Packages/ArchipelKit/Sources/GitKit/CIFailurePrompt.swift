@@ -107,9 +107,19 @@ public enum CIFailurePrompt {
     /// Agent inputs have a practical size limit, so when the text is too long the logs give way:
     /// each gets the same, smaller line budget, spent the way `FailedLogTrimmer` spends it. Review
     /// comments are never cut, since a half comment can ask for the opposite of the whole one.
-    public static func text(request: GitPullRequest, failures: [Failure], threads: [ReviewThread], maxCharacters: Int = 24_000) -> String {
+    ///
+    /// `instructions` are the user's own words for fixing checks, such as which command runs the
+    /// tests. They close the prompt, where agents weigh them most, and only when there are failures,
+    /// since they are written for that.
+    public static func text(
+        request: GitPullRequest, failures: [Failure], threads: [ReviewThread], instructions: String? = nil, maxCharacters: Int = 24_000
+    ) -> String {
+        let instructions = failures.isEmpty ? nil : instructions?.trimmingCharacters(in: .whitespacesAndNewlines)
         func rendered(maxLines: Int) -> String {
-            render(request: request, failures: failures, logs: failures.map { $0.log.map { FailedLogTrimmer.trim($0, maxLines: maxLines) } }, threads: threads)
+            render(
+                request: request, failures: failures, logs: failures.map { $0.log.map { FailedLogTrimmer.trim($0, maxLines: maxLines) } },
+                threads: threads, instructions: instructions
+            )
         }
         let full = rendered(maxLines: FailedLogTrimmer.defaultMaxLines)
         guard full.count > maxCharacters else { return full }
@@ -125,7 +135,7 @@ public enum CIFailurePrompt {
         return rendered(maxLines: low)
     }
 
-    private static func render(request: GitPullRequest, failures: [Failure], logs: [String?], threads: [ReviewThread]) -> String {
+    private static func render(request: GitPullRequest, failures: [Failure], logs: [String?], threads: [ReviewThread], instructions: String?) -> String {
         let name = "\(request.host.changeRequestNoun) \(request.displayNumber)"
         var lines: [String] = []
         switch (failures.isEmpty, threads.isEmpty) {
@@ -164,6 +174,10 @@ public enum CIFailurePrompt {
                     lines += quoted(comment.body, author: index == 0 ? nil : comment.author)
                 }
             }
+        }
+        if let instructions, !instructions.isEmpty {
+            lines.append("")
+            lines.append(instructions)
         }
         return lines.joined(separator: "\n")
     }

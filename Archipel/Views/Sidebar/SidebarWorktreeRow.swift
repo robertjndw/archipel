@@ -600,13 +600,13 @@ struct SidebarWorktreeMenu: View {
         return entries
     }
 
-    /// Offered only while a check is failing, since that is what the agent is asked to fix. With
-    /// one agent session the item goes straight to it; with several the user picks one, and with
-    /// none it starts `promptAgent` and says so in the title.
+    /// Offered only while the feature is on and a check is failing, since that is what the agent is
+    /// asked to fix. With one agent session the item goes straight to it; with several the user
+    /// picks one, and with none it starts `promptAgent` and says so in the title.
     private static func fixFailingChecksEntries(
         model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
     ) -> [SidebarMenuEntry] {
-        guard pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
+        guard model.settings.fixChecksEnabled, pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
         // Disabled until the last send has arrived, so a second click can't send the same failures twice.
         let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
         let targets = model.reviewTargets(in: worktree)
