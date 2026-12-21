@@ -17,7 +17,7 @@ jobs:
       run:
         shell: bash
     env:
-      XCODE_APP: /Applications/Xcode_27.2.app
+      XCODE_APP: /Applications/Xcode_27.3.app
     steps:
       - uses: actions/checkout@v7
 
@@ -37,7 +37,7 @@ jobs:
           path: |
             Packages/TerminalKit/Frameworks
             Vendor/ghostty-resources
-          key: ghostty-${{ runner.os }}-xcode-27.2-${{ hashFiles('scripts/build-ghostty.sh') }}
+          key: ghostty-${{ runner.os }}-xcode-27.3-${{ hashFiles('scripts/build-ghostty.sh') }}
 
       - name: Build GhosttyKit
         if: steps.ghostty-cache.outputs.cache-hit != 'true'
