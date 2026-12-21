@@ -381,7 +381,8 @@ final class AgentLifecycleTests: ArchipelUITestCase {
 
     /// A `gh` that answers the three questions the app asks about a pull request, for the sandbox's
     /// PATH to find before any real one. Every call is written to the returned file.
-    private func installFakeGitHub() throws -> URL {
+    private func installFakeGitHub(conflicting: Bool = false) throws -> URL {
+        let mergeable = conflicting ? #""mergeable":"CONFLICTING","# : ""
         let calls = sandbox.root.appending(path: "gh-calls.txt")
         let script = """
             #!/bin/sh
@@ -390,7 +391,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
             "pr view")
               cat <<'JSON'
             {"number":7,"url":"https://github.com/o/r/pull/7","title":"Add the thing","state":"OPEN","isDraft":false,
-             "headRefOid":"abc123","headRefName":"main","baseRefName":"trunk",
+             "headRefOid":"abc123","headRefName":"main","baseRefName":"trunk",\(mergeable)
              "statusCheckRollup":[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"FAILURE",
              "workflowName":"CI","detailsUrl":"https://github.com/o/r/actions/runs/1/job/42"}]}
             JSON
@@ -453,6 +454,39 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         }
         let asked = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
         XCTAssertTrue(asked.contains("run view --job 42 --log-failed"), "The failed job's log should be what was downloaded: \(asked)")
+    }
+
+    func testConflictsAreSentToTheAgent() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.git("remote", "add", "origin", "https://github.com/o/r.git")
+        // Fetching the base from that remote fails here, which must not hold the prompt back.
+        _ = try installFakeGitHub(conflicting: true)
+        let stub = try sandbox.installRecordingAgentStub(named: "claude")
+        try launch(
+            with: repository.workspace(sessions: [.claude()]),
+            arguments: ["-settings.showsPullRequests", "YES"]
+        )
+
+        let started = try waitForLaunch(1, recordedIn: stub.launches)
+        let conversation = try XCTUnwrap(started.argument(after: "--session-id"))
+        try sendHook(["hook_event_name": "SessionStart", "session_id": conversation], hook: hookHelper.path, launch: started)
+        waitUntil("the window shows the agent idle at its prompt") { self.agentsStatus == "None working" }
+
+        let resolve = app.menuItems.matching(NSPredicate(format: "title == %@", "Resolve Conflicts")).element(boundBy: 0)
+        waitUntil("the row's menu offers to resolve the conflicts") {
+            self.sidebarWorktree("main").rightClick()
+            if resolve.waitForExistence(timeout: 1), resolve.isHittable { return true }
+            self.app.typeKey(.escape, modifierFlags: [])
+            return false
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        sidebarWorktree("main").rightClick()
+        chooseContextMenu("Resolve Conflicts")
+
+        waitUntil("the conflicts are pasted into the agent") {
+            let pasted = (try? String(contentsOf: stub.input, encoding: .utf8)) ?? ""
+            return pasted.contains("has conflicts with")
+        }
     }
 
     func testThePullRequestTabOpensFromTheRowMenuAndTheKeyboard() throws {

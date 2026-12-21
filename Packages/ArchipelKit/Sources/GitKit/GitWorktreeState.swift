@@ -11,12 +11,39 @@ public struct PullRequestLookup: Equatable, Sendable {
     public var checkedAt: ContinuousClock.Instant
     /// Lookups in a row that failed, for this branch.
     public var failures: Int
+    /// The host had not worked out yet whether the pull request merges cleanly, so `pullRequest`
+    /// says what was known before, if anything.
+    public var isMergeabilityPending: Bool
 
-    public init(branch: String, pullRequest: GitPullRequest?, checkedAt: ContinuousClock.Instant, failures: Int = 0) {
+    public init(
+        branch: String, pullRequest: GitPullRequest?, checkedAt: ContinuousClock.Instant, failures: Int = 0,
+        isMergeabilityPending: Bool = false
+    ) {
         self.branch = branch
         self.pullRequest = pullRequest
         self.checkedAt = checkedAt
         self.failures = failures
+        self.isMergeabilityPending = isMergeabilityPending
+    }
+
+    /// The host's answer filed for `branch`, with what `previous` knew filled in where the host is
+    /// still working it out.
+    ///
+    /// GitHub looks for conflicts lazily and answers "unknown" for a while after every push to
+    /// either branch. Shown as it comes, a conflict would blink away with each commit that lands on
+    /// the base. While the head commit and the base are the ones the last answer was about, that
+    /// answer most likely still holds, so it stays until the host has a new one.
+    public static func answered(
+        _ found: GitPullRequest?, branch: String, previous: PullRequestLookup?, checkedAt: ContinuousClock.Instant = .now
+    ) -> PullRequestLookup {
+        guard var found, found.state == .open, found.mergeability == .unknown else {
+            return PullRequestLookup(branch: branch, pullRequest: found, checkedAt: checkedAt)
+        }
+        if let known = previous?.pullRequest, previous?.branch == branch, known.number == found.number,
+           known.headCommit == found.headCommit, known.baseBranch == found.baseBranch {
+            found.mergeability = known.mergeability
+        }
+        return PullRequestLookup(branch: branch, pullRequest: found, checkedAt: checkedAt, isMergeabilityPending: true)
     }
 
     public var answer: PullRequestFreshness.Answer {
@@ -24,7 +51,7 @@ public struct PullRequestLookup: Equatable, Sendable {
         guard let pullRequest else { return .none }
         // A merged or closed PR's checks no longer matter, even when some never finished.
         let checksPending = if pullRequest.state == .open, case .running = pullRequest.checkSummary { true } else { false }
-        return .found(checksPending: checksPending)
+        return .found(isSettling: checksPending || isMergeabilityPending)
     }
 }
 
@@ -174,6 +201,14 @@ public final class GitWorktreeState {
         let host = await task.value
         if host == nil { environment.forgetMissingCodeHost(task) }
         return host
+    }
+
+    /// The checkout's conflicts with the base branch of `request`, fetched now.
+    public func conflicts(with request: GitPullRequest) async throws -> BranchConflicts {
+        guard let base = request.baseBranch else {
+            throw GitError(message: String(localized: "\(request.host.displayName) didn't say which branch the pull request goes into."))
+        }
+        return try await environment.git.conflicts(withBase: base, in: root)
     }
 
     // MARK: Operations
@@ -346,14 +381,17 @@ public final class GitWorktreeState {
             pullRequestInFlight = nil
             let queued = pullRequestQueued
             pullRequestQueued = nil
-            var failures = 0
+            let previous = pullRequestLookup.flatMap { $0.branch == branch ? $0 : nil }
             if failed {
-                let previous = pullRequestLookup.flatMap { $0.branch == branch ? $0 : nil }
                 // Without a host there is nothing left to vouch for the old answer.
-                if client != nil { pullRequest = previous?.pullRequest }
-                failures = (previous?.failures ?? 0) + 1
+                pullRequestLookup = PullRequestLookup(
+                    branch: branch, pullRequest: client == nil ? nil : previous?.pullRequest, checkedAt: .now,
+                    failures: (previous?.failures ?? 0) + 1,
+                    isMergeabilityPending: client != nil && previous?.isMergeabilityPending == true
+                )
+            } else {
+                pullRequestLookup = .answered(pullRequest, branch: branch, previous: previous)
             }
-            pullRequestLookup = PullRequestLookup(branch: branch, pullRequest: pullRequest, checkedAt: .now, failures: failures)
             if let queued { lookUpPullRequest(minimumAge: queued) }
         }
     }

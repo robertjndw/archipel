@@ -131,7 +131,7 @@ final class GitWorktreeStateTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(state.pullRequest == pullRequest)
-        #expect(state.pullRequestLookup?.answer == .found(checksPending: true))
+        #expect(state.pullRequestLookup?.answer == .found(isSettling: true))
         #expect(host.folders.withLock { $0 } == [repo])
         #expect(await state.codeHost()?.kind == .gitHub)
     }

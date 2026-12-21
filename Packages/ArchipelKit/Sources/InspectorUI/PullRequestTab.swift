@@ -3,8 +3,8 @@ import GitKit
 import SwiftUI
 import UISupport
 
-/// The worktree's pull request: its checks, the unresolved review comments and a button that sends
-/// them to an agent. Passed checks are hidden behind the status line.
+/// The worktree's pull request: its checks, its conflicts with the base, the unresolved review
+/// comments and a button that sends them to an agent. Passed checks are hidden behind the status line.
 struct PullRequestTab: View {
     let pullRequest: GitPullRequest
     /// The worktree's folder, which review comment paths are relative to.
@@ -14,14 +14,16 @@ struct PullRequestTab: View {
     /// Looks the pull request up again if the last answer is at least this old.
     let refreshPullRequest: (Duration) async -> Void
     @State private var threads: ReviewThreadsModel
+    @State private var conflicts: ConflictsModel
     @State private var showsSettled = false
     /// Threads showing their checkmark before they are removed.
     @State private var resolving: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
-        pullRequest: GitPullRequest, root: URL, source: ReviewThreadSource, actions: InspectorActions,
-        pullRequestActions: PullRequestActions?, refreshPullRequest: @escaping (Duration) async -> Void = { _ in }
+        pullRequest: GitPullRequest, root: URL, source: ReviewThreadSource, conflicts: ConflictSource,
+        actions: InspectorActions, pullRequestActions: PullRequestActions?,
+        refreshPullRequest: @escaping (Duration) async -> Void = { _ in }
     ) {
         self.pullRequest = pullRequest
         self.root = root
@@ -30,6 +32,7 @@ struct PullRequestTab: View {
         self.refreshPullRequest = refreshPullRequest
         // Only the first value is kept by @State, so the tab doesn't refetch whenever its parent redraws.
         _threads = State(initialValue: ReviewThreadsModel(source: source, showing: pullRequest))
+        _conflicts = State(initialValue: ConflictsModel(source: conflicts))
     }
 
     private var sendMenu: PullRequestSendMenu? {
@@ -52,10 +55,22 @@ struct PullRequestTab: View {
     /// rather than at the next tick.
     private var refreshKey: String { "\(pullRequest.number) \(pullRequest.headCommit ?? "")" }
 
+    /// A push to the head or a new base can change which files conflict, so either lists them
+    /// again at once.
+    private var conflictKey: String { "\(refreshKey) \(pullRequest.baseBranch ?? "")" }
+
+    /// False while the host's Resolve Conflicts feature is off, which leaves the bottom button to
+    /// the checks and comments; the conflicts still show.
+    private var resolvesConflicts: Bool {
+        pullRequestActions?.resolveConflicts != nil && pullRequest.hasConflicts
+    }
+
     var body: some View {
         let overview = PullRequestOverview(pullRequest)
         let listed = threads.threads ?? []
-        let step = PullRequestNextStep(failedChecks: checkSendMenu == nil ? 0 : overview.failed, comments: listed.count)
+        let step = PullRequestNextStep(
+            hasConflicts: resolvesConflicts, failedChecks: checkSendMenu == nil ? 0 : overview.failed, comments: listed.count
+        )
         let bottomBar = PullRequestBottomBar(
             state: pullRequest.state, step: step, menu: sendMenu, canArchive: pullRequestActions?.archive != nil
         )
@@ -84,6 +99,7 @@ struct PullRequestTab: View {
             .padding(.bottom, 6)
             List {
                 checksSection(overview)
+                conflictsSection()
                 threadsSection(overview: overview, step: step)
             }
             .listStyle(.sidebar)
@@ -91,12 +107,15 @@ struct PullRequestTab: View {
             .scrollEdgeFade()
             .animation(reduceMotion ? nil : Motion.disclosure, value: threads.threads?.map(\.id))
             .animation(reduceMotion ? nil : Motion.disclosure, value: rows(overview).map(\.rowID))
+            .animation(reduceMotion ? nil : Motion.disclosure, value: conflicts.files)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: pullRequest.hasConflicts)
             switch bottomBar {
             case .nextStep(let step, let sendMenu):
                 PullRequestActionBar(
                     step: step, menu: sendMenu, isSending: isSending, deliveries: pullRequestActions?.deliveredFeedback ?? 0
                 ) { target in
                     switch step {
+                    case .resolveConflicts: pullRequestActions?.resolveConflicts?(target)
                     // Nil makes the host fetch the threads, so it gets comments newer than our last load.
                     case .fixChecks: pullRequestActions?.send(PullRequestChecks.failed(pullRequest.checks), nil, target)
                     case .addressComments: pullRequestActions?.send([], listed, target)
@@ -118,6 +137,18 @@ struct PullRequestTab: View {
             Color.clear
                 .refreshing(every: .seconds(60)) { await threads.load(pullRequest) }
                 .id(refreshKey)
+        }
+        .background {
+            // Every load fetches the base branch, so it only polls while the host reports a conflict.
+            if pullRequest.hasConflicts {
+                Color.clear
+                    .refreshing(every: .seconds(60)) { await conflicts.load(pullRequest) }
+                    .id(conflictKey)
+            }
+        }
+        .onChange(of: pullRequest.hasConflicts) { _, hasConflicts in
+            // Forgets the files, so a conflict that comes back doesn't show the old ones while it loads.
+            if !hasConflicts { Task { await conflicts.load(pullRequest) } }
         }
         .background {
             // Twice as often as the sidebar polls, since the user is watching the run.
@@ -158,6 +189,48 @@ struct PullRequestTab: View {
         }
         Button("Open in Browser", systemImage: "safari") { if let url = check.detailsURL { open(url) } }
             .disabled(check.detailsURL == nil)
+    }
+
+    // MARK: Conflicts
+
+    @ViewBuilder
+    private func conflictsSection() -> some View {
+        if pullRequest.hasConflicts {
+            let files = conflicts.files ?? []
+            let isFirstLoad = conflicts.files == nil
+            Section {
+                // Nothing during the first load but the orbit in the header: most loads end in a
+                // list of files, which would replace a placeholder row right away.
+                if conflicts.files?.isEmpty == true, conflicts.loadError == nil {
+                    QuietLine("No conflicts in this checkout. Push or pull first, it may not match the pull request.")
+                }
+                ForEach(files, id: \.self) { path in
+                    ConflictRow(path: path) { show(path) }
+                        .contextMenu {
+                            Button("Show in Editor", systemImage: "doc.text") { show(path) }
+                        }
+                }
+                if let error = conflicts.loadError {
+                    LoadErrorLine(message: error) { Task { await conflicts.load(pullRequest) } }
+                }
+            } header: {
+                HStack(spacing: 5) {
+                    Text("Conflicts")
+                    if !files.isEmpty {
+                        Text(files.count, format: .number)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .contentTransition(reduceMotion ? .identity : .numericText(value: Double(files.count)))
+                    }
+                    Spacer(minLength: 4)
+                    if isFirstLoad, conflicts.isLoading {
+                        LateOrbit(label: "Loading conflicts")
+                    }
+                }
+                // Lines up with the Review Comments header below.
+                .padding(.trailing, 18)
+            }
+        }
     }
 
     // MARK: Review comments
@@ -202,10 +275,10 @@ struct PullRequestTab: View {
                     Spacer(minLength: 4)
                     // Never next to the send button, which only shows once comments are listed.
                     if isFirstLoad, threads.isLoading {
-                        LateOrbit()
+                        LateOrbit(label: "Loading comments")
                     }
-                    // Without failures the button below already sends these.
-                    if case .fixChecks = step, let sendMenu, !listed.isEmpty {
+                    // Not when the button below already sends these.
+                    if let step, !Self.sendsOnlyComments(step), let sendMenu, !listed.isEmpty {
                         SendGlyph(title: "Send All Comments to Agent", menu: sendMenu, isSending: isSending) { target in
                             pullRequestActions?.send([], listed, target)
                         }
@@ -235,11 +308,21 @@ struct PullRequestTab: View {
         .disabled(thread.comments.first?.url == nil)
     }
 
+    /// Fixing checks pastes the comments along with the logs and resolving conflicts leaves them
+    /// out, so either way they need a button of their own.
+    private static func sendsOnlyComments(_ step: PullRequestNextStep) -> Bool {
+        switch step {
+        case .addressComments: true
+        case .fixChecks, .resolveConflicts: false
+        }
+    }
+
     // MARK: Actions
 
     private func refresh() {
         Task { await refreshPullRequest(.zero) }
         Task { await threads.load(pullRequest) }
+        if pullRequest.hasConflicts { Task { await conflicts.load(pullRequest) } }
     }
 
     private func open(_ url: URL) {
@@ -248,6 +331,10 @@ struct PullRequestTab: View {
         } else {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    private func show(_ path: String) {
+        actions.openFile(root.appending(path: path), false)
     }
 
     private func jump(to thread: ReviewThread) {
@@ -369,6 +456,7 @@ private struct QuietLine: View {
 
 /// Waits half a second before showing, so a quick load doesn't flash an indicator.
 private struct LateOrbit: View {
+    let label: LocalizedStringKey
     @State private var isShown = false
 
     var body: some View {
@@ -376,7 +464,7 @@ private struct LateOrbit: View {
             .controlSize(.mini)
             .opacity(isShown ? 1 : 0)
             .accessibilityHidden(!isShown)
-            .accessibilityLabel("Loading comments")
+            .accessibilityLabel(label)
             .onAppear {
                 withAnimation(.easeIn(duration: 0.2).delay(0.5)) { isShown = true }
             }
@@ -411,6 +499,7 @@ private struct LoadErrorLine: View {
         pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.failingChecks),
         root: PreviewSamples.root,
         source: PreviewSamples.threadSource(PreviewSamples.threads),
+        conflicts: PreviewSamples.conflictSource([]),
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 2)
     )
@@ -423,6 +512,7 @@ private struct LoadErrorLine: View {
         pullRequest: PreviewSamples.pullRequest(.open, isDraft: true, checks: PreviewSamples.runningChecks),
         root: PreviewSamples.root,
         source: PreviewSamples.threadSource([]),
+        conflicts: PreviewSamples.conflictSource([]),
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
     )
@@ -441,6 +531,75 @@ private struct LoadErrorLine: View {
             },
             resolve: { _, _ in }
         ),
+        conflicts: PreviewSamples.conflictSource([]),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Conflicts, Passing Checks") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.passingChecks, mergeability: .conflicting),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        conflicts: PreviewSamples.conflictSource(PreviewSamples.conflictingFiles),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Conflicts And Failing Checks, With Comments") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.failingChecks, mergeability: .conflicting),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource(PreviewSamples.threads),
+        conflicts: PreviewSamples.conflictSource(PreviewSamples.conflictingFiles),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 2)
+    )
+    .frame(width: 300, height: 720)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Conflicts, Files Still Loading") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.passingChecks, mergeability: .conflicting),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        conflicts: ConflictSource(load: { _ in
+            try await Task.sleep(for: .seconds(3))
+            return PreviewSamples.conflictingFiles
+        }),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Conflicts, Feature Off") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.failingChecks, mergeability: .conflicting),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        conflicts: PreviewSamples.conflictSource(PreviewSamples.conflictingFiles),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1, resolvesConflicts: false)
+    )
+    .frame(width: 300, height: 560)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Conflicts, Load Error") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.passingChecks, mergeability: .conflicting),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        conflicts: PreviewSamples.failingConflictSource,
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
     )
@@ -453,6 +612,7 @@ private struct LoadErrorLine: View {
         pullRequest: PreviewSamples.pullRequest(.merged, checks: PreviewSamples.passingChecks),
         root: PreviewSamples.root,
         source: PreviewSamples.threadSource([]),
+        conflicts: PreviewSamples.conflictSource([]),
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 1, archive: {})
     )
@@ -465,6 +625,7 @@ private struct LoadErrorLine: View {
         pullRequest: PreviewSamples.pullRequest(.merged, checks: PreviewSamples.passingChecks),
         root: PreviewSamples.root,
         source: PreviewSamples.failingThreadSource,
+        conflicts: PreviewSamples.conflictSource([]),
         actions: PreviewSamples.actions,
         pullRequestActions: nil
     )

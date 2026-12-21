@@ -210,4 +210,17 @@ struct WorktreeRowContentTests {
         #expect(PullRequestBadge(number: 1, state: .open, checks: .running).checksHelp == "Checks running")
         #expect(PullRequestBadge(number: 1, state: .open, checks: .failing(failed: 2, total: 9)).checksHelp == "2 of 9 checks failing")
     }
+
+    @Test func conflictsAreNamedInTheAccessibilityLabelAndHelp() {
+        let badge = { (checks: PullRequestBadge.Checks?, conflicts: Bool) in
+            PullRequestBadge(number: 86, state: .open, checks: checks, hasConflicts: conflicts)
+        }
+        #expect(badge(nil, true).accessibilityLabel == "Pull request 86, open, conflicts with the base branch")
+        #expect(badge(.passing, true).accessibilityLabel == "Pull request 86, open, conflicts with the base branch, checks passing")
+        #expect(badge(nil, false).statusHelp == nil)
+        #expect(badge(.running, false).statusHelp == "Checks running")
+        #expect(badge(nil, true).statusHelp == "Conflicts with the base branch")
+        #expect(badge(.failing(failed: 2, total: 9), true).statusHelp == "Conflicts with the base branch, 2 of 9 checks failing")
+        #expect(badge(.failing(failed: 2, total: 9), true).checksHelp == "2 of 9 checks failing")
+    }
 }

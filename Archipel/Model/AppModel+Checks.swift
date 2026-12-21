@@ -27,7 +27,7 @@ extension AppModel {
 
     /// Sends every failing check of the worktree's pull request, with its unresolved review threads.
     func fixFailingChecks(in worktreeID: Worktree.ID, to target: AgentSendTarget) {
-        guard settings.fixChecksEnabled, let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
+        guard settings.pullRequestFixesEnabled, let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
         let failed = pullRequest.checks.filter { $0.status == .failed }
         sendPullRequestFeedback(in: worktreeID, checks: failed, threads: nil, to: target)
     }
@@ -42,7 +42,7 @@ extension AppModel {
         guard let worktree = workspace.worktree(id: worktreeID), let state = gitState(for: worktreeID),
               let pullRequest = state.pullRequest, pullRequest.state == .open,
               !isSendingPullRequestFeedback(in: worktreeID),
-              checks.isEmpty || settings.fixChecksEnabled
+              checks.isEmpty || settings.pullRequestFixesEnabled
         else { return }
         // Read before the logs download, like the agent below.
         let instructions = settings.fixChecksInstructions
@@ -93,6 +93,44 @@ extension AppModel {
                 sessionID = id
             }
             self.queueDelivery(.prompt(text, kind: checks.isEmpty ? .reviewThreads : .pullRequestFeedback), to: sessionID)
+        }
+    }
+
+    /// Sends the files that conflict with the pull request's base branch, and how to bring the branch up to date.
+    ///
+    /// Like the feedback above, the text is pasted and a new session starts only once it is ready.
+    /// Asking git for the files can fail, for example offline; the prompt then names the base branch
+    /// alone and the agent finds the files itself, so a failure never holds the send back.
+    func resolveConflicts(in worktreeID: Worktree.ID, to target: AgentSendTarget) {
+        guard settings.pullRequestFixesEnabled, workspace.worktree(id: worktreeID) != nil,
+              let state = gitState(for: worktreeID), let pullRequest = state.pullRequest, pullRequest.hasConflicts,
+              !isSendingPullRequestFeedback(in: worktreeID)
+        else { return }
+        let strategy = settings.resolveConflictsStrategy
+        let instructions = settings.resolveConflictsInstructions
+        let newSessionAgent = promptAgent
+        if target == .newSession, newSessionAgent == nil { return }
+        feedbackInFlight.insert(worktreeID)
+        // Shown at once, so the click visibly did something while the base branch downloads.
+        if case .session(let id) = target { select(session: id, in: workspace.window(holding: worktreeID)?.id ?? activeWindowID) }
+
+        Task { [weak self] in
+            defer { self?.feedbackInFlight.remove(worktreeID) }
+            let conflicts = try? await state.conflicts(with: pullRequest)
+            guard let self else { return }
+            // The user may have removed the worktree or closed the session while the base downloaded.
+            guard self.workspace.worktree(id: worktreeID) != nil else { return }
+            let text = ConflictPrompt.text(request: pullRequest, conflicts: conflicts, strategy: strategy, instructions: instructions)
+            let sessionID: Session.ID
+            switch target {
+            case .session(let id):
+                guard self.workspace.session(id: id) != nil else { return }
+                sessionID = id
+            case .newSession:
+                guard let agent = newSessionAgent, let id = self.newSession(in: worktreeID, agent: agent) else { return }
+                sessionID = id
+            }
+            self.queueDelivery(.prompt(text, kind: .conflicts), to: sessionID)
         }
     }
 

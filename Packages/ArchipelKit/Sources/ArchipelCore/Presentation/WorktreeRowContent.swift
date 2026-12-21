@@ -41,11 +41,14 @@ public struct PullRequestBadge: Equatable, Sendable {
     public var number: Int
     public var state: State
     public var checks: Checks?
+    /// The host reports that the pull request can't be merged into its base branch as it is.
+    public var hasConflicts: Bool
 
-    public init(number: Int, state: State, checks: Checks? = nil) {
+    public init(number: Int, state: State, checks: Checks? = nil, hasConflicts: Bool = false) {
         self.number = number
         self.state = state
         self.checks = checks
+        self.hasConflicts = hasConflicts
     }
 
     public var title: String { "#\(number)" }
@@ -57,9 +60,22 @@ public struct PullRequestBadge: Equatable, Sendable {
         case .merged: String(localized: "merged", comment: "State of a pull request")
         case .closed: String(localized: "closed", comment: "State of a pull request")
         }
-        let label = String(localized: "Pull request \(number), \(state)")
+        var label = String(localized: "Pull request \(number), \(state)")
+        if hasConflicts {
+            // Its own string rather than the help text's: this one continues a sentence.
+            label = String(localized: "\(label), conflicts with the base branch", comment: "Pull request label followed by its conflicts")
+        }
         guard let checksLabel else { return label }
         return String(localized: "\(label), \(checksLabel)", comment: "Pull request label followed by the state of its checks")
+    }
+
+    private var conflictsHelp: String { String(localized: "Conflicts with the base branch") }
+
+    /// Everything the badge's glyph and color say, for hover text. Nil for a badge with nothing to add
+    /// to its number. Conflicts come first, as they do in the Pull Request tab.
+    public var statusHelp: String? {
+        let parts = [hasConflicts ? conflictsHelp : nil, checksHelp].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     /// What the checks glyph means, for hover text. Nil without checks.

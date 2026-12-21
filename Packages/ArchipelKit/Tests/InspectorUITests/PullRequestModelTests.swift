@@ -87,11 +87,12 @@ struct PullRequestChecksTests {
 
 struct PullRequestOverviewTests {
     private func overview(
-        _ statuses: [CICheck.Status], state: GitPullRequest.State = .open, base: String? = "main"
+        _ statuses: [CICheck.Status], state: GitPullRequest.State = .open, base: String? = "main",
+        mergeability: GitPullRequest.Mergeability = .unknown
     ) -> PullRequestOverview {
         PullRequestOverview(GitPullRequest(
             number: 1, url: URL(string: "https://github.com/o/r/pull/1")!, title: "T", state: state, isDraft: false, baseBranch: base,
-            checks: statuses.enumerated().map { CICheck(name: "c\($0.offset)", status: $0.element) }
+            checks: statuses.enumerated().map { CICheck(name: "c\($0.offset)", status: $0.element) }, mergeability: mergeability
         ))
     }
 
@@ -111,6 +112,33 @@ struct PullRequestOverviewTests {
             #expect(overview.title == title)
             #expect(overview.detail == detail)
         }
+    }
+
+    @Test func conflictsComeBeforeEveryCheckAndKeepTheChecksInTheDetail() {
+        let cases: [([CICheck.Status], String?)] = [
+            ([], nil),
+            ([.passed, .skipped], "All checks passed"),
+            ([.failed, .failed, .passed, .passed, .passed, .passed], "2 failed · 4 passed"),
+            ([.pending, .passed], "1 running · 1 passed"),
+            ([.failed, .pending], "1 failed · 1 running"),
+        ]
+        for (statuses, detail) in cases {
+            let overview = overview(statuses, mergeability: .conflicting)
+            #expect(overview.phase == .conflicts)
+            #expect(overview.title == "Conflicts with main")
+            #expect(overview.detail == detail)
+        }
+        #expect(overview([.failed], base: nil, mergeability: .conflicting).title == "Has conflicts")
+        // The failing checks are still counted, for the ring and the rows.
+        #expect(overview([.failed, .passed], mergeability: .conflicting).needingAttention.map(\.name) == ["c0"])
+    }
+
+    @Test func onlyAnOpenPullRequestShowsConflicts() {
+        #expect(overview([.passed], mergeability: .mergeable).phase == .passing)
+        #expect(overview([.failed], mergeability: .unknown).phase == .failing)
+        #expect(overview([.passed], state: .merged, mergeability: .conflicting).phase == .merged)
+        #expect(overview([.passed], state: .merged, mergeability: .conflicting).title == "Merged into main")
+        #expect(overview([.failed], state: .closed, mergeability: .conflicting).phase == .closed)
     }
 
     @Test func aFinishedPullRequestSpeaksOfItselfFirst() {
@@ -135,6 +163,14 @@ struct PullRequestOverviewTests {
         #expect(PullRequestNextStep(failedChecks: 2, comments: 3) == .fixChecks(2))
         #expect(PullRequestNextStep(failedChecks: 0, comments: 3) == .addressComments(3))
         #expect(PullRequestNextStep(failedChecks: 0, comments: 0) == nil)
+    }
+
+    @Test func conflictsComeBeforeFailuresAndComments() {
+        #expect(PullRequestNextStep(hasConflicts: true, failedChecks: 2, comments: 3) == .resolveConflicts)
+        #expect(PullRequestNextStep(hasConflicts: true, failedChecks: 0, comments: 0) == .resolveConflicts)
+        #expect(PullRequestNextStep(hasConflicts: false, failedChecks: 2, comments: 3) == .fixChecks(2))
+        #expect(PullRequestNextStep(hasConflicts: false, failedChecks: 0, comments: 0) == nil)
+        #expect(PullRequestNextStep.resolveConflicts.title == "Resolve Conflicts")
     }
 
     @Test func theBottomBarSendsFeedbackWhileOpenAndOffersArchivingOnceMerged() {
@@ -297,5 +333,102 @@ struct ReviewThreadsModelTests {
         gate.open()
         await slowLoad.value
         #expect(model.threads?.map(\.id) == ["B", "C"])
+    }
+}
+
+@MainActor
+struct ConflictsModelTests {
+    private func request(_ mergeability: GitPullRequest.Mergeability = .conflicting, state: GitPullRequest.State = .open) -> GitPullRequest {
+        GitPullRequest(
+            number: 1, url: URL(string: "https://github.com/o/r/pull/1")!, title: "T", state: state, isDraft: false,
+            baseBranch: "main", mergeability: mergeability
+        )
+    }
+
+    /// Holds a load until the test lets it go.
+    @MainActor
+    private final class Gate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        var isWaiting: Bool { continuation != nil }
+        func wait() async { await withCheckedContinuation { continuation = $0 } }
+        func open() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    @MainActor
+    private final class Calls {
+        var loads = 0
+        var fails = false
+        var gated = false
+    }
+
+    @Test func loadsAndKeepsFilesWhenALaterLoadFails() async {
+        let calls = Calls()
+        let model = ConflictsModel(source: ConflictSource(load: { _ in
+            if calls.fails { throw GitError(message: "offline") }
+            return ["a.swift", "b/c.swift"]
+        }))
+        #expect(model.files == nil)
+        await model.load(request())
+        #expect(model.files == ["a.swift", "b/c.swift"])
+        #expect(model.loadError == nil)
+        #expect(!model.isLoading)
+
+        calls.fails = true
+        await model.load(request())
+        #expect(model.files == ["a.swift", "b/c.swift"])
+        #expect(model.loadError == "offline")
+        #expect(!model.isLoading)
+
+        calls.fails = false
+        await model.load(request())
+        #expect(model.loadError == nil)
+    }
+
+    @Test func theNewestLoadWins() async {
+        let gate = Gate()
+        let calls = Calls()
+        calls.gated = true
+        let model = ConflictsModel(source: ConflictSource(load: { _ in
+            if calls.gated {
+                await gate.wait()
+                return ["old.swift"]
+            }
+            return ["new.swift"]
+        }))
+        let slowLoad = Task { await model.load(request()) }
+        while !gate.isWaiting { await Task.yield() }
+        calls.gated = false
+        await model.load(request())
+        #expect(model.files == ["new.swift"])
+        gate.open()
+        await slowLoad.value
+        #expect(model.files == ["new.swift"])
+        #expect(!model.isLoading)
+    }
+
+    @Test func withoutConflictsItForgetsTheFilesAndAsksNothing() async {
+        let calls = Calls()
+        let model = ConflictsModel(source: ConflictSource(load: { _ in
+            calls.loads += 1
+            return ["a.swift"]
+        }))
+        await model.load(request())
+        #expect(calls.loads == 1)
+        await model.load(request(.mergeable))
+        await model.load(request(.unknown))
+        await model.load(request(.conflicting, state: .merged))
+        #expect(calls.loads == 1)
+        #expect(model.files == nil)
+        #expect(model.loadError == nil)
+    }
+
+    @Test func aCancelledLoadIsNoError() async {
+        let model = ConflictsModel(source: ConflictSource(load: { _ in throw CancellationError() }))
+        await model.load(request())
+        #expect(model.loadError == nil)
+        #expect(model.files == nil)
     }
 }

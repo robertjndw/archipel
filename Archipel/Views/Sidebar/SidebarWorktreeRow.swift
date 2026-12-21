@@ -348,7 +348,7 @@ struct SidebarMetadataLine: View {
     private func help(for item: WorktreeRowContent.MetadataItem) -> String {
         switch item {
         case .pullRequest(let badge):
-            badge.checksHelp.map { "\(badge.title) - \($0)" } ?? badge.title
+            badge.statusHelp.map { "\(badge.title) - \($0)" } ?? badge.title
         case .diff(let insertions, let deletions):
             String(localized: "\(insertions) \(insertions == 1 ? String(localized: "line") : String(localized: "lines")) added, \(deletions) removed, not committed yet")
         case .changedFiles(let count):
@@ -386,8 +386,8 @@ private struct PullRequestBadgeLabel: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            if let checks = badge.checks {
-                Image(systemName: checks.symbol)
+            if let symbol = badge.symbol {
+                Image(systemName: symbol)
                     .imageScale(.small)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             }
@@ -579,6 +579,7 @@ struct SidebarWorktreeMenu: View {
                 model.openWebLink(pullRequest.url, in: worktree.id)
             }))
             entries += fixFailingChecksEntries(model: model, worktree: worktree, pullRequest: pullRequest, isMissing: isMissing)
+            entries += resolveConflictsEntries(model: model, worktree: worktree, pullRequest: pullRequest, isMissing: isMissing)
         }
         if model.hasUnread(in: worktree) {
             entries.append(.divider)
@@ -601,29 +602,48 @@ struct SidebarWorktreeMenu: View {
     }
 
     /// Offered only while the feature is on and a check is failing, since that is what the agent is
-    /// asked to fix. With one agent session the item goes straight to it; with several the user
-    /// picks one, and with none it starts `promptAgent` and says so in the title.
+    /// asked to fix.
     private static func fixFailingChecksEntries(
         model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
     ) -> [SidebarMenuEntry] {
-        guard model.settings.fixChecksEnabled, pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
-        // Disabled until the last send has arrived, so a second click can't send the same failures twice.
+        guard model.settings.pullRequestFixesEnabled, pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
+        return agentEntries(
+            model: model, worktree: worktree, isMissing: isMissing, title: String(localized: "Fix Failing Checks"),
+            newSessionTitle: { String(localized: "Fix Failing Checks in New \($0) Session") }, symbol: "wrench.adjustable"
+        ) { model.fixFailingChecks(in: worktree.id, to: $0) }
+    }
+
+    /// Offered only while the feature is on and the host reports conflicts.
+    private static func resolveConflictsEntries(
+        model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
+    ) -> [SidebarMenuEntry] {
+        guard model.settings.pullRequestFixesEnabled, pullRequest.hasConflicts else { return [] }
+        return agentEntries(
+            model: model, worktree: worktree, isMissing: isMissing, title: String(localized: "Resolve Conflicts"),
+            newSessionTitle: { String(localized: "Resolve Conflicts in New \($0) Session") }, symbol: "arrow.triangle.merge"
+        ) { model.resolveConflicts(in: worktree.id, to: $0) }
+    }
+
+    /// An action that hands something to an agent. With one agent session the item goes straight to
+    /// it; with several the user picks one, and with none it starts `promptAgent` and says so in
+    /// the title. `newSessionTitle` gets the agent's name, whole, so each title stays one sentence.
+    private static func agentEntries(
+        model: AppModel, worktree: Worktree, isMissing: Bool, title: String, newSessionTitle: (String) -> String,
+        symbol: String, send: @escaping (AgentSendTarget) -> Void
+    ) -> [SidebarMenuEntry] {
+        // Disabled until the last send has arrived, so a second click can't send the same text twice.
         let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
         let targets = model.reviewTargets(in: worktree)
         let agent = model.promptAgent
-        let symbol = "wrench.adjustable"
-        let send = { (target: AgentSendTarget) in model.fixFailingChecks(in: worktree.id, to: target) }
 
         if targets.count == 1, let target = targets.first {
-            return [.button(SidebarMenuButton(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled) {
+            return [.button(SidebarMenuButton(title: title, symbol: symbol, isEnabled: isEnabled) {
                 send(.session(target.id))
             })]
         }
         if targets.isEmpty {
             guard let agent else { return [] }
-            return [.button(SidebarMenuButton(
-                title: String(localized: "Fix Failing Checks in New \(agent.displayName) Session"), symbol: symbol, isEnabled: isEnabled
-            ) {
+            return [.button(SidebarMenuButton(title: newSessionTitle(agent.displayName), symbol: symbol, isEnabled: isEnabled) {
                 send(.newSession)
             })]
         }
@@ -636,7 +656,7 @@ struct SidebarWorktreeMenu: View {
                 send(.newSession)
             }))
         }
-        return [.submenu(title: String(localized: "Fix Failing Checks"), symbol: symbol, isEnabled: isEnabled, entries: choices)]
+        return [.submenu(title: title, symbol: symbol, isEnabled: isEnabled, entries: choices)]
     }
 }
 
@@ -706,10 +726,17 @@ extension PullRequestBadge.Checks {
 }
 
 extension PullRequestBadge {
-    /// One color for the whole badge, since a red cross on the green capsule clashed.
+    /// One color for the whole badge, since a red cross on the green capsule clashed. A conflict
+    /// outranks failing checks, as it is the headline of the Pull Request tab.
     var color: Color {
+        if hasConflicts { return .orange }
         if case .failing = checks { return .red }
         return state.color
+    }
+
+    /// The one glyph before the number. A conflict replaces the checks glyph rather than joining it.
+    var symbol: String? {
+        hasConflicts ? "exclamationmark.triangle.fill" : checks?.symbol
     }
 }
 
