@@ -11,7 +11,22 @@ import GitKit
 /// ends up in an alert: whatever goes wrong is the caller's to read, in a terminal or as an agent,
 /// so it is said in plain English rather than in the app's localized words.
 extension AppModel {
-    func respond(to request: ControlRequest) async -> ControlResponse {
+    /// `bounded` for a request that came in on the bounded socket, which only sessions bounded to
+    /// their worktree are given and whose sandboxes deny them the other one. Such a request is
+    /// handled like any other, except that every session it starts, setup scripts included, is
+    /// bounded whatever its worktree allows, and that what would have the app delete things
+    /// outside the caller's reach is refused.
+    func respond(to request: ControlRequest, bounded: Bool) async -> ControlResponse {
+        guard bounded else { return await respond(to: request) }
+        if case .removeWorktree = request.command {
+            return ControlResponse(error: ControlError("This session can only write to its worktree, so it can't have Archipel remove worktrees or delete branches. Ask the user to do it in Archipel."))
+        }
+        return await SessionBoundaryFloor.$current.withValue(.worktreeOnly) {
+            await respond(to: request)
+        }
+    }
+
+    private func respond(to request: ControlRequest) async -> ControlResponse {
         let resolver = ControlResolver(workspace: workspace, workingDirectory: request.workingDirectory)
         switch request.command {
         case .status: return status(resolver)

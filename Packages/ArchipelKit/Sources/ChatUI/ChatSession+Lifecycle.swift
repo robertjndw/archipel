@@ -144,6 +144,7 @@ extension ChatSession {
         }
         guard isCurrent(launchID) else { return }
         resolvedLaunch = launch
+        isBounded = launch.isBounded
 
         phase = .starting(.connecting)
         let connection: ChatAgentConnection
@@ -210,6 +211,7 @@ extension ChatSession {
         guard let client, let configuration else { return }
         let directory = configuration.workingDirectory
         let timing = configuration.timing
+        let meta = resolvedLaunch?.sessionMeta
         restoringID = existingID
         let offered = await configuration.mcpServers()
         guard isCurrent(launchID) else { return }
@@ -228,7 +230,7 @@ extension ChatSession {
                 isReplayPending = true
                 do {
                     let setup = try await withDeadline(timing.loadSession, launchID: launchID) {
-                        let setup = try await client.loadSession(id: existingID, cwd: directory, mcpServers: servers)
+                        let setup = try await client.loadSession(id: existingID, cwd: directory, mcpServers: servers, meta: meta)
                         await waitForReplayEnd()
                         return setup
                     }
@@ -249,7 +251,7 @@ extension ChatSession {
                 agentSessionID = existingID
                 do {
                     let setup = try await withDeadline(timing.request, launchID: launchID) {
-                        try await client.resumeSession(id: existingID, cwd: directory, mcpServers: servers)
+                        try await client.resumeSession(id: existingID, cwd: directory, mcpServers: servers, meta: meta)
                     }
                     guard isCurrent(launchID) else { return }
                     transcript.apply(setup)
@@ -266,7 +268,7 @@ extension ChatSession {
             } else {
                 agentSessionID = nil
                 let response = try await withDeadline(timing.request, launchID: launchID) {
-                    try await client.newSession(cwd: directory, mcpServers: servers)
+                    try await client.newSession(cwd: directory, mcpServers: servers, meta: meta)
                 }
                 guard isCurrent(launchID) else { return }
                 agentSessionID = response.sessionId

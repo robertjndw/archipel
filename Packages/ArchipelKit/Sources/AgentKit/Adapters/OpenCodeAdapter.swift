@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import SandboxKit
 
 public struct OpenCodeAdapter: AgentAdapter {
     public init() {}
@@ -23,7 +24,9 @@ public struct OpenCodeAdapter: AgentAdapter {
                 .explore: ["plan"],
                 .readOnly: ["plan"],
                 .edit: ["build"],
-            ]
+            ],
+            // `opencode acp` runs its sessions in its own process, so it needs no `--standalone`.
+            boundedEnvironment: Self.boundedEnvironment(temporaryDirectory: BoundedLaunch.userTemporaryPath)
         )
     }
 
@@ -99,6 +102,53 @@ public struct OpenCodeAdapter: AgentAdapter {
             arguments: context.agentSessionID.flatMap { acceptsSessionID($0) ? ["--session=\($0)"] : nil } ?? [],
             environment: Self.environment(context)
         )
+    }
+
+    /// OpenCode follows the XDG folders for its data, state and cache, with the usual defaults.
+    public func sandboxRules(for context: SandboxContext) -> SandboxRules {
+        SandboxRules(writable: [
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_STATE_HOME", ".local/state"),
+            ("XDG_CACHE_HOME", ".cache"),
+        ].map { variable, fallback in
+            .subpath(resolving: context.directory(variable, orHome: fallback).appending(path: "opencode", directoryHint: .isDirectory))
+        })
+    }
+
+    public func boundedLaunch(_ command: LaunchCommand) -> LaunchCommand {
+        Self.bounded(command, temporaryDirectory: BoundedLaunch.userTemporaryPath)
+    }
+
+    /// `--standalone` must never be left out. Without it the TUI hands its session to OpenCode's
+    /// shared background service, which runs outside the sandbox when anything else started it,
+    /// and the commands the agent runs there escape the boundary. `--server` would point it at
+    /// another server outside, so it goes. First, as a root option, so no `--` or value from a
+    /// preset can come before it.
+    static func bounded(_ command: LaunchCommand, temporaryDirectory: String?) -> LaunchCommand {
+        var command = command
+        var arguments: [String] = []
+        var index = command.arguments.startIndex
+        while index < command.arguments.endIndex {
+            let argument = command.arguments[index]
+            index += 1
+            if argument == "--" {
+                arguments += command.arguments[(index - 1)...]
+                break
+            }
+            if argument == "--server" {
+                index = min(index + 1, command.arguments.endIndex)
+            } else if argument != "--standalone", !argument.hasPrefix("--server=") {
+                arguments.append(argument)
+            }
+        }
+        command.arguments = ["--standalone"] + arguments
+        command.environment.merge(boundedEnvironment(temporaryDirectory: temporaryDirectory)) { $1 }
+        return command
+    }
+
+    /// The pty daemon puts its socket in /tmp otherwise, which no bounded profile allows.
+    static func boundedEnvironment(temporaryDirectory: String?) -> [String: String] {
+        temporaryDirectory.map { ["OPENCODE_PTY_SOCKET_DIR": $0 + "/opencode-pty"] } ?? [:]
     }
 
     /// Attached to its option, so a prompt that starts with a dash is never read as one.

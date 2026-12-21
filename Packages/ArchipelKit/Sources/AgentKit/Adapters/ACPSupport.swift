@@ -27,6 +27,18 @@ public struct ACPSupport: Sendable, Equatable {
     /// and those checks are what is left when nobody is watching. What "edit" means still differs by
     /// agent, so each adapter says what its entries stand for.
     public var accessModes: [AccessLevel: [String]]
+    /// `accessModes` for a run whose worktree only lets its agents write there, for an agent with
+    /// modes that cannot work inside the app's sandbox. Nil when `accessModes` all do.
+    public var boundedAccessModes: [AccessLevel: [String]]?
+    /// Appended to the chat's agent process arguments when its worktree only lets it write there.
+    /// The chat's counterpart of `AgentAdapter.boundedLaunch(_:)`, for turning off a sandbox the
+    /// agent would otherwise try to apply inside the app's.
+    public var boundedArguments: [String]
+    /// Set on top of everything else for the same case as `boundedArguments`.
+    public var boundedEnvironment: [String: String]
+    /// A JSON object sent as `_meta` when the chat sets up its session, for the same case as
+    /// `boundedArguments`: for an agent whose adapter takes the setting only per session.
+    public var boundedSessionMeta: String?
 
     public enum Launch: Sendable, Equatable {
         /// The agent's own CLI speaks ACP when started with these arguments.
@@ -44,7 +56,11 @@ public struct ACPSupport: Sendable, Equatable {
         environment: [String: String] = [:],
         rendersTerminalOutput: Bool = false,
         exposesSubagents: Bool = false,
-        accessModes: [AccessLevel: [String]] = [:]
+        accessModes: [AccessLevel: [String]] = [:],
+        boundedAccessModes: [AccessLevel: [String]]? = nil,
+        boundedArguments: [String] = [],
+        boundedEnvironment: [String: String] = [:],
+        boundedSessionMeta: String? = nil
     ) {
         self.registryID = registryID
         self.launch = launch
@@ -53,5 +69,9 @@ public struct ACPSupport: Sendable, Equatable {
         self.rendersTerminalOutput = rendersTerminalOutput
         self.exposesSubagents = exposesSubagents
         self.accessModes = accessModes
+        self.boundedAccessModes = boundedAccessModes
+        self.boundedArguments = boundedArguments
+        self.boundedEnvironment = boundedEnvironment
+        self.boundedSessionMeta = boundedSessionMeta
     }
 }

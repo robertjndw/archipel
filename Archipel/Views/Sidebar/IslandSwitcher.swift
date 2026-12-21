@@ -569,6 +569,7 @@ struct IslandEditor: View {
     @State private var name = ""
     @State private var symbol = IslandEditor.symbols[0]
     @State private var tint = Tint.blue
+    @State private var boundary = Boundary.fullAccess
 
     var body: some View {
         VStack(spacing: 0) {
@@ -589,6 +590,19 @@ struct IslandEditor: View {
                         tint: tint.color,
                         includesFillVariants: false
                     )
+                }
+                // As in the project settings: hidden while the experimental setting is off, and the
+                // stored choice is saved back untouched.
+                if model.settings.worktreeBoundariesEnabled {
+                    Section {
+                        Picker("File access", selection: $boundary) {
+                            ForEach(Boundary.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                    } header: {
+                        Text("Access")
+                    } footer: {
+                        Text(accessFooter)
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -614,6 +628,7 @@ struct IslandEditor: View {
                 name = island.name
                 symbol = island.symbol
                 tint = island.tint
+                boundary = island.boundary
             }
         }
     }
@@ -640,6 +655,18 @@ struct IslandEditor: View {
         .accessibilityHidden(true)
     }
 
+    /// Worded so both choices take about the same room: the sheet sizes to its form and would jump
+    /// as the choice changes. A new island has no sessions yet, so only an edit mentions them.
+    private var accessFooter: String {
+        let effect = switch boundary {
+        case .fullAccess:
+            String(localized: "Agents, shells and scripts in this island can change files anywhere you can, unless a project's settings say otherwise.")
+        case .worktreeOnly:
+            String(localized: "Agents, shells and scripts in this island can change files only in their own worktree, unless a project's settings say otherwise.")
+        }
+        return isEditing ? effect + " " + Boundary.appliesFromNowOn : effect
+    }
+
     private var swatches: some View {
         TintSwatchPicker(selection: Binding<Tint?>(get: { tint }, set: { if let newTint = $0 { tint = newTint } }))
     }
@@ -654,8 +681,8 @@ struct IslandEditor: View {
 
     private func commit() {
         switch mode {
-        case .create: model.addIsland(name: trimmedName, symbol: symbol, tint: tint)
-        case .edit(let island): model.updateIsland(island.id, name: trimmedName, symbol: symbol, tint: tint)
+        case .create: model.addIsland(name: trimmedName, symbol: symbol, tint: tint, boundary: boundary)
+        case .edit(let island): model.updateIsland(island.id, name: trimmedName, symbol: symbol, tint: tint, boundary: boundary)
         }
         dismiss()
     }
@@ -712,5 +739,14 @@ private func previewIslandSwitchers() -> some View {
 #Preview("Edit Island") {
     IslandEditor(mode: .edit(PreviewFixtures.workIsland))
         .environment(AppModel.preview())
+}
+
+#Preview("Edit Island, this worktree only") {
+    var island = PreviewFixtures.workIsland
+    island.boundary = .worktreeOnly
+    let model = AppModel.preview()
+    model.settings.worktreeBoundariesEnabled = true
+    return IslandEditor(mode: .edit(island))
+        .environment(model)
 }
 #endif

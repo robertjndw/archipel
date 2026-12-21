@@ -147,18 +147,19 @@ extension AppModel {
         registerUndo(String(localized: "Rename Project")) { $0.renameProject(id, to: old) }
     }
 
-    func updateIsland(_ id: Island.ID, name: String, symbol: String, tint: Tint) {
+    func updateIsland(_ id: Island.ID, name: String, symbol: String, tint: Tint, boundary: Boundary) {
         guard let old = workspace.island(id: id),
-              (old.name, old.symbol, old.tint) != (name, symbol, tint)
+              (old.name, old.symbol, old.tint, old.boundary) != (name, symbol, tint, boundary)
         else { return }
         mutate {
             $0.updateIsland(id: id) { island in
                 island.name = name
                 island.symbol = symbol
                 island.tint = tint
+                island.boundary = boundary
             }
         }
-        let actionName = (old.symbol, old.tint) == (symbol, tint) ? String(localized: "Rename Island") : String(localized: "Edit Island")
-        registerUndo(actionName) { $0.updateIsland(id, name: old.name, symbol: old.symbol, tint: old.tint) }
+        let actionName = (old.symbol, old.tint, old.boundary) == (symbol, tint, boundary) ? String(localized: "Rename Island") : String(localized: "Edit Island")
+        registerUndo(actionName) { $0.updateIsland(id, name: old.name, symbol: old.symbol, tint: old.tint, boundary: old.boundary) }
     }
 }

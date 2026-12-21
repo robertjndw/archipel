@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import SandboxKit
 
 public struct CodexAdapter: AgentAdapter {
     public init() {}
@@ -36,7 +37,17 @@ public struct CodexAdapter: AgentAdapter {
                 .readOnly: ["read-only"],
                 .edit: ["agent", "workspace-write"],
                 .ask: ["read-only"],
-            ]
+            ],
+            // Every mode above runs commands in Codex's own sandbox, which fails inside the app's
+            // (see `boundedEnvironment`), so none of them fits a role there. A role that must stay
+            // read only or ask first is then refused, and a worker runs in the full access it was
+            // started in, with a note, bounded by the app's sandbox instead.
+            boundedAccessModes: [:],
+            // Every other mode runs commands in Codex's own sandbox, which cannot be applied inside
+            // the app's, so each command fails. Full access means it asks about nothing, which is
+            // what `accessModes` steers clear of; here the app's sandbox is the boundary, and the
+            // one Codex would add is not available whatever mode is picked.
+            boundedEnvironment: ["INITIAL_AGENT_MODE": "agent-full-access"]
         )
     }
 
@@ -112,6 +123,17 @@ public struct CodexAdapter: AgentAdapter {
             arguments: ["resume"] + Self.overrides(context) + [agentSessionID],
             environment: hookEnvironment(context)
         )
+    }
+
+    /// Codex keeps its config, credentials, logs and conversations in one folder.
+    public func sandboxRules(for context: SandboxContext) -> SandboxRules {
+        SandboxRules(writable: [.subpath(resolving: context.directory("CODEX_HOME", orHome: ".codex"))])
+    }
+
+    public func boundedLaunch(_ command: LaunchCommand) -> LaunchCommand {
+        var command = command
+        command.arguments = CodexBoundedArguments.rewrite(command.arguments)
+        return command
     }
 
     /// Codex also takes the model as a config override, a TOML value: `-c model="gpt-5"`.

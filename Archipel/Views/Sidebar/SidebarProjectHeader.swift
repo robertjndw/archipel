@@ -40,6 +40,18 @@ struct SidebarProjectHeader: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .accessibilityIdentifier("sidebar.project")
+            // Once per project rather than on every row: the boundary is set per project or
+            // island, so all its worktrees share it. Beside the name, where it travels with the
+            // title and stays clear of the trailing slot the add button and badges take turns in.
+            if model.settings.worktreeBoundariesEnabled, model.boundary(of: project) == .worktreeOnly {
+                Image(systemName: "lock.fill")
+                    .imageScale(.small)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .help(Boundary.boundedDescription)
+                    .accessibilityLabel(Boundary.boundedDescription)
+                    .accessibilityIdentifier("sidebar.project.boundary")
+            }
             Spacer(minLength: 4)
             trailing(summary: summary)
         }
@@ -338,5 +350,25 @@ private struct ProjectHeadersPreview: View {
     ProjectHeadersPreview()
         .frame(width: 260, height: 300)
         .preferredColorScheme(.dark)
+}
+
+// Blog and the long name are kept to their worktrees and show the lock; Orbit has full access.
+#Preview("Boundary") {
+    let model = AppModel.boundaryPreview()
+    var long = ProjectHeaderSamples.quiet
+    long.boundary = .worktreeOnly
+    long.isExpanded = true
+    return List {
+        ForEach(model.workspace.islands[0].projects + [long]) { project in
+            Section(isExpanded: .constant(true)) {
+                Text("Worktree").padding(.leading, SidebarWorktreeRow.indent)
+            } header: {
+                SidebarProjectHeader(project: project, renaming: .constant(nil))
+            }
+        }
+    }
+    .listStyle(.sidebar)
+    .previewEnvironment(model)
+    .frame(width: 260, height: 240)
 }
 #endif

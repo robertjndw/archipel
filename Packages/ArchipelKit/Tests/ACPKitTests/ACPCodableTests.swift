@@ -372,6 +372,13 @@ struct MessageDecodingTests {
             == ["sessionId": "s", "cwd": "/repo", "mcpServers": []])
     }
 
+    @Test func sessionRequestsCarryTheirMetaOnlyWhenGiven() throws {
+        let meta: JSONValue = ["claudeCode": ["options": [:]]]
+        #expect(try decode(JSONValue.self, jsonString(NewSessionRequest(cwd: "/r", meta: meta))) == ["cwd": "/r", "mcpServers": [], "_meta": meta])
+        #expect(try decode(JSONValue.self, jsonString(ExistingSessionRequest(sessionId: "s", cwd: "/r", meta: meta)))
+            == ["sessionId": "s", "cwd": "/r", "mcpServers": [], "_meta": meta])
+    }
+
     @Test func sessionRequestsCarryServers() throws {
         let servers: [MCPServer] = [.http(name: "Docs", url: "https://x.test/mcp", headers: [])]
         let expected: JSONValue = [["type": "http", "name": "Docs", "url": "https://x.test/mcp", "headers": []]]

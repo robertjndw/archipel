@@ -8,6 +8,7 @@ enum Feature: String, CaseIterable, Identifiable {
     case orchestrator
     case suggestions
     case pullRequestFixes
+    case worktreeBoundaries
 
     var id: Self { self }
 
@@ -16,6 +17,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: String(localized: "Orchestrator")
         case .suggestions: String(localized: "Smart Suggestions")
         case .pullRequestFixes: String(localized: "Pull Request Fixes")
+        case .worktreeBoundaries: String(localized: "Worktree Boundaries")
         }
     }
 
@@ -27,6 +29,8 @@ enum Feature: String, CaseIterable, Identifiable {
             String(localized: "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents.")
         case .pullRequestFixes:
             String(localized: "When a pull request's checks fail or it conflicts with its base branch, one click sends an agent the failing logs and review comments, or the conflicting files and how to update the branch.")
+        case .worktreeBoundaries:
+            String(localized: "Agents, shells and scripts can be limited to changing files in their own worktree, for a whole island or a single project. Once this is on, choose it when editing an island or in a project's settings. Experimental, expect bugs.")
         }
     }
 
@@ -35,6 +39,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorTab.symbolName
         case .suggestions: SuggestionsFeaturePreview.symbolName
         case .pullRequestFixes: PullRequestFixesFeaturePreview.symbolName
+        case .worktreeBoundaries: WorktreeBoundariesFeaturePreview.symbolName
         }
     }
 
@@ -43,6 +48,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: .indigo
         case .suggestions: .purple
         case .pullRequestFixes: .orange
+        case .worktreeBoundaries: .teal
         }
     }
 
@@ -52,6 +58,15 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: \.orchestratorEnabled
         case .suggestions: \.suggestionsEnabled
         case .pullRequestFixes: \.pullRequestFixesEnabled
+        case .worktreeBoundaries: \.worktreeBoundariesEnabled
+        }
+    }
+
+    /// Through the model for a feature that has to start or stop something with its setting.
+    @MainActor func set(_ isOn: Bool, in model: AppModel) {
+        switch self {
+        case .worktreeBoundaries: model.setWorktreeBoundaries(enabled: isOn)
+        default: model.settings[keyPath: self.isOn] = isOn
         }
     }
 
@@ -61,6 +76,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: "settings.orchestrator.enabled"
         case .suggestions: "settings.suggestions.enabled"
         case .pullRequestFixes: "settings.fixChecks.enabled"
+        case .worktreeBoundaries: "settings.worktreeBoundaries.enabled"
         }
     }
 
@@ -70,6 +86,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: true
         case .suggestions: true
         case .pullRequestFixes: true
+        case .worktreeBoundaries: false
         }
     }
 
@@ -78,6 +95,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorFeaturePreview(isOn: isOn)
         case .suggestions: SuggestionsFeaturePreview(isOn: isOn)
         case .pullRequestFixes: PullRequestFixesFeaturePreview(isOn: isOn)
+        case .worktreeBoundaries: WorktreeBoundariesFeaturePreview(isOn: isOn)
         }
     }
 
@@ -86,6 +104,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorSettingsView()
         case .suggestions: SuggestionsSettingsView()
         case .pullRequestFixes: PullRequestFixesSettingsView()
+        case .worktreeBoundaries: EmptyView()
         }
     }
 
@@ -95,6 +114,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: AnyHashable(settings.orchestratorEnabled)
         case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
         case .pullRequestFixes: AnyHashable(settings.pullRequestFixesEnabled)
+        case .worktreeBoundaries: AnyHashable(settings.worktreeBoundariesEnabled)
         }
     }
 
@@ -105,6 +125,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: return nil
         case .suggestions: return await model.suggestionsUnavailableReason()
         case .pullRequestFixes: return nil
+        case .worktreeBoundaries: return nil
         }
     }
 }
@@ -140,7 +161,7 @@ private struct FeatureCard: View {
     var body: some View {
         let isOn = settings[keyPath: feature.isOn]
         VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: $settings[dynamicMember: feature.isOn]) {
+            Toggle(isOn: Binding { settings[keyPath: feature.isOn] } set: { feature.set($0, in: model) }) {
                 Label {
                     Text(feature.title).font(.headline)
                 } icon: {
@@ -618,6 +639,75 @@ struct PullRequestFixesFeaturePreview: View {
     }
 }
 
+/// A worktree in miniature: two of its files being changed, and one file outside it that locks
+/// when the feature is turned on. The lock bounces again on hover. Off, it waits in gray.
+struct WorktreeBoundariesFeaturePreview: View {
+    static let symbolName = "lock.fill"
+
+    let isOn: Bool
+    @State private var isLocked: Bool
+    @State private var bounces = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(isOn: Bool) {
+        self.isOn = isOn
+        // Opened with the feature on, the outside file shows as locked instead of playing every time.
+        _isLocked = State(initialValue: isOn)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                glyph("folder.fill", style: AnyShapeStyle(.tint))
+                Capsule().fill(.secondary).frame(width: 84, height: 4)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    glyph("pencil", style: AnyShapeStyle(.tint))
+                    Capsule().fill(.tertiary).frame(width: 64, height: 4)
+                }
+                HStack(spacing: 6) {
+                    glyph("pencil", style: AnyShapeStyle(.tint))
+                    Capsule().fill(.tertiary).frame(width: 46, height: 4)
+                }
+            }
+            .padding(.leading, 18)
+            HStack(spacing: 6) {
+                glyph(isLocked ? "lock.fill" : "pencil", style: isLocked ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: bounces)
+                Capsule().fill(.quaternary).frame(width: 70, height: 4)
+            }
+        }
+        .padding(12)
+        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
+        .saturation(isOn ? 1 : 0)
+        .opacity(isOn ? 1 : 0.6)
+        .animation(reduceMotion ? nil : .smooth, value: isOn)
+        .onHover { inside in
+            if inside, isOn, isLocked, !reduceMotion { bounces += 1 }
+        }
+        .task(id: isOn) {
+            guard isOn != isLocked else { return }
+            // A beat after the switch, so the change is seen happening.
+            if isOn, !reduceMotion {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+            withAnimation(reduceMotion ? nil : Motion.selection) { isLocked = isOn }
+        }
+    }
+
+    private func glyph(_ symbol: String, style: AnyShapeStyle) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(style)
+            .frame(width: 12)
+    }
+}
+
 #if DEBUG
 #Preview("Features") {
     FeatureSettingsView()
@@ -665,6 +755,24 @@ struct PullRequestFixesFeaturePreview: View {
         PullRequestFixesFeaturePreview(isOn: true)
     }
     .padding()
+}
+
+#Preview("Worktree Boundaries card: off, on") {
+    let off = AppModel.preview()
+    let on = AppModel.preview()
+    on.settings.worktreeBoundariesEnabled = true
+    return Form {
+        ForEach([off, on].indices, id: \.self) { index in
+            let model = [off, on][index]
+            Section {
+                FeatureCard(feature: .worktreeBoundaries, settings: model.settings) {}
+                    .environment(model)
+            }
+        }
+    }
+    .formStyle(.grouped)
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(width: 640)
 }
 
 #Preview("Smart Suggestions animation") {

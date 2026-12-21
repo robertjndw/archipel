@@ -239,6 +239,13 @@ public struct Workspace: Codable, Equatable, Sendable {
         locate(worktreeID: worktreeID).map { islands[$0.island] }
     }
 
+    /// The project's own boundary, else its island's. A worktree that is not in the workspace gets
+    /// `.fullAccess`, the behaviour from before boundaries existed.
+    public func boundary(forWorktree worktreeID: Worktree.ID) -> Boundary {
+        guard let loc = locate(worktreeID: worktreeID) else { return .fullAccess }
+        return islands[loc.island].projects[loc.project].boundary ?? islands[loc.island].boundary
+    }
+
     public func island(containingProject projectID: Project.ID) -> Island? {
         locate(projectID: projectID).map { islands[$0.island] }
     }

@@ -90,6 +90,22 @@ enum PreviewFixtures {
         selectedWorktreeIDByIsland: [workIslandID: mainWorktreeID, personalIslandID: blogWorktreeID]
     )
 
+    /// The Work island with Orbit at full access and Blog kept to its worktrees. Orbit's Review
+    /// session was started by a bounded session, so it is bounded on its own.
+    static let boundaryWorkspace: Workspace = {
+        var blog = blogProject
+        blog.boundary = .worktreeOnly
+        var work = workIsland
+        work.projects.append(blog)
+        var workspace = Workspace(
+            islands: [work, Island(id: personalIslandID, name: "Personal", symbol: "person.crop.circle", tint: .green)],
+            selectedIslandID: workIslandID,
+            selectedWorktreeIDByIsland: [workIslandID: featureWorktreeID]
+        )
+        workspace.updateSession(id: reviewSessionID) { $0.boundary = .worktreeOnly }
+        return workspace
+    }()
+
     /// What a fresh install shows: one island, no projects.
     static let emptyWorkspace = Workspace()
 
@@ -199,6 +215,15 @@ extension AppModel {
         let model = AppModel(preview: workspace, activities: PreviewFixtures.activities)
         model.chats[PreviewFixtures.claudeSessionID] = .preview(state)
         model.showGitForPreview(PreviewFixtures.gitSummaries, pullRequests: PreviewFixtures.pullRequests)
+        return model
+    }
+
+    /// Like `preview()`, over `PreviewFixtures.boundaryWorkspace`, with Worktree Boundaries on.
+    static func boundaryPreview() -> AppModel {
+        let model = AppModel(preview: PreviewFixtures.boundaryWorkspace, activities: PreviewFixtures.activities)
+        model.settings.worktreeBoundariesEnabled = true
+        model.showGitForPreview(PreviewFixtures.gitSummaries, pullRequests: PreviewFixtures.pullRequests)
+        model.sessionContexts = PreviewFixtures.sessionContexts
         return model
     }
 

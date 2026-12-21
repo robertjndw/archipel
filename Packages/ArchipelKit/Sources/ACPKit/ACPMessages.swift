@@ -475,10 +475,18 @@ public struct AuthenticateRequest: Sendable, Hashable, Codable {
 public struct NewSessionRequest: Sendable, Hashable, Codable {
     public var cwd: String
     public var mcpServers: [MCPServer]
+    /// Extensions outside the protocol for this session. Left out when nil.
+    public var meta: JSONValue?
 
-    public init(cwd: String, mcpServers: [MCPServer] = []) {
+    public init(cwd: String, mcpServers: [MCPServer] = [], meta: JSONValue? = nil) {
         self.cwd = cwd
         self.mcpServers = mcpServers
+        self.meta = meta
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cwd, mcpServers
+        case meta = "_meta"
     }
 }
 
@@ -529,11 +537,19 @@ public struct ExistingSessionRequest: Sendable, Hashable, Codable {
     public var sessionId: String
     public var cwd: String
     public var mcpServers: [MCPServer]
+    /// As for `NewSessionRequest`: an agent that rebuilds the session reads it again.
+    public var meta: JSONValue?
 
-    public init(sessionId: String, cwd: String, mcpServers: [MCPServer] = []) {
+    public init(sessionId: String, cwd: String, mcpServers: [MCPServer] = [], meta: JSONValue? = nil) {
         self.sessionId = sessionId
         self.cwd = cwd
         self.mcpServers = mcpServers
+        self.meta = meta
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, cwd, mcpServers
+        case meta = "_meta"
     }
 }
 

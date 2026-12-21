@@ -64,7 +64,7 @@ extension AppModel {
         }
 
         // A custom title, because the terminal title of a script is whatever the script prints there.
-        let session = Session(title: kind.title, hasCustomTitle: true, agent: .shell, script: kind)
+        let session = Session(title: kind.title, hasCustomTitle: true, agent: .shell, script: kind, boundary: SessionBoundaryFloor.current)
         // Registered before the session exists in the workspace, since selecting it starts it.
         scriptSessions[session.id] = run
         guard select else {

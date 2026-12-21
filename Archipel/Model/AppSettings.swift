@@ -378,6 +378,15 @@ final class AppSettings {
         suggestionsEnabled && self[keyPath: kind.isOn] && kind.isSupported(by: suggestionsProvider)
     }
 
+    // MARK: Worktree Boundaries
+
+    /// Experimental, so off unless turned on. Off means every process runs with full access, as
+    /// before boundaries existed; the boundaries chosen for islands, projects and sessions stay
+    /// stored, so turning it on again brings them back. See `AppModel.boundary(of:in:)`.
+    var worktreeBoundariesEnabled: Bool {
+        didSet { defaults.set(worktreeBoundariesEnabled, forKey: Key.worktreeBoundariesEnabled) }
+    }
+
     // MARK: Pull Request Fixes
 
     /// On by default, unlike the other features: sending failing checks to an agent was there before
@@ -554,6 +563,7 @@ final class AppSettings {
         suggestsSessionTitles = bool(Key.suggestsSessionTitles, true)
         suggestsNotificationText = bool(Key.suggestsNotificationText, true)
         pullRequestFixesEnabled = bool(Key.pullRequestFixesEnabled, true)
+        worktreeBoundariesEnabled = bool(Key.worktreeBoundariesEnabled, false)
         fixChecksInstructions = defaults.string(forKey: Key.fixChecksInstructions) ?? ""
         resolveConflictsStrategy = defaults.string(forKey: Key.resolveConflictsStrategy).flatMap(ConflictPrompt.Strategy.init) ?? .merge
         resolveConflictsInstructions = defaults.string(forKey: Key.resolveConflictsInstructions) ?? ""
@@ -636,6 +646,7 @@ final class AppSettings {
         /// off finds it still off.
         static let pullRequestFixesEnabled = "settings.fixChecks.enabled"
         static let fixChecksInstructions = "settings.fixChecks.instructions"
+        static let worktreeBoundariesEnabled = "settings.worktreeBoundaries.enabled"
         static let resolveConflictsStrategy = "settings.resolveConflicts.strategy"
         static let resolveConflictsInstructions = "settings.resolveConflicts.instructions"
     }

@@ -116,9 +116,22 @@ struct ModeStyleTests {
         #expect(ChatControl.modeStyle(for: many[50], among: many).symbol == "switch.2")
     }
 
+    @Test func aBoundedChatShowsFullAccessWithoutTheWarning() {
+        let fullAccess = ChatControl.modeStyle(for: codex[3], among: codex)
+        #expect(fullAccess.bounded(true) == ChatControl.ModeStyle(symbol: "lock.shield"))
+        // Unbounded, nothing changes.
+        #expect(fullAccess.bounded(false) == fullAccess)
+        #expect(fullAccess.bounded(false).isUnrestricted)
+        // The other modes look the same either way.
+        for choice in claude + codex.dropLast() + openCode {
+            let style = ChatControl.modeStyle(for: choice)
+            #expect(style.bounded(true) == style)
+        }
+    }
+
     @Test func everySymbolExists() {
         let fallbacks = "abcdefghijklmnopqrstuvwxyz".map { "\($0).circle" } + (1...50).map { "\($0).circle" } + ["switch.2"]
-        for symbol in ModeWords.symbols + fallbacks {
+        for symbol in ModeWords.symbols + fallbacks + [ChatControl.ModeStyle.boundedSymbol] {
             #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "\(symbol) is not an SF Symbol")
         }
     }
