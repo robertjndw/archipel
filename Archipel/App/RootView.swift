@@ -315,7 +315,7 @@ struct RootView: View {
             archive = { [model, window] in model.requestArchive(of: [worktree], in: window) }
         }
         var resolveConflicts: (@MainActor (PullRequestSendTarget) -> Void)?
-        if model.settings.resolveConflictsEnabled {
+        if model.settings.pullRequestFixesEnabled {
             resolveConflicts = { [model] target in model.resolveConflicts(in: worktreeID, to: destination(target)) }
         }
         return PullRequestActions(
@@ -335,7 +335,7 @@ struct RootView: View {
                 model.openFile(url, in: worktreeID, preview: false)
             },
             archive: archive,
-            sendsChecks: model.settings.fixChecksEnabled,
+            sendsChecks: model.settings.pullRequestFixesEnabled,
             resolveConflicts: resolveConflicts
         )
     }

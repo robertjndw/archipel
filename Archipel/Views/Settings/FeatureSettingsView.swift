@@ -2,13 +2,12 @@ import SuggestionKit
 import SwiftUI
 
 /// An optional part of Archipel, turned on in the Features pane. A new feature starts off, so the
-/// setting behind a new case must default to false. Fix Failing Checks is the exception: it was
-/// there before it could be turned off.
+/// setting behind a new case must default to false. Pull Request Fixes is the exception: sending
+/// failing checks to an agent was there before it could be turned off.
 enum Feature: String, CaseIterable, Identifiable {
     case orchestrator
     case suggestions
-    case fixChecks
-    case resolveConflicts
+    case pullRequestFixes
 
     var id: Self { self }
 
@@ -16,8 +15,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: String(localized: "Orchestrator")
         case .suggestions: String(localized: "Smart Suggestions")
-        case .fixChecks: String(localized: "Fix Failing Checks")
-        case .resolveConflicts: String(localized: "Resolve Conflicts")
+        case .pullRequestFixes: String(localized: "Pull Request Fixes")
         }
     }
 
@@ -27,10 +25,8 @@ enum Feature: String, CaseIterable, Identifiable {
             String(localized: "Give a goal and a planner splits it into tasks, agents work through them and a reviewer checks their work. Experimental, expect bugs.")
         case .suggestions:
             String(localized: "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents.")
-        case .fixChecks:
-            String(localized: "When a pull request's checks fail, one click pastes their logs and the open review comments into an agent's prompt, followed by your own instructions.")
-        case .resolveConflicts:
-            String(localized: "When a pull request conflicts with its base branch, one click sends an agent the conflicting files and how to bring the branch up to date, followed by your own instructions.")
+        case .pullRequestFixes:
+            String(localized: "When a pull request's checks fail or it conflicts with its base branch, one click sends an agent the failing logs and review comments, or the conflicting files and how to update the branch.")
         }
     }
 
@@ -38,8 +34,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: OrchestratorTab.symbolName
         case .suggestions: SuggestionsFeaturePreview.symbolName
-        case .fixChecks: FixChecksFeaturePreview.symbolName
-        case .resolveConflicts: ResolveConflictsFeaturePreview.symbolName
+        case .pullRequestFixes: PullRequestFixesFeaturePreview.symbolName
         }
     }
 
@@ -47,8 +42,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: .indigo
         case .suggestions: .purple
-        case .fixChecks: .orange
-        case .resolveConflicts: .teal
+        case .pullRequestFixes: .orange
         }
     }
 
@@ -57,8 +51,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: \.orchestratorEnabled
         case .suggestions: \.suggestionsEnabled
-        case .fixChecks: \.fixChecksEnabled
-        case .resolveConflicts: \.resolveConflictsEnabled
+        case .pullRequestFixes: \.pullRequestFixesEnabled
         }
     }
 
@@ -67,8 +60,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: "settings.orchestrator.enabled"
         case .suggestions: "settings.suggestions.enabled"
-        case .fixChecks: "settings.fixChecks.enabled"
-        case .resolveConflicts: "settings.resolveConflicts.enabled"
+        case .pullRequestFixes: "settings.fixChecks.enabled"
         }
     }
 
@@ -77,8 +69,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: true
         case .suggestions: true
-        case .fixChecks: true
-        case .resolveConflicts: true
+        case .pullRequestFixes: true
         }
     }
 
@@ -86,8 +77,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: OrchestratorFeaturePreview(isOn: isOn)
         case .suggestions: SuggestionsFeaturePreview(isOn: isOn)
-        case .fixChecks: FixChecksFeaturePreview(isOn: isOn)
-        case .resolveConflicts: ResolveConflictsFeaturePreview(isOn: isOn)
+        case .pullRequestFixes: PullRequestFixesFeaturePreview(isOn: isOn)
         }
     }
 
@@ -95,8 +85,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: OrchestratorSettingsView()
         case .suggestions: SuggestionsSettingsView()
-        case .fixChecks: FixChecksSettingsView()
-        case .resolveConflicts: ResolveConflictsSettingsView()
+        case .pullRequestFixes: PullRequestFixesSettingsView()
         }
     }
 
@@ -105,8 +94,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: AnyHashable(settings.orchestratorEnabled)
         case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
-        case .fixChecks: AnyHashable(settings.fixChecksEnabled)
-        case .resolveConflicts: AnyHashable(settings.resolveConflictsEnabled)
+        case .pullRequestFixes: AnyHashable(settings.pullRequestFixesEnabled)
         }
     }
 
@@ -116,8 +104,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: return nil
         case .suggestions: return await model.suggestionsUnavailableReason()
-        case .fixChecks: return nil
-        case .resolveConflicts: return nil
+        case .pullRequestFixes: return nil
         }
     }
 }
@@ -476,10 +463,11 @@ struct SuggestionsFeaturePreview: View {
     }
 }
 
-/// A pull request's checks in miniature: one fails, is sent to an agent and comes back passing. It
-/// plays when the feature is turned on and again on hover. Off, it waits in gray.
-struct FixChecksFeaturePreview: View {
+/// A pull request in miniature. It conflicts and one of its checks fails, then an agent fixes one
+/// after the other. It plays when the feature is turned on and again on hover. Off, it waits in gray.
+struct PullRequestFixesFeaturePreview: View {
     static let symbolName = "wrench.adjustable"
+    private static let conflictSymbolName = "arrow.triangle.merge"
 
     let isOn: Bool
     @State private var step: Int
@@ -488,117 +476,23 @@ struct FixChecksFeaturePreview: View {
 
     init(isOn: Bool) {
         self.isOn = isOn
-        // Opened with the feature on, the check shows as fixed instead of playing every time.
+        // Opened with the feature on, everything shows as fixed instead of playing every time.
         _step = State(initialValue: isOn ? Self.lastStep : 0)
     }
 
-    /// Failing, then with the agent, then passing.
-    private static let lastStep = 2
-    private static let checkWidths: [CGFloat] = [52, 70, 40]
-    private static let failingIndex = 1
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.pull")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .frame(width: 12)
-                Capsule().fill(.secondary).frame(width: 84, height: 4)
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(Self.checkWidths.indices, id: \.self) { index in
-                    let isFailing = index == Self.failingIndex
-                    HStack(spacing: 6) {
-                        Image(systemName: isFailing ? symbol : "checkmark.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(isFailing ? color : AnyShapeStyle(.green))
-                            .contentTransition(.symbolEffect(.replace))
-                            .symbolEffect(.pulse, isActive: isFailing && step == 1 && !reduceMotion)
-                            .frame(width: 12)
-                        Capsule().fill(.tertiary).frame(width: Self.checkWidths[index], height: 4)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .saturation(isOn ? 1 : 0)
-        .opacity(isOn ? 1 : 0.6)
-        .animation(reduceMotion ? nil : .smooth, value: isOn)
-        .onChange(of: isOn) {
-            if isOn {
-                playback += 1
-            } else {
-                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
-            }
-        }
-        .onHover { inside in
-            if inside, isOn, step == Self.lastStep { playback += 1 }
-        }
-        .task(id: playback) { await play() }
-    }
-
-    private var symbol: String {
-        switch step {
-        case 0: "xmark.circle.fill"
-        case 1: Self.symbolName
-        default: "checkmark.circle.fill"
-        }
-    }
-
-    private var color: AnyShapeStyle {
-        switch step {
-        case 0: AnyShapeStyle(.red)
-        case 1: AnyShapeStyle(.tint)
-        default: AnyShapeStyle(.green)
-        }
-    }
-
-    private func play() async {
-        guard playback > 0, isOn else { return }
-        if reduceMotion {
-            step = Self.lastStep
-            return
-        }
-        withAnimation(.smooth(duration: 0.2)) { step = 0 }
-        for next in 1...Self.lastStep {
-            // The agent's turn is held longer, since a fix takes a while.
-            do { try await Task.sleep(for: next == 1 ? .milliseconds(600) : .milliseconds(1100)) } catch { return }
-            guard isOn else { return }
-            withAnimation(Motion.selection) { step = next }
-        }
-    }
-}
-
-/// A pull request's files in miniature: one conflicts, is sent to an agent and comes back merged. It
-/// plays when the feature is turned on and again on hover. Off, it waits in gray.
-struct ResolveConflictsFeaturePreview: View {
-    static let symbolName = "arrow.triangle.merge"
-
-    let isOn: Bool
-    @State private var step: Int
-    @State private var playback = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(isOn: Bool) {
-        self.isOn = isOn
-        // Opened with the feature on, the conflict shows as resolved instead of playing every time.
-        _step = State(initialValue: isOn ? Self.lastStep : 0)
-    }
-
-    /// Conflicted, then with the agent, then resolved.
-    private static let lastStep = 2
-    private static let fileWidths: [CGFloat] = [52, 70, 40]
-    private static let conflictedIndex = 1
-    /// The two sides of the conflict, thinner than a file's line so both fit in its height.
+    /// Conflicts go first, as they do in the Pull Request tab: checks rerun once the branch is up
+    /// to date. Each problem takes two steps, with the agent and then fixed.
+    private static let lastStep = 4
+    private static let passingWidth: CGFloat = 52
+    private static let conflictWidth: CGFloat = 70
+    private static let failingWidth: CGFloat = 40
+    /// The two sides of the conflict, thinner than a row's line so both fit in its height.
     private static let sideWidths: (ours: CGFloat, theirs: CGFloat) = (62, 44)
     private static let sideHeight: CGFloat = 2.5
     private static let sideGap: CGFloat = 1.5
 
+    private enum Status { case broken, working, fixed }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 9) {
@@ -610,18 +504,17 @@ struct ResolveConflictsFeaturePreview: View {
                 Capsule().fill(.secondary).frame(width: 84, height: 4)
             }
             VStack(alignment: .leading, spacing: 7) {
-                ForEach(Self.fileWidths.indices, id: \.self) { index in
-                    if index == Self.conflictedIndex {
-                        conflictedRow(width: Self.fileWidths[index])
-                    } else {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 12)
-                            Capsule().fill(.tertiary).frame(width: Self.fileWidths[index], height: 4)
-                        }
-                    }
+                conflictRow
+                HStack(spacing: 6) {
+                    glyph("checkmark.circle.fill", color: AnyShapeStyle(.green), isWorking: false)
+                    Capsule().fill(.tertiary).frame(width: Self.passingWidth, height: 4)
+                }
+                HStack(spacing: 6) {
+                    glyph(
+                        symbol(for: checkStatus, broken: "xmark.circle.fill", working: Self.symbolName),
+                        color: color(for: checkStatus, broken: .red), isWorking: checkStatus == .working
+                    )
+                    Capsule().fill(.tertiary).frame(width: Self.failingWidth, height: 4)
                 }
             }
         }
@@ -645,51 +538,67 @@ struct ResolveConflictsFeaturePreview: View {
         .task(id: playback) { await play() }
     }
 
-    /// The glyph's frame is as tall as in the other rows, so the row keeps its height in every step.
-    /// Both sides share one stack that closes up and one of them fades, so the lines read as
-    /// merging into one rather than being swapped.
-    private func conflictedRow(width: CGFloat) -> some View {
-        let isResolved = step >= Self.lastStep
+    private var conflictStatus: Status { status(from: 0) }
+    private var checkStatus: Status { status(from: 2) }
+
+    private func status(from first: Int) -> Status {
+        if step >= first + 2 { return .fixed }
+        if step == first + 1 { return .working }
+        return .broken
+    }
+
+    /// Both sides share one stack that closes up as they fade, so the lines read as merging into
+    /// one rather than being swapped. The stack is as tall as a glyph, so the row keeps its height
+    /// in every step.
+    private var conflictRow: some View {
+        let isResolved = conflictStatus == .fixed
         return HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(color)
-                .contentTransition(.symbolEffect(.replace))
-                .symbolEffect(.pulse, isActive: step == 1 && !reduceMotion)
-                .frame(width: 12)
+            glyph(
+                symbol(for: conflictStatus, broken: "exclamationmark.triangle.fill", working: Self.conflictSymbolName),
+                color: color(for: conflictStatus, broken: .orange), isWorking: conflictStatus == .working
+            )
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(.tint)
-                    .frame(width: isResolved ? width : Self.sideWidths.ours, height: isResolved ? 4 : Self.sideHeight)
+                    .frame(width: isResolved ? Self.conflictWidth : Self.sideWidths.ours, height: isResolved ? 4 : Self.sideHeight)
                     .offset(y: isResolved ? 0 : -(Self.sideHeight + Self.sideGap) / 2)
                     .opacity(isResolved ? 0 : 1)
                 Capsule()
                     .fill(.orange)
-                    .frame(width: isResolved ? width : Self.sideWidths.theirs, height: isResolved ? 4 : Self.sideHeight)
+                    .frame(width: isResolved ? Self.conflictWidth : Self.sideWidths.theirs, height: isResolved ? 4 : Self.sideHeight)
                     .offset(y: isResolved ? 0 : (Self.sideHeight + Self.sideGap) / 2)
                     .opacity(isResolved ? 0 : 1)
                 Capsule()
                     .fill(.tertiary)
-                    .frame(width: width, height: 4)
+                    .frame(width: Self.conflictWidth, height: 4)
                     .opacity(isResolved ? 1 : 0)
             }
             .frame(height: 12)
         }
     }
 
-    private var symbol: String {
-        switch step {
-        case 0: "exclamationmark.triangle.fill"
-        case 1: Self.symbolName
-        default: "checkmark.circle.fill"
+    private func glyph(_ symbol: String, color: AnyShapeStyle, isWorking: Bool) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(color)
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.pulse, isActive: isWorking && !reduceMotion)
+            .frame(width: 12)
+    }
+
+    private func symbol(for status: Status, broken: String, working: String) -> String {
+        switch status {
+        case .broken: broken
+        case .working: working
+        case .fixed: "checkmark.circle.fill"
         }
     }
 
-    private var color: AnyShapeStyle {
-        switch step {
-        case 0: AnyShapeStyle(.orange)
-        case 1: AnyShapeStyle(.tint)
-        default: AnyShapeStyle(.green)
+    private func color(for status: Status, broken: Color) -> AnyShapeStyle {
+        switch status {
+        case .broken: AnyShapeStyle(broken)
+        case .working: AnyShapeStyle(.tint)
+        case .fixed: AnyShapeStyle(.green)
         }
     }
 
@@ -701,8 +610,8 @@ struct ResolveConflictsFeaturePreview: View {
         }
         withAnimation(.smooth(duration: 0.2)) { step = 0 }
         for next in 1...Self.lastStep {
-            // The agent's turn is held longer, since a merge takes a while.
-            do { try await Task.sleep(for: next == 1 ? .milliseconds(600) : .milliseconds(1100)) } catch { return }
+            // The agent's turn is held longer than the wait before it, since a fix takes a while.
+            do { try await Task.sleep(for: next.isMultiple(of: 2) ? .milliseconds(900) : .milliseconds(450)) } catch { return }
             guard isOn else { return }
             withAnimation(Motion.selection) { step = next }
         }
@@ -750,18 +659,10 @@ struct ResolveConflictsFeaturePreview: View {
     .frame(width: 640)
 }
 
-#Preview("Fix Failing Checks animation") {
+#Preview("Pull Request Fixes animation") {
     HStack(spacing: 16) {
-        FixChecksFeaturePreview(isOn: false)
-        FixChecksFeaturePreview(isOn: true)
-    }
-    .padding()
-}
-
-#Preview("Resolve Conflicts animation") {
-    HStack(spacing: 16) {
-        ResolveConflictsFeaturePreview(isOn: false)
-        ResolveConflictsFeaturePreview(isOn: true)
+        PullRequestFixesFeaturePreview(isOn: false)
+        PullRequestFixesFeaturePreview(isOn: true)
     }
     .padding()
 }

@@ -606,7 +606,7 @@ struct SidebarWorktreeMenu: View {
     private static func fixFailingChecksEntries(
         model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
     ) -> [SidebarMenuEntry] {
-        guard model.settings.fixChecksEnabled, pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
+        guard model.settings.pullRequestFixesEnabled, pullRequest.state == .open, case .failing = pullRequest.checkSummary else { return [] }
         return agentEntries(
             model: model, worktree: worktree, isMissing: isMissing, title: String(localized: "Fix Failing Checks"),
             newSessionTitle: { String(localized: "Fix Failing Checks in New \($0) Session") }, symbol: "wrench.adjustable"
@@ -617,7 +617,7 @@ struct SidebarWorktreeMenu: View {
     private static func resolveConflictsEntries(
         model: AppModel, worktree: Worktree, pullRequest: GitPullRequest, isMissing: Bool
     ) -> [SidebarMenuEntry] {
-        guard model.settings.resolveConflictsEnabled, pullRequest.hasConflicts else { return [] }
+        guard model.settings.pullRequestFixesEnabled, pullRequest.hasConflicts else { return [] }
         return agentEntries(
             model: model, worktree: worktree, isMissing: isMissing, title: String(localized: "Resolve Conflicts"),
             newSessionTitle: { String(localized: "Resolve Conflicts in New \($0) Session") }, symbol: "arrow.triangle.merge"

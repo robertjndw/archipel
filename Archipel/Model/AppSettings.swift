@@ -378,24 +378,17 @@ final class AppSettings {
         suggestionsEnabled && self[keyPath: kind.isOn] && kind.isSupported(by: suggestionsProvider)
     }
 
-    // MARK: Fix Failing Checks
+    // MARK: Pull Request Fixes
 
     /// On by default, unlike the other features: sending failing checks to an agent was there before
     /// it could be turned off, and an update shouldn't take it away.
-    var fixChecksEnabled: Bool {
-        didSet { defaults.set(fixChecksEnabled, forKey: Key.fixChecksEnabled) }
+    var pullRequestFixesEnabled: Bool {
+        didSet { defaults.set(pullRequestFixesEnabled, forKey: Key.pullRequestFixesEnabled) }
     }
 
     /// Added to the end of every prompt that sends failing checks. Empty adds nothing.
     var fixChecksInstructions: String {
         didSet { defaults.set(fixChecksInstructions, forKey: Key.fixChecksInstructions) }
-    }
-
-    // MARK: Resolve Conflicts
-
-    /// Off by default, like every feature that came after the Features pane.
-    var resolveConflictsEnabled: Bool {
-        didSet { defaults.set(resolveConflictsEnabled, forKey: Key.resolveConflictsEnabled) }
     }
 
     /// How the agent is told to bring the branch up to date with its base.
@@ -560,9 +553,8 @@ final class AppSettings {
         suggestsCommitMessages = bool(Key.suggestsCommitMessages, true)
         suggestsSessionTitles = bool(Key.suggestsSessionTitles, true)
         suggestsNotificationText = bool(Key.suggestsNotificationText, true)
-        fixChecksEnabled = bool(Key.fixChecksEnabled, true)
+        pullRequestFixesEnabled = bool(Key.pullRequestFixesEnabled, true)
         fixChecksInstructions = defaults.string(forKey: Key.fixChecksInstructions) ?? ""
-        resolveConflictsEnabled = bool(Key.resolveConflictsEnabled, false)
         resolveConflictsStrategy = defaults.string(forKey: Key.resolveConflictsStrategy).flatMap(ConflictPrompt.Strategy.init) ?? .merge
         resolveConflictsInstructions = defaults.string(forKey: Key.resolveConflictsInstructions) ?? ""
         let presets = defaults.data(forKey: Key.launchPresets)
@@ -640,9 +632,10 @@ final class AppSettings {
         static let suggestsCommitMessages = "settings.suggestions.commitMessages"
         static let suggestsSessionTitles = "settings.suggestions.sessionTitles"
         static let suggestsNotificationText = "settings.suggestions.notificationText"
-        static let fixChecksEnabled = "settings.fixChecks.enabled"
+        /// Named for failing checks alone, as the feature once was. Kept so that whoever turned it
+        /// off finds it still off.
+        static let pullRequestFixesEnabled = "settings.fixChecks.enabled"
         static let fixChecksInstructions = "settings.fixChecks.instructions"
-        static let resolveConflictsEnabled = "settings.resolveConflicts.enabled"
         static let resolveConflictsStrategy = "settings.resolveConflicts.strategy"
         static let resolveConflictsInstructions = "settings.resolveConflicts.instructions"
     }

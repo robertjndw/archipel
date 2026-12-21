@@ -27,7 +27,7 @@ extension AppModel {
 
     /// Sends every failing check of the worktree's pull request, with its unresolved review threads.
     func fixFailingChecks(in worktreeID: Worktree.ID, to target: AgentSendTarget) {
-        guard settings.fixChecksEnabled, let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
+        guard settings.pullRequestFixesEnabled, let pullRequest = gitState(for: worktreeID)?.pullRequest else { return }
         let failed = pullRequest.checks.filter { $0.status == .failed }
         sendPullRequestFeedback(in: worktreeID, checks: failed, threads: nil, to: target)
     }
@@ -42,7 +42,7 @@ extension AppModel {
         guard let worktree = workspace.worktree(id: worktreeID), let state = gitState(for: worktreeID),
               let pullRequest = state.pullRequest, pullRequest.state == .open,
               !isSendingPullRequestFeedback(in: worktreeID),
-              checks.isEmpty || settings.fixChecksEnabled
+              checks.isEmpty || settings.pullRequestFixesEnabled
         else { return }
         // Read before the logs download, like the agent below.
         let instructions = settings.fixChecksInstructions
@@ -102,7 +102,7 @@ extension AppModel {
     /// Asking git for the files can fail, for example offline; the prompt then names the base branch
     /// alone and the agent finds the files itself, so a failure never holds the send back.
     func resolveConflicts(in worktreeID: Worktree.ID, to target: AgentSendTarget) {
-        guard settings.resolveConflictsEnabled, workspace.worktree(id: worktreeID) != nil,
+        guard settings.pullRequestFixesEnabled, workspace.worktree(id: worktreeID) != nil,
               let state = gitState(for: worktreeID), let pullRequest = state.pullRequest, pullRequest.hasConflicts,
               !isSendingPullRequestFeedback(in: worktreeID)
         else { return }

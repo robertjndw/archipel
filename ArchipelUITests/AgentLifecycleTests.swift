@@ -464,7 +464,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         let stub = try sandbox.installRecordingAgentStub(named: "claude")
         try launch(
             with: repository.workspace(sessions: [.claude()]),
-            arguments: ["-settings.showsPullRequests", "YES", "-settings.resolveConflicts.enabled", "YES"]
+            arguments: ["-settings.showsPullRequests", "YES"]
         )
 
         let started = try waitForLaunch(1, recordedIn: stub.launches)
