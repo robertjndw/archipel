@@ -76,6 +76,8 @@ struct NotificationSettingsView: View {
                         Text("What your agents are doing stays in view while you work in other apps. Allow or Deny right from it.")
                     }
                     .accessibilityIdentifier("settings.liveActivity.enabled")
+                } header: {
+                    Text("Live Activity")
                 }
             }
 
