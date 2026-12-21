@@ -50,7 +50,7 @@ extension AppModel {
 
     /// Buttons only where the app knows how to answer: an agent prompt, not a shell or a script (which
     /// always runs as one), since those could take a reply as a command.
-    private func notificationCategory(for session: Session, activity: SessionActivity) -> AttentionNotifier.Category? {
+    func notificationCategory(for session: Session, activity: SessionActivity) -> AttentionNotifier.Category? {
         let agent = effectiveAgent(for: session)
         guard agent.acceptsPrompts else { return nil }
         // A banner that does not show all of what is asked, or cannot say which of several
@@ -78,14 +78,21 @@ extension AppModel {
     /// that no longer matches what the notification was about opens the session instead, so the user
     /// sees what is really there rather than having a keypress land on a different prompt.
     func answer(_ response: AttentionNotifier.Response) {
+        guard notifier.isCurrent(response) else { return bringForward(response.sessionID) }
+        answer(response, about: notifier.request(answeredBy: response))
+    }
+
+    /// Also for the Live Activity's buttons, which carry their own token. `request` is the one the
+    /// user was shown.
+    func answer(_ response: AttentionNotifier.Response, about request: SessionActivity.PendingRequest?) {
         let id = response.sessionID
         let current = activity(for: id)
         let status = current.status
         guard let session = workspace.session(id: id), effectiveAgent(for: session).acceptsPrompts,
-              notifier.isCurrent(response), AttentionNotifier.statusKey(status) == response.status,
+              AttentionNotifier.statusKey(status) == response.status,
               // The banner named one request. Another may have taken its place without the status
               // changing, and the key would then answer something the user never read.
-              notifier.request(answeredBy: response) == current.pendingRequest,
+              request == current.pendingRequest,
               !current.needsUser || current.canAnswerUnseen
         else { return bringForward(id) }
         if let chat = chats[id] { return answer(response, in: chat, status: status) }

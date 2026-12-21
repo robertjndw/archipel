@@ -11,6 +11,9 @@
 	<string>M+kcDmMiIktS7NiEG47oMngB50kLDYfxa87DQDu7yB4=</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
+	<!-- Without this the system refuses to start a Live Activity. Its views are in the ArchipelLiveActivity extension. -->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<!-- A tab being dragged between panes, a project being reordered in the sidebar and an island in the switcher. See TabDragItem. -->
 	<key>UTExportedTypeDeclarations</key>
 	<array>

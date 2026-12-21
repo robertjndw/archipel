@@ -268,6 +268,8 @@ final class AppModel {
     /// in a shell tab. In registry order.
     let userSettingsHooks: [UserSettingsHooksController]
     let notifier = AttentionNotifier()
+    /// Inert unless `startLiveActivity()` is called, which only the real init does.
+    let liveActivity = LiveActivityController()
     /// Most recently focused tabs first, for Ctrl-Tab. Not observed: nothing on screen draws from it
     /// until the switcher opens, and it changes on every focus move.
     @ObservationIgnored private(set) var recentTabs = RecentTabs(
@@ -416,6 +418,7 @@ final class AppModel {
         notifier.onOpenSession = { [weak self] id in self?.jump(to: id) }
         notifier.onResponse = { [weak self] response in self?.answer(response) }
         notifier.start()
+        startLiveActivity()
         observeActivation()
         observeWindows()
         Task { [weak self, messages = hookServer.messages] in
@@ -718,6 +721,7 @@ final class AppModel {
         }
         isAppActive = true
         terminalApp?.setAppFocused(true)
+        liveActivity.appDidBecomeActive()
         playAwaitedPulses()
         // Coming back to the app does not mark anything as seen: the window may have been in front
         // all along with nobody at the desk. Clicking or typing into a session does; see
@@ -2556,6 +2560,7 @@ final class AppModel {
 
     func shutDown() {
         isShuttingDown = true
+        liveActivity.endBeforeQuitting()
         saveNow()
         reviewComments.saveNow()
         hookServer.stop()

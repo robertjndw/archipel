@@ -145,6 +145,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // empty state kept dark text on a light sidebar.
     func applicationWillFinishLaunching(_ notification: Notification) {
         model?.applyAppearance()
+        // Taken over from SwiftUI before launch delivers any: SwiftUI answers a URL by opening a
+        // window, and a window made for no place flashes up before StrayWindowCloser closes it.
+        // The scheme is not registered either, so a click in a Debug build's Live Activity cannot
+        // open the installed app; the system hands the URL to the app that owns the activity.
+        if #available(macOS 27.3, *) {
+            NSAppleEventManager.shared().setEventHandler(
+                self,
+                andSelector: #selector(handleGetURL(_:withReplyEvent:)),
+                forEventClass: AEEventClass(kInternetEventClass),
+                andEventID: AEEventID(kAEGetURL)
+            )
+        }
+    }
+
+    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        guard let string = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
+              let url = URL(string: string), WorkspaceActivityLink.isOurs(url)
+        else { return }
+        model?.openFromLiveActivity(url)
+    }
+
+    /// A click on the Live Activity where its views set no URL. Claimed here so SwiftUI does not
+    /// open a window for it.
+    func application(_ application: NSApplication, willContinueUserActivityWithType userActivityType: String) -> Bool {
+        userActivityType == WorkspaceActivityLink.userActivityType
+    }
+
+    func application(
+        _ application: NSApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        guard userActivity.activityType == WorkspaceActivityLink.userActivityType else { return false }
+        model?.openFromLiveActivity(nil)
+        return true
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

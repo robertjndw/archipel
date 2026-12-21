@@ -279,6 +279,13 @@ final class AppSettings {
         defaults.set(token, forKey: Key.trustedHookToken(agentID))
     }
 
+    // MARK: Live Activity
+
+    /// Experimental, so off unless turned on. Off, Archipel does not talk to ActivityKit at all.
+    var liveActivityEnabled: Bool {
+        didSet { defaults.set(liveActivityEnabled, forKey: Key.liveActivityEnabled) }
+    }
+
     // MARK: Orchestrator
 
     /// Experimental, so off unless turned on. Off only hides the ways to start a run. Runs that
@@ -534,6 +541,7 @@ final class AppSettings {
         suppressesNotificationsWhileActive = bool(Key.suppressesNotificationsWhileActive, false)
         holdsNotificationsWhileSharingScreen = bool(Key.holdsNotificationsWhileSharingScreen, true)
         agentPreferences = defaults.data(forKey: Key.agentPreferences).map(AgentPreferences.decodeAll(from:)) ?? [:]
+        liveActivityEnabled = bool(Key.liveActivityEnabled, false)
         // Seeded only while the key is missing, so a list the user emptied stays empty. Data that
         // no longer decodes also falls back to the defaults rather than losing the menu.
         orchestratorEnabled = bool(Key.orchestratorEnabled, false)
@@ -616,6 +624,7 @@ final class AppSettings {
         static let launchPresets = "settings.launchPresets"
         static let defaultPresetIDs = "settings.defaultPresetIDs"
         static let agentPreferences = "settings.agentPreferences"
+        static let liveActivityEnabled = "settings.liveActivity.enabled"
         static let orchestratorEnabled = "settings.orchestrator.enabled"
         static let orchestratorEffort = "settings.orchestrator.effort"
         static let orchestratorAutonomy = "settings.orchestrator.autonomy"
