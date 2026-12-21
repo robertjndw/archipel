@@ -189,7 +189,10 @@ jobs:
 
       - name: Build GhosttyKit
         if: steps.ghostty-cache.outputs.cache-hit != 'true'
-        run: ./scripts/build-ghostty.sh
+        # Ghostty compiles Metal shaders, and the runner's Xcode ships without the Metal Toolchain.
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          ./scripts/build-ghostty.sh
 
       - name: Import the Developer ID certificate
         if: env.HAS_DEVELOPER_ID == 'true'

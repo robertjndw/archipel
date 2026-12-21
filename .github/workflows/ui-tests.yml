@@ -41,7 +41,10 @@ jobs:
 
       - name: Build GhosttyKit
         if: steps.ghostty-cache.outputs.cache-hit != 'true'
-        run: ./scripts/build-ghostty.sh
+        # Ghostty compiles Metal shaders, and the runner's Xcode ships without the Metal Toolchain.
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          ./scripts/build-ghostty.sh
 
       - name: Run the UI tests
         run: ./scripts/ui-tests.sh
