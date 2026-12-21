@@ -53,7 +53,7 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Hidden rather than disabled: while the list spans every island there is no current one to move from.
             if !window.showsOnlyNeedsMe {
-                IslandSwitcher(swipe: swipe)
+                IslandSwitcher()
                     .popoverTip(window.isActive ? SidebarTips.group.currentTip as? IslandSwipeTip : nil, arrowEdge: .top)
                     .tipViewStyle(CompactTipStyle())
                     .transition(switcherSwap)

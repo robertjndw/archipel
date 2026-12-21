@@ -15,8 +15,6 @@ import SwiftUI
 /// its icon too. The longest, not its own: otherwise only the islands with short names would get
 /// one. The row scrolls only when the icons alone do not fit.
 struct IslandSwitcher: View {
-    /// Where the sidebar is heading, which the highlight follows. Without it, the selection.
-    var swipe: IslandSwipeState?
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var window
     @State private var editor: IslandEditor.Mode?
@@ -34,6 +32,9 @@ struct IslandSwitcher: View {
     /// A switch mounts the new island's panes, which blocks the main thread. An animation started
     /// together with the switch froze for that time and then jumped to its end. Started after the
     /// main thread is free again, the name animates over its full length.
+    ///
+    /// The highlight follows this too. Sent off with the lists, it got to the new island while
+    /// the row still showed the old one as selected.
     @State private var drawnID: Island.ID?
 
     private final class Widths {
@@ -51,10 +52,8 @@ struct IslandSwitcher: View {
     var body: some View {
         let islands = model.workspace.islands
         let selectedID = window.selectedIsland?.id
-        let drawnID = drawnID ?? selectedID
-        // Known the moment a switch starts, while the selection only follows once the model has
-        // changed and the views have caught up.
-        let headingID = swipe?.heading.flatMap { model.workspace.island(id: $0) }?.id ?? selectedID
+        // After its island is deleted there is nothing left to draw, so the row moves on at once.
+        let drawnID = drawnID.flatMap { model.workspace.island(id: $0) }?.id ?? selectedID
         let summaries = model.islandSummaries()
         let isSwitching = islands.count > 1
 
@@ -63,13 +62,13 @@ struct IslandSwitcher: View {
         ViewThatFits(in: .horizontal) {
             row(islands, selectedID: drawnID, summaries: summaries, showsName: showsName)
                 .background {
-                    if isSwitching { highlight(islands, headingID: headingID, summaries: summaries, showsName: showsName) }
+                    if isSwitching { highlight(islands, selectedID: drawnID, summaries: summaries, showsName: showsName) }
                 }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     row(islands, selectedID: drawnID, summaries: summaries, showsName: false)
                         .background(alignment: .leading) {
-                            if isSwitching { highlight(islands, headingID: headingID, summaries: summaries, showsName: false) }
+                            if isSwitching { highlight(islands, selectedID: drawnID, summaries: summaries, showsName: false) }
                         }
                 }
                 // .hidden still shows a scroller when the system is set to always show them.
@@ -208,7 +207,7 @@ struct IslandSwitcher: View {
         }
     }
 
-    /// The fill under the island the sidebar is heading to.
+    /// The fill under the island the row draws as selected.
     ///
     /// It needs to know where that island's button ends up, and the row cannot say: its buttons
     /// change width over the animation, so their frames arrive a frame at a time. So the row is
@@ -218,15 +217,15 @@ struct IslandSwitcher: View {
     ///
     /// One fill behind the whole row rather than a matchedGeometryEffect, which would be declared
     /// twice here, once in each ViewThatFits variant, with the two sources fighting over the frame.
-    private func highlight(_ islands: [Island], headingID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool) -> some View {
-        let tint = islands.first { $0.id == headingID }?.tint.color
-        return row(islands, selectedID: headingID, summaries: summaries, showsName: showsName, isTemplate: true)
+    private func highlight(_ islands: [Island], selectedID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool) -> some View {
+        let tint = islands.first { $0.id == selectedID }?.tint.color
+        return row(islands, selectedID: selectedID, summaries: summaries, showsName: showsName, isTemplate: true)
             .opacity(0)
             .backgroundPreferenceValue(SelectedIslandBounds.self) { anchor in
                 GeometryReader { proxy in
-                    if let anchor, let tint, let headingID {
+                    if let anchor, let tint, let selectedID {
                         // A fill and nothing else, like the Files/Changes switcher's.
-                        IslandPill(frame: proxy[anchor], color: tint.opacity(0.18), island: headingID, slides: !reduceMotion)
+                        IslandPill(frame: proxy[anchor], color: tint.opacity(0.18), island: selectedID, slides: !reduceMotion)
                     }
                 }
             }
@@ -405,8 +404,9 @@ struct StatusDot: View {
 }
 
 /// The switcher's highlight as a layer. Its slide from one island to the next is handed to Core
-/// Animation, like the lists' above it, so the two move as one while the app is busy with the
-/// switch. Any other change of its frame, like a sidebar being resized, is followed at once.
+/// Animation with the spring the row's names use, so it keeps moving if the app is still busy
+/// with the switch. Any other change of its frame, like a sidebar being resized, is followed at
+/// once.
 private struct IslandPill: NSViewRepresentable {
     let frame: CGRect
     let color: Color

@@ -66,11 +66,6 @@ final class IslandSwipeState {
 
     fileprivate var isMoving: Bool { springCount > 0 || ownsGesture }
 
-    /// The island the sidebar shows or is on its way to. It changes the moment a switch starts,
-    /// ahead of the model's selection, which is what lets the switcher's highlight leave together
-    /// with the lists.
-    var heading: Island.ID? { anchor }
-
     /// Where the strip is right now, as it is on screen.
     fileprivate var offset: Double {
         held + (surface?.springOffset ?? 0) + launching.reduce(0) { $0 + $1.position }
