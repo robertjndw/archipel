@@ -81,11 +81,11 @@
 /* Begin PBXFileReference section */
 		AA0000000000000000000301 /* Archipel.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Archipel.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000302 /* archipel-hook */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-hook"; sourceTree = BUILT_PRODUCTS_DIR; };
-		AA0000000000000000000307 /* archipel-cli */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-cli"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000303 /* ghostty */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ghostty; path = "Vendor/ghostty-resources/ghostty"; sourceTree = "<group>"; };
 		AA0000000000000000000304 /* terminfo */ = {isa = PBXFileReference; lastKnownFileType = folder; name = terminfo; path = "Vendor/ghostty-resources/terminfo"; sourceTree = "<group>"; };
 		AA0000000000000000000305 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Signing.xcconfig; path = Configs/Signing.xcconfig; sourceTree = "<group>"; };
 		AA0000000000000000000306 /* ArchipelUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ArchipelUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000307 /* archipel-cli */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-cli"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */

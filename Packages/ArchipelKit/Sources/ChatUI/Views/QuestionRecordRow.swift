@@ -93,7 +93,7 @@ struct QuestionRecordRow: View {
     }
 
     /// A question of several lines is named by its first; the rest is in the help.
-    static func firstLine(of text: String) -> String {
+    nonisolated static func firstLine(of text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.split(whereSeparator: \.isNewline).first.map(String.init) ?? trimmed
     }

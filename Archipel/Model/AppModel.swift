@@ -402,7 +402,7 @@ final class AppModel {
             try hookServer.start()
             ownsHookSocket = true
         } catch {
-            problems.append(String(localized: "Agent status reporting couldn't start (\(error)), so the sidebar can't show whether agents are working, waiting or done."))
+            problems.append(String(localized: "Agent status reporting couldn't start (\(String(describing: error))), so the sidebar can't show whether agents are working, waiting or done."))
         }
         if settings.commandLineToolEnabled, let failure = startControlServer() { problems.append(failure) }
         // Before anything below starts git. A few milliseconds, once.
