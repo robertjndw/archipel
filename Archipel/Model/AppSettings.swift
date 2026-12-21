@@ -281,7 +281,7 @@ final class AppSettings {
 
     // MARK: Live Activity
 
-    /// Experimental, so off unless turned on. Off, Archipel does not talk to ActivityKit at all.
+    /// Off, Archipel does not talk to ActivityKit at all. Before macOS 27.3 it does nothing either way.
     var liveActivityEnabled: Bool {
         didSet { defaults.set(liveActivityEnabled, forKey: Key.liveActivityEnabled) }
     }
@@ -541,7 +541,7 @@ final class AppSettings {
         suppressesNotificationsWhileActive = bool(Key.suppressesNotificationsWhileActive, false)
         holdsNotificationsWhileSharingScreen = bool(Key.holdsNotificationsWhileSharingScreen, true)
         agentPreferences = defaults.data(forKey: Key.agentPreferences).map(AgentPreferences.decodeAll(from:)) ?? [:]
-        liveActivityEnabled = bool(Key.liveActivityEnabled, false)
+        liveActivityEnabled = bool(Key.liveActivityEnabled, true)
         // Seeded only while the key is missing, so a list the user emptied stays empty. Data that
         // no longer decodes also falls back to the defaults rather than losing the menu.
         orchestratorEnabled = bool(Key.orchestratorEnabled, false)

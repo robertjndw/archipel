@@ -8,25 +8,14 @@ enum Feature: String, CaseIterable, Identifiable {
     case orchestrator
     case suggestions
     case pullRequestFixes
-    case liveActivity
 
     var id: Self { self }
-
-    /// What the pane lists: Live Activities came to the Mac with macOS 27.3.
-    static var offered: [Feature] {
-        allCases.filter { feature in
-            guard feature == .liveActivity else { return true }
-            if #available(macOS 27.3, *) { return true }
-            return false
-        }
-    }
 
     var title: String {
         switch self {
         case .orchestrator: String(localized: "Orchestrator")
         case .suggestions: String(localized: "Smart Suggestions")
         case .pullRequestFixes: String(localized: "Pull Request Fixes")
-        case .liveActivity: String(localized: "Live Activity")
         }
     }
 
@@ -38,8 +27,6 @@ enum Feature: String, CaseIterable, Identifiable {
             String(localized: "Branches get real names, commits a message, sessions a title and notifications a plain sentence, written on this Mac by Apple Intelligence or by a model of one of your agents.")
         case .pullRequestFixes:
             String(localized: "When a pull request's checks fail or it conflicts with its base branch, one click sends an agent the failing logs and review comments, or the conflicting files and how to update the branch.")
-        case .liveActivity:
-            String(localized: "What your agents are doing stays in the menu bar while you work in other apps, and an agent asking for approval can be allowed or denied right there. Experimental, expect bugs.")
         }
     }
 
@@ -48,7 +35,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorTab.symbolName
         case .suggestions: SuggestionsFeaturePreview.symbolName
         case .pullRequestFixes: PullRequestFixesFeaturePreview.symbolName
-        case .liveActivity: LiveActivityFeaturePreview.symbolName
         }
     }
 
@@ -57,7 +43,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: .indigo
         case .suggestions: .purple
         case .pullRequestFixes: .orange
-        case .liveActivity: .teal
         }
     }
 
@@ -67,7 +52,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: \.orchestratorEnabled
         case .suggestions: \.suggestionsEnabled
         case .pullRequestFixes: \.pullRequestFixesEnabled
-        case .liveActivity: \.liveActivityEnabled
         }
     }
 
@@ -77,7 +61,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: "settings.orchestrator.enabled"
         case .suggestions: "settings.suggestions.enabled"
         case .pullRequestFixes: "settings.fixChecks.enabled"
-        case .liveActivity: "settings.liveActivity.enabled"
         }
     }
 
@@ -87,7 +70,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: true
         case .suggestions: true
         case .pullRequestFixes: true
-        case .liveActivity: false
         }
     }
 
@@ -96,7 +78,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorFeaturePreview(isOn: isOn)
         case .suggestions: SuggestionsFeaturePreview(isOn: isOn)
         case .pullRequestFixes: PullRequestFixesFeaturePreview(isOn: isOn)
-        case .liveActivity: LiveActivityFeaturePreview(isOn: isOn)
         }
     }
 
@@ -105,7 +86,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: OrchestratorSettingsView()
         case .suggestions: SuggestionsSettingsView()
         case .pullRequestFixes: PullRequestFixesSettingsView()
-        case .liveActivity: EmptyView()
         }
     }
 
@@ -115,7 +95,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: AnyHashable(settings.orchestratorEnabled)
         case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
         case .pullRequestFixes: AnyHashable(settings.pullRequestFixesEnabled)
-        case .liveActivity: AnyHashable(settings.liveActivityEnabled)
         }
     }
 
@@ -126,7 +105,6 @@ enum Feature: String, CaseIterable, Identifiable {
         case .orchestrator: return nil
         case .suggestions: return await model.suggestionsUnavailableReason()
         case .pullRequestFixes: return nil
-        case .liveActivity: return nil
         }
     }
 }
@@ -138,7 +116,7 @@ struct FeatureSettingsView: View {
 
     var body: some View {
         Form {
-            ForEach(Feature.offered) { feature in
+            ForEach(Feature.allCases) { feature in
                 Section {
                     FeatureCard(feature: feature, settings: model.settings) { optionsFor = feature }
                 }
@@ -640,119 +618,6 @@ struct PullRequestFixesFeaturePreview: View {
     }
 }
 
-/// The menu bar in miniature. The islands glyph gives way to the activity, which then opens to show
-/// an agent waiting for approval with its two buttons. It plays when the feature is turned on and
-/// again on hover. Off, it waits in gray.
-struct LiveActivityFeaturePreview: View {
-    static let symbolName = "menubar.rectangle"
-
-    let isOn: Bool
-    @State private var step: Int
-    @State private var playback = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(isOn: Bool) {
-        self.isOn = isOn
-        // Opened with the feature on, the activity shows open instead of playing every time.
-        _step = State(initialValue: isOn ? Self.lastStep : 0)
-    }
-
-    /// The glyph alone, then the activity in the menu bar, then opened.
-    private static let lastStep = 2
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-        VStack(alignment: .trailing, spacing: 6) {
-            menuBar
-            if step == Self.lastStep {
-                expanded
-                    .transition(.scale(scale: 0.6, anchor: .topTrailing).combined(with: .opacity))
-            }
-        }
-        .padding(8)
-        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topTrailing)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .saturation(isOn ? 1 : 0)
-        .opacity(isOn ? 1 : 0.6)
-        .animation(reduceMotion ? nil : .smooth, value: isOn)
-        .onChange(of: isOn) {
-            if isOn {
-                playback += 1
-            } else {
-                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
-            }
-        }
-        .onHover { inside in
-            if inside, isOn, step == Self.lastStep { playback += 1 }
-        }
-        .task(id: playback) { await play() }
-    }
-
-    private var menuBar: some View {
-        HStack(spacing: 6) {
-            Capsule().fill(.quaternary).frame(width: 18, height: 4)
-            Capsule().fill(.quaternary).frame(width: 12, height: 4)
-            Spacer(minLength: 0)
-            if step == 0 {
-                Image(.menuBarIslands)
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(height: 8)
-                    .foregroundStyle(.secondary)
-                    .transition(.blurReplace)
-            } else {
-                HStack(spacing: 4) {
-                    Circle().fill(.orange).frame(width: 5, height: 5)
-                    Capsule().fill(.secondary).frame(width: 22, height: 3)
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 12)
-                .background(.quaternary, in: .capsule)
-                .transition(.blurReplace)
-            }
-            Capsule().fill(.quaternary).frame(width: 14, height: 4)
-        }
-        .frame(height: 14)
-    }
-
-    private var expanded: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
-                Image(systemName: "hand.raised.fill")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Capsule().fill(.secondary).frame(width: 48, height: 4)
-            }
-            Capsule().fill(.tertiary).frame(width: 70, height: 3)
-            HStack(spacing: 4) {
-                Capsule().fill(.quaternary).frame(width: 34, height: 11)
-                Capsule().fill(.tint).frame(width: 34, height: 11)
-            }
-        }
-        .padding(8)
-        .frame(width: 100, alignment: .leading)
-        .background(.background.secondary, in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-    }
-
-    private func play() async {
-        guard playback > 0, isOn else { return }
-        if reduceMotion {
-            step = Self.lastStep
-            return
-        }
-        withAnimation(.smooth(duration: 0.2)) { step = 0 }
-        for next in 1...Self.lastStep {
-            do { try await Task.sleep(for: .milliseconds(next == 1 ? 450 : 700)) } catch { return }
-            guard isOn else { return }
-            withAnimation(Motion.selection) { step = next }
-        }
-    }
-}
-
 #if DEBUG
 #Preview("Features") {
     FeatureSettingsView()
@@ -798,14 +663,6 @@ struct LiveActivityFeaturePreview: View {
     HStack(spacing: 16) {
         PullRequestFixesFeaturePreview(isOn: false)
         PullRequestFixesFeaturePreview(isOn: true)
-    }
-    .padding()
-}
-
-#Preview("Live Activity animation") {
-    HStack(spacing: 16) {
-        LiveActivityFeaturePreview(isOn: false)
-        LiveActivityFeaturePreview(isOn: true)
     }
     .padding()
 }
