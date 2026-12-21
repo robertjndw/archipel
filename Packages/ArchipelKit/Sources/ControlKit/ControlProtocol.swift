@@ -10,6 +10,10 @@ public enum ControlProtocol {
     public static let version = 1
     /// The socket's name in the app's support directory, next to the hook socket.
     public static let socketName = "control.sock"
+    /// The socket that sessions bounded to their worktree are given instead, next to the other.
+    /// The app tells the two apart by which one a request came in on, since nothing in a request
+    /// can be trusted to say where it came from, and bounded sessions' sandboxes deny the other.
+    public static let boundedSocketName = "control-bounded.sock"
     /// Names the socket for what the app starts, so a command reaches the app its session runs in
     /// and not another build that is open beside it.
     public static let socketVariable = "ARCHIPEL_CONTROL_SOCKET"

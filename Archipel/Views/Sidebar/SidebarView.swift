@@ -535,4 +535,14 @@ private struct SidebarPreview: View {
     SidebarPreview(model: .preview())
         .preferredColorScheme(.dark)
 }
+
+// Blog is kept to its worktrees, Orbit has full access.
+#Preview("Boundary") {
+    SidebarPreview(model: .boundaryPreview())
+}
+
+#Preview("Boundary, dark") {
+    SidebarPreview(model: .boundaryPreview())
+        .preferredColorScheme(.dark)
+}
 #endif

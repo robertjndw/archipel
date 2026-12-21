@@ -108,6 +108,9 @@ public final class ChatSession {
     var connectedCapabilities: AgentCapabilities?
     /// What the latest launch started, for building a terminal sign-in from it.
     @ObservationIgnored var resolvedLaunch: ChatLaunch?
+    /// Whether the latest launch put the agent in the app's sandbox. Observed, unlike
+    /// `resolvedLaunch`, so the mode in the bar follows a relaunch under another boundary.
+    public internal(set) var isBounded = false
     /// Set by `retry(afterSignIn: true)` until it is known whether the agent took the sign-in, so
     /// one that did not can say so instead of silently asking again.
     @ObservationIgnored var isCheckingSignIn = false

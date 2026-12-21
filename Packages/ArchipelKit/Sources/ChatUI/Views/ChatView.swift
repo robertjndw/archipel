@@ -107,6 +107,7 @@ public struct ChatView: View {
             .environment(\.chatAgentSymbol, agentSymbol)
             .environment(\.chatWorkingDirectory, session.configuration?.workingDirectory)
             .environment(\.chatAgentName, session.agentName)
+            .environment(\.chatIsBounded, session.isBounded)
             .environment(\.chatPresentation, presentation)
             .environment(\.chatDiffCache, session.diffCache)
             .environment(\.chatImageCache, session.imageCache)

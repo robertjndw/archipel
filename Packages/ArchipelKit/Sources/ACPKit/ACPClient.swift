@@ -97,22 +97,22 @@ public final class ACPClient: Sendable {
     }
 
     /// Starts a session in `cwd`, an absolute path. May fail with `isAuthenticationRequired`.
-    public func newSession(cwd: String, mcpServers: [MCPServer] = []) async throws -> NewSessionResponse {
-        try await connection.request(ACPMethod.sessionNew, params: NewSessionRequest(cwd: cwd, mcpServers: mcpServers), returning: NewSessionResponse.self)
+    public func newSession(cwd: String, mcpServers: [MCPServer] = [], meta: JSONValue? = nil) async throws -> NewSessionResponse {
+        try await connection.request(ACPMethod.sessionNew, params: NewSessionRequest(cwd: cwd, mcpServers: mcpServers, meta: meta), returning: NewSessionResponse.self)
     }
 
     /// Reopens a session with its history, which the agent replays as updates before answering.
     /// Only when the agent advertises `loadSession`. `events` brackets the replay with
     /// `.replayStarted` and `.sessionLoaded`; go by those, since this method can return before
     /// the last replayed update is read.
-    public func loadSession(id: String, cwd: String, mcpServers: [MCPServer] = []) async throws -> SessionSetup {
-        try await connection.loadSession(ExistingSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcpServers))
+    public func loadSession(id: String, cwd: String, mcpServers: [MCPServer] = [], meta: JSONValue? = nil) async throws -> SessionSetup {
+        try await connection.loadSession(ExistingSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcpServers, meta: meta))
     }
 
     /// Reopens a session without replaying its history. Only when the agent advertises
     /// `sessionCapabilities.resume`.
-    public func resumeSession(id: String, cwd: String, mcpServers: [MCPServer] = []) async throws -> SessionSetup {
-        try await connection.request(ACPMethod.sessionResume, params: ExistingSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcpServers), returning: SessionSetup.self)
+    public func resumeSession(id: String, cwd: String, mcpServers: [MCPServer] = [], meta: JSONValue? = nil) async throws -> SessionSetup {
+        try await connection.request(ACPMethod.sessionResume, params: ExistingSessionRequest(sessionId: id, cwd: cwd, mcpServers: mcpServers, meta: meta), returning: SessionSetup.self)
     }
 
     /// Ends a session on the agent's side. Only when the agent advertises `sessionCapabilities.close`.

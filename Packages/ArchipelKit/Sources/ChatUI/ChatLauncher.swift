@@ -8,11 +8,18 @@ public struct ChatLaunch: Sendable, Equatable {
     public var arguments: [String]
     /// Variables to set on top of the inherited environment. Always holds `PATH`.
     public var environment: [String: String]
+    /// Sent as `_meta` with every request that sets up the chat's session. Nil unless the launch
+    /// was bounded by an agent that asks for one (`ACPSupport.boundedSessionMeta`).
+    public var sessionMeta: JSONValue?
+    /// True once `wrapped(profile:)` put the launch in the app's sandbox.
+    public var isBounded: Bool
 
-    public init(executable: URL, arguments: [String] = [], environment: [String: String] = [:]) {
+    public init(executable: URL, arguments: [String] = [], environment: [String: String] = [:], sessionMeta: JSONValue? = nil, isBounded: Bool = false) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
+        self.sessionMeta = sessionMeta
+        self.isBounded = isBounded
     }
 
     /// The command for a terminal-type sign-in method: this launch with the method's `args`
@@ -29,6 +36,30 @@ public struct ChatLaunch: Sendable, Equatable {
             launch.environment[name] = value
         }
         return launch
+    }
+
+    /// This launch with what `support` asks for when the chat's worktree is the only place it may
+    /// write: its bounded arguments appended, its bounded variables set over everything else and
+    /// its session `_meta` attached.
+    public func bounded(by support: ACPSupport) -> ChatLaunch {
+        var launch = self
+        launch.arguments += support.boundedArguments
+        launch.environment.merge(support.boundedEnvironment) { _, bounded in bounded }
+        // The adapters' own constants, which their tests parse, so nil here means none was set.
+        launch.sessionMeta = support.boundedSessionMeta.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+        return launch
+    }
+
+    /// This launch run by sandbox-exec under `profile`, variables untouched (see
+    /// `BoundedLaunch.wrap`). Arguments appended later, as `forTerminalAuth(_:)` does, still come
+    /// after the agent's own.
+    public func wrapped(profile: URL) throws(BoundedLaunchError) -> ChatLaunch {
+        guard executable.isFileURL else { throw .relativeExecutable(executable.absoluteString) }
+        let command = try BoundedLaunch.wrap(
+            LaunchCommand(executable: executable.path(percentEncoded: false), arguments: arguments, environment: environment),
+            profile: profile
+        )
+        return ChatLaunch(executable: URL(filePath: command.executable), arguments: command.arguments, environment: command.environment, sessionMeta: sessionMeta, isBounded: true)
     }
 
     /// Whether a sign-in method may not set `name`.

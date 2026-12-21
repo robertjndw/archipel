@@ -24,6 +24,11 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     /// `effectiveInterface` rather than this to decide how to show it.
     public var interface: SessionInterface
     public var createdAt: Date
+    /// A floor under its worktree's boundary, inherited from the bounded session that had the app
+    /// start this one, so an agent cannot get out of its sandbox by asking for another in a
+    /// worktree with full access. Kept for good, so a relaunch after a restart stays bounded. Nil
+    /// follows the worktree.
+    public var boundary: Boundary?
 
     public init(
         id: UUID = UUID(),
@@ -36,7 +41,8 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         script: ScriptKind? = nil,
         arguments: String? = nil,
         interface: SessionInterface = .terminal,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        boundary: Boundary? = nil
     ) {
         self.id = id
         self.title = title
@@ -49,6 +55,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         self.arguments = arguments
         self.interface = interface
         self.createdAt = createdAt
+        self.boundary = boundary
     }
 
     public init(from decoder: any Decoder) throws {
@@ -67,6 +74,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         // A string for the same reason as `script`: an interface from a later version opens as a terminal.
         interface = try c.decodeIfPresent(String.self, forKey: .interface).flatMap(SessionInterface.init(rawValue:)) ?? .terminal
         createdAt = try c.decode(Date.self, forKey: .createdAt)
+        boundary = try c.decodeIfPresent(Boundary.self, forKey: .boundary)
     }
 
     public var displayTitle: String {

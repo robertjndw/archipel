@@ -409,6 +409,9 @@ struct TabLabel: Equatable {
     var kindName: String?
     var hasUnsavedChanges = false
     var devServers: [DevServerLink] = []
+    /// A session kept to its worktree by its own floor, which the sidebar's lock on the project
+    /// does not show: the tooltip and VoiceOver say it instead of a glyph taking title room.
+    var isBoundedBySession = false
 }
 
 /// Reads the model for this tab alone. The bar above it stays out of activity, dev servers, unsaved
@@ -442,17 +445,24 @@ private struct TabButton: View {
         case .session(let id):
             let title = session?.displayTitle ?? String(localized: "Session")
             let isChat = session?.effectiveInterface == .acp
+            // Off, nothing is bounded, floors included; see `AppModel.boundary(of:in:)`.
+            let isBounded = model.settings.worktreeBoundariesEnabled && session?.boundary == .worktreeOnly
+            let context = model.sessionContexts[id].map { ContextFormat.summary(of: $0, cache: model.promptCaches[id], at: .now) }
             // A chat shows the conversation itself, so the tab only needs to say so where people
             // look for details: the tooltip under the title, not a badge that takes title room.
-            let heading = isChat ? title + "\n" + SessionInterface.acp.title : title
-            let context = model.sessionContexts[id].map { ContextFormat.summary(of: $0, cache: model.promptCaches[id], at: .now) }
+            let details = [
+                isChat ? SessionInterface.acp.title : nil,
+                isBounded ? Boundary.boundedDescription : nil,
+                context,
+            ].compactMap(\.self)
             return TabLabel(
                 title: title,
                 symbol: (session.map { model.effectiveAgent(for: $0).adapter } ?? ShellAdapter()).symbolName,
-                detail: context.map { heading + "\n" + $0 } ?? (isChat ? heading : nil),
+                detail: details.isEmpty ? nil : ([title] + details).joined(separator: "\n"),
                 activity: model.activity(for: id),
                 isChat: isChat,
-                devServers: model.devServers.links[id] ?? []
+                devServers: model.devServers.links[id] ?? [],
+                isBoundedBySession: isBounded
             )
         case .file(let url):
             return TabLabel(
@@ -660,6 +670,7 @@ private struct TabButtonContent: View, Equatable {
         let subagents = label.activity?.subagents.count ?? 0
         return [
             label.isChat ? SessionInterface.acp.title : label.kindName,
+            label.isBoundedBySession ? Boundary.boundedDescription : nil,
             tasks > 0 ? BackgroundTaskBadge.description(tasks) : nil,
             subagents > 0 ? SubagentBadge.description(subagents) : nil,
         ].compactMap(\.self).joined(separator: ", ")

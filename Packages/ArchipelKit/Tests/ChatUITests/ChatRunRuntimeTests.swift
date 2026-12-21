@@ -70,6 +70,22 @@ struct ChatRunRuntimeTests {
         #expect(info.notes.count == 1)
     }
 
+    /// Codex's modes all fail inside the app's sandbox, so a bounded launch reads its own table.
+    @Test func aBoundedLaunchPicksFromTheModesThatWorkInTheSandbox() async throws {
+        harness.bounded = true
+        harness.script.newSession = [.result(["sessionId": "s-new", "configOptions": RuntimeHarness.options])]
+        let reviewer = UUID(), worker = UUID()
+
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.startSession(harness.request(reviewer, role: .reviewer, access: .readOnly))
+        }
+        let info = try await runtime.startSession(harness.request(worker, role: .worker, access: .edit))
+
+        #expect(try harness.agent(reviewer).requests(ACPMethod.sessionSetConfigOption).isEmpty)
+        #expect(try harness.agent(worker).requests(ACPMethod.sessionSetConfigOption).isEmpty)
+        #expect(info.notes.count == 1)
+    }
+
     /// Asking about everything is for the roles that change things: a planner stays read-only.
     @Test func aPlannerUnderAskEverythingIsReadOnlyAndAWorkerNeedsAnAskingMode() async throws {
         harness.script.newSession = [.result(["sessionId": "s-new", "configOptions": RuntimeHarness.options])]
@@ -441,7 +457,19 @@ struct ChatRunRuntimeTests {
         let unchecked: Set<String> = ["bypassPermissions", "agent-full-access", "danger-full-access", "yolo"]
         for agent in [AgentKind.claude, .codex, .opencode] {
             for access in [AccessLevel.explore, .readOnly, .edit, .ask] {
-                #expect(unchecked.isDisjoint(with: AccessModes.builtIn.candidates(for: agent, access: access)))
+                for bounded in [false, true] {
+                    #expect(unchecked.isDisjoint(with: AccessModes.builtIn.candidates(for: agent, access: access, bounded: bounded)))
+                }
+            }
+        }
+    }
+
+    /// Every Codex mode applies Codex's own sandbox, which fails inside the app's with exit 71.
+    @Test func boundedRunsPickNoCodexModeAndTheOthersAsUsual() {
+        for access in [AccessLevel.explore, .readOnly, .edit, .ask] {
+            #expect(AccessModes.builtIn.candidates(for: .codex, access: access, bounded: true).isEmpty)
+            for agent in [AgentKind.claude, .opencode] {
+                #expect(AccessModes.builtIn.candidates(for: agent, access: access, bounded: true) == AccessModes.builtIn.candidates(for: agent, access: access))
             }
         }
     }
@@ -452,6 +480,8 @@ struct ChatRunRuntimeTests {
 final class RuntimeHarness {
     var script = ScriptedAgent.Script()
     var available = true
+    /// Whether the chats' launches come back as the app's sandbox wraps them.
+    var bounded = false
     /// What each chat is configured to advertise, before the runtime takes anything away.
     var features: ClientFeatures = []
     private var agents: [ObjectIdentifier: Locked<[ScriptedAgent]>] = [:]
@@ -463,12 +493,13 @@ final class RuntimeHarness {
             let launched = Locked<[ScriptedAgent]>([])
             let script = self.script
             let terminations = self.terminations
+            let bounded = self.bounded
             var configuration = ChatSession.Configuration(
                 agentName: "Fake Agent",
                 workingDirectory: folder.path,
                 existingAgentSessionID: resuming,
                 clientInfo: Implementation(name: "archipel-tests", version: "1.0"),
-                resolveLaunch: { _ in ChatLaunch(executable: URL(fileURLWithPath: "/usr/bin/true")) },
+                resolveLaunch: { _ in ChatLaunch(executable: URL(fileURLWithPath: "/usr/bin/true"), isBounded: bounded) },
                 connect: { _, _ in
                     let (client, agentEnd) = InMemoryTransport.pair()
                     let agent = ScriptedAgent(agentEnd, script: script)
@@ -491,7 +522,8 @@ final class RuntimeHarness {
             return chat
         },
         // The scripted agent's modes are OpenCode's, the simplest pair: one that edits, one that reads.
-        modes: AccessModes(["fake": [.explore: ["plan"], .readOnly: ["plan"], .edit: ["build"]]])
+        // Bounded, it fits no role, as Codex's modes do.
+        modes: AccessModes(["fake": [.explore: ["plan"], .readOnly: ["plan"], .edit: ["build"]]], bounded: ["fake": [:]])
     )
 
     func request(

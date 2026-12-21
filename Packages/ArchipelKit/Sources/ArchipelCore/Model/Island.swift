@@ -9,6 +9,7 @@ public struct Island: Codable, Equatable, Identifiable, Sendable {
     public var projects: [Project]
     /// The parent folder the user last cloned a repository into for this island.
     public var cloneDirectory: URL?
+    public var boundary: Boundary
 
     public init(
         id: UUID = UUID(),
@@ -16,7 +17,8 @@ public struct Island: Codable, Equatable, Identifiable, Sendable {
         symbol: String = "square.stack.3d.up",
         tint: Tint = .blue,
         projects: [Project] = [],
-        cloneDirectory: URL? = nil
+        cloneDirectory: URL? = nil,
+        boundary: Boundary = .fullAccess
     ) {
         self.id = id
         self.name = name
@@ -24,5 +26,17 @@ public struct Island: Codable, Equatable, Identifiable, Sendable {
         self.tint = tint
         self.projects = projects
         self.cloneDirectory = cloneDirectory
+        self.boundary = boundary
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        symbol = try c.decode(String.self, forKey: .symbol)
+        tint = try c.decode(Tint.self, forKey: .tint)
+        projects = try c.decode([Project].self, forKey: .projects)
+        cloneDirectory = try c.decodeIfPresent(URL.self, forKey: .cloneDirectory)
+        boundary = try c.decodeIfPresent(Boundary.self, forKey: .boundary) ?? .fullAccess
     }
 }

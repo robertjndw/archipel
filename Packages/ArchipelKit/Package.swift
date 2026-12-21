@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "SuggestionKit", targets: ["SuggestionKit"]),
         .library(name: "UISupport", targets: ["UISupport"]),
         .library(name: "ControlKit", targets: ["ControlKit"]),
+        .library(name: "SandboxKit", targets: ["SandboxKit"]),
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
         .executable(name: "archipel-cli", targets: ["archipel-cli"]),
     ],
@@ -26,8 +27,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "ArchipelCore"),
-        .target(name: "AgentKit", dependencies: ["ArchipelCore"]),
+        .target(name: "AgentKit", dependencies: ["ArchipelCore", "SandboxKit"]),
         .target(name: "GitKit"),
+        // The worktree boundary: Seatbelt profiles that let an agent write only to its worktree,
+        // its repository's git directory and a few more paths. No other target and no git calls.
+        .target(name: "SandboxKit"),
         // The Agent Client Protocol client: wire types, the connection to an agent process, and
         // the registry its adapter programs are installed from. No UI and no other target.
         .target(name: "ACPKit"),
@@ -59,10 +63,11 @@ let package = Package(
         // Helpers shared by the test targets; see Tests/TestSupport/Blocking.swift.
         .target(name: "TestSupport", path: "Tests/TestSupport"),
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "TestSupport"]),
-        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "TestSupport"]),
+        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "TestSupport"]),
         // The executable is a dependency so that it is built before the tests that run it.
         .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "TestSupport"]),
+        .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "UISupportTests", dependencies: ["UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "TestSupport"]),

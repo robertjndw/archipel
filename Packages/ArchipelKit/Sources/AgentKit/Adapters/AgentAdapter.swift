@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import SandboxKit
 
 /// Everything Archipel knows about one kind of agent: how to start and resume it, how its hooks
 /// reach the app, and what the app may rely on while it runs. Adding an agent should mean adding an
@@ -90,6 +91,15 @@ public protocol AgentAdapter: Sendable {
     /// The model and thinking level an orchestrated run gives this agent at each effort level.
     /// Empty leaves the agent on its own defaults at every level.
     var effortTiers: [RunEffort: RunEffortProfile.Tier] { get }
+    /// What the agent itself writes outside the worktree, such as its config and state folders,
+    /// for a session whose worktree only lets its processes write there. Without these the agent
+    /// cannot save its conversation or settings. Empty, the default, gives it nothing beyond what
+    /// every bounded process gets (see `BoundedLaunch.rules`).
+    func sandboxRules(for context: SandboxContext) -> SandboxRules
+    /// `command` as it should run inside the app's sandbox. macOS applies no sandbox inside
+    /// another, so an agent that starts its commands in a sandbox of its own must be told not to,
+    /// or every command fails. Unchanged, the default, for an agent with no sandbox of its own.
+    func boundedLaunch(_ command: LaunchCommand) -> LaunchCommand
 }
 
 extension AgentAdapter {
@@ -105,6 +115,10 @@ extension AgentAdapter {
     public var defaultPresets: [LaunchPreset] { [] }
     public var effortTiers: [RunEffort: RunEffortProfile.Tier] { [:] }
     public var namesConversations: Bool { false }
+
+    public func sandboxRules(for context: SandboxContext) -> SandboxRules { SandboxRules() }
+
+    public func boundedLaunch(_ command: LaunchCommand) -> LaunchCommand { command }
 
     public func prepare(_ context: PreparationContext) {}
 

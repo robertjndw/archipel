@@ -128,7 +128,7 @@ sessions, and the sidebar shows which agents are working, waiting for you or don
 
 ### Optional features
 
-Both are off until you turn them on under Settings > Features.
+All are off until you turn them on under Settings > Features.
 
 - **Smart Suggestions.** Branches get real names, commits a message, sessions a
   title and notifications a plain sentence, written on your Mac by Apple
@@ -136,6 +136,10 @@ Both are off until you turn them on under Settings > Features.
 - **Orchestrator** (experimental). Give it a goal and a planner splits it into
   tasks, agents work through them and a reviewer checks their work. Start a run
   with <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd>.
+- **Worktree Boundaries** (experimental). Set an island or a project to "This Worktree
+  Only" and its agents, shells and scripts can change files only in their own worktree,
+  enforced by the macOS sandbox. Reading files and the network stay open, so it guards
+  against accidents, not against an agent that is trying to get out.
 
 ## Command line
 

@@ -389,7 +389,9 @@ public final class ChatRunRuntime: RunRuntime {
             return nil
         }
         let offered = control.choices.map(\.value)
-        guard let mode = modes.candidates(for: request.agent, access: access).first(where: offered.contains) else {
+        // Read from what really started: a launch is bounded at the moment it is resolved.
+        let bounded = chat.resolvedLaunch?.isBounded == true
+        guard let mode = modes.candidates(for: request.agent, access: access, bounded: bounded).first(where: offered.contains) else {
             if mustConfirm { throw refuse(String(localized: "offers no mode Archipel knows for this")) }
             notes.append(String(localized: "\(chat.agentName) offers no mode Archipel knows for this role, so it runs in its own: \(control.currentChoiceName ?? String(localized: "default"))."))
             return control.currentValue
@@ -440,13 +442,18 @@ extension ChatControl {
 /// agent's own, so this is a table per agent, tried in order against what the agent offers.
 public struct AccessModes: Sendable {
     private var table: [String: [AccessLevel: [String]]]
+    /// What fits inside the app's sandbox, for the agents where that differs from `table`.
+    private var boundedTable: [String: [AccessLevel: [String]]]
 
-    public init(_ table: [String: [AccessLevel: [String]]]) {
+    public init(_ table: [String: [AccessLevel: [String]]], bounded boundedTable: [String: [AccessLevel: [String]]] = [:]) {
         self.table = table
+        self.boundedTable = boundedTable
     }
 
-    public func candidates(for agent: AgentKind, access: AccessLevel) -> [String] {
-        table[agent.rawValue]?[access] ?? []
+    /// `bounded` for a session whose agent runs inside the app's sandbox.
+    public func candidates(for agent: AgentKind, access: AccessLevel, bounded: Bool = false) -> [String] {
+        let modes = bounded ? boundedTable[agent.rawValue] ?? table[agent.rawValue] : table[agent.rawValue]
+        return modes?[access] ?? []
     }
 
     /// What each agent's `ACPSupport.accessModes` declares. An agent without chat support has no
@@ -460,8 +467,13 @@ public struct AccessModes: Sendable {
     public static let builtIn = AccessModes(registry: .builtIn)
 
     public init(registry: AgentRegistry) {
-        self.init(Dictionary(uniqueKeysWithValues: registry.adapters.compactMap { adapter in
-            adapter.acp.map { (adapter.id, $0.accessModes) }
-        }))
+        self.init(
+            Dictionary(uniqueKeysWithValues: registry.adapters.compactMap { adapter in
+                adapter.acp.map { (adapter.id, $0.accessModes) }
+            }),
+            bounded: Dictionary(uniqueKeysWithValues: registry.adapters.compactMap { adapter in
+                adapter.acp?.boundedAccessModes.map { (adapter.id, $0) }
+            })
+        )
     }
 }

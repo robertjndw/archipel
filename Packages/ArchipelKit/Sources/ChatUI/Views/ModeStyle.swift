@@ -7,6 +7,17 @@ extension ChatControl {
         var symbol: String
         /// The agent acts without asking and without a sandbox: Claude's bypass, Codex's full access.
         var isUnrestricted = false
+
+        /// The style in a chat the app keeps to its worktree. There the agent's own sandbox is off
+        /// because the app's holds it, and a bounded Codex chat always runs in full access since
+        /// its sandbox cannot start inside the app's. Warning about the safest setup there would
+        /// be a warning nobody can act on, so the mode keeps the shield without the exclamation.
+        func bounded(_ isBounded: Bool) -> ModeStyle {
+            guard isBounded, isUnrestricted else { return self }
+            return ModeStyle(symbol: Self.boundedSymbol)
+        }
+
+        static let boundedSymbol = "lock.shield"
     }
 
     /// Agents name their modes freely, so the symbol goes by the words they share: first the ones

@@ -15,6 +15,11 @@ extension AppModel {
         project.tint ?? workspace.island(containingProject: project.id)?.tint ?? .blue
     }
 
+    /// A project's own boundary, or its island's when it follows the island.
+    func boundary(of project: Project) -> Boundary {
+        project.boundary ?? workspace.island(containingProject: project.id)?.boundary ?? .fullAccess
+    }
+
     /// Where a new worktree of this project on `branch` would be created.
     func worktreePath(for project: Project, branch: String) -> URL {
         WorktreeLocation.path(for: project, branch: branch, defaultRoot: settings.worktreesRoot, among: allProjects)

@@ -67,14 +67,24 @@ extension AppModel {
                 return
             }
             guard let launcher = chatLauncher(for: adapter, inPATH: path, exported: exported, forSession: true) else { return }
-            let chat = ChatSession(configuration: chatOpener.configuration(
+            var configuration = chatOpener.configuration(
                 for: .conversation(
                     folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)),
                     resuming: session.agentSessionID,
                     mcpServers: { [weak self] in await self?.mcpServers.wireServers() ?? [] }
                 ),
                 launcher: launcher
-            ))
+            )
+            // Installed whatever the boundary is now: it is read at every resolve, a retry's and a
+            // terminal sign-in's included, so a chat whose worktree is bounded while it is open
+            // cannot come back unbounded. With full access the launch passes through untouched.
+            let resolve = configuration.resolveLaunch
+            configuration.resolveLaunch = { [weak self] progress in
+                let launch = try await resolve(progress)
+                guard let self else { throw CancellationError() }
+                return try await self.boundedChatLaunch(launch, for: .session(id), in: worktree, adapter: adapter, support: support, exported: exported)
+            }
+            let chat = ChatSession(configuration: configuration)
             chat.onEvent = { [weak self, weak chat] event in
                 // A chat replaced by a restart or a switch may still be finishing a step.
                 guard let self, let chat, self.chats[id] === chat else { return }
@@ -89,12 +99,34 @@ extension AppModel {
         }
     }
 
+    /// `launch` wrapped for `owner`'s boundary, unchanged when it has full access by now. Throws,
+    /// failing the chat's launch, rather than return it unbounded otherwise. For a session's chat
+    /// and a run's alike.
+    func boundedChatLaunch(
+        _ launch: ChatLaunch,
+        for owner: BoundaryOwner,
+        in worktree: Worktree,
+        adapter: any AgentAdapter,
+        support: ACPSupport,
+        exported: [String: String]
+    ) async throws -> ChatLaunch {
+        let environment = LoginEnvironment.resolvedEnvironment(exported: exported).merging(launch.environment) { $1 }
+        guard let profile = try await boundaryProfile(for: owner, in: worktree, adapter: adapter, environment: environment) else { return launch }
+        var bounded = launch.bounded(by: support)
+        bounded.environment.merge(boundedSessionEnvironment) { $1 }
+        return try bounded.wrapped(profile: profile)
+    }
+
     /// The launcher Settings uses to show and update an agent's chat adapter, outside any session.
     /// Nil for an agent without chat, and in previews, which have no registry.
     ///
     /// `forSession` is for an agent that works for the user, such as one of a run, which gets what
     /// terminal sessions get to reach the app (`commandLineSessionEnvironment`). One that lists
     /// conversations or writes a suggestion works for the app and has no use for it.
+    ///
+    /// Only `launchChat` and the agents of an orchestrated run are bounded to a worktree, through
+    /// `boundedChatLaunch`. The agents that work for the app run in the app's own scratch folders,
+    /// not in any worktree, so there is no boundary to read for them and they start unbounded.
     func chatLauncher(for adapter: any AgentAdapter, forSession: Bool = false) async -> ChatLauncher? {
         chatLauncher(for: adapter, inPATH: await loginPATH.value, exported: await LoginEnvironment.exported.value ?? [:], forSession: forSession)
     }

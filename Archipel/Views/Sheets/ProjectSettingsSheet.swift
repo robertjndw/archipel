@@ -44,6 +44,7 @@ struct ProjectSettingsSheet: View {
     @State private var name = ""
     @State private var icon = ProjectIcon.automatic
     @State private var tint: Tint?
+    @State private var boundary: Boundary?
     @State private var worktreesDirectory: URL?
     @State private var baseBranch: String?
     @State private var setup = ""
@@ -116,6 +117,7 @@ struct ProjectSettingsSheet: View {
             trimmedName != project.name
                 || icon != project.icon
                 || tint != project.tint
+                || boundary != project.boundary
                 || worktreesDirectory != project.worktreesDirectory
                 || baseBranch != project.baseBranch
                 || setup != project.scripts.setup
@@ -179,6 +181,21 @@ struct ProjectSettingsSheet: View {
             Text("Same as Island follows the color of the island this project is in.")
         }
 
+        // Hidden while the experimental setting is off. The stored choice is still loaded and
+        // saved back untouched, so it is there again when the setting comes back on.
+        if model.settings.worktreeBoundariesEnabled {
+            Section {
+                Picker("File access", selection: $boundary) {
+                    Text("Same as Island").tag(Boundary?.none)
+                    ForEach(Boundary.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                }
+            } header: {
+                Text("Access")
+            } footer: {
+                Text(accessFooter)
+            }
+        }
+
         Section {
             LabeledContent("Repository") {
                 Text(project.folderURL.abbreviatedPath)
@@ -189,6 +206,24 @@ struct ProjectSettingsSheet: View {
             }
             Button("Show in Finder") { model.revealInFinder(project.folderURL) }
         }
+    }
+
+    private var accessFooter: String {
+        let effect = switch boundary ?? islandBoundary {
+        case .fullAccess where boundary == nil:
+            String(localized: "This project follows its island, where agents, shells and scripts can change files anywhere you can.")
+        case .worktreeOnly where boundary == nil:
+            String(localized: "This project follows its island, where agents, shells and scripts can change files only in their own worktree.")
+        case .fullAccess:
+            String(localized: "Agents, shells and scripts in this project can change files anywhere you can.")
+        case .worktreeOnly:
+            String(localized: "Agents, shells and scripts in this project can change files only in their own worktree.")
+        }
+        return effect + " " + Boundary.appliesFromNowOn
+    }
+
+    private var islandBoundary: Boundary {
+        model.workspace.island(containingProject: project.id)?.boundary ?? .fullAccess
     }
 
     private var iconKind: Binding<IconKind> {
@@ -333,6 +368,7 @@ struct ProjectSettingsSheet: View {
         name = project.name
         icon = project.icon
         tint = project.tint
+        boundary = project.boundary
         worktreesDirectory = project.worktreesDirectory
         baseBranch = project.baseBranch
         setup = project.scripts.setup
@@ -354,6 +390,7 @@ struct ProjectSettingsSheet: View {
             $0.name = trimmedName
             $0.icon = icon
             $0.tint = tint
+            $0.boundary = boundary
             $0.worktreesDirectory = worktreesDirectory
             $0.baseBranch = baseBranch
             $0.scripts = ProjectScripts(setup: setup, run: run)
@@ -435,6 +472,12 @@ extension ProjectSettingsSheet {
 #Preview("General, automatic icon and tint") {
     ProjectSettingsSheet(project: PreviewFixtures.blogProject)
         .previewEnvironment(AppModel.preview())
+}
+
+#Preview("General, this worktree only") {
+    let model = AppModel.boundaryPreview()
+    return ProjectSettingsSheet(project: model.workspace.project(id: PreviewFixtures.blogProjectID)!)
+        .previewEnvironment(model)
 }
 
 #Preview("Worktrees, default folder") {

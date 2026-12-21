@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import SandboxKit
 
 public struct ClaudeAdapter: AgentAdapter {
     /// Not a hook: Claude's status line, which runs on every redraw and carries no event, only the
@@ -41,7 +42,11 @@ public struct ClaudeAdapter: AgentAdapter {
                 .readOnly: ["default"],
                 .edit: ["auto", "acceptEdits"],
                 .ask: ["default"],
-            ]
+            ],
+            boundedEnvironment: Self.boundedEnvironment(temporaryDirectory: BoundedLaunch.userTemporaryPath),
+            // claude-agent-acp starts Claude with the settings in `extraArgs` as its `--settings`,
+            // for this session alone.
+            boundedSessionMeta: Self.json(["claudeCode": ["options": ["extraArgs": ["settings": Self.json(Self.sandboxOff)]]]])
         )
     }
 
@@ -138,6 +143,83 @@ public struct ClaudeAdapter: AgentAdapter {
             ],
             environment: Self.environment(context)
         )
+    }
+
+    /// Claude keeps its settings, conversations and credentials in its config folder, and its
+    /// global state in `~/.claude.json` unless `CLAUDE_CONFIG_DIR` moves that into the folder too.
+    /// Its logs go to a cache folder of its own, which is not the user cache folder every bounded
+    /// process gets.
+    public func sandboxRules(for context: SandboxContext) -> SandboxRules {
+        var paths: [SandboxPath]
+        if let configured = context.directory(ClaudeUserHooks.configDirectoryVariable) {
+            paths = [.subpath(resolving: configured)]
+        } else {
+            let home = SandboxPath.resolvedPath(context.homeDirectory)
+            paths = [
+                .subpath(resolving: context.homeDirectory.appending(path: ".claude", directoryHint: .isDirectory)),
+                // The file, its `.lock` and the `.tmp.<pid>.<hex>` copies Claude renames over it.
+                .regex("^" + SandboxPath.regexEscaped(home + "/.claude.json")),
+            ]
+        }
+        paths.append(.subpath(resolving: context.homeDirectory.appending(path: "Library/Caches/claude-cli-nodejs", directoryHint: .isDirectory)))
+        return SandboxRules(writable: paths)
+    }
+
+    public func boundedLaunch(_ command: LaunchCommand) -> LaunchCommand {
+        Self.bounded(command, temporaryDirectory: BoundedLaunch.userTemporaryPath)
+    }
+
+    static func bounded(_ command: LaunchCommand, temporaryDirectory: String?) -> LaunchCommand {
+        var command = command
+        command.arguments = withoutOwnSandbox(command.arguments)
+        command.environment.merge(boundedEnvironment(temporaryDirectory: temporaryDirectory)) { $1 }
+        return command
+    }
+
+    /// Claude keeps its scratch files and sockets under /tmp, which `TMPDIR` does not move and no
+    /// bounded profile allows. Set over the user's own value, since one pointing anywhere but the
+    /// temp folder would be just as unwritable.
+    static func boundedEnvironment(temporaryDirectory: String?) -> [String: String] {
+        temporaryDirectory.map { ["CLAUDE_CODE_TMPDIR": $0] } ?? [:]
+    }
+
+    /// Settings that turn Claude's own sandbox off, which a project's settings can turn on. Inside
+    /// the app's sandbox it cannot apply one, and every command it runs would fail.
+    static var sandboxOff: [String: Any] { ["sandbox": ["enabled": false]] }
+
+    /// `arguments` with the sandbox turned off in the hook settings the app passes. Merged into
+    /// that one `--settings` rather than given a second one, because which of two Claude reads is
+    /// not something to rely on. Only options are searched: everything after `--` is the prompt.
+    static func withoutOwnSandbox(_ arguments: [String]) -> [String] {
+        var arguments = arguments
+        let options = arguments.prefix { $0 != "--" }.indices
+        for index in options {
+            if arguments[index] == "--settings", options.contains(index + 1), let merged = settingsWithoutSandbox(arguments[index + 1]) {
+                arguments[index + 1] = merged
+                return arguments
+            }
+            if arguments[index].hasPrefix("--settings="), let merged = settingsWithoutSandbox(String(arguments[index].dropFirst("--settings=".count))) {
+                arguments[index] = "--settings=" + merged
+                return arguments
+            }
+        }
+        return ["--settings", json(sandboxOff)] + arguments
+    }
+
+    /// The settings object `text` with `sandbox.enabled` false, or nil when `text` is not a JSON
+    /// object, as for a settings file's path.
+    static func settingsWithoutSandbox(_ text: String) -> String? {
+        guard var settings = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return nil }
+        var sandbox = settings["sandbox"] as? [String: Any] ?? [:]
+        sandbox["enabled"] = false
+        settings["sandbox"] = sandbox
+        return json(settings)
+    }
+
+    /// Sorted, so the same settings always give the same text and applying twice changes nothing.
+    static func json(_ object: [String: Any]) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Claude's conversation ids are UUIDs, and `--session-id` takes nothing else.
@@ -303,11 +385,7 @@ public struct ClaudeAdapter: AgentAdapter {
             "type": "command",
             "command": ShellQuoting.quote(hook.path) + " statusline",
         ]
-        let data = try! JSONSerialization.data(
-            withJSONObject: ["hooks": hooks, "statusLine": statusLine],
-            options: [.sortedKeys, .withoutEscapingSlashes]
-        )
-        return String(decoding: data, as: UTF8.self)
+        return json(["hooks": hooks, "statusLine": statusLine])
     }
 
     /// The flag that makes Archipel's entries in the user's settings skip this Claude. A terminal

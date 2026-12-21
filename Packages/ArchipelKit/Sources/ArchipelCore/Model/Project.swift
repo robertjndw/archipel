@@ -34,6 +34,8 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
     public var rootCommits: [String]?
     /// Worktrees archived out of this project. They live here so they follow the project to another island.
     public var archivedWorktrees: [ArchivedWorktree]
+    /// nil follows the island's boundary.
+    public var boundary: Boundary?
 
     public init(
         id: UUID = UUID(),
@@ -48,7 +50,8 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
         baseBranch: String? = nil,
         dismissedWorktreePaths: Set<String> = [],
         rootCommits: [String]? = nil,
-        archivedWorktrees: [ArchivedWorktree] = []
+        archivedWorktrees: [ArchivedWorktree] = [],
+        boundary: Boundary? = nil
     ) {
         self.id = id
         self.name = name
@@ -63,6 +66,7 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
         self.dismissedWorktreePaths = dismissedWorktreePaths
         self.rootCommits = rootCommits
         self.archivedWorktrees = archivedWorktrees
+        self.boundary = boundary
     }
 
     public init(from decoder: any Decoder) throws {
@@ -80,6 +84,7 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
         dismissedWorktreePaths = try c.decodeIfPresent(Set<String>.self, forKey: .dismissedWorktreePaths) ?? []
         rootCommits = try c.decodeIfPresent([String].self, forKey: .rootCommits)
         archivedWorktrees = try c.decodeIfPresent([ArchivedWorktree].self, forKey: .archivedWorktrees) ?? []
+        boundary = try c.decodeIfPresent(Boundary.self, forKey: .boundary)
     }
 
     /// The key detection and dismissal compare by, so `/a/b` and `/a/b/` are the same worktree.

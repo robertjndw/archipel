@@ -151,8 +151,10 @@ extension AppModel {
     }
 
     private func makeEntry(for run: OrchestratorRun, in worktree: Worktree) -> OrchestratorStore.Entry {
+        let runID = run.id
+        let worktreeID = worktree.id
         let runtime = ChatRunRuntime(makeChat: { [weak self] agent, folder, resuming in
-            await self?.makeRunChat(agent: agent, folder: folder, resuming: resuming)
+            await self?.makeRunChat(agent: agent, folder: folder, resuming: resuming, run: runID, worktree: worktreeID)
         })
         let engine = RunEngine(
             run: run,
@@ -170,7 +172,6 @@ extension AppModel {
         )
         let entry = OrchestratorStore.Entry(engine: engine, runtime: runtime)
         let id = run.id
-        let worktreeID = worktree.id
         engine.onChange = { [weak self] before, after in
             // A finished task changed files, and the sidebar's counts should say so now and not at
             // the next poll.
@@ -182,11 +183,16 @@ extension AppModel {
         return entry
     }
 
-    private func makeRunChat(agent: AgentKind, folder: URL, resuming: String?) async -> ChatSession? {
-        guard let adapter = agentRegistry.adapter(id: agent.rawValue), adapter.acp != nil,
+    /// `folder` is always the root of the run's worktree, which the run was opened in. The
+    /// worktree is looked up again at every launch, so the boundary is the one it has now. Once it
+    /// has left the workspace its boundary can no longer be read, and full access is not a safe
+    /// guess, so the launch fails.
+    private func makeRunChat(agent: AgentKind, folder: URL, resuming: String?, run: UUID, worktree worktreeID: Worktree.ID) async -> ChatSession? {
+        guard let adapter = agentRegistry.adapter(id: agent.rawValue), let support = adapter.acp,
               let launcher = await chatLauncher(for: adapter, forSession: true)
         else { return nil }
-        return ChatSession(configuration: chatOpener.configuration(
+        let exported = await LoginEnvironment.exported.value ?? [:]
+        var configuration = chatOpener.configuration(
             for: .run(
                 folder: folder.path(percentEncoded: false),
                 resuming: resuming,
@@ -197,7 +203,30 @@ extension AppModel {
                 }
             ),
             launcher: launcher
-        ))
+        )
+        // As for a session's chat: read at every resolve, a retry's and a sign-in's included.
+        let resolve = configuration.resolveLaunch
+        configuration.resolveLaunch = { [weak self] progress in
+            let launch = try await resolve(progress)
+            guard let self else { throw CancellationError() }
+            return try await self.boundedRunChatLaunch(launch, run: run, worktree: worktreeID, adapter: adapter, support: support, exported: exported)
+        }
+        return ChatSession(configuration: configuration)
+    }
+
+    private func boundedRunChatLaunch(
+        _ launch: ChatLaunch,
+        run: UUID,
+        worktree worktreeID: Worktree.ID,
+        adapter: any AgentAdapter,
+        support: ACPSupport,
+        exported: [String: String]
+    ) async throws -> ChatLaunch {
+        // Off, `boundary(of:in:)` gives full access anyway; checked first only so a run whose
+        // worktree has gone still starts, as it did before boundaries existed.
+        guard settings.worktreeBoundariesEnabled else { return launch }
+        guard let worktree = workspace.worktree(id: worktreeID) else { throw CancellationError() }
+        return try await boundedChatLaunch(launch, for: .run(run, agent: adapter.id), in: worktree, adapter: adapter, support: support, exported: exported)
     }
 
     // MARK: Attention

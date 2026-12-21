@@ -333,9 +333,10 @@ private struct ChoiceLabel: View {
     let control: ChatControl
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatIsBounded) private var isBounded
 
     var body: some View {
-        let mode = control.currentModeStyle
+        let mode = control.currentModeStyle?.bounded(isBounded)
         HStack(spacing: 4) {
             if let mode {
                 Image(systemName: mode.symbol)
@@ -608,6 +609,9 @@ private let previewControls: [ChatControl] = {
         bar(previewControls)
         bar([mode("plan", "Plan")] + previewControls.dropFirst())
         bar([mode("agent-full-access", "Full access")] + previewControls.dropFirst())
+        // The same mode in a chat kept to its worktree.
+        bar([mode("agent-full-access", "Full access")] + previewControls.dropFirst())
+            .environment(\.chatIsBounded, true)
         // Nothing but a mode and a model, then with one more setting that is not the effort.
         bar(Array(previewControls.prefix(2)))
         bar(Array(previewControls.prefix(2)) + [previewControls[5]])

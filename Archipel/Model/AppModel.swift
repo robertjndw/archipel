@@ -260,6 +260,11 @@ final class AppModel {
     /// True while the control server listens. False when the command is turned off or the server
     /// could not start, and sessions are then told that there is nothing to reach.
     private(set) var ownsControlSocket = false
+    /// The same for the socket bounded sessions are given, started and stopped with the other
+    /// while Worktree Boundaries are on and never while they are off. What a request on it starts
+    /// is bounded too; see `AppModel+Control`.
+    @ObservationIgnored private var boundedControlServer: ControlServer?
+    private(set) var ownsBoundedControlSocket = false
     /// The stable link to the bundled `archipel` command, or nil when it could not be created. What
     /// the user puts on their own PATH points here, so it keeps working when the app moves.
     let commandLineLink: URL?
@@ -547,28 +552,63 @@ final class AppModel {
         } else {
             controlServer?.stop()
             ownsControlSocket = false
+            stopBoundedControlServer()
         }
     }
 
-    /// Returns nil once the server listens, else the sentence for the user.
-    private func startControlServer() -> String? {
-        let server: ControlServer
-        if let controlServer {
-            server = controlServer
+    /// Turns the experimental Worktree Boundaries on or off. Like a change of a boundary, it
+    /// reaches sessions started afterwards; running ones keep what they were started with.
+    func setWorktreeBoundaries(enabled: Bool) {
+        settings.worktreeBoundariesEnabled = enabled
+        guard settings.commandLineToolEnabled else { return }
+        if enabled {
+            if let failure = startBoundedControlServer() { problem = failure }
         } else {
-            server = ControlServer(socketURL: Self.supportDirectory.appending(path: ControlProtocol.socketName)) { [weak self] request in
-                guard let self else { return ControlResponse(error: ControlError("Archipel is quitting.")) }
-                return await self.respond(to: request)
-            }
-            controlServer = server
+            stopBoundedControlServer()
         }
+    }
+
+    /// Returns nil once the servers listen, else the sentence for the user. The bounded one only
+    /// while Worktree Boundaries are on: off, no session is bounded and none is given its socket.
+    private func startControlServer() -> String? {
+        let server = controlServer ?? makeControlServer(at: Self.controlSocketURL, bounded: false)
+        controlServer = server
+        var failure: String?
         do {
             try server.start()
             ownsControlSocket = true
-            return nil
         } catch {
             ownsControlSocket = false
-            return String(localized: "The archipel command couldn't start (\(String(describing: error))), so agents and terminals can't use it to reach Archipel.")
+            failure = String(localized: "The archipel command couldn't start (\(String(describing: error))), so agents and terminals can't use it to reach Archipel.")
+        }
+        if settings.worktreeBoundariesEnabled, let boundedFailure = startBoundedControlServer() {
+            failure = failure ?? boundedFailure
+        }
+        return failure
+    }
+
+    private func startBoundedControlServer() -> String? {
+        let server = boundedControlServer ?? makeControlServer(at: Self.boundedControlSocketURL, bounded: true)
+        boundedControlServer = server
+        do {
+            try server.start()
+            ownsBoundedControlSocket = true
+            return nil
+        } catch {
+            ownsBoundedControlSocket = false
+            return String(localized: "The archipel command couldn't start for sessions limited to their worktree (\(String(describing: error))), so agents in those sessions can't use it to reach Archipel.")
+        }
+    }
+
+    private func stopBoundedControlServer() {
+        boundedControlServer?.stop()
+        ownsBoundedControlSocket = false
+    }
+
+    private func makeControlServer(at socketURL: URL, bounded: Bool) -> ControlServer {
+        ControlServer(socketURL: socketURL) { [weak self] request in
+            guard let self else { return ControlResponse(error: ControlError("Archipel is quitting.")) }
+            return await self.respond(to: request, bounded: bounded)
         }
     }
 
@@ -971,8 +1011,11 @@ final class AppModel {
 
     // MARK: Islands
 
-    func addIsland(name: String, symbol: String, tint: Tint) {
-        changingSelection { _ = $0.addIsland(name: name, symbol: symbol, tint: tint) }
+    func addIsland(name: String, symbol: String, tint: Tint, boundary: Boundary = .fullAccess) {
+        changingSelection { workspace in
+            let id = workspace.addIsland(name: name, symbol: symbol, tint: tint)
+            workspace.updateIsland(id: id) { $0.boundary = boundary }
+        }
     }
 
     func removeIsland(_ id: Island.ID) {
@@ -1614,7 +1657,8 @@ final class AppModel {
                 of: agent,
                 preferred: interface ?? settings.interface(for: agent.id),
                 usesPreset: preset != nil
-            )
+            ),
+            boundary: SessionBoundaryFloor.current
         )
         // Before the session exists in the workspace, since adding or selecting it starts it.
         if let initialPrompt { initialPrompts[session.id] = initialPrompt }
@@ -2010,11 +2054,32 @@ final class AppModel {
             command.environment.merge(commandLine.variables) { $1 }
             if let prefix = commandLine.pathPrefix { command.environment["PATH"] = prefix + ":" + path }
 
+            // Built from the final command, so the agent's folder overrides it names are the ones
+            // the process gets. The executable is a full path by now, as wrapping requires.
+            let profile: Result<URL?, BoundedLaunchError>
+            let sessionEnvironment = LoginEnvironment.resolvedEnvironment(exported: exported).merging(command.environment) { $1 }
+            do throws(BoundedLaunchError) {
+                profile = .success(try await boundaryProfile(for: .session(id), in: worktree, adapter: adapter, environment: sessionEnvironment))
+            } catch {
+                profile = .failure(error)
+            }
+            guard launch == launchGenerations[id], terminals[id] == nil, workspace.session(id: id) != nil else {
+                // Closed while git answered, after its profile was already cleaned up.
+                if workspace.session(id: id) == nil { removeBoundaryProfile(of: id) }
+                return
+            }
+
             do {
+                // `command` itself stays as built: the model is read from the agent's own arguments.
+                let started = try profile.get().map { profile in
+                    var bounded = adapter.boundedLaunch(command)
+                    bounded.environment.merge(boundedSessionEnvironment) { $1 }
+                    return try BoundedLaunch.wrap(bounded, profile: profile)
+                } ?? command
                 let terminal = try terminalApp.makeSession(.init(
                     workingDirectory: worktree.path,
-                    command: command.shellCommandLine,
-                    environment: command.environment,
+                    command: started.shellCommandLine,
+                    environment: started.environment,
                     waitAfterCommand: true
                 ))
                 terminals[id] = terminal
@@ -2164,6 +2229,7 @@ final class AppModel {
             // A closed chat's own stop stays: undoing the close has to wait for it.
             if closedChat == nil { stoppingChats[id] = nil }
             scriptSessions[id] = nil
+            removeBoundaryProfile(of: id)
             pendingReviews[id] = nil
             initialPrompts[id] = nil
             forgetContext(of: id)
@@ -2494,6 +2560,7 @@ final class AppModel {
             notifier.clear(sessionID: run.id)
             forgetAttentionLine(of: run.id)
             removeSnapshots(of: run)
+            removeBoundaryProfiles(ofRun: run.id)
         }
         // A run tab that came back, by undoing its close, finds its run again.
         loadOrchestratorRuns()
@@ -2560,6 +2627,7 @@ final class AppModel {
         reviewComments.saveNow()
         hookServer.stop()
         controlServer?.stop()
+        boundedControlServer?.stop()
         stopGitWatching()
         for terminal in terminals.values { terminal.close() }
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
