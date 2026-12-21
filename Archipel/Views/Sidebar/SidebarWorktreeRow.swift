@@ -35,6 +35,9 @@ struct SidebarWorktreeRow: View {
     static let iconColumnWidth: CGFloat = textInset - 8
     /// Room for the two hover actions, which are wider than any status glyph.
     private static let trailingWidth: CGFloat = 26
+    /// A merged worktree gets Archive as a third action. Reserved even without hover, or the
+    /// title would truncate differently each time the pointer passes over.
+    private static let trailingWidthWithArchive: CGFloat = 42
     /// How much further left the list places a section header's content than a row's.
     static let headerAlignmentInset: CGFloat = 3
     /// Worktrees step in from their project, the way Mail nests mailboxes under an account. Only the
@@ -73,7 +76,7 @@ struct SidebarWorktreeRow: View {
                 // Zero height because the spinner is taller than the title's line. It would stretch
                 // the row, and the rows below would jump when the hover actions replace it.
                 Color.clear
-                    .frame(width: Self.trailingWidth, height: 0)
+                    .frame(width: offersArchive ? Self.trailingWidthWithArchive : Self.trailingWidth, height: 0)
                     .overlay(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) {
                         trailing
                             .animation(reduceMotion ? nil : Motion.hover, value: showsActions)
@@ -109,6 +112,8 @@ struct SidebarWorktreeRow: View {
     private var isArchiving: Bool { model.archivingWorktrees.contains(worktree.id) }
 
     private var showsActions: Bool { (isHovered || isMenuOpen) && !isArchiving }
+
+    private var offersArchive: Bool { model.suggestsArchiving(worktree) }
 
     private var showsSpinner: Bool {
         guard case .status(let activity) = content.trailing else { return false }
@@ -204,7 +209,7 @@ struct SidebarWorktreeRow: View {
                 }
                 .help("New \(model.defaultAgent.displayName) Session")
                 .disabled(isMissing)
-                if model.suggestsArchiving(worktree) {
+                if offersArchive {
                     Button("Archive Worktree", systemImage: "archivebox") { model.requestArchive(of: [worktree], in: window) }
                         .help("The pull request was merged. Archive the worktree")
                         .accessibilityIdentifier("sidebar.worktree.archive")
