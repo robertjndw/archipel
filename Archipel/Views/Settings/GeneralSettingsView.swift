@@ -51,8 +51,8 @@ struct GeneralSettingsView: View {
 
             Section {
                 Toggle(isOn: $settings.showsMenuBarExtra) {
-                    Text("Show in menu bar")
-                    Text("Shows when agents are working or waiting, and jumps to them.")
+                    Text("Show menu bar icon")
+                    Text("Stays in the menu bar even when nothing is running. Its color shows whether agents are working or need you. Click it to see your sessions and jump to one.")
                 }
                 Toggle(isOn: $settings.confirmsQuitWhileWorking) {
                     Text("Ask before quitting while agents are working")

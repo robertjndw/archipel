@@ -72,8 +72,8 @@ struct NotificationSettingsView: View {
             if #available(macOS 27.3, *) {
                 Section {
                     Toggle(isOn: $settings.liveActivityEnabled) {
-                        Text("Show agents in the menu bar")
-                        Text("What your agents are doing stays in view while you work in other apps. Allow or Deny right from it.")
+                        Text("Show a Live Activity while agents are busy")
+                        Text("Appears in the menu bar while agents are working, waiting for you, or have finished something you haven't seen, and disappears once they're done. Lets you allow or deny requests without switching apps.")
                     }
                     .accessibilityIdentifier("settings.liveActivity.enabled")
                 } header: {
