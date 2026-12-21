@@ -11,8 +11,9 @@ import SwiftUI
 /// single island there is nothing to pick, so only its name is shown, as a button that still has
 /// the context menu.
 ///
-/// If the name does not fit (narrow sidebar, many islands), the selected island shows only its
-/// icon too. The row scrolls only when the icons alone do not fit.
+/// If the longest name does not fit (narrow sidebar, many islands), the selected island shows only
+/// its icon too. The longest, not its own: otherwise only the islands with short names would get
+/// one. The row scrolls only when the icons alone do not fit.
 struct IslandSwitcher: View {
     /// Where the sidebar is heading, which the highlight follows. Without it, the selection.
     var swipe: IslandSwipeState?
@@ -21,10 +22,10 @@ struct IslandSwitcher: View {
     @State private var editor: IslandEditor.Mode?
     @State private var deleting: Island?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Whether the selected island's name fits. Measured rather than left to ViewThatFits, so
+    /// Whether the longest island name fits. Measured rather than left to ViewThatFits, so
     /// the name can fold away with an animation instead of the row being swapped for another one.
     @State private var showsName = false
-    /// The room between the gutters, and what the row needs with the selected island's name.
+    /// The room between the gutters, and what the row needs with the longest island name.
     /// Kept by reference: the room changes on every frame while the sidebar is resized, and as
     /// state it would evaluate the switcher again each time. Only `showsName` needs to be state.
     @State private var widths = Widths()
@@ -88,8 +89,8 @@ struct IslandSwitcher: View {
         .clipShape(.capsule)
         .glassEffect(isSwitching ? .regular : .identity, in: .capsule)
         .background {
-            // The row as it would be with the name, laid out on its own and never shown.
-            row(islands, selectedID: drawnID, summaries: summaries, showsName: true)
+            // The row as it would be with the longest name, laid out on its own and never shown.
+            row(islands, selectedID: drawnID, summaries: summaries, showsName: true, isTemplate: true, sizingNames: Set(islands.map(\.name)).sorted())
                 .fixedSize()
                 .hidden()
                 .accessibilityHidden(true)
@@ -142,13 +143,14 @@ struct IslandSwitcher: View {
         if showsName != widths.fitsName { showsName = widths.fitsName }
     }
 
-    private func row(_ islands: [Island], selectedID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool, isTemplate: Bool = false) -> some View {
+    private func row(_ islands: [Island], selectedID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool, isTemplate: Bool = false, sizingNames: [String] = []) -> some View {
         HStack(spacing: 2) {
             ForEach(Array(islands.enumerated()), id: \.element.id) { index, island in
                 let button = IslandButton(
                     island: island,
                     isSelected: island.id == selectedID,
                     showsName: showsName,
+                    sizingNames: sizingNames,
                     summary: summaries[island.id] ?? .zero,
                     pulse: isTemplate ? nil : model.islandPulses[island.id],
                     shortcutIndex: index < 9 ? index + 1 : nil
@@ -268,6 +270,8 @@ private struct IslandButton: View {
     let isSelected: Bool
     /// Off when the switcher is too narrow for it; the island is then marked by the fill alone.
     let showsName: Bool
+    /// Only set in the row that measures. Makes the name as wide as the longest of these.
+    var sizingNames: [String] = []
     let summary: AttentionSummary
     /// The glows of the island's worktrees while it is not the one on screen.
     let pulse: StatusPulseCount?
@@ -313,17 +317,20 @@ private struct IslandButton: View {
                 // Always in the tree and unrolled by width instead of inserted with a transition: a
                 // removed view keeps drawing at its old spot while the stack closes up, so the
                 // outgoing name would slide over its neighbours' icons.
-                Text(island.name)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    // Capped, but never wider than the name: a bare maxWidth would take all 96pt.
-                    .frame(maxWidth: 96)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.leading, 4)
-                    .opacity(isNamed ? 1 : 0)
-                    .blur(radius: isNamed ? 0 : 3)
-                    .modifier(HorizontalReveal(progress: isNamed ? 1 : 0))
-                    .accessibilityHidden(true)
+                ZStack {
+                    Text(island.name)
+                    ForEach(sizingNames, id: \.self) { Text($0).hidden() }
+                }
+                .lineLimit(1)
+                .truncationMode(.tail)
+                // Capped, but never wider than the name: a bare maxWidth would take all 96pt.
+                .frame(maxWidth: 96)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.leading, 4)
+                .opacity(isNamed ? 1 : 0)
+                .blur(radius: isNamed ? 0 : 3)
+                .modifier(HorizontalReveal(progress: isNamed ? 1 : 0))
+                .accessibilityHidden(true)
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(isSelected ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
