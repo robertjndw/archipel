@@ -81,17 +81,23 @@ struct BranchList: Equatable {
     }
 
     static func load(for worktree: Worktree, in project: Project, git: GitClient) async throws -> BranchList {
-        var list = BranchList(current: await git.currentBranch(in: worktree.path))
+        // In parallel, because one after the other is slow enough to watch the list fill up.
+        async let current = git.currentBranch(in: worktree.path)
+        async let worktrees = git.worktrees(of: project.folderURL)
+        async let local = git.localBranches(in: project.folderURL)
+        async let remote = git.remoteBranches(in: project.folderURL)
+
+        var list = BranchList(current: await current)
         let own = worktree.path.standardizedFileURL.path
-        for entry in try await git.worktrees(of: project.folderURL) {
+        for entry in try await worktrees {
             // The rule of `AppModel.checkedOutBranches(of:)`, applied here because the folders are
             // needed too: switching to the branch of a worktree whose folder was deleted drops what
             // is left of it, while one that is only out of reach still holds its branch.
             guard let branch = entry.branch, !AppModel.isLeftover(entry), entry.path.standardizedFileURL.path != own else { continue }
             list.elsewhere[branch] = entry.path
         }
-        list.local = try await git.localBranches(in: project.folderURL)
-        list.remote = try await git.remoteBranches(in: project.folderURL)
+        list.local = try await local
+        list.remote = try await remote
         return list
     }
 
