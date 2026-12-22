@@ -454,6 +454,17 @@ def x_reused_id():
     b.end(id); return "the new session is still there after the old one let go"
 
 @test
+def x_hangup():
+    """A window that stalled, lost its session to a newer one and then left must not hold it up."""
+    id = sid("hang"); link = Link(target); link.create(id=id, kind="terminal", argv=["yes", "x" * 60])
+    session = target.run(f"ps -o ppid= -p {link.list()[id]['pid']}").strip()
+    target.run(f"{target.python} {target.t}/hangup.py {target.dir or '/home/dev/.archipel-remote/run'}/{id} {id}")
+    link.end(id); time.sleep(1); left = target.run(f"ps -o pid=,pcpu= -p {session}", check=False).strip()
+    if left: target.run(f"kill -9 {session}")
+    assert not left, f"still running (pid, cpu): {left}"
+    return "the session ends when told to"
+
+@test
 def x_signals():
     """Signal numbers that do not exist must not take anything down."""
     id = sid("sig"); l = Link(target); l.create(id=id, kind="terminal", argv=["cat"]); pid = l.list()[id]["pid"]
