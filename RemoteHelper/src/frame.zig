@@ -41,9 +41,11 @@ pub const Type = enum(u8) {
     kill = 0x16,
 
     // Traffic on an open channel.
+    /// Terminal output, a terminal's answers to it, and both ways of an exec.
     data = 0x20,
     /// Like `data`, but the payload starts with the u64 stream offset of its
-    /// first byte. Stdio sessions use only this one.
+    /// first byte: everything of a stdio session, and what is typed into a
+    /// terminal.
     data_at = 0x21,
     /// u64: every byte below this offset is safely with the receiver.
     ack = 0x22,

@@ -87,7 +87,6 @@ const Stdio = struct {
     out: replay.Replay,
     /// Next offset to send to the client.
     sent: u64 = 0,
-    intake: replay.Intake = .{},
     tail: Queue = .{},
 };
 
@@ -103,6 +102,8 @@ const Session = struct {
     /// Where input goes: the pty or the program's stdin. -1 once closed.
     input: sys.fd_t,
     in: Queue = .{},
+    /// What the client typed or said, without what it sent twice.
+    intake: replay.Intake = .{},
     in_eof: bool = false,
     body: union(enum) { terminal: Terminal, stdio: Stdio },
 
@@ -468,29 +469,26 @@ const Session = struct {
         switch (f.type) {
             .window => try client.credit.grant(try int(u32, f.payload)),
             .data => {
-                if (self.body != .terminal) return error.OffsetRequired;
-                var bytes = f.payload;
-                if (f.flags & flag_question != 0) {
-                    if (bytes.len < 8) return error.BadFrame;
-                    self.body.terminal.confirm(self.gpa, std.mem.readInt(u64, bytes[0..8], .little));
-                    bytes = bytes[8..];
-                }
+                // Only the terminal's own answers come without an offset. They
+                // belong to one connection and must not be sent again.
+                if (self.body != .terminal or f.flags & flag_question == 0) return error.OffsetRequired;
+                if (f.payload.len < 8) return error.BadFrame;
+                self.body.terminal.confirm(self.gpa, std.mem.readInt(u64, f.payload[0..8], .little));
+                const bytes = f.payload[8..];
                 try client.window.received(bytes.len);
                 client.unhandled += bytes.len;
                 if (self.input >= 0) try self.in.append(self.gpa, bytes);
                 self.flushInput();
             },
             .data_at => {
-                if (self.body != .stdio) return error.TerminalHasNoOffsets;
                 if (f.payload.len < 8) return error.BadFrame;
                 const bytes = f.payload[8..];
                 try client.window.received(bytes.len);
                 client.unhandled += bytes.len;
-                const s = &self.body.stdio;
-                const fresh = try s.intake.accept(std.mem.readInt(u64, f.payload[0..8], .little), bytes);
+                const fresh = try self.intake.accept(std.mem.readInt(u64, f.payload[0..8], .little), bytes);
                 if (self.input >= 0) try self.in.append(self.gpa, fresh);
                 var at: [8]u8 = undefined;
-                std.mem.writeInt(u64, &at, s.intake.next, .little);
+                std.mem.writeInt(u64, &at, self.intake.next, .little);
                 try frame.append(&conn.out, self.gpa, .ack, 0, 0, &at);
                 self.flushInput();
             },
@@ -558,11 +556,10 @@ const Session = struct {
             client.window.open = 0;
             client.unhandled = in_window;
         }
-        var ok: proto.AttachOk = .{ .kind = self.spec.kind, .window = client.window.open };
+        var ok: proto.AttachOk = .{ .kind = self.spec.kind, .window = client.window.open, .in_next = self.intake.next };
         switch (self.body) {
             .stdio => |*s| {
                 s.sent = req.resume_from;
-                ok.in_next = s.intake.next;
                 ok.out_end = s.out.end();
                 try self.send(conn, .attach_ok, ok);
             },

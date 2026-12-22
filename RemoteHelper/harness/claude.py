@@ -37,8 +37,7 @@ def start():
     compare("start-uncut",cut,ref)
     l.kill(); time.sleep(.5); l=Link(target); cut.attach(l); compare("start-reattached",cut,ref)
     for i,key in enumerate(("\x1b[B","\x1b[B","\r")):
-        ref.type(key); cut.type(key); time.sleep(.3)  # A key still on its way is lost with the connection, a known gap.
-        l.kill(); time.sleep(.4)
+        ref.type(key); cut.type(key); l.kill(); time.sleep(.4)
         l=Link(target); cut.attach(l); compare(f"key{i}",cut,ref)
     for size in ((70,40),(120,24)):
         l.kill(); time.sleep(.3); cut.size=size; cut.emu.resize(*size); ref.resize(*size)

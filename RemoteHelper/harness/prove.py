@@ -152,6 +152,24 @@ def q_questions():
     return text
 
 @test
+def k_keys():
+    """Keys pressed at the very moment the connection dies, and while it is gone."""
+    id = sid("k"); link = Link(target); n = kills = 0
+    link.create(id=id, kind="terminal", argv=["sh", "-c", "stty -echo; exec cat"])
+    t = Terminal(id, emulate=False); l = Link(target); t.attach(l); got = b""
+    for _ in range(25):
+        for _ in range(rnd.randint(1, 4)): t.type(f"{n}\n"); n += 1
+        l.kill(); kills += 1
+        if rnd.random() < 0.5: t.type(f"{n}\n"); n += 1
+        l = Link(target); t.attach(l)
+    f = Terminal(id, 80, 24).attach(l); f.type("end\n"); f.shows("\nend")  # A new window counts on from the others.
+    # Read from the session, which keeps every line once.
+    kept = [int(x) for x in re.findall(r"^\|(\d+) +\|", f.emu.dump(), re.M)]
+    link.end(id)
+    assert kept == list(range(n)), f"{len(kept)} of {n}: {kept}"
+    return f"{n} keys over {kills} kills, each arrived once and in order"
+
+@test
 def e_numbers():
     """Numbered lines over 20 random kills, with input flowing too."""
     n, rate, kills = 40000, 4000, 20
@@ -413,7 +431,7 @@ def x_hostile():
         except Failure as e: assert e.args[0]["code"] == "InvalidId", e
     t = Terminal(id, emulate=False).attach(l)
     try:
-        for _ in range(60): l.send("data", t.ch, b"x" * 200000)
+        for _ in range(60): l.send("data_at", t.ch, struct.pack("<Q", 0) + b"x" * 200000)
     except OSError: pass
     t.until(lambda: t.err or t.reason or t.gone)
     now = Link(target).list()[id]; assert now["pid"] == pid and now["running"]

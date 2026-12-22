@@ -169,10 +169,38 @@ class Emulator:
     def close(self): self.p.stdin.close(); self.p.stdout.close(); self.p.wait()
 
 
-class Terminal:
+class Input:
+    """What was typed or said. Kept until the session has it, and sent again after a reconnect."""
+    def __init__(self): self.sent = b""; self.sent_base = None; self.lock = threading.Lock()
+
+    def push(self, data):
+        with self.lock:
+            at = (self.sent_base or 0) + len(self.sent); self.sent += data
+            if self.ok and not self.gone:
+                try: self._send(at, data)
+                except OSError: pass
+
+    def attached(self, ok):
+        with self.lock:
+            if self.sent_base is None: self.sent_base = ok["in_next"]  # Someone may have typed here before us.
+            self._drop(ok["in_next"])
+            if self.sent: self._send(self.sent_base, self.sent)
+            self.ok = ok
+
+    def acked(self, payload):
+        with self.lock: self._drop(struct.unpack("<Q", payload)[0])
+
+    def _drop(self, upto):
+        n = upto - self.sent_base
+        if n > 0: self.sent = self.sent[n:]; self.sent_base = upto
+
+    def _send(self, at, data): self.link.send("data_at", self.ch, struct.pack("<Q", at) + data)
+
+
+class Terminal(Input):
     """A tab. Outlives its connections, like Archipel's."""
     def __init__(self, id, cols=80, rows=24, window=128 * 1024, emulate=True, hold=False):
-        self.id, self.window = id, window
+        super().__init__(); self.id, self.window = id, window
         self.emu = Emulator(cols, rows) if emulate else None
         self.size = (cols, rows)
         self.exit = self.link = None; self.received = 0; self.first = b""
@@ -202,11 +230,12 @@ class Terminal:
             self.tail = (self.tail + payload)[-4096:]
             reply = self.emu.feed(payload) if self.emu else b""
             if flags & 1: self.link.send("data", self.ch, struct.pack("<Q", self.count) + reply, flags=1)
-            elif reply: self.link.send("data", self.ch, reply)
+            elif reply: self.push(reply)
             self.owed += len(payload)
             if self.owed >= self.window // 2 and not self.hold:
                 self.link.send("window", self.ch, struct.pack("<I", self.owed)); self.owed = 0
-        elif t == "attach_ok": self.ok = json.loads(payload)
+        elif t == "attach_ok": self.attached(json.loads(payload))
+        elif t == "ack": self.acked(payload)
         elif t == "exit": self.exit = json.loads(payload)
         elif t == "detached": self.reason = json.loads(payload)["reason"]
         elif t == "err": self.err = json.loads(payload)
@@ -224,7 +253,7 @@ class Terminal:
                 self.cond.wait(min(left, 0.2))
         return self
 
-    def type(self, text): self.link.send("data", self.ch, text if isinstance(text, bytes) else text.encode())
+    def type(self, text): self.push(text if isinstance(text, bytes) else text.encode())
     def resize(self, cols, rows):
         self.size = (cols, rows)
         if self.emu: self.emu.resize(cols, rows)
@@ -234,13 +263,12 @@ class Terminal:
     def forget(self): self.link.send("close", self.ch); self.until(lambda: self.reason)
 
 
-class Agent:
+class Agent(Input):
     """A chat. Keeps its place in both directions across connections."""
     def __init__(self, id, window=128 * 1024, ack_every=1):
-        self.id, self.window, self.ack_every = id, window, ack_every
+        super().__init__(); self.id, self.window, self.ack_every = id, window, ack_every
         self.next = 0; self.partial = b""; self.lines = []
-        self.sent = b""; self.sent_base = 0
-        self.cond = threading.Condition(); self.lock = threading.Lock()
+        self.cond = threading.Condition()
 
     def attach(self, link, wait=True):
         self.link, self.ok, self.err, self.exit, self.reason, self.gone = link, None, None, None, None, False
@@ -267,32 +295,16 @@ class Agent:
             self.frames += 1; self.owed += len(data)
             if self.frames % self.ack_every == 0: self.link.send("ack", self.ch, struct.pack("<Q", self.next))
             if self.owed >= self.window // 2: self.link.send("window", self.ch, struct.pack("<I", self.owed)); self.owed = 0
-        elif t == "attach_ok":
-            self.ok = json.loads(payload)
-            with self.lock:
-                self._drop(self.ok["in_next"])
-                if self.sent: self._send(self.sent_base, self.sent)
-        elif t == "ack":
-            with self.lock: self._drop(struct.unpack("<Q", payload)[0])
+        elif t == "attach_ok": self.attached(json.loads(payload))
+        elif t == "ack": self.acked(payload)
         elif t == "exit": self.exit = json.loads(payload)
         elif t == "stderr_tail": self.stderr = payload
         elif t == "detached": self.reason = json.loads(payload)["reason"]
         elif t == "err": self.err = json.loads(payload)
 
-    def _drop(self, upto):
-        n = upto - self.sent_base
-        if n > 0: self.sent = self.sent[n:]; self.sent_base = upto
-
-    def _send(self, at, data): self.link.send("data_at", self.ch, struct.pack("<Q", at) + data)
-
     def say(self, obj):
         """Queues a line. It reaches the agent once, now or after a reconnect."""
-        data = json.dumps(obj).encode() + b"\n"
-        with self.lock:
-            at = self.sent_base + len(self.sent); self.sent += data
-            if self.ok and not self.gone:
-                try: self._send(at, data)
-                except OSError: pass
+        self.push(json.dumps(obj).encode() + b"\n")
 
     on_gone = Terminal.on_gone
     until = Terminal.until
