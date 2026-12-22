@@ -17,8 +17,10 @@ let package = Package(
         .library(name: "ControlKit", targets: ["ControlKit"]),
         .library(name: "SandboxKit", targets: ["SandboxKit"]),
         .library(name: "RemoteFolderKit", targets: ["RemoteFolderKit"]),
+        .library(name: "RemoteKit", targets: ["RemoteKit"]),
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
         .executable(name: "archipel-cli", targets: ["archipel-cli"]),
+        .executable(name: "archipel-askpass", targets: ["archipel-askpass"]),
     ],
     dependencies: [
         // highlight.js 11 grammars; EditorUI runs its script directly to get token scopes.
@@ -65,6 +67,11 @@ let package = Package(
         // Installed as `archipel`. Built under that name, its module would be the app's on a disk
         // that ignores case.
         .executableTarget(name: "archipel-cli", dependencies: ["ControlKit"]),
+        // The connection to another machine: ssh, installing the helper there, and the sessions and
+        // commands it runs. ACPKit for its child process and because a remote agent is a transport.
+        .target(name: "RemoteKit", dependencies: ["ACPKit"]),
+        // ssh starts this to ask for a password or a host key; it passes the question on to the app.
+        .executableTarget(name: "archipel-askpass"),
         // Helpers shared by the test targets; see Tests/TestSupport.
         .target(name: "TestSupport", dependencies: ["RemoteFolderKit"], path: "Tests/TestSupport"),
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
@@ -75,6 +82,8 @@ let package = Package(
         .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit"]),
+        // The executable is a dependency so that it is built before the tests that run it.
+        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "archipel-askpass", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),

@@ -194,6 +194,10 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
           ./scripts/build-ghostty.sh
 
+      - name: Build the remote helper
+        working-directory: RemoteHelper
+        run: zig build release
+
       - name: Import the Developer ID certificate
         if: env.HAS_DEVELOPER_ID == 'true'
         env:
