@@ -10,7 +10,7 @@ about its UI.
 
 ## Building
 
-See [Development](README.md#development) in the README. In short:
+See [Development](docs/development.md). In short:
 
 ```sh
 brew install zig                 # Zig 0.17
@@ -19,7 +19,7 @@ open Archipel.xcodeproj          # build and run the Archipel scheme
 ```
 
 You don't need an Apple Developer account. Builds are signed ad-hoc unless you
-set up `Configs/Local.xcconfig` (see [Signing](README.md#signing)). Debug builds
+set up `Configs/Local.xcconfig` (see [Signing](docs/development.md#signing)). Debug builds
 run as "Archipel Dev" with their own settings, so they don't touch an installed
 copy.
 
