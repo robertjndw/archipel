@@ -506,6 +506,9 @@ final class CommandPaletteModel {
     }
 
     private(set) var isPresented = false
+    /// How often the palette was opened. Reopened during its fade-out it keeps the same text field,
+    /// which needs this to know that it should take the keyboard again.
+    private(set) var presentationCount = 0
     private(set) var mode = Mode.goTo
     private(set) var query = ""
     private(set) var rows: [PaletteRow] = []
@@ -595,6 +598,7 @@ final class CommandPaletteModel {
             if mode == .history, window.openWorktree == nil { return }
             if mode == .branches, worktree == nil, window.openWorktree == nil { return }
             previousResponder = NSApp.keyWindow?.firstResponder
+            presentationCount += 1
         }
         show(mode, app: app, commands: commands.filter(\.isAvailable))
     }
@@ -693,7 +697,7 @@ final class CommandPaletteModel {
     private func restoreFocus() {
         let previous = previousResponder
         Task { @MainActor [weak self] in
-            guard let self, let window = NSApp.keyWindow else { return }
+            guard let self, !isPresented, let window = NSApp.keyWindow else { return }
             if let view = previous as? NSView, view.window === window {
                 window.makeFirstResponder(view)
             } else {

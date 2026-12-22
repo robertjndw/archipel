@@ -293,7 +293,8 @@ extension WindowModel {
                 guard let self, let pane = openWorktree?.focusedPaneID, !mountedPanes.contains(pane) else { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            guard let self, nsWindow?.attachedSheet == nil else { return }
+            // The palette may have opened during the wait. It gives the keyboard back when it closes.
+            guard let self, nsWindow?.attachedSheet == nil, !palette.isPresented else { return }
             if let chat = focusedRunChat {
                 chat.requestComposerFocus()
             } else if let id = focusedSessionID {

@@ -90,6 +90,7 @@ private struct PalettePanel: View {
                 PaletteField(
                     placeholder: placeholder,
                     text: palette.query,
+                    presentation: palette.presentationCount,
                     onChange: { palette.setQuery($0) },
                     onMove: { palette.move($0) },
                     onSubmit: { palette.activateSelection() },
@@ -526,6 +527,8 @@ private struct ShortcutHint: View {
 private struct PaletteField: NSViewRepresentable {
     let placeholder: String
     let text: String
+    /// `CommandPaletteModel.presentationCount`: a new value claims the keyboard again.
+    let presentation: Int
     let onChange: (String) -> Void
     let onMove: (Int) -> Void
     let onSubmit: () -> Void
@@ -558,6 +561,7 @@ private struct PaletteField: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         coordinator.field = field
+        field.presentation = presentation
         field.placeholderString = placeholder
         let isComposing = (field.currentEditor() as? NSTextView)?.hasMarkedText() == true
         if field.stringValue != text, !isComposing { field.stringValue = text }
@@ -622,6 +626,12 @@ private struct PaletteField: NSViewRepresentable {
 }
 
 final class FocusingTextField: NSTextField {
+    /// `viewDidMoveToWindow` is not enough: reopened during its fade-out, the field never left the
+    /// window, and the terminal already has the keyboard back.
+    var presentation = 0 {
+        didSet { if presentation != oldValue, window != nil { claimFocus(attempts: 4) } }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
