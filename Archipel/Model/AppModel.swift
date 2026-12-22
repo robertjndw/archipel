@@ -1512,6 +1512,12 @@ final class AppModel {
         let removal = workspace.removal(ofWorktree: id)
         // The status poll drops comments of worktrees that are gone; undo has to bring them back.
         let comments = reviewComments.comments(in: worktree.path)
+        // Discovery only catches up later, slower with many projects. Until then the sidebar would
+        // offer the deleted folder as a worktree to add.
+        if isGone || deleteFolder {
+            let key = Project.worktreeKey(worktree.path)
+            gitWorktrees[project.id]?.removeAll { Project.worktreeKey($0.path) == key }
+        }
         // A folder that stays on disk would be suggested again right away.
         changingSelection { $0.removeWorktree(id: id, dismiss: !deleteFolder) }
         missingWorktrees.remove(id)
