@@ -40,6 +40,10 @@ jobs:
         with:
           version: 0.17.1
 
+      - name: Test archipel-remote
+        working-directory: RemoteHelper
+        run: zig build test
+
       # Shares its key with the release workflow, so a release usually starts with a warm cache.
       - name: Cache GhosttyKit
         id: ghostty-cache

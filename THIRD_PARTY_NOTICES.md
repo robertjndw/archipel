@@ -8,6 +8,9 @@ Ghostty's license is in
 and HighlighterSwift's and highlight.js's are in
 [Packages/ArchipelKit/THIRD_PARTY_NOTICES.md](Packages/ArchipelKit/THIRD_PARTY_NOTICES.md).
 
+`RemoteHelper/src/vt.zig` started from code in [zmx](https://github.com/neurosnap/zmx).
+Its license is in [RemoteHelper/LICENSE-zmx](RemoteHelper/LICENSE-zmx).
+
 ## Sparkle
 
 ```
