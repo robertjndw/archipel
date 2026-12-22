@@ -68,6 +68,19 @@ struct NotificationSettingsView: View {
                 .accessibilityIdentifier("settings.bouncesDock")
             }
 
+            // Live Activities came to the Mac with macOS 27.3.
+            if #available(macOS 27.3, *) {
+                Section {
+                    Toggle(isOn: $settings.liveActivityEnabled) {
+                        Text("Show a Live Activity while agents are busy")
+                        Text("Appears in the menu bar while agents are working, waiting for you, or have finished something you haven't seen, and disappears once they're done. Lets you allow or deny requests without switching apps.")
+                    }
+                    .accessibilityIdentifier("settings.liveActivity.enabled")
+                } header: {
+                    Text("Live Activity")
+                }
+            }
+
             if authorizationNote == nil {
                 Section {
                     LabeledContent("Banner style, Focus and more are set in System Settings.") {

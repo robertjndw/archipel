@@ -110,7 +110,7 @@ jobs:
       run:
         shell: bash
     env:
-      XCODE_APP: /Applications/Xcode_27.2.app
+      XCODE_APP: /Applications/Xcode_27.3.app
       HAS_DEVELOPER_ID: ${{ secrets.DEVELOPER_ID_P12_BASE64 != '' }}
       HAS_NOTARY_KEY: ${{ secrets.NOTARY_API_KEY != '' }}
       HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
@@ -185,11 +185,14 @@ jobs:
           path: |
             Packages/TerminalKit/Frameworks
             Vendor/ghostty-resources
-          key: ghostty-${{ runner.os }}-xcode-27.2-${{ hashFiles('scripts/build-ghostty.sh') }}
+          key: ghostty-${{ runner.os }}-xcode-27.3-${{ hashFiles('scripts/build-ghostty.sh') }}
 
       - name: Build GhosttyKit
         if: steps.ghostty-cache.outputs.cache-hit != 'true'
-        run: ./scripts/build-ghostty.sh
+        # Ghostty compiles Metal shaders, and the runner's Xcode ships without the Metal Toolchain.
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          ./scripts/build-ghostty.sh
 
       - name: Import the Developer ID certificate
         if: env.HAS_DEVELOPER_ID == 'true'
