@@ -68,8 +68,8 @@ pub const AttachOk = struct {
     kind: Kind,
     /// Input bytes the client may send right away.
     window: u32,
-    /// Stdio only: input is safely here up to this offset. The client sends
-    /// again whatever it has after it.
+    /// Input is safely here up to this offset. The client sends again whatever
+    /// it has after it. One that never typed here before counts on from it.
     in_next: u64 = 0,
     out_end: u64 = 0,
 };

@@ -5,7 +5,8 @@ running there while the connection comes and goes. Nothing in the app uses it ye
 
 - `session`: one process per terminal or agent. A terminal's screen is kept by
   Ghostty's terminal core and written out again when a window attaches. An agent's
-  output is held until the app confirms it, so nothing is lost or repeated.
+  output is held until the app confirms it, and input is counted the same way, so
+  nothing is lost or repeated.
 - `bridge`: the far end of one ssh connection. Carries every session and command
   over its stdin and stdout. Sessions go on without it.
 
