@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// Works on unicode scalars rather than Characters: a path that starts with a combining mark
 /// would otherwise fuse with the preceding NUL or space into one grapheme and break the split.
@@ -75,7 +76,8 @@ enum GitParser {
     }
 
     /// Parses `git worktree list --porcelain -z`: NUL-terminated lines, records separated by an empty line.
-    static func worktrees(_ output: String) -> [GitWorktreeEntry] {
+    /// The worktrees are on the machine `repository` is on.
+    static func worktrees(_ output: String, of repository: URL) -> [GitWorktreeEntry] {
         var entries: [GitWorktreeEntry] = []
         var path: String?
         var branch: String?
@@ -84,9 +86,9 @@ enum GitParser {
         var isBare = false
 
         func flush() {
-            if let path {
+            if let path, let url = RemotePath.folder(at: path, sameMachineAs: repository) {
                 entries.append(GitWorktreeEntry(
-                    path: URL(filePath: path, directoryHint: .isDirectory),
+                    path: url,
                     branch: branch,
                     isMain: entries.isEmpty,
                     isLocked: isLocked,

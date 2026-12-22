@@ -1,14 +1,18 @@
 import Foundation
+import RemoteFolderKit
 
 public struct Workspace: Codable, Equatable, Sendable {
     /// The newest version this build reads. Older builds must refuse a file that uses something
     /// they do not know (`newerSchema`) instead of quarantining it or silently dropping it on the next save.
-    public static let currentSchemaVersion = 5
+    public static let currentSchemaVersion = 6
     /// Written while an orchestrator tab exists, which builds before it cannot decode.
     public static let orchestratorSchemaVersion = 4
     /// Written while anything is archived, which builds before it would drop on their next save.
     public static let archiveSchemaVersion = 5
-    /// What a workspace without an orchestrator tab or an archive is written as, so that users who
+    /// Written while any project is on another machine. Builds before it would take its folders for
+    /// missing ones on this Mac, and offer to clean up after them.
+    public static let remoteSchemaVersion = 6
+    /// What a workspace without an orchestrator tab, an archive or a remote project is written as, so that users who
     /// never open those features can still go back to an older build.
     public static let baseSchemaVersion = 3
 
@@ -121,10 +125,12 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        // Raised only while an archive or an orchestrator tab exists, and decided here rather than
-        // stored, so emptying the archive or closing the last tab makes the next save readable by
+        // Raised only while a remote project, an archive or an orchestrator tab exists, and decided
+        // here rather than stored, so removing the last of them makes the next save readable by
         // older builds again.
-        let written = if hasArchive {
+        let written = if hasRemoteFolder {
+            max(schemaVersion, Self.remoteSchemaVersion)
+        } else if hasArchive {
             max(schemaVersion, Self.archiveSchemaVersion)
         } else if !allOrchestratorRunIDs.isEmpty {
             max(schemaVersion, Self.orchestratorSchemaVersion)
@@ -147,6 +153,27 @@ public struct Workspace: Codable, Equatable, Sendable {
     }
 
     // MARK: Lookups
+
+    /// Looks at every URL that is saved and can name a folder or file, in archives too, rather than
+    /// trust that they are all on the machine of their project.
+    var hasRemoteFolder: Bool {
+        func isRemote(_ worktree: Worktree) -> Bool {
+            worktree.path.isRemote || worktree.panes.contains { pane in
+                pane.tabs.contains { tab in
+                    if case .file(let url) = tab.content { url.isRemote } else { false }
+                }
+            }
+        }
+        func isRemote(_ project: Project) -> Bool {
+            if case .image(let url) = project.icon, url.isRemote { return true }
+            return project.folderURL.isRemote || project.worktreesDirectory?.isRemote == true
+                || project.dismissedWorktreePaths.contains(where: RemotePath.isRemote(path:))
+                || project.worktrees.contains(where: isRemote) || project.archivedWorktrees.contains { isRemote($0.worktree) }
+        }
+        return (islands + archivedIslands.map(\.island)).contains { island in
+            island.cloneDirectory?.isRemote == true || island.projects.contains(where: isRemote)
+        }
+    }
 
     public var allWorktrees: [Worktree] {
         islands.flatMap { $0.projects.flatMap(\.worktrees) }

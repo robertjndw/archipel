@@ -68,7 +68,7 @@ extension AppModel {
         // Nil for a folder that is not a repository, which then gets no git directory at all.
         let gitDirectory = await git.commonDirectory(of: worktree.path)
         let context = SandboxContext(worktree: worktree.path, environment: environment)
-        let rules = BoundedLaunch.rules(adapter: adapter, context: context, gitDirectory: gitDirectory, deniedSockets: [Self.controlSocketURL])
+        let rules = try BoundedLaunch.rules(adapter: adapter, context: context, gitDirectory: gitDirectory, deniedSockets: [Self.controlSocketURL])
         return try BoundedLaunch.writeProfile(rules, to: Self.sandboxProfilesDirectory, name: owner.profileName)
     }
 

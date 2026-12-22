@@ -216,7 +216,7 @@ struct ArchiveTests {
         ws.archiveWorktree(id: feat1, at: when)
         try store.save(ws)
         #expect(try diskVersion(url) == Workspace.archiveSchemaVersion)
-        #expect(Workspace.currentSchemaVersion == 5)
+        #expect(Workspace.currentSchemaVersion == 6)
 
         ws.restoreArchivedWorktree(id: feat1)
         try store.save(ws)

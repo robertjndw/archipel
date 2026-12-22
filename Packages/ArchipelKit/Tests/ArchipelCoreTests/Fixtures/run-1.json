@@ -1,0 +1,66 @@
+{
+  "agentSessions" : [
+
+  ],
+  "attempts" : [
+
+  ],
+  "counters" : {
+    "replans" : 0,
+    "replansSinceProgress" : 0,
+    "sessionsStarted" : 0
+  },
+  "createdAt" : "2026-09-21T14:13:20Z",
+  "draftEdited" : false,
+  "formatVersion" : 1,
+  "goal" : "Ship it",
+  "id" : "1592E39C-0B1B-40E2-89E1-8CB83D6B1E7F",
+  "newerProposalAvailable" : false,
+  "notes" : [
+
+  ],
+  "phase" : {
+    "kind" : "planning"
+  },
+  "plan" : {
+    "context" : "",
+    "milestones" : [
+
+    ],
+    "summary" : ""
+  },
+  "planProblems" : [
+
+  ],
+  "planRevision" : 0,
+  "reviews" : [
+
+  ],
+  "revisions" : [
+
+  ],
+  "settings" : {
+    "autonomy" : "milestoneSignOff",
+    "checkpointMode" : "snapshots",
+    "effort" : "balanced",
+    "limits" : {
+      "attemptsPerTask" : 2,
+      "checkpointSeconds" : 120,
+      "parallelReaders" : 3,
+      "repairPromptsPerTurn" : 2,
+      "replansPerRun" : 10,
+      "replansWithoutProgress" : 2,
+      "reviewRounds" : 2,
+      "sessionStartSeconds" : 120,
+      "sessionsPerRun" : 80,
+      "stallSeconds" : 900,
+      "taskSeconds" : 3600,
+      "tasksPerPlan" : 60
+    },
+    "requiresPlanApproval" : true,
+    "roles" : {
+
+    }
+  },
+  "workspaceRoot" : "file:///tmp/worktrees/api/feat%20u%CC%88/"
+}

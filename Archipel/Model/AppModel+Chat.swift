@@ -305,6 +305,8 @@ extension AppModel {
     /// runs are only shown in Finder, never opened. Option flips where a file or web page opens,
     /// like ⌘⌥-click in a terminal.
     func openChatLink(_ url: URL, from sessionID: Session.ID) {
+        // Ahead of the policy, which looks the file up to decide.
+        if url.isFileURL, !canReachFiles(ofWorktree: workspace.worktree(containing: sessionID)?.id) { return }
         let alternate = NSEvent.modifierFlags.contains(.option)
         switch ChatLinkPolicy.destination(for: url) {
         case .web(let url): openSessionLink(.web(url), alternate: alternate, from: sessionID)

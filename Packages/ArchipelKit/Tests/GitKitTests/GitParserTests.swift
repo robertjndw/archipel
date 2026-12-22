@@ -10,7 +10,7 @@ struct GitParserTests {
             "",
         ].joined(separator: "\0")
 
-        let entries = GitParser.worktrees(output)
+        let entries = GitParser.worktrees(output, of: URL(filePath: "/repo"))
 
         #expect(entries.map(\.isBare) == [true, false])
         #expect(entries.map(\.isMain) == [true, false])
@@ -88,7 +88,7 @@ struct GitParserTests {
 
     @Test func parsesEmptyOutput() {
         #expect(GitParser.status("") == .empty)
-        #expect(GitParser.worktrees("").isEmpty)
+        #expect(GitParser.worktrees("", of: URL(filePath: "/repo")).isEmpty)
     }
 
     @Test func parsesWorktreeList() {
@@ -101,7 +101,7 @@ struct GitParserTests {
             "",
         ].joined(separator: "\0")
 
-        let entries = GitParser.worktrees(output)
+        let entries = GitParser.worktrees(output, of: URL(filePath: "/repo"))
 
         #expect(entries == [
             GitWorktreeEntry(path: URL(filePath: "/repo/main", directoryHint: .isDirectory), branch: "main", isMain: true),

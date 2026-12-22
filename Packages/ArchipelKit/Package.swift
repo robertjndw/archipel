@@ -16,6 +16,7 @@ let package = Package(
         .library(name: "UISupport", targets: ["UISupport"]),
         .library(name: "ControlKit", targets: ["ControlKit"]),
         .library(name: "SandboxKit", targets: ["SandboxKit"]),
+        .library(name: "RemoteFolderKit", targets: ["RemoteFolderKit"]),
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
         .executable(name: "archipel-cli", targets: ["archipel-cli"]),
     ],
@@ -26,9 +27,12 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
     ],
     targets: [
-        .target(name: "ArchipelCore"),
-        .target(name: "AgentKit", dependencies: ["ArchipelCore", "SandboxKit"]),
-        .target(name: "GitKit"),
+        // How a folder on another machine is written as a URL, and the error for code that needs it
+        // on this Mac. No other target, so everything that touches the disk can check.
+        .target(name: "RemoteFolderKit"),
+        .target(name: "ArchipelCore", dependencies: ["RemoteFolderKit"]),
+        .target(name: "AgentKit", dependencies: ["ArchipelCore", "RemoteFolderKit", "SandboxKit"]),
+        .target(name: "GitKit", dependencies: ["RemoteFolderKit"]),
         // The worktree boundary: Seatbelt profiles that let an agent write only to its worktree,
         // its repository's git directory and a few more paths. No other target and no git calls.
         .target(name: "SandboxKit"),
@@ -39,19 +43,20 @@ let package = Package(
         // No other target, so the app, the inspector and the tests can all reach it.
         .target(name: "SuggestionKit"),
         // SwiftUI helpers shared by the inspector, the editor, the chat and the app.
-        .target(name: "UISupport"),
-        .target(name: "InspectorUI", dependencies: ["GitKit", "UISupport"]),
+        .target(name: "UISupport", dependencies: ["RemoteFolderKit"]),
+        .target(name: "InspectorUI", dependencies: ["GitKit", "RemoteFolderKit", "UISupport"]),
         .target(
             name: "EditorUI",
             dependencies: [
                 "GitKit",
+                "RemoteFolderKit",
                 "UISupport",
                 .product(name: "Highlighter", package: "HighlighterSwift"),
                 .product(name: "Markdown", package: "swift-markdown"),
             ]
         ),
         // The native chat: one conversation with an agent over ACP, and how its process is launched.
-        .target(name: "ChatUI", dependencies: ["ACPKit", "AgentKit", "ArchipelCore", "EditorUI", "GitKit", "UISupport"]),
+        .target(name: "ChatUI", dependencies: ["ACPKit", "AgentKit", "ArchipelCore", "EditorUI", "GitKit", "RemoteFolderKit", "UISupport"]),
         // Manual verification harness; see Sources/editor-demo/main.swift for usage.
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
@@ -60,19 +65,20 @@ let package = Package(
         // Installed as `archipel`. Built under that name, its module would be the app's on a disk
         // that ignores case.
         .executableTarget(name: "archipel-cli", dependencies: ["ControlKit"]),
-        // Helpers shared by the test targets; see Tests/TestSupport/Blocking.swift.
-        .target(name: "TestSupport", path: "Tests/TestSupport"),
-        .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "TestSupport"]),
-        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "TestSupport"]),
+        // Helpers shared by the test targets; see Tests/TestSupport.
+        .target(name: "TestSupport", dependencies: ["RemoteFolderKit"], path: "Tests/TestSupport"),
+        .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "RemoteFolderKit", "TestSupport"]),
         // The executable is a dependency so that it is built before the tests that run it.
         .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
-        .testTarget(name: "GitKitTests", dependencies: ["GitKit", "TestSupport"]),
+        .testTarget(name: "GitKitTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "UISupportTests", dependencies: ["UISupport"]),
-        .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "TestSupport"]),
-        .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "TestSupport"]),
-        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "TestSupport"]),
+        .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit"]),
+        .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
+        .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
+        .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),
+        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "SuggestionKitTests", dependencies: ["SuggestionKit"]),
     ],
     swiftLanguageModes: [.v6]

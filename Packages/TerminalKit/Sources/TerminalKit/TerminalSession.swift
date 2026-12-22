@@ -98,6 +98,13 @@ public final class TerminalSession: Identifiable {
     }
 
     func start(_ configuration: Configuration) throws {
+        // Ghostty starts the shell somewhere else when it cannot enter the folder, so a remote one
+        // would end up running its command on this Mac. The second check is for a file URL made
+        // from a remote one's path; ArchipelKit's `RemotePath` puts that name there.
+        let folder = configuration.workingDirectory
+        guard folder.isFileURL, folder.pathComponents.dropFirst().first != ".archipel-remote" else {
+            throw TerminalError.folderOnAnotherMachine
+        }
         var surfaceConfig = ghostty_surface_config_new()
         surfaceConfig.platform_tag = GHOSTTY_PLATFORM_MACOS
         surfaceConfig.platform = ghostty_platform_u(macos: ghostty_platform_macos_s(

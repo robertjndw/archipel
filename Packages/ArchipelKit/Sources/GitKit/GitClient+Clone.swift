@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 import Synchronization
 
 extension GitClient {
@@ -8,6 +9,8 @@ extension GitClient {
     /// Cancelling the task stops git and throws `CancellationError`. Whatever a failed or cancelled
     /// clone left behind is removed, so a retry into the same folder works.
     public func clone(_ url: String, to destination: URL, progress: @escaping @Sendable (CloneProgress) -> Void) async throws {
+        // Before the parent folder is made, which comes before git gets to refuse.
+        try destination.requireLocal()
         // attributesOfItem rather than fileExists, which follows a symlink and misses a dangling one.
         if (try? FileManager.default.attributesOfItem(atPath: destination.path)) != nil {
             throw GitError(message: String(localized: "\(destination.path) already exists."))
