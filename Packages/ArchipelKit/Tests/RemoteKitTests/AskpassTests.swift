@@ -58,7 +58,11 @@ struct AskpassTests {
         ]
         for (prompt, handler, expected) in cases {
             let failures = Mutex<[RemoteError]>([])
-            let askpass = try Askpass(handler: handler, onFailure: { error in failures.withLock { $0.append(error) } })
+            let askpass = try Askpass(handler: handler, onFailure: { error in
+                // Slow, to notice if ssh hears the no before this is through.
+                usleep(50000)
+                failures.withLock { $0.append(error) }
+            })
             let result = try await run(askpass, prompt)
             #expect(result.status == 1 && result.stdout.isEmpty)
             #expect(askpass.failure == expected && failures.withLock { $0 } == [expected])

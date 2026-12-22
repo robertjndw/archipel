@@ -184,10 +184,7 @@ final class Askpass: Sendable {
     }
 
     private func ask(_ question: SSHQuestion, _ fd: Int32) {
-        guard let handler else {
-            Darwin.close(fd)
-            return fail(.needsAnswer)
-        }
+        guard let handler else { return refuse(fd, .needsAnswer) }
         let id = UUID()
         // Registered under the lock, so `stop` either sees the task or keeps it from starting.
         let isStarted = state.withLock { state in
@@ -214,15 +211,15 @@ final class Askpass: Sendable {
         case let (.secret, .secret(text)) where !text.contains(where: \.isNewline):
             queue.async { Self.reply(text, to: fd) }
         case (.hostKey, _):
-            Darwin.close(fd)
-            fail(.hostKeyNotAccepted)
+            refuse(fd, .hostKeyNotAccepted)
         case (.secret, _):
-            Darwin.close(fd)
-            fail(.questionUnanswered)
+            refuse(fd, .questionUnanswered)
         }
     }
 
-    private func fail(_ error: RemoteError) {
+    /// Closes last: that lets ssh go on, and by then the reason has to be known and ssh told to end.
+    private func refuse(_ fd: Int32, _ error: RemoteError) {
+        defer { Darwin.close(fd) }
         let isFirst = state.withLock { state in
             guard !state.isStopped, state.failure == nil else { return false }
             state.failure = error
