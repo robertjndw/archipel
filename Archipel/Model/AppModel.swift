@@ -111,6 +111,9 @@ final class AppModel {
     let modelCatalogs: AgentModelCatalogStore
     /// The MCP servers defined in Settings.
     let mcpServers: MCPServerStore
+    /// The machines set up in Settings, and the connections to them. A variable so a preview can
+    /// stand in some that are connected.
+    var remoteMachines: RemoteMachineStore
     /// What each agent's chats reported they can do.
     let chatFacts: AgentChatFacts
     /// Builds the generator behind Smart Suggestions. See AppModel+Suggestions. A variable so a preview
@@ -345,6 +348,7 @@ final class AppModel {
         modelCatalogs = AgentModelCatalogStore(defaults: .standard)
         chatFacts = AgentChatFacts(defaults: .standard)
         mcpServers = MCPServerStore(defaults: .standard, secrets: SecretStoreFactory.live(supportDirectory: support))
+        remoteMachines = RemoteMachineStore(defaults: .standard)
         makeSuggestionGenerator = SuggestionGeneratorFactory.live(for:)
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
@@ -500,6 +504,7 @@ final class AppModel {
         modelCatalogs = AgentModelCatalogStore(defaults: nil, catalogs: AgentModelCatalog.previews)
         chatFacts = AgentChatFacts(defaults: nil)
         mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
+        remoteMachines = RemoteMachineStore(defaults: defaults)
         makeSuggestionGenerator = { _ in FakeGenerator(reply: SuggestionGeneratorFactory.fakeReply) }
         stableHookURL = nil
         userSettingsHooks = Self.makeUserSettingsHooks(
@@ -573,6 +578,12 @@ final class AppModel {
         } else {
             stopBoundedControlServer()
         }
+    }
+
+    /// Turns the experimental Remote Machines on or off. Off hangs up everywhere and keeps the list.
+    func setRemoteMachines(enabled: Bool) {
+        settings.remoteMachinesEnabled = enabled
+        if !enabled { remoteMachines.disconnectAll() }
     }
 
     /// Returns nil once the servers listen, else the sentence for the user. The bounded one only
@@ -2688,6 +2699,7 @@ final class AppModel {
         controlServer?.stop()
         boundedControlServer?.stop()
         stopGitWatching()
+        remoteMachines.disconnectAll()
         for terminal in terminals.values { terminal.close() }
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
         // terminal's process, nothing else would end a chat's agent when the app goes.

@@ -1,0 +1,268 @@
+import RemoteKit
+import SwiftUI
+import UISupport
+
+extension SheetLayout {
+    /// The sheets about a machine keep this height while they go from a form to progress, a
+    /// question and the result, so the buttons stay where they are.
+    static let machineHeight: CGFloat = 250
+}
+
+/// One step of connecting to or removing a machine: what is going on in a few words, with room
+/// for a control below. Every step has its symbol and title in the same place.
+struct MachineStep<Content: View>: View {
+    var symbolName = RemoteMachinesFeaturePreview.symbolName
+    var symbolStyle = AnyShapeStyle(.secondary)
+    let title: String
+    var message: String?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        // Scrolls only when ssh has more to say than fits. A field inside the scroll view would not
+        // get the focus when it appears.
+        ViewThatFits(in: .vertical) {
+            step
+            ScrollView { step }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .onAppear {
+            // The step replaces the last one without moving the focus, which VoiceOver would miss.
+            AccessibilityNotification.Announcement(title).post()
+        }
+    }
+
+    private var step: some View {
+        VStack(spacing: 14) {
+            Image(systemName: symbolName)
+                .font(.system(size: 30))
+                .foregroundStyle(symbolStyle)
+                .frame(height: 36)
+                .accessibilityHidden(true)
+            VStack(spacing: 6) {
+                Text(title)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                if let message {
+                    Text(message)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            content
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 32)
+        .padding(.top, 28)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Shows the progress of connecting, or the question ssh is asking.
+struct MachineConnectingSteps: View {
+    let connection: MachineConnection
+    let name: String
+    @Binding var secret: String
+
+    var body: some View {
+        if let asked = connection.asked {
+            switch asked.question {
+            case .hostKey(let key): HostKeyStep(key: key)
+            case .secret(let prompt):
+                SecretStep(name: name, prompt: prompt, isRepeated: asked.isRepeated, secret: $secret)
+                    // Asked twice in a row it is a new question, and its field gets the focus again.
+                    .id(asked.id)
+            }
+        } else {
+            MachineStep(title: title) { OrbitIndicator() }
+        }
+    }
+
+    private var title: String {
+        connection.phase == .installing
+            ? String(localized: "Copying Archipel's helper to \(name)…")
+            : String(localized: "Connecting to \(name)…")
+    }
+}
+
+/// The button that answers what `MachineConnectingSteps` asks. In a view of its own because it
+/// belongs in the sheet's toolbar.
+struct MachineAnswerButton: View {
+    let connection: MachineConnection
+    @Binding var secret: String
+
+    var body: some View {
+        switch connection.asked?.question {
+        case .hostKey:
+            Button("Trust") { connection.answer(.accept) }
+                // Pressing Return twice on Connect must not accept the key unread.
+                .keyboardShortcut(nil)
+                .accessibilityIdentifier("settings.remoteMachines.trust")
+        case .secret:
+            Button("Continue") {
+                connection.answer(.secret(secret))
+                secret = ""
+            }
+            // Nothing typed is no password, and a second Return would send it by accident.
+            .disabled(secret.isEmpty)
+            .accessibilityIdentifier("settings.remoteMachines.answer")
+        case nil:
+            // Keeps its place, so Cancel does not move between two questions.
+            Button("Continue") {}
+                .disabled(true)
+        }
+    }
+}
+
+private struct HostKeyStep: View {
+    let key: SSHQuestion.HostKey
+
+    var body: some View {
+        MachineStep(
+            title: String(localized: "Is this the right machine?"),
+            message: String(localized: "This Mac hasn't connected to \(key.host) before. Check that this \(key.algorithm) fingerprint is the machine's own. If it isn't, don't connect.")
+        ) {
+            Text(verbatim: key.fingerprint)
+                .font(.callout.monospaced())
+                .textSelection(.enabled)
+                .accessibilityLabel("Fingerprint")
+                .accessibilityValue(key.fingerprint)
+                .accessibilityIdentifier("settings.remoteMachines.fingerprint")
+        }
+    }
+}
+
+private struct SecretStep: View {
+    let name: String
+    let prompt: String
+    let isRepeated: Bool
+    @Binding var secret: String
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        MachineStep(title: String(localized: "Sign in to \(name)"), message: prompt) {
+            VStack(spacing: 8) {
+                SecureField("Answer", text: $secret, prompt: Text(verbatim: ""))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: 260)
+                    .focused($isFocused)
+                    .onAppear {
+                        secret = ""
+                        isFocused = true
+                    }
+                    .accessibilityLabel(prompt)
+                    .accessibilityIdentifier("settings.remoteMachines.secret")
+                Text(isRepeated ? "That didn't work. Try again." : "Archipel doesn't save what you type.")
+                    .font(.callout)
+                    .foregroundStyle(isRepeated ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            }
+        }
+    }
+}
+
+/// Answers for a machine from the list that is being connected. The list says how it went, so the
+/// sheet leaves as soon as there is an outcome.
+struct ConnectMachineSheet: View {
+    let name: String
+    let connection: MachineConnection
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var secret = ""
+
+    var body: some View {
+        MachineConnectingSteps(connection: connection, name: name, secret: $secret)
+            .transition(.opacity)
+            .animation(reduceMotion ? nil : Motion.crossfade, value: connection.asked)
+            .frame(width: SheetLayout.width, height: SheetLayout.machineHeight)
+            .navigationTitle("Connect to \(name)")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        connection.disconnect()
+                        dismiss()
+                    }
+                    .untinted()
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    MachineAnswerButton(connection: connection, secret: $secret)
+                }
+            }
+            .sheetButtons()
+            .onChange(of: isOver) { if isOver { dismiss() } }
+    }
+
+    private var isOver: Bool {
+        switch connection.phase {
+        case .connecting, .installing: false
+        case .idle, .connected, .waiting, .failed: true
+        }
+    }
+}
+
+extension RemoteSystem {
+    /// The helper names the processor the way its compiler does.
+    var summary: String {
+        let system = switch os {
+        case "linux": "Linux"
+        case "macos": "macOS"
+        default: os
+        }
+        return "\(system), \(arch == "aarch64" ? "arm64" : arch)"
+    }
+}
+
+#if DEBUG
+extension RemoteSystem {
+    static func preview(os: String = "linux", arch: String = "aarch64") -> RemoteSystem {
+        try! JSONDecoder().decode(RemoteSystem.self, from: Data(#"{"os":"\#(os)","arch":"\#(arch)"}"#.utf8))
+    }
+}
+
+extension Machine {
+    static func preview(_ name: String, _ destination: String) -> Machine {
+        Machine(name: name, destination: SSHDestination(destination)!)
+    }
+}
+
+extension SSHQuestion {
+    static let previewPassphrase = SSHQuestion.secret(prompt: "Enter passphrase for key '/Users/alex/.ssh/id_ed25519':")
+}
+
+#Preview("Passphrase") {
+    ConnectMachineSheet(name: "Studio", connection: MachineConnection(.preview("Studio", "studio"), preview: .connecting, asking: .previewPassphrase))
+}
+
+#Preview("Passphrase again, dark") {
+    ConnectMachineSheet(
+        name: "Studio",
+        connection: MachineConnection(.preview("Studio", "studio"), preview: .connecting, asking: .previewPassphrase, isRepeated: true)
+    )
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Copying the helper") {
+    ConnectMachineSheet(name: "Studio", connection: MachineConnection(.preview("Studio", "studio"), preview: .installing))
+}
+
+private func previewHostKey() -> some View {
+    ConnectMachineSheet(name: "Studio", connection: MachineConnection(
+        .preview("Studio", "studio"), preview: .connecting,
+        asking: .hostKey(.init(
+            host: "studio.local (192.168.1.20)", algorithm: "ED25519",
+            fingerprint: "SHA256:1uZqkQ0v7bXyWc3PpLr5TnE9sHdGfJa2MiKoVeRtYxA"
+        ))
+    ))
+}
+
+#Preview("Host key") {
+    previewHostKey()
+}
+
+#Preview("Host key, dark") {
+    previewHostKey().preferredColorScheme(.dark)
+}
+#endif

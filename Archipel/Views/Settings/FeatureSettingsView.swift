@@ -9,6 +9,7 @@ enum Feature: String, CaseIterable, Identifiable {
     case suggestions
     case pullRequestFixes
     case worktreeBoundaries
+    case remoteMachines
 
     var id: Self { self }
 
@@ -18,6 +19,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: String(localized: "Smart Suggestions")
         case .pullRequestFixes: String(localized: "Pull Request Fixes")
         case .worktreeBoundaries: String(localized: "Worktree Boundaries")
+        case .remoteMachines: String(localized: "Remote Machines")
         }
     }
 
@@ -31,6 +33,8 @@ enum Feature: String, CaseIterable, Identifiable {
             String(localized: "When a pull request's checks fail or it conflicts with its base branch, one click sends an agent the failing logs and review comments, or the conflicting files and how to update the branch.")
         case .worktreeBoundaries:
             String(localized: "Agents, shells and scripts can be limited to changing files in their own worktree, for a whole island or a single project. Once this is on, choose it when editing an island or in a project's settings. Experimental, expect bugs.")
+        case .remoteMachines:
+            String(localized: "Connect to other Macs and Linux machines over ssh. For now you can add machines and check the connection. Projects on them come later. Experimental, expect bugs.")
         }
     }
 
@@ -40,6 +44,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: SuggestionsFeaturePreview.symbolName
         case .pullRequestFixes: PullRequestFixesFeaturePreview.symbolName
         case .worktreeBoundaries: WorktreeBoundariesFeaturePreview.symbolName
+        case .remoteMachines: RemoteMachinesFeaturePreview.symbolName
         }
     }
 
@@ -49,6 +54,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: .purple
         case .pullRequestFixes: .orange
         case .worktreeBoundaries: .teal
+        case .remoteMachines: .blue
         }
     }
 
@@ -59,6 +65,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: \.suggestionsEnabled
         case .pullRequestFixes: \.pullRequestFixesEnabled
         case .worktreeBoundaries: \.worktreeBoundariesEnabled
+        case .remoteMachines: \.remoteMachinesEnabled
         }
     }
 
@@ -66,6 +73,7 @@ enum Feature: String, CaseIterable, Identifiable {
     @MainActor func set(_ isOn: Bool, in model: AppModel) {
         switch self {
         case .worktreeBoundaries: model.setWorktreeBoundaries(enabled: isOn)
+        case .remoteMachines: model.setRemoteMachines(enabled: isOn)
         default: model.settings[keyPath: self.isOn] = isOn
         }
     }
@@ -77,6 +85,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: "settings.suggestions.enabled"
         case .pullRequestFixes: "settings.fixChecks.enabled"
         case .worktreeBoundaries: "settings.worktreeBoundaries.enabled"
+        case .remoteMachines: "settings.remoteMachines.enabled"
         }
     }
 
@@ -87,6 +96,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: true
         case .pullRequestFixes: true
         case .worktreeBoundaries: false
+        case .remoteMachines: true
         }
     }
 
@@ -96,6 +106,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: SuggestionsFeaturePreview(isOn: isOn)
         case .pullRequestFixes: PullRequestFixesFeaturePreview(isOn: isOn)
         case .worktreeBoundaries: WorktreeBoundariesFeaturePreview(isOn: isOn)
+        case .remoteMachines: RemoteMachinesFeaturePreview(isOn: isOn)
         }
     }
 
@@ -105,6 +116,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: SuggestionsSettingsView()
         case .pullRequestFixes: PullRequestFixesSettingsView()
         case .worktreeBoundaries: EmptyView()
+        case .remoteMachines: RemoteMachinesSettingsView()
         }
     }
 
@@ -115,6 +127,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
         case .pullRequestFixes: AnyHashable(settings.pullRequestFixesEnabled)
         case .worktreeBoundaries: AnyHashable(settings.worktreeBoundariesEnabled)
+        case .remoteMachines: AnyHashable(settings.remoteMachinesEnabled)
         }
     }
 
@@ -126,6 +139,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .suggestions: return await model.suggestionsUnavailableReason()
         case .pullRequestFixes: return nil
         case .worktreeBoundaries: return nil
+        case .remoteMachines: return nil
         }
     }
 }
@@ -708,6 +722,107 @@ struct WorktreeBoundariesFeaturePreview: View {
     }
 }
 
+/// A window on this Mac, a machine somewhere else and the line between them, which connects when
+/// the feature is turned on and again on hover. Off, it waits in gray.
+struct RemoteMachinesFeaturePreview: View {
+    static let symbolName = "server.rack"
+
+    let isOn: Bool
+    @State private var isConnected: Bool
+    @State private var playback = 0
+    @State private var arrivals = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(isOn: Bool) {
+        self.isOn = isOn
+        // Opened with the feature on, the line shows as connected instead of playing every time.
+        _isConnected = State(initialValue: isOn)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
+        HStack(spacing: 6) {
+            window
+            line
+            Image(systemName: Self.symbolName)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(isConnected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                .symbolEffect(.bounce, value: arrivals)
+        }
+        .padding(.horizontal, 14)
+        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height)
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
+        .saturation(isOn ? 1 : 0)
+        .opacity(isOn ? 1 : 0.6)
+        .animation(reduceMotion ? nil : .smooth, value: isOn)
+        .onChange(of: isOn) {
+            if isOn {
+                playback += 1
+            } else {
+                withAnimation(reduceMotion ? nil : .smooth) { isConnected = false }
+            }
+        }
+        .onHover { inside in
+            if inside, isOn, isConnected { playback += 1 }
+        }
+        .task(id: playback) { await play() }
+    }
+
+    private var window: some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.concentricRadius(Chrome.controlRadius, inset: 3), style: .continuous)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 2.5) {
+                ForEach(0..<3, id: \.self) { _ in Circle().frame(width: 3.5, height: 3.5) }
+            }
+            .foregroundStyle(.tertiary)
+            Capsule().fill(.secondary).frame(width: 26, height: 3)
+            Capsule().fill(.tertiary).frame(width: 18, height: 3)
+        }
+        .padding(6)
+        .frame(width: 48, height: 38, alignment: .topLeading)
+        .overlay { shape.strokeBorder(.tertiary, lineWidth: 1) }
+    }
+
+    private var line: some View {
+        ZStack {
+            HorizontalLine()
+                .stroke(.tertiary, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.1, 5]))
+                .opacity(isConnected ? 0 : 1)
+            HorizontalLine()
+                .trim(from: 0, to: isConnected ? 1 : 0)
+                .stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                // A round cap draws a dot even where the line has no length.
+                .opacity(isConnected ? 1 : 0)
+        }
+        .frame(height: 2)
+    }
+
+    private func play() async {
+        guard playback > 0, isOn else { return }
+        if reduceMotion {
+            isConnected = true
+            return
+        }
+        withAnimation(.smooth(duration: 0.2)) { isConnected = false }
+        do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        guard isOn else { return }
+        withAnimation(.smooth(duration: 0.5)) { isConnected = true }
+        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+        guard isOn else { return }
+        arrivals += 1
+    }
+}
+
+private nonisolated struct HorizontalLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        }
+    }
+}
+
 #if DEBUG
 #Preview("Features") {
     FeatureSettingsView()
@@ -773,6 +888,39 @@ struct WorktreeBoundariesFeaturePreview: View {
     .formStyle(.grouped)
     .fixedSize(horizontal: false, vertical: true)
     .frame(width: 640)
+}
+
+#Preview("Remote Machines card: off, on") {
+    let off = AppModel.preview()
+    let on = AppModel.preview()
+    on.settings.remoteMachinesEnabled = true
+    return Form {
+        ForEach([off, on].indices, id: \.self) { index in
+            let model = [off, on][index]
+            Section {
+                FeatureCard(feature: .remoteMachines, settings: model.settings) {}
+                    .environment(model)
+            }
+        }
+    }
+    .formStyle(.grouped)
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(width: 640)
+}
+
+#Preview("Remote Machines card, dark") {
+    let model = AppModel.preview()
+    model.settings.remoteMachinesEnabled = true
+    return Form {
+        Section {
+            FeatureCard(feature: .remoteMachines, settings: model.settings) {}
+        }
+    }
+    .formStyle(.grouped)
+    .environment(model)
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(width: 640)
+    .preferredColorScheme(.dark)
 }
 
 #Preview("Smart Suggestions animation") {
