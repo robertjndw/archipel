@@ -212,6 +212,7 @@ struct ChatElicitationTests {
         await start.value
         #expect(harness.session.phase == .ready)
         try await waitUntil("the question leaves") { harness.session.elicitations.isEmpty }
+        try await waitUntil("the answer arrives") { agent.response(to: .string("q")) != nil }
         #expect(agent.response(to: .string("q")) == .success(["action": "cancel"]))
         #expect(record(harness.session)?.outcome == .cancelled)
         await harness.session.shutDown()
@@ -286,6 +287,7 @@ struct ChatElicitationTests {
         try agent.withdraw(.int(1))
         try await waitUntil("the question leaves") { harness.session.elicitations.isEmpty }
         #expect(record(harness.session)?.outcome == .cancelled)
+        try await waitUntil("the answer arrives") { agent.response(to: .int(1)) != nil }
         #expect(agent.response(to: .int(1)) == .success(["action": "cancel"]))
         await harness.session.shutDown()
     }
