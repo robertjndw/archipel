@@ -1,0 +1,19 @@
+# archipel-remote
+
+The program Archipel will copy to a remote machine. It keeps terminals and agents
+running there while the connection comes and goes. Nothing in the app uses it yet.
+
+- `session`: one process per terminal or agent. A terminal's screen is kept by
+  Ghostty's terminal core and written out again when a window attaches. An agent's
+  output is held until the app confirms it, so nothing is lost or repeated.
+- `bridge`: the far end of one ssh connection. Carries every session and command
+  over its stdin and stdout. Sessions go on without it.
+
+The protocol is described in `src/frame.zig` and `src/proto.zig`.
+
+```sh
+zig build test       # unit tests
+zig build release    # static Linux and Mac binaries in zig-out/release
+```
+
+[harness/](harness/README.md) tests it over real ssh connections.
