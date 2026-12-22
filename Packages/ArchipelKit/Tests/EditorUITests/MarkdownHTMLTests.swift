@@ -80,7 +80,7 @@ struct MarkdownHTMLTests {
         let html = MarkdownHTML.render(markdown)
         #expect(html.contains("<div align=\"center\">"))
         #expect(html.contains("<img src=\"docs/images/icon.png\" width=\"128\" alt=\"Archipel app icon\">"))
-        #expect(html.contains("<kbd>Ctrl</kbd>+<kbd>1</kbd>"))
+        #expect(html.contains("<kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd>"))
         // Raw tags that came through as text would show up escaped.
         #expect(!html.contains("&lt;kbd") && !html.contains("&lt;div") && !html.contains("&lt;img"))
         #expect(markdown.components(separatedBy: "<kbd>").count == html.components(separatedBy: "<kbd>").count)
