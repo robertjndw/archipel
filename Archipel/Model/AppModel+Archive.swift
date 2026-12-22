@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import Foundation
 import GitKit
+import RemoteFolderKit
 
 /// Something in the archive, for the list that restores and deletes it.
 struct ArchiveEntry: Identifiable {
@@ -278,7 +279,7 @@ extension AppModel {
         else { throw CancellationError() }
         let path = worktree.path
         let repository = project.folderURL
-        guard FileManager.default.fileExists(atPath: path.path(percentEncoded: false)) else {
+        guard try WorktreeLocation.folderExists(path) else {
             throw GitError(message: String(localized: "The folder \(path.abbreviatedPath) is missing."))
         }
         // Agents may still be at work, so this can read a state that changes before the snapshot.
@@ -431,6 +432,7 @@ extension AppModel {
               let entry = project.archivedWorktrees.first(where: { $0.id == id })
         else { throw GitError(message: String(localized: "The worktree is no longer in the archive.")) }
         let path = entry.worktree.path
+        try path.requireLocal()
         // Asked before git recreates anything, so a refusal leaves no folder behind.
         var trial = workspace
         guard trial.restoreArchivedWorktree(id: id) else {
@@ -617,7 +619,7 @@ extension AppModel {
 
     /// Drops the entry and its ref, then the branch, which git keeps when it has unmerged commits.
     /// Throws, keeping the entry so it can be tried again, when the ref cannot be deleted; an entry
-    /// whose repository folder is gone is forgotten regardless.
+    /// whose repository folder is gone is forgotten regardless. One on another machine is not gone.
     func deleteArchivedWorktree(_ id: Worktree.ID) async throws {
         guard !isBusyInArchive(id) else {
             throw GitError(message: String(localized: "The worktree is being restored or deleted already."))
@@ -633,7 +635,7 @@ extension AppModel {
               let entry = project.archivedWorktrees.first(where: { $0.id == id })
         else { return }
         let repository = project.folderURL
-        guard FileManager.default.fileExists(atPath: repository.path(percentEncoded: false)) else {
+        guard try WorktreeLocation.folderExists(repository) else {
             // Nothing is left to clean up, and nothing could ever be restored.
             mutate { _ = $0.deleteArchivedWorktree(id: id) }
             return

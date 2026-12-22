@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import RemoteFolderKit
 import UniformTypeIdentifiers
 
 /// Owns the open text buffers so unsaved edits survive tab switches (the hosting SwiftUI view is
@@ -320,6 +321,12 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     /// `encoding` overrides the file's own for this save and every later one, once it succeeds.
     func save(encoding: (encoding: String.Encoding, hasBOM: Bool)? = nil) throws {
+        do {
+            try fileURL.requireLocal()
+        } catch {
+            saveError = error.localizedDescription
+            throw error
+        }
         guard state == .text, isDirty || conflict != nil else { return }
         do {
             try checkForExternalChange()
@@ -441,6 +448,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     @concurrent
     private nonisolated static func load(_ url: URL, unlessMatching previous: FileFingerprint?) async -> (content: Content, fingerprint: FileFingerprint)? {
+        // Would come out as missing below, which reads as deleted.
+        if url.isRemote { return (.other(.unreadable(RemoteFolderError().localizedDescription)), .missing) }
         guard let fingerprint = FileFingerprint(url) else {
             return previous == nil || previous?.exists == true ? (.other(.missing), .missing) : nil
         }
@@ -546,7 +555,9 @@ struct FileFingerprint: Equatable, Sendable {
         self.exists = exists
     }
 
+    /// Nil when there is no such file on this Mac, which includes every file on another machine.
     init?(_ url: URL) {
+        guard !url.isRemote else { return nil }
         var info = stat()
         guard stat(url.path, &info) == 0 else { return nil }
         isDirectory = (info.st_mode & S_IFMT) == S_IFDIR

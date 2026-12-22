@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import RemoteFolderKit
 import SandboxKit
 
 /// What an adapter knows about a session when it says what the agent writes outside the worktree.
@@ -50,6 +51,8 @@ public enum BoundedLaunchError: Error, Equatable, Sendable, LocalizedError {
     case profileWritable(String)
     /// Writing the profile failed; `reason` is already readable.
     case profileNotWritten(reason: String)
+    /// The sandbox bounds processes on this Mac, and the worktree is on another machine.
+    case remoteWorktree(RemoteFolderError)
 
     public var errorDescription: String? {
         switch self {
@@ -61,6 +64,8 @@ public enum BoundedLaunchError: Error, Equatable, Sendable, LocalizedError {
             String(localized: "This session can only write to its worktree, but its sandbox profile at \(path) would be writable from inside it.")
         case let .profileNotWritten(reason):
             String(localized: "This session can only write to its worktree, but its sandbox profile couldn't be written. \(reason)")
+        case let .remoteWorktree(error):
+            error.errorDescription
         }
     }
 }
@@ -79,8 +84,13 @@ public enum BoundedLaunch {
         gitDirectory: URL?,
         deniedSockets: [URL] = [],
         extra: SandboxRules = SandboxRules()
-    ) -> SandboxRules {
-        SandboxProfile.worktreeRules(worktree: context.worktree, gitDirectory: gitDirectory)
+    ) throws(BoundedLaunchError) -> SandboxRules {
+        do {
+            try context.worktree.requireLocal()
+        } catch {
+            throw .remoteWorktree(error)
+        }
+        return SandboxProfile.worktreeRules(worktree: context.worktree, gitDirectory: gitDirectory)
             .merging(adapter.sandboxRules(for: context))
             .merging(SandboxRules(deniedSockets: deniedSockets.map { .literal(resolving: $0) }))
             .merging(extra)

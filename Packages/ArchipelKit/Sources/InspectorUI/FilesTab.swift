@@ -1,3 +1,4 @@
+import RemoteFolderKit
 import SwiftUI
 import UISupport
 
@@ -136,6 +137,7 @@ final class FileTreeModel {
     /// the tree is shown as a leaf instead of an endless outline.
     @concurrent
     nonisolated static func contents(of directory: URL) async throws -> [FileNode] {
+        try directory.requireLocal()
         let keys: [URLResourceKey] = [.isDirectoryKey]
         let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
         return urls

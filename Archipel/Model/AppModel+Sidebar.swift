@@ -68,6 +68,7 @@ extension AppModel {
     }
 
     func revealInFinder(_ urls: [URL]) {
+        guard urls.allSatisfy(isOnThisMac) else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 
@@ -79,6 +80,7 @@ extension AppModel {
     /// Terminal.app rather than the user's default terminal: there is no API that names the default
     /// one, and Terminal is always there.
     func openInTerminal(_ folder: URL) {
+        guard isOnThisMac(folder) else { return }
         guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
         NSWorkspace.shared.open([folder], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
     }

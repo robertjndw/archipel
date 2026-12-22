@@ -3,6 +3,7 @@ import AgentKit
 import ArchipelCore
 import ChatUI
 import Foundation
+import RemoteFolderKit
 
 /// The agents' earlier conversations, one list per agent and worktree, shared by the chat tabs of
 /// that agent in that worktree. Held in memory only, and fetched only when the user looks.
@@ -189,6 +190,13 @@ extension AppModel {
         // Cheap, and tabs open and close between fetches.
         history.openConversations = openConversations(ofAgent: key.agentID)
         guard entry.task == nil, history.isSupported, history.needsRefresh(for: trigger, at: .now) else { return }
+        // The agent on this Mac knows nothing of conversations held on another machine.
+        do {
+            try worktree.path.requireLocal()
+        } catch {
+            history.fail(.message(error.localizedDescription))
+            return
+        }
         let cwd = ChatHistory.agentFolder(worktree.path.path(percentEncoded: false))
         let adapter = AgentKind(rawValue: key.agentID).adapter
         let agentName = adapter.displayName

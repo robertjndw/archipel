@@ -1,5 +1,6 @@
 import CoreServices
 import Foundation
+import RemoteFolderKit
 
 /// Reports writes anywhere under a repository's git directory, as paths relative to it.
 ///
@@ -33,8 +34,12 @@ public final class GitMetadataWatcher {
 
     /// `directory` should be the common git directory, so one stream covers the main checkout and
     /// every linked worktree. A folder that does not exist yet is fine: FSEvents just reports
-    /// nothing until it does.
+    /// nothing until it does. One on another machine is never watched.
     public init(directory: URL, latency: TimeInterval = 0.4, onChange: @escaping @MainActor (Batch) -> Void) {
+        guard !directory.isRemote else {
+            self.directory = directory
+            return
+        }
         // FSEvents reports real paths (`/private/var/...`). resolvingSymlinksInPath would strip
         // `/private` again, realpath does not.
         let path = directory.path(percentEncoded: false)

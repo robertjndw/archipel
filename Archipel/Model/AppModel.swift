@@ -6,6 +6,7 @@ import ControlKit
 import EditorUI
 import GitKit
 import Observation
+import RemoteFolderKit
 import SuggestionKit
 import TerminalKit
 
@@ -1358,6 +1359,9 @@ final class AppModel {
         let project = workspace.project(id: project.id) ?? project
         let path = folderName.map { worktreesFolder(for: project).appending(path: $0, directoryHint: .isDirectory) }
             ?? worktreePath(for: project, branch: branch)
+        // The folder the worktree goes in is made before git gets to refuse.
+        try project.folderURL.requireLocal()
+        try path.requireLocal()
         // git creates the new branch before it notices the folder is taken, leaving the branch behind
         // after a failed add, so the folder is checked first.
         if FileManager.default.fileExists(atPath: path.path) {
@@ -1460,6 +1464,9 @@ final class AppModel {
         guard let worktree = workspace.worktree(id: id), !worktree.isMain,
               let project = workspace.project(containingWorktree: id)
         else { return .notRequested }
+        // Not found here, the folder would be taken for one that needs no deleting, and the row would
+        // go as if it had been deleted. Only taking it out of the sidebar is fine.
+        if deleteFolder { try worktree.path.requireLocal() }
         let folderExists = FileManager.default.fileExists(atPath: worktree.path.path(percentEncoded: false))
         // Missing is not the same as deleted: on an unmounted volume the worktree is all still there.
         let isGone = !folderExists && Self.isDeletedWorktree(worktree.path)
@@ -1727,6 +1734,7 @@ final class AppModel {
     func openSessionLink(_ link: TerminalLink, alternate: Bool, from sessionID: Session.ID) {
         let worktreeID = workspace.worktree(containing: sessionID)?.id
         let window = worktreeID.flatMap { workspace.window(holding: $0)?.id }
+        if case .file = link, !canReachFiles(ofWorktree: worktreeID) { return }
         switch link {
         case .web(let url):
             openWebLink(url, alternate: alternate, in: worktreeID, window: window)
@@ -1743,6 +1751,23 @@ final class AppModel {
         case .file, .mail:
             // Folders have no tab of their own, so they always go to Finder; mail to the mail app.
             link.openExternally()
+        }
+    }
+
+    /// Whether a file link from the worktree's sessions leads to a file on this Mac. A program on
+    /// another machine names files there, and one at the same path here is not the one it means.
+    func canReachFiles(ofWorktree id: Worktree.ID?) -> Bool {
+        id.flatMap(workspace.worktree(id:)).map { isOnThisMac($0.path) } ?? true
+    }
+
+    /// False, with the reason shown, for a file or folder on another machine.
+    func isOnThisMac(_ url: URL) -> Bool {
+        do {
+            try url.requireLocal()
+            return true
+        } catch {
+            problem = error.localizedDescription
+            return false
         }
     }
 
@@ -1975,6 +2000,15 @@ final class AppModel {
         guard terminals[id] == nil, chats[id] == nil, let session = workspace.session(id: id),
               let worktree = workspace.worktree(containing: id)
         else { return }
+        // Before anything is asked or started for it, and for chats and scripts as well. The check
+        // for a missing folder further down would tell the user it was deleted.
+        do {
+            try worktree.path.requireLocal()
+        } catch {
+            launchFailures[id] = error.localizedDescription
+            apply(.processExited(code: 1), to: id)
+            return
+        }
         let isChat = session.effectiveInterface == .acp
         // A chat runs without the terminal engine, so it still works when Ghostty failed to start.
         guard isChat ? chatAgents != nil : terminalApp != nil else {
