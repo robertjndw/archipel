@@ -7,7 +7,7 @@ const vt = @import("vt.zig");
 const Allocator = std.mem.Allocator;
 
 /// Raised only for changes an older peer could not simply ignore. Sessions
-/// outlive helper upgrades, so the bridge compares this with each of them.
+/// outlive helper upgrades, so each one says in `list` which it speaks.
 pub const version = 1;
 
 /// Sent before the first frame. A shell startup file that prints something

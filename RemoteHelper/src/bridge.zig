@@ -185,7 +185,10 @@ const Bridge = struct {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         const text = proto.encode(arena.allocator(), value) catch return;
-        frame.append(q, self.gpa, t, 0, channel, text) catch {};
+        frame.append(q, self.gpa, t, 0, channel, text) catch |err| {
+            // A list of very many sessions. Better an error than no answer.
+            if (err == error.FrameTooLarge) self.append(q, .err, channel, proto.Failure{ .code = @errorName(err) });
+        };
     }
 
     /// One frame per channel and round. A terminal that floods has at most

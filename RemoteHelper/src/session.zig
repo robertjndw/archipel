@@ -409,7 +409,13 @@ const Session = struct {
     fn onConn(self: *Session, conn: *Conn, revents: i16) void {
         if (conn.dead) return;
         if (revents & sys.POLL.OUT != 0) flushConn(conn);
-        if (revents & (sys.POLL.IN | sys.POLL.HUP | sys.POLL.ERR) == 0 or conn.closing) return;
+        if (conn.closing) {
+            // macOS reports a hangup without POLLOUT, so the write that would
+            // fail never happens and poll returns at once, forever.
+            if (revents & (sys.POLL.HUP | sys.POLL.ERR) != 0) conn.dead = true;
+            return;
+        }
+        if (revents & (sys.POLL.IN | sys.POLL.HUP | sys.POLL.ERR) == 0) return;
         var buf: [32 * 1024]u8 = undefined;
         const n = sys.read(conn.fd, &buf) catch |err| switch (err) {
             error.WouldBlock => return,
