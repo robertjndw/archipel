@@ -19,7 +19,12 @@ public final class RemoteMachine {
         case failed(RemoteError)
     }
 
-    public private(set) var phase = Phase.idle
+    public private(set) var phase = Phase.idle {
+        didSet { follow(from: oldValue) }
+    }
+    /// The phase as the user should see it.
+    public var reach: MachineReach { MachineReach(phase, after: history) }
+    private var history = MachineReach.History()
     public nonisolated let machine: Machine
 
     /// How long to wait before the nth try in a row.
@@ -29,6 +34,8 @@ public final class RemoteMachine {
         var settled: Duration = .seconds(10)
         /// How long a connection has to prove itself after a change of network.
         var probe: Duration = .seconds(3)
+        /// How long a lost connection counts as on its way back.
+        var patience: Duration = .seconds(15)
     }
 
     typealias Connect = @Sendable (SSHQuestionHandler?, @escaping @Sendable () async -> Void) async throws -> (Link, RemoteSystem)
@@ -39,6 +46,9 @@ public final class RemoteMachine {
     @ObservationIgnored private let helperFolder: String?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
+    @ObservationIgnored private var patience: Task<Void, Never>?
+    /// Whether the user is there to answer what ssh asks during this try.
+    @ObservationIgnored private var isAttended = false
     @ObservationIgnored private var link: Link?
     @ObservationIgnored private var shouldHurry = false
     @ObservationIgnored private var channels: [SessionChannel] = []
@@ -64,16 +74,20 @@ public final class RemoteMachine {
     // MARK: Connecting
 
     /// Starts connecting because the user wants to, which means they are there to answer questions.
-    /// Does nothing while connected or on the way there.
+    /// Does nothing while connected or on the way there. A try nobody could answer questions for is
+    /// replaced.
     ///
     /// With `asking` false nobody asked for it, as when the app starts. It then fails where ssh would
     /// have had a question.
     public func connect(asking: Bool = true) {
         switch phase {
+        case .connecting where asking && !isAttended: break
         case .connecting, .installing, .connected: return
         case .idle, .waiting, .failed: break
         }
         work?.cancel()
+        if asking { history.startOver() }
+        isAttended = asking
         phase = .connecting
         work = Task { [weak self] in await self?.stayConnected(asking: asking) }
     }
@@ -130,6 +144,7 @@ public final class RemoteMachine {
             }
             // Don't keep asking for a password while the user is away.
             handler = nil
+            isAttended = false
             guard reason.isWorthRetrying else {
                 phase = .failed(reason)
                 return
@@ -148,6 +163,20 @@ public final class RemoteMachine {
                 if shouldHurry { tries = 0 }
             }
             shouldHurry = false
+        }
+    }
+
+    private func follow(from last: Phase) {
+        history.follow(phase)
+        switch phase {
+        case .waiting, .connecting, .installing:
+            guard case .connected = last else { return }
+            patience = Task { [weak self, timing] in
+                guard (try? await Task.sleep(for: timing.patience)) != nil else { return }
+                self?.history.runOutOfPatience()
+            }
+        case .idle, .connected, .failed:
+            patience?.cancel()
         }
     }
 

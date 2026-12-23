@@ -47,10 +47,10 @@ private final class Attempts: Sendable {
     }
 }
 
-@MainActor private func machine(_ attempts: Attempts, delay: Duration = .milliseconds(1)) -> RemoteMachine {
+@MainActor private func machine(_ attempts: Attempts, delay: Duration = .milliseconds(1), patience: Duration = .seconds(3600)) -> RemoteMachine {
     RemoteMachine(
         Machine(name: "m", destination: SSHDestination("m")!),
-        timing: .init(delays: [delay], probe: .milliseconds(100)),
+        timing: .init(delays: [delay], probe: .milliseconds(100), patience: patience),
         onQuestion: { _ in nil },
         connect: { try await attempts.connect($0, $1) }
     )
@@ -153,6 +153,42 @@ extension RemoteMachine.Phase {
         _ = try await attempts.accept()
         try await reach(machine, "connected again", \.isConnected)
         #expect(helper.isStopped)
+        machine.disconnect()
+    }
+
+    @Test func saysWhyOnceALostConnectionStaysAway() async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts, delay: .seconds(3600), patience: .milliseconds(200))
+        machine.connect()
+        let helper = try await attempts.accept()
+        try await reach(machine, "connected", \.isConnected)
+        #expect(machine.reach == .connected)
+        helper.end()
+        try await reach(machine, "waiting", \.isWaiting)
+        try await eventually("the reason") { await machine.reach.error != nil }
+        // A try by itself changes nothing. One of the user does.
+        machine.connect(asking: false)
+        #expect(machine.phase == .connecting && machine.reach.error != nil)
+        machine.connect()
+        #expect(machine.reach == .connecting)
+        machine.disconnect()
+        #expect(machine.reach == .disconnected(nil))
+    }
+
+    @Test func theUserTakesOverATryThatCouldNotAsk() async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts)
+        machine.connect(asking: false)
+        #expect(try await !attempts.next().canAsk)
+        machine.connect()
+        let attended = try await attempts.next()
+        #expect(attended.canAsk)
+        // That one stays.
+        machine.connect()
+        machine.connect(asking: false)
+        attended.outcome.settle(.failure(RemoteError.needsAnswer))
+        try await reach(machine, "failed") { $0 == .failed(.needsAnswer) }
+        #expect(attempts.count == 2)
         machine.disconnect()
     }
 
