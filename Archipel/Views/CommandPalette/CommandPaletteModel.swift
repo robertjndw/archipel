@@ -506,6 +506,9 @@ final class CommandPaletteModel {
     }
 
     private(set) var isPresented = false
+    /// How often the palette was opened. Reopened during its fade-out it keeps the same text field,
+    /// which needs this to know that it should take the keyboard again.
+    private(set) var presentationCount = 0
     private(set) var mode = Mode.goTo
     private(set) var query = ""
     private(set) var rows: [PaletteRow] = []
@@ -539,7 +542,7 @@ final class CommandPaletteModel {
     /// observation of its lists rebuilds them.
     @ObservationIgnored private var historyGeneration = 0
 
-    /// The branch list has not heard from git yet and shows only what the sidebar knows.
+    /// The branch list has not heard from git yet and shows what was known before.
     private(set) var isLoadingBranches = false
     /// Why there is no branch list, shown in its place.
     private(set) var branchLoadFailure: String?
@@ -552,6 +555,9 @@ final class CommandPaletteModel {
     @ObservationIgnored private var branchWorktreeID: Worktree.ID?
     @ObservationIgnored private var requestedBranchWorktreeID: Worktree.ID?
     @ObservationIgnored private var branches = BranchList()
+    /// The last list git gave for each worktree. Shown while git is asked again, so that reopening
+    /// the list does not shrink it to one row for a moment.
+    @ObservationIgnored private var knownBranches: [Worktree.ID: BranchList] = [:]
     /// What each of `rows` stands for, in the same order.
     @ObservationIgnored private var branchSuggestions: [BranchSuggestion] = []
     /// The typed name git rejected as a branch name.
@@ -595,6 +601,7 @@ final class CommandPaletteModel {
             if mode == .history, window.openWorktree == nil { return }
             if mode == .branches, worktree == nil, window.openWorktree == nil { return }
             previousResponder = NSApp.keyWindow?.firstResponder
+            presentationCount += 1
         }
         show(mode, app: app, commands: commands.filter(\.isAvailable))
     }
@@ -693,7 +700,7 @@ final class CommandPaletteModel {
     private func restoreFocus() {
         let previous = previousResponder
         Task { @MainActor [weak self] in
-            guard let self, let window = NSApp.keyWindow else { return }
+            guard let self, !isPresented, let window = NSApp.keyWindow else { return }
             if let view = previous as? NSView, view.window === window {
                 window.makeFirstResponder(view)
             } else {
@@ -1044,8 +1051,10 @@ final class CommandPaletteModel {
               let worktree = app.workspace.worktree(id: id), let project = app.workspace.project(containingWorktree: id)
         else { return }
         branchWorktreeID = id
-        // The branch the sidebar shows is there at once, so the list does not open empty.
-        branches = BranchList(current: worktree.branch)
+        // The branch the sidebar shows is there at once, so the list does not open empty. After
+        // a switch it is also newer than the remembered list.
+        branches = knownBranches[id] ?? BranchList()
+        branches.current = worktree.branch
         isLoadingBranches = true
         let generation = branchGeneration
         let git = app.git
@@ -1066,6 +1075,7 @@ final class CommandPaletteModel {
             }
             guard let self, branchGeneration == generation else { return }
             branches = loaded
+            knownBranches[id] = failure == nil ? loaded : nil
             branchLoadFailure = failure
             isLoadingBranches = false
             rebuildBranchRows(keepingSelection: true)
