@@ -2014,7 +2014,7 @@ final class AppModel {
     }
 
     var hasWorkingSessions: Bool {
-        activities.values.contains(where: \.isBusy)
+        activities.needThisMacAwake(except: goesOnWithoutThisMac)
     }
 
     // MARK: Running sessions
