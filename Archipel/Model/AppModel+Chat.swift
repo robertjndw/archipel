@@ -3,6 +3,7 @@ import AgentKit
 import AppKit
 import ArchipelCore
 import ChatUI
+import EditorUI
 import TerminalKit
 
 /// Where chat agents come from: the registry index and the adapters installed from it. One of each
@@ -306,6 +307,14 @@ extension AppModel {
 
     // MARK: Links
 
+    /// Opens what an agent on another machine linked to, at the line it named, as a link to a file of
+    /// this Mac does.
+    func openRemoteFile(_ url: URL, at position: MarkdownFilePosition?, in worktreeID: Worktree.ID) {
+        // Asked before opening, see `openSessionLink`.
+        if let position { EditorReveal.request(url, line: position.line, column: position.column) }
+        openFile(url, in: worktreeID, preview: true)
+    }
+
     /// A link in a chat reply. Agent output is untrusted, and stricter rules than the terminal's
     /// apply, because Markdown hides where a link really goes: folders, apps and anything that
     /// runs are only shown in Finder, never opened. Option flips where a file or web page opens,
@@ -313,7 +322,7 @@ extension AppModel {
     func openChatLink(_ url: URL, from sessionID: Session.ID) {
         if let worktree = workspace.worktree(containing: sessionID), worktree.path.isRemote,
            let file = ChatLinkPolicy.remoteFile(for: url, in: ChatFolder(worktree.path.path(percentEncoded: false))) {
-            return openFile(file.url, in: worktree.id, preview: false)
+            return openRemoteFile(file.url, at: file.position, in: worktree.id)
         }
         // Ahead of the policy, which looks the file up to decide.
         if url.isFileURL, !canReachFiles(ofWorktree: workspace.worktree(containing: sessionID)?.id) { return }
