@@ -411,7 +411,7 @@ private struct PaneView: View {
                     GlassEffectContainer {
                         HStack(spacing: 8) {
                             ForEach(model.enabledAgents, id: \.id) { agent in
-                                let canStart = model.canStartSession(with: agent)
+                                let canStart = model.canStartSession(with: agent, on: worktree.path.machineID)
                                 Button(agent.displayName, symbol: agent.symbolName) {
                                     // ⌥-click opens the other interface, the way ⌥ flips where a link opens.
                                     let flips = agent.acp != nil && NSEvent.modifierFlags.contains(.option)
@@ -419,7 +419,7 @@ private struct PaneView: View {
                                     model.newSession(in: worktree.id, agent: agent, pane: pane.id, interface: interface)
                                 }
                                 .disabled(!canStart)
-                                .help(canStart ? startHelp(for: agent) : agent.missingCommandHint)
+                                .help(canStart ? startHelp(for: agent) : model.missingCommandHint(for: agent, on: worktree.path.machineID))
                             }
                         }
                     }

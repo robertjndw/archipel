@@ -103,7 +103,7 @@ extension AppModel {
             project = try resolver.project(command.project)
             // Everything that can be checked is checked before git makes anything, so a bad agent
             // name never leaves a worktree behind.
-            if let launch = command.agent { _ = try agentStart(for: launch) }
+            if let launch = command.agent { _ = try agentStart(for: launch, on: project.folderURL.machineID) }
         } catch {
             return ControlResponse(error: error)
         }
@@ -137,7 +137,7 @@ extension AppModel {
         if let launch = command.agent {
             // Asked again: the settings can have changed while git worked.
             do throws(ControlError) {
-                session = try startAgent(agentStart(for: launch), in: creation.worktreeID, focus: command.focus)
+                session = try startAgent(agentStart(for: launch, on: project.folderURL.machineID), in: creation.worktreeID, focus: command.focus)
             } catch {
                 warnings.append("The worktree was created, but the agent wasn't started. \(error.message)")
             }
@@ -317,7 +317,7 @@ extension AppModel {
     private func startSession(_ command: ControlCommand.StartSession, _ resolver: ControlResolver) -> ControlResponse {
         do throws(ControlError) {
             let worktree = try resolver.worktree(command.worktree)
-            let session = try startAgent(agentStart(for: command.agent), in: worktree.id, focus: command.focus)
+            let session = try startAgent(agentStart(for: command.agent, on: worktree.path.machineID), in: worktree.id, focus: command.focus)
             return ControlResponse(result: ControlResult(session: session))
         } catch {
             return ControlResponse(error: error)
@@ -333,7 +333,7 @@ extension AppModel {
 
     /// Only names the user's own settings know: an agent that can reach the socket must not be able
     /// to start another with arguments the user never chose.
-    private func agentStart(for launch: ControlCommand.AgentLaunch) throws(ControlError) -> AgentStart {
+    private func agentStart(for launch: ControlCommand.AgentLaunch, on machine: UUID?) throws(ControlError) -> AgentStart {
         let adapter: any AgentAdapter
         if let name = launch.agent?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             guard let found = agentRegistry.adapters.first(where: { $0.id.caseInsensitiveCompare(name) == .orderedSame }) else {
@@ -346,7 +346,8 @@ extension AppModel {
         guard settings.isEnabled(adapter.id) else {
             throw ControlError("\(adapter.displayName) is turned off in Archipel's settings.")
         }
-        guard isInstalled(adapter) else {
+        guard isInstalled(adapter, on: machine) else {
+            if let machine { throw ControlError("\(adapter.displayName) isn't installed on \(machineName(machine)).") }
             throw ControlError("\(adapter.displayName) isn't installed, or Archipel can't find it on your PATH.")
         }
 

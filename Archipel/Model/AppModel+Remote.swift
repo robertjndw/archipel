@@ -40,6 +40,7 @@ extension AppModel {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
         refreshGitStatus(of: worktrees.map(\.id), lookingUpPullRequests: false)
         refreshWorktreeDiscovery()
+        refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
             // Not only those on screen. The others went on working too, and their rows should say how
@@ -51,9 +52,19 @@ extension AppModel {
         }
     }
 
+    /// Asks the machine which agents it has. Without an answer the last one stays.
+    func refreshAgentAvailability(on id: Machine.ID) {
+        Task {
+            guard let programs = try? await agentRegistry.programs(on: id), agentAvailability.onMachines[id] != programs else { return }
+            agentAvailability.onMachines[id] = programs
+        }
+    }
+
     /// The machine is reached at another address from now on, over a new connection. What was attached
     /// to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
+        // It may be another one altogether.
+        agentAvailability.onMachines[id] = nil
         let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver }.keys
         guard settings.remoteMachinesEnabled, !sessions.isEmpty, let machine = remoteMachines.machine(id) else { return }
         // The user is right there, in Settings, and can answer.
@@ -270,6 +281,7 @@ extension AppModel {
             // Both the script's and the agent's launch end like this without the program.
             if exitCode == 127, let session = workspace.session(id: id), scriptSessions[id] == nil, session.agent != .shell {
                 let name = remoteMachines.machine(state.machine)?.name ?? String(localized: "the machine")
+                refreshAgentAvailability(on: state.machine)
                 forgetRemoteID(of: id)
                 eventTasks.removeValue(forKey: id)?.cancel()
                 terminals.removeValue(forKey: id)?.close()
