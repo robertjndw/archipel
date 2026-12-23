@@ -81,6 +81,9 @@ final class SessionChannel: LinkChannel {
     private let kind: RemoteSession.Kind
     private let windowSize: Int
     private let state: Mutex<State>
+    /// Whether we know all input the session ever got, so any other count means it isn't in the
+    /// state we take it to be in.
+    private let knowsInput: Bool
     /// Settled by the first attach.
     private let ready = Promise<Void>()
 
@@ -88,14 +91,15 @@ final class SessionChannel: LinkChannel {
     static let answerLimit = 4096
     private static let openAnswersLimit = 4096
 
-    init(id: String, kind: RemoteSession.Kind, window: Int, inputLimit: Int, size: TerminalSize? = nil, theme: TerminalTheme? = nil, from start: UInt64 = 0) {
+    init(id: String, kind: RemoteSession.Kind, window: Int, inputLimit: Int, size: TerminalSize? = nil, theme: TerminalTheme? = nil, from start: UInt64 = 0, knownInput: (at: UInt64, bytes: Data)? = nil) {
         self.id = id
         self.kind = kind
+        knowsInput = knownInput != nil
         // Below one chunk the peer could never send a full frame, above the helper's limit it refuses.
         windowSize = min(max(window, Frame.dataChunk), Credit.limit)
         state = Mutex(State(
             window: ReceiveWindow(size: windowSize), position: start, consumed: start,
-            outbox: Outbox(limit: inputLimit), size: size, theme: theme
+            outbox: Outbox(limit: inputLimit, known: knownInput), size: size, theme: theme
         ))
     }
 
@@ -148,7 +152,7 @@ final class SessionChannel: LinkChannel {
 
     func closed(_ link: Link, _ reason: RemoteError) {
         let stderr: Promise<Data>? = state.withLock { state in
-            guard state.link === link else { return nil }
+            guard state.link === link || state.exitLink === link else { return nil }
             state.link = nil
             state.isAttached = false
             defer { state.stderrWaiter = nil }
@@ -176,7 +180,8 @@ final class SessionChannel: LinkChannel {
         let waiting: (wakes: [Promise<Void>?], stderr: Promise<Data>?)? = state.withLock { state in
             guard state.end == nil else { return nil }
             state.end = end
-            state.link?.forget(state.channel)
+            // After an exit the program's last words can still be asked for.
+            if case .exited = end, kind == .stdio {} else { state.link?.forget(state.channel) }
             switch end {
             case .exited: state.exitLink = state.link
             case .takenOver, .detached: state.reports.drop()
@@ -201,6 +206,11 @@ final class SessionChannel: LinkChannel {
         var stderr: Promise<Data>?
         var isReady = false
         try state.withLock { state throws(RemoteError) in
+            if frame.type == .stderrTail, state.exitLink === link {
+                stderr = state.stderrWaiter
+                state.stderrWaiter = nil
+                return
+            }
             guard state.link === link, state.channel == frame.channel, state.end == nil else { return }
             switch frame.type {
             case .attachOK:
@@ -208,6 +218,10 @@ final class SessionChannel: LinkChannel {
                 let reply = try Wording.decode(AttachReply.self, from: frame.payload)
                 guard reply.kind == kind else {
                     ended = .lost(.brokenProtocol("another kind of session"))
+                    return
+                }
+                guard !knowsInput || state.outbox.reaches(reply.in_next) else {
+                    ended = .lost(.refused(code: "OutOfStep", message: ""))
                     return
                 }
                 try state.outbox.resume(at: reply.in_next)
@@ -438,7 +452,7 @@ final class SessionChannel: LinkChannel {
 
     func stderrTail() async throws -> Data {
         let answer: Promise<Data> = try state.withLock { state throws(RemoteError) in
-            guard state.isAttached, let link = state.link else { throw .notConnected }
+            guard let link = state.isAttached ? state.link : kind == .stdio ? state.exitLink : nil else { throw .notConnected }
             if let waiting = state.stderrWaiter { return waiting }
             let answer = Promise<Data>()
             state.stderrWaiter = answer

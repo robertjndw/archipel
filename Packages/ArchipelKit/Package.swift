@@ -59,8 +59,9 @@ let package = Package(
                 .product(name: "Markdown", package: "swift-markdown"),
             ]
         ),
-        // The native chat: one conversation with an agent over ACP, and how its process is launched.
-        .target(name: "ChatUI", dependencies: ["ACPKit", "AgentKit", "ArchipelCore", "EditorUI", "GitKit", "RemoteFolderKit", "UISupport"]),
+        // The native chat: one conversation with an agent over ACP, and how its process is launched, here
+        // or on another machine.
+        .target(name: "ChatUI", dependencies: ["ACPKit", "AgentKit", "ArchipelCore", "EditorUI", "GitKit", "RemoteFolderKit", "RemoteKit", "UISupport"]),
         // Manual verification harness; see Sources/editor-demo/main.swift for usage.
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
@@ -88,12 +89,12 @@ let package = Package(
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit", "TestSupport"]),
         // The executables are dependencies so that they are built before the tests that run them.
-        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "ChatUI", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),
         // RemoteKit and its executable for the tests that install real adapters on a real machine.
-        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "RemoteFolderKit", "RemoteKit", "archipel-askpass", "TestSupport"]),
+        .testTarget(name: "ChatUITests", dependencies: ["ACPKit", "ChatUI", "RemoteFolderKit", "RemoteKit", "archipel-askpass", "TestSupport"]),
         .testTarget(name: "SuggestionKitTests", dependencies: ["SuggestionKit"]),
     ],
     swiftLanguageModes: [.v6]

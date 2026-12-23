@@ -1,0 +1,182 @@
+import ACPKit
+import Foundation
+import RemoteFolderKit
+import RemoteKit
+
+/// The agent of one chat, on another machine. Makes a chat's configuration start it there, let go of
+/// it when the app quits, and go on with it in the next run.
+///
+/// The machine's sessions carry the chat's id in their note. That tells which agents belong to a chat
+/// even when nothing on this Mac does any more, and is how there is never a second one.
+@MainActor
+public final class RemoteChatAgent {
+    private let machine: RemoteMachine
+    private let url: URL
+    private let note: String
+    private let limits: ACPJournal.Limits
+
+    private static let chatPrefix = "chat "
+    private static let errandPrefix = "errand "
+    /// Tells the errands of this run of the app from those an earlier one left behind.
+    private static let run = UUID().uuidString.lowercased()
+
+    /// `chat` has to be the same in every run of the app. `journals` is a folder for the chats'
+    /// records, which hold whole conversations and are only readable for this account.
+    public init(chat: UUID, on machine: RemoteMachine, journals: URL, limits: ACPJournal.Limits = ACPJournal.Limits()) {
+        self.machine = machine
+        self.limits = limits
+        url = Self.journal(of: chat, in: journals)
+        note = Self.chatPrefix + chat.uuidString.lowercased()
+    }
+
+    /// The rest of the configuration stays as it is. `resolveLaunch` has to return a launch for this
+    /// machine, as `RemoteChatLauncher` makes it.
+    public func configure(_ configuration: inout ChatSession.Configuration) {
+        configuration.connect = { [self] launch, folder in try await start(launch, in: folder) }
+        configuration.continuation = { [self] in await find() }
+        configuration.reachability = { [machine] in Self.reachability(of: machine) }
+    }
+
+    /// For an agent that does something on the side and has no conversation to keep. Ends with the app.
+    public static func errand(on machine: RemoteMachine) -> ChatAgentConnector {
+        { launch, folder in
+            let request = try await request(launch, in: folder, note: errandPrefix + run, on: machine)
+            return try await started(request.id, on: machine) {
+                if try await machine.sessions().first(where: { $0.id == request.id }) == nil { try await machine.createSession(request) }
+                return connection(over: try await machine.attachAgent(request.id), journal: nil)
+            }
+        }
+    }
+
+    private nonisolated static func journal(of chat: UUID, in folder: URL) -> URL {
+        folder.appending(path: chat.uuidString.lowercased() + ".journal", directoryHint: .notDirectory)
+    }
+
+    // MARK: Cleaning up
+
+    /// Ends agents on `machine` whose chat is gone, and errands of earlier runs. They are left when a
+    /// tab was closed while the machine was offline and the app quit before it was back. Call it once
+    /// per run, when the machine is connected. `chats` are all there are, open or not.
+    public static func endStrays(on machine: RemoteMachine, keeping chats: Set<UUID>) async throws {
+        let kept = Set(chats.map { chatPrefix + $0.uuidString.lowercased() } + [errandPrefix + run])
+        for session in try await machine.sessions() where session.isOurs && session.kind == .stdio && !kept.contains(session.note) {
+            guard session.note.hasPrefix(chatPrefix) || session.note.hasPrefix(errandPrefix) else { continue }
+            try await machine.endSession(session.id)
+        }
+    }
+
+    /// Deletes what is recorded of chats that are gone. `chats` are those of all machines.
+    public nonisolated static func removeJournals(in folder: URL, keeping chats: Set<UUID>) {
+        let kept = Set(chats.map { journal(of: $0, in: folder).lastPathComponent })
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for file in files where [".journal", ".journal.new"].contains(where: file.lastPathComponent.hasSuffix) && !kept.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    // MARK: Starting and going on
+
+    private func start(_ launch: ChatLaunch, in folder: String) async throws -> ChatAgentConnection {
+        let request = try Self.request(launch, in: folder, note: note, on: machine)
+        let journal = try ACPJournal.create(at: url, agent: request.id, limits: limits)
+        do {
+            return try await Self.started(request.id, on: machine) { [self] in
+                // Asked each time: a connection that broke may have done so after the session was there.
+                if try await endOthers(than: request.id) == false { try await machine.createSession(request) }
+                return Self.connection(over: try await machine.attachAgent(recordedIn: journal), journal: journal)
+            }
+        } catch {
+            journal.remove()
+            throw error
+        }
+    }
+
+    private func find() async -> ChatContinuation? {
+        let (url, limits) = (url, limits)
+        guard let (journal, recording) = await Task.detached(operation: { ACPJournal.open(at: url, limits: limits) }).value else { return nil }
+        return ChatContinuation(recording: recording, journal: journal) { [self] in
+            try await Self.whenConnected(machine) { [self] in
+                _ = try await endOthers(than: journal.agent)
+                let transport = try await machine.attachAgent(recordedIn: journal, after: recording)
+                return (Self.connection(over: transport, journal: journal), transport.backlog)
+            }
+        } end: { [machine] in
+            journal.remove()
+            Task { try? await machine.endSession(journal.agent) }
+        }
+    }
+
+    /// Ends every other agent of this chat, and returns whether `id` is there.
+    private func endOthers(than id: String) async throws -> Bool {
+        let sessions = try await machine.sessions().filter { $0.isOurs && $0.note == note }
+        for other in sessions where other.id != id { try await machine.endSession(other.id) }
+        return sessions.contains { $0.id == id }
+    }
+
+    /// Runs `work`, which starts the session `id`, and leaves nothing running when that fails.
+    private static func started(_ id: String, on machine: RemoteMachine, _ work: @MainActor () async throws -> ChatAgentConnection) async throws -> ChatAgentConnection {
+        do {
+            return try await whenConnected(machine, work)
+        } catch {
+            // Not from here: this task may be cancelled already.
+            Task { try? await machine.endSession(id) }
+            throw error
+        }
+    }
+
+    /// Runs `work` once the machine is connected, and again when the connection breaks in the middle.
+    private static func whenConnected<Value: Sendable>(_ machine: RemoteMachine, _ work: @MainActor () async throws -> Value) async throws -> Value {
+        while true {
+            for await isConnected in Observations({ isConnected(machine) }) where isConnected { break }
+            try Task.checkCancellation()
+            do {
+                return try await work()
+            } catch let error as RemoteError where error == .notConnected || error.isWorthRetrying {
+                // The machine can take a moment to notice that it isn't connected any more.
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    private static func isConnected(_ machine: RemoteMachine) -> Bool {
+        if case .connected = machine.phase { true } else { false }
+    }
+
+    private nonisolated static func reachability(of machine: RemoteMachine) -> AsyncStream<Bool> {
+        let (states, sink) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .unbounded)
+        let task = Task { @MainActor in
+            for await state in Observations({ isConnected(machine) }) { sink.yield(state) }
+        }
+        sink.onTermination = { _ in task.cancel() }
+        return states
+    }
+
+    private static func request(_ launch: ChatLaunch, in folder: String, note: String, on machine: RemoteMachine) throws -> RemoteSessionRequest {
+        // A folder of this Mac names something else over there.
+        // So does a program found here.
+        guard RemotePath.isRemote(path: folder), launch.place?.machine == machine.machine.id, let argv = launch.machineArguments else { throw RemoteFolderError() }
+        return RemoteSessionRequest(
+            kind: .stdio,
+            argv: argv,
+            folder: try RemotePath.argument(folder, on: machine.machine.id),
+            environment: launch.machineEnvironment,
+            note: note
+        )
+    }
+
+    private nonisolated static func connection(over transport: RemoteStdioTransport, journal: ACPJournal?) -> ChatAgentConnection {
+        var connection = ChatAgentConnection(
+            transport: transport,
+            stderrText: { transport.stderrText },
+            readStderr: { await transport.readStderr() },
+            terminateNow: { Task { await transport.close() } },
+            waitForExit: { await transport.waitUntilClosed(for: $0) },
+            hasExited: { transport.isOver }
+        )
+        if let journal {
+            connection.journal = journal
+            connection.letGo = { transport.detach() }
+        }
+        return connection
+    }
+}

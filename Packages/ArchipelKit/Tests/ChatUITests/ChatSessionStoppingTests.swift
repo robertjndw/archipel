@@ -3,6 +3,7 @@ import ArchipelCore
 @testable import ChatUI
 import Foundation
 import Testing
+import TestSupport
 
 /// Ways out of a chat that hangs: deadlines while starting, cancelling a start or a sign-in, a
 /// turn that ignores Stop, and shutting down an agent in the middle of a turn.
@@ -327,6 +328,45 @@ struct ChatSessionStoppingTests {
         #expect(registry.count == 1)
         registry.terminateAll()
         #expect(signalled.withLock { $0 } == ["first", "other"])
+    }
+
+    /// Quitting lets go of an agent that goes on without the app, unless the chat was ending it.
+    @Test func quittingEndsOnlyWhatHasToEnd() {
+        let registry = AgentProcessRegistry()
+        let log = Locked<[String]>([])
+        func connection(_ name: String, goesOn: Bool) -> ChatAgentConnection {
+            var connection = ChatAgentConnection(transport: InMemoryTransport.pair().0, terminateNow: { log.withLock { $0.append("end \(name)") } })
+            if goesOn { connection.letGo = { log.withLock { $0.append("let go \(name)") } } }
+            return connection
+        }
+        let owner = UUID()
+        let ending = connection("ending", goesOn: true)
+        for connection in [connection("local", goesOn: false), connection("remote", goesOn: true), ending] { registry.register(connection, owner: owner) }
+        registry.markEnding(ending)
+        registry.terminate(owner: owner)
+        #expect(log.withLock { $0 } == ["end local", "let go remote", "end ending"])
+    }
+
+    /// A connection can take as long as a machine is offline, and come when nobody wants it any more.
+    @Test(arguments: [false, true]) func anAgentThatComesTooLateIsNotLeftBehind(isQuitting: Bool) async {
+        let gate = Gate()
+        let log = Locked<[String]>([])
+        let session = ChatSession(configuration: .init(
+            agentName: "Late", workingDirectory: "/repo", clientInfo: Implementation(name: "tests", version: "1"),
+            resolveLaunch: { _ in ChatLaunch(executable: URL(filePath: "/usr/bin/true")) },
+            connect: { _, _ in
+                await gate.pass()
+                return ChatAgentConnection(
+                    transport: InMemoryTransport.pair().0, terminateNow: { log.withLock { $0.append("end") } }, letGo: { log.withLock { $0.append("let go") } }
+                )
+            }
+        ))
+        let starting = Task { await session.start() }
+        await gate.reached()
+        if isQuitting { session.terminateNow() } else { await session.shutDown() }
+        gate.open()
+        await starting.value
+        #expect(log.withLock { $0 } == [isQuitting ? "let go" : "end"])
     }
 
     // MARK: Answers that arrive too late

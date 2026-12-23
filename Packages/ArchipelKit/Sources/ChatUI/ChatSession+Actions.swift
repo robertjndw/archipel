@@ -24,9 +24,11 @@ extension ChatSession {
             return false
         }
         if canQueue {
-            queuedPrompts.append(QueuedPrompt(text: text, attachments: files))
+            let prompt = QueuedPrompt(text: text, attachments: files)
+            queuedPrompts.append(prompt)
+            keep(prompt)
         } else {
-            guard canSend, submit(text: text, files: files) else { return false }
+            guard canSend, submit(QueuedPrompt(text: text, attachments: files)) else { return false }
         }
         draft = ""
         attachments = []
@@ -37,12 +39,14 @@ extension ChatSession {
     @discardableResult
     public func removeQueuedPrompt(_ id: QueuedPrompt.ID) -> QueuedPrompt? {
         guard let index = queuedPrompts.firstIndex(where: { $0.id == id }) else { return nil }
+        forget(queuedPrompts[index])
         return queuedPrompts.remove(at: index)
     }
 
     /// Puts the newest queued prompt back into the empty composer, to change it before it goes out.
     public func editLastQueuedPrompt() {
         guard draft.isEmpty, attachments.isEmpty, let prompt = queuedPrompts.popLast() else { return }
+        forget(prompt)
         draft = prompt.text
         attachments = prompt.attachments
     }
@@ -50,7 +54,7 @@ extension ChatSession {
     /// Sends the oldest queued prompt, once nothing runs. False when there was none to send.
     @discardableResult
     func sendNextQueuedPrompt() -> Bool {
-        guard canAcceptPrompt, let prompt = queuedPrompts.first, submit(text: prompt.text, files: prompt.attachments) else { return false }
+        guard canAcceptPrompt, let prompt = queuedPrompts.first, submit(prompt) else { return false }
         queuedPrompts.removeFirst()
         return true
     }
@@ -64,17 +68,19 @@ extension ChatSession {
         let files = queuedPrompts.flatMap(\.attachments) + attachments
         attachments = []
         addAttachments(files)
+        queuedPrompts.forEach(forget)
         queuedPrompts = []
     }
 
-    private func submit(text: String, files: [URL]) -> Bool {
+    private func submit(_ prompt: QueuedPrompt) -> Bool {
+        let (text, files) = (prompt.text, prompt.attachments)
         // The bubble names the files; it never needs their data.
-        var bubble: [ContentBlock] = text.isEmpty ? [] : [.text(text)]
+        var bubble: [ContentBlock] = text.isEmpty ? [] : [.text(prompt.displayedAs ?? text)]
         let folder = configuration?.folder ?? ChatFolder("/")
         bubble += files.map { Self.linkBlock(for: $0, in: folder) }
         let acceptsImages = promptCapabilities.image
         let embedsText = promptCapabilities.embeddedContext
-        return submit(showing: bubble) {
+        return submit(showing: bubble, keeping: prompt) {
             await Task.detached(priority: .userInitiated) {
                 Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText, in: folder)
             }.value
@@ -90,7 +96,7 @@ extension ChatSession {
     @discardableResult
     public func continueTurn() -> Bool {
         guard canAcceptPrompt, transcript.lastStopReason == .maxTokens || transcript.lastStopReason == .maxTurnRequests else { return false }
-        return submit([.text(Self.continuePrompt)], showsBubble: true)
+        return submit(QueuedPrompt(text: Self.continuePrompt))
     }
 
     /// Sends `text` as a prompt on the app's behalf, such as review comments or a reply from a
@@ -99,7 +105,7 @@ extension ChatSession {
     public func send(text: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAcceptPrompt, !text.isEmpty else { return false }
-        return submit([.text(text)], showsBubble: true)
+        return submit(QueuedPrompt(text: text))
     }
 
     /// Sends `text` while the transcript shows `line` in its place. An orchestrator's prompt to a
@@ -108,7 +114,9 @@ extension ChatSession {
     public func send(text: String, displayedAs line: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAcceptPrompt, !text.isEmpty else { return false }
-        return submit(showing: [.text(line)]) { [.text(text)] }
+        var prompt = QueuedPrompt(text: text)
+        prompt.displayedAs = line
+        return submit(prompt)
     }
 
     @discardableResult
@@ -118,8 +126,13 @@ extension ChatSession {
 
     /// Starts a turn at once and sends the prompt `makeBlocks` builds. Until the prompt is out the
     /// turn already counts as running, so no second prompt can overtake it.
-    private func submit(showing bubble: [ContentBlock]?, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
+    private func submit(showing bubble: [ContentBlock]?, keeping prompt: QueuedPrompt? = nil, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
         guard let client, let sessionID = agentSessionID, canAcceptPrompt else { return false }
+        if let prompt {
+            // Before anything is awaited: from here on the composer no longer has it.
+            keep(prompt)
+            if isAttaching { catchUp?.unsent.append(prompt) }
+        }
         if let bubble { transcript.appendUserPrompt(bubble) }
         transcript.dropPromptSuggestions()
         turnError = nil
@@ -137,6 +150,7 @@ extension ChatSession {
             // Stopped, or the agent lost, while the prompt was being put together.
             guard isCurrent(launchID), self.client === client, isTurnRunning, turnCount == turn else { return }
             if isCancelling {
+                prompt.map(forget)
                 transcript.endTurn(.cancelled)
                 endTurnState()
                 emit(.agent(.turnFinished(message: nil)))
@@ -144,11 +158,12 @@ extension ChatSession {
             }
             runningPrompt = blocks
             do {
-                try await client.prompt(sessionId: sessionID, blocks: blocks)
+                try await client.prompt(sessionId: sessionID, blocks: blocks, note: journal == nil ? nil : Self.note(showing: bubble, of: prompt))
             } catch {
                 // Only a closed connection gets here, and `.closed` ends the turn with its reason.
                 // A client replaced meanwhile is not this turn's business either.
                 guard isCurrent(launchID), self.client === client, isTurnRunning, closeReason == nil else { return }
+                prompt.map(forget)
                 transcript.endTurn(nil)
                 endTurnState()
                 turnError = Self.readableTurnError((error as? ACPError) ?? .encodingFailed(error.localizedDescription))
@@ -336,23 +351,37 @@ extension ChatSession {
         permissionRequests.removeAll { $0.subagentID == nil }
         // `client.cancel` answers them; only the ones tied to the chat's own requests stay.
         dropElicitations(where: { $0.sessionId != nil && $0.subagentID == nil }, transcript: &transcript)
-        let turn = turnCount
-        let grace = configuration.timing.cancelGrace
-        cancelGraceTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: grace)
-            } catch {
-                return
-            }
-            guard let self, self.isTurnRunning, self.isCancelling, self.turnCount == turn else { return }
-            self.isCancelIgnored = true
-        }
+        startCancelGrace(configuration.timing.cancelGrace)
         await client.cancel(sessionId: agentSessionID)
+    }
+
+    func startCancelGrace(_ grace: Duration) {
+        let turn = turnCount
+        cancelGraceTask = Task { [weak self] in
+            while true {
+                let outages = self?.outages
+                do {
+                    try await Task.sleep(for: grace)
+                } catch {
+                    return
+                }
+                guard let self, self.isTurnRunning, self.isCancelling, self.turnCount == turn else { return }
+                // An agent that couldn't hear the cancel hasn't ignored it.
+                guard self.hadOutage(since: outages) else {
+                    self.isCancelIgnored = true
+                    return
+                }
+                self.heldDeadlines += 1
+                await self.waitUntilReachable()
+            }
+        }
     }
 
     private func stopUnresponsiveAgent() {
         let client = self.client
         let connection = self.connection
+        agentProcesses.markEnding(connection)
+        endContinuation()
         // Nothing more from this agent is wanted, not even its exit.
         inbox = nil
         self.client = nil
@@ -376,6 +405,12 @@ extension ChatSession {
     public func respond(to request: ChatPermissionRequest, optionId: String) async {
         guard let index = permissionRequests.firstIndex(where: { $0.id == request.id }) else { return }
         permissionRequests.remove(at: index)
+        markIfRefused(request, optionId: optionId, transcript: &transcript)
+        announceNextRequest()
+        await client?.respond(toPermission: request.id, with: .selected(optionId: optionId))
+    }
+
+    func markIfRefused(_ request: ChatPermissionRequest, optionId: String, transcript: inout ChatTranscript) {
         switch request.options.first(where: { $0.optionId == optionId })?.kind {
         case .rejectOnce, .rejectAlways:
             // Agents need not report a refused call (Codex never does), and the status line
@@ -384,8 +419,6 @@ extension ChatSession {
         default:
             break
         }
-        announceNextRequest()
-        await client?.respond(toPermission: request.id, with: .selected(optionId: optionId))
     }
 
     // MARK: Settings
@@ -475,14 +508,7 @@ extension ChatSession {
             } else {
                 let options = try await client.setConfigOption(sessionId: agentSessionID, configId: controlID, value: value)
                 guard isStillCurrent() else { return false }
-                if options.isEmpty {
-                    // An agent that answers `{}` still made the change.
-                    var updated = transcript.configOptions
-                    if let index = updated.firstIndex(where: { $0.id == controlID }) { updated[index].currentValue = value }
-                    transcript.setConfigOptions(updated)
-                } else {
-                    transcript.setConfigOptions(options)
-                }
+                transcript.setConfigOption(controlID, to: value, answer: options)
             }
             return true
         } catch {
@@ -507,5 +533,18 @@ extension ChatSession {
     /// Asks the chat view to put the cursor in the composer.
     public func requestComposerFocus() {
         composerFocusRequests += 1
+    }
+}
+
+extension ChatTranscript {
+    /// Takes over a changed setting, with the agent's `answer`: all its options as they are now.
+    mutating func setConfigOption(_ id: String, to value: JSONValue, answer: [SessionConfigOption]) {
+        var updated = answer
+        if answer.isEmpty {
+            // An agent that answers `{}` still made the change.
+            updated = configOptions
+            if let index = updated.firstIndex(where: { $0.id == id }) { updated[index].currentValue = value }
+        }
+        setConfigOptions(updated)
     }
 }

@@ -49,13 +49,13 @@ public struct ChatOpener: Sendable {
     /// init is given nil. On another machine git there is always asked. See `ChatSession.Configuration.listFiles`.
     public var listFiles: @Sendable (_ folder: URL) async throws -> [String]
     /// Starts the process. Tests swap it for a scripted agent.
-    public var connect: @Sendable (ChatLaunch, _ workingDirectory: String) throws -> ChatAgentConnection
+    public var connect: ChatAgentConnector
 
     public init(
         clientInfo: Implementation,
         scratchRoot: URL,
         listFiles: (@Sendable (_ folder: URL) async throws -> [String])? = nil,
-        connect: @escaping @Sendable (ChatLaunch, _ workingDirectory: String) throws -> ChatAgentConnection = ChatAgentConnection.spawn
+        connect: @escaping ChatAgentConnector = ChatAgentConnection.spawn
     ) {
         self.clientInfo = clientInfo
         self.scratchRoot = scratchRoot

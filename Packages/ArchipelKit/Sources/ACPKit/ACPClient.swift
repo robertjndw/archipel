@@ -44,6 +44,17 @@ public final class ACPClient: Sendable {
         connection = ACPConnection(transport: transport, maximumMessageSize: maximumMessageSize, cancellationGrace: cancellationGrace)
     }
 
+    /// Goes on with the agent process `recording` was made with; see `ACPConnection`. Don't call
+    /// `initialize` or open a session on it: the recording says how that went.
+    public init(continuing recording: ACPRecording, maximumMessageSize: Int = 256 << 20, cancellationGrace: Duration = .seconds(2)) {
+        connection = ACPConnection(continuing: recording, maximumMessageSize: maximumMessageSize, cancellationGrace: cancellationGrace)
+    }
+
+    /// Brings the pipe to the agent of `init(continuing:)`; see `ACPConnection.attach(_:backlog:)`.
+    public func attach(_ transport: any ACPTransport, backlog: Int = 0) async {
+        await connection.attach(transport, backlog: backlog)
+    }
+
     /// Negotiates the protocol. Throws `ACPError.unsupportedProtocolVersion` when the agent
     /// answers with a version other than 1; the caller should then shut the agent down.
     ///
@@ -149,8 +160,8 @@ public final class ACPClient: Sendable {
 
     /// Starts a turn. The turn ends with `.promptFinished` in `events`, after all its updates.
     @discardableResult
-    public func prompt(sessionId: String, blocks: [ContentBlock]) async throws -> JSONRPCID {
-        try await connection.sendPrompt(PromptRequest(sessionId: sessionId, prompt: blocks))
+    public func prompt(sessionId: String, blocks: [ContentBlock], note: ACPNote? = nil) async throws -> JSONRPCID {
+        try await connection.sendPrompt(PromptRequest(sessionId: sessionId, prompt: blocks), note: note)
     }
 
     /// Asks the agent to stop the running turn and answers its open requests, such as permission

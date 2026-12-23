@@ -121,7 +121,9 @@ public struct ChatAgentService: Sendable {
         guard !Task.isCancelled else { throw .cancelled }
         let connection: ChatAgentConnection
         do {
-            connection = try configuration.connect(launch, configuration.workingDirectory)
+            connection = try await configuration.connect(launch, configuration.workingDirectory)
+        } catch is CancellationError {
+            throw .cancelled
         } catch {
             throw .couldNotStart(.couldNotStart(agentName: agentName, message: error.localizedDescription))
         }
@@ -146,12 +148,14 @@ public struct ChatAgentService: Sendable {
         } catch Interrupted.cancelled {
             return .failure(.cancelled)
         } catch Interrupted.timedOut {
+            await connection.readStderr?()
             return .failure(.couldNotStart(.couldNotStart(agentName: agentName, message: String(localized: "\(agentName) didn't respond."), details: connection.stderrTail())))
         } catch ACPError.unsupportedProtocolVersion(let version) {
             return .failure(.couldNotStart(.unsupportedProtocolVersion(version, agentName: agentName)))
         } catch let error as ACPError where error.isAuthenticationRequired {
             return .failure(.signInRequired(ChatFailure.signInRequired(agentName: agentName, methods: [])))
         } catch {
+            await connection.readStderr?()
             return .failure(.couldNotStart(.couldNotStart(
                 agentName: agentName, message: Self.failureMessage(error, agentName: agentName), details: connection.stderrTail()
             )))

@@ -97,7 +97,7 @@ extension ChatSession {
     }
 
     /// The request to tell the owner about next. A page the user already opened needs no more.
-    private var nextRequestToAnnounce: ChatPendingRequest? {
+    var nextRequestToAnnounce: ChatPendingRequest? {
         Self.oldest(permissionRequests.first, elicitations.first { !$0.isAwaitingCompletion })
     }
 
@@ -196,16 +196,16 @@ extension ChatSession {
         }
     }
 
-    private func openElicitation(_ id: JSONRPCID) -> ChatElicitation? {
+    func openElicitation(_ id: JSONRPCID) -> ChatElicitation? {
         elicitations.first { $0.id == id }
     }
 
-    private func setElicitation(_ id: JSONRPCID, _ body: (inout ChatElicitation) -> Void) {
+    func setElicitation(_ id: JSONRPCID, _ body: (inout ChatElicitation) -> Void) {
         guard let index = elicitations.firstIndex(where: { $0.id == id }) else { return }
         body(&elicitations[index])
     }
 
-    private func removeElicitation(_ id: JSONRPCID) {
+    func removeElicitation(_ id: JSONRPCID) {
         elicitations.removeAll { $0.id == id }
     }
 

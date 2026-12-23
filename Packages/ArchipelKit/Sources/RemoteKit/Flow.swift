@@ -57,8 +57,20 @@ struct Outbox: Sendable {
     private var sent = 0
     private var everSent = 0
 
-    init(limit: Int) {
+    /// `known` is input an earlier run of the app has for the session, which may have got any part
+    /// of it, and its first number.
+    init(limit: Int, known: (at: UInt64, bytes: Data)? = nil) {
         self.limit = limit
+        guard let known else { return }
+        base = known.at
+        held.append(contentsOf: known.bytes)
+        everSent = known.bytes.count
+    }
+
+    /// Whether a session that has everything below `next` can be given the rest without a gap.
+    func reaches(_ next: UInt64) -> Bool {
+        guard let base else { return true }
+        return next >= base && next - base <= UInt64(held.count)
     }
 
     var room: Int { limit - held.count }

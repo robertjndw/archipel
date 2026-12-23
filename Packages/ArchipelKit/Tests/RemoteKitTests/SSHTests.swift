@@ -1,4 +1,7 @@
+import ACPKit
+import ChatUI
 import Foundation
+import RemoteFolderKit
 import Synchronization
 import TestSupport
 import Testing
@@ -290,6 +293,69 @@ struct SSHTests {
             let lines = text.text.split(separator: "\n")
             #expect(lines.filter { $0.hasPrefix("n ") } == (0..<30_000).map { "n \($0)" })
             #expect(lines.filter { $0.hasPrefix("said ") } == (0..<5).map { "said \($0)" })
+        }
+    }
+
+    /// The whole way: the app is quit in the middle of a turn, the agent goes on alone, and the next
+    /// run has the same chat with the same process.
+    @Test(arguments: Rig.machines) func aChatGoesOnAfterTheAppWasQuit(_ name: String) async throws {
+        try await on(Remote(name)) { remote in
+            await remote.connect()
+            let script = try String(contentsOf: Bundle.module.url(forResource: "Fixtures/agent", withExtension: "py")!, encoding: .utf8)
+            let (chat, journals, folder) = (UUID(), remote.local.url.appending(path: "journals"), remote.folder!)
+            let machine = remote.machine.machine.id
+            @MainActor func open() -> ChatSession {
+                var configuration = ChatSession.Configuration(
+                    agentName: "Agent",
+                    workingDirectory: RemotePath(machine: remote.machine.machine.id, absolutePath: folder)!.url(isDirectory: true).path(percentEncoded: false),
+                    clientInfo: Implementation(name: "tests", version: "1"),
+                    resolveLaunch: { _ in
+                        ChatLaunch(
+                            executable: RemotePath(machine: machine, absolutePath: "/usr/bin/python3")!.url(isDirectory: false), arguments: ["-u", "-c", script],
+                            place: ChatLaunchPlace(machine: machine)
+                        )
+                    }
+                )
+                configuration.listFiles = { _ in [] }
+                RemoteChatAgent(chat: chat, on: remote.machine, journals: journals).configure(&configuration)
+                return ChatSession(configuration: configuration)
+            }
+            let first = open()
+            await first.start()
+            #expect(first.phase == .ready && first.send(text: "Go"))
+            try await eventually("it answers") { await first.lastAgentText?.hasPrefix("one") == true }
+            let pid = try #require(first.lastAgentText?.dropFirst(4))
+            first.terminateNow()
+            remote.machine.disconnect()
+
+            // Nobody is connected through the app while the agent works on.
+            let ssh = ["-F", Rig.file(name + ".ssh"), name]
+            _ = try await runProcess(URL(filePath: "/usr/bin/ssh"), ssh + ["touch \(folder)/go"])
+            try await eventually("it goes on") {
+                try await runProcess(URL(filePath: "/usr/bin/ssh"), ssh + ["test -e \(folder)/asked"]).status == 0
+            }
+
+            remote.makeMachine()
+            let second = open()
+            let starting = Task { await second.start() }
+            try await eventually("the chat is there without the machine") { await second.phase == .ready }
+            #expect(second.isWaitingForMachine && second.isTurnRunning && second.lastAgentText == first.lastAgentText)
+            await remote.connect()
+            await starting.value
+            try await eventually("it asks") { await second.permissionRequests.count == 1 }
+            #expect(!second.isWaitingForMachine)
+            await second.respond(to: second.permissionRequests[0], optionId: "allow")
+            try await eventually("the turn ends") { await !second.isTurnRunning }
+            #expect(second.lastAgentText == "two \(pid) allow")
+            #expect(second.transcript.items.count { if case .userMessage = $0 { true } else { false } } == 1)
+
+            // Its last words are still there after it is gone.
+            #expect(second.send(text: "Die"))
+            try await eventually("it ended") { if case .ended = await second.phase { true } else { false } }
+            guard case let .ended(ending) = second.phase else { return }
+            #expect(ending.exitCode == 4 && ending.details == "no more")
+            try await eventually("it is cleared away") { try await remote.machine.sessions().isEmpty }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: journals.path).isEmpty)
         }
     }
 

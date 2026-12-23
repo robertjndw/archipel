@@ -11,6 +11,12 @@ public struct ChatLaunchPlace: Sendable, Equatable {
     var installFolder: String?
     /// See `ACPRemoteInstaller.Survey.isInteractive`.
     var isInteractive = true
+
+    public init(machine: UUID) { self.machine = machine }
+
+    init(machine: UUID, installFolder: String?, isInteractive: Bool) {
+        (self.machine, self.installFolder, self.isInteractive) = (machine, installFolder, isInteractive)
+    }
 }
 
 extension ChatLaunch {

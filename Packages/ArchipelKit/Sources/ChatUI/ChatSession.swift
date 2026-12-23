@@ -61,6 +61,12 @@ public final class ChatSession {
     public internal(set) var skippedMCPServers: [String] = []
     /// The agent's id for this conversation, once a session is open.
     public internal(set) var agentSessionID: String?
+    /// The chat waits for the agent's machine, which is offline or not attached to yet. Everything
+    /// can still be used; what is sent goes out when the machine is back.
+    public var isWaitingForMachine: Bool { !isMachineReachable || isAttaching }
+    var isMachineReachable = true
+    /// Going on with an agent from an earlier run and not connected to it yet.
+    var isAttaching = false
     /// Whether `agentSessionID` names a conversation worth resuming: restored, or used by a prompt.
     public internal(set) var isAgentSessionIDConfirmed = false
     /// The agent's name as the user knows it, such as "Claude Code".
@@ -144,11 +150,27 @@ public final class ChatSession {
     @ObservationIgnored var requestArrivals = 0
     @ObservationIgnored var elicitationWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored var nextElicitationWaiter = 0
-    /// How often a start's deadline came while a question was open and waited for it instead.
-    @ObservationIgnored var startDeadlineHolds = 0
+    /// How often a time limit came and was put off, for a question that is open or a machine that was
+    /// offline.
+    @ObservationIgnored var heldDeadlines = 0
     /// Features left out of what `configuration.features` advertises, for an owner that cannot
     /// show them, such as an orchestrator run that nobody watches.
     @ObservationIgnored var withheldFeatures: ClientFeatures = []
+
+    /// Counts how often the machine went away, for clocks that must not count that time.
+    @ObservationIgnored var outages = 0
+    @ObservationIgnored var reachabilityTask: Task<Void, Never>?
+    /// The agent of an earlier run, until it is attached or given up.
+    @ObservationIgnored var continuation: ChatContinuation?
+    /// Where this chat's agent is recorded, for one that goes on without the app.
+    @ObservationIgnored var journal: ACPJournal?
+    /// Set while a recording is folded, see `ChatSession+Continuing.swift`.
+    @ObservationIgnored var past: Past?
+    @ObservationIgnored var pastWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Set while what the agent said when nobody was there is folded.
+    @ObservationIgnored var catchUp: CatchUp?
+    /// The app is quitting, and an agent that can goes on.
+    @ObservationIgnored var isLeaving = false
 
     /// What to do once a sign-in succeeds.
     enum PendingRetry {

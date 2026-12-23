@@ -1,3 +1,4 @@
+import ACPKit
 import Foundation
 import Observation
 
@@ -230,6 +231,25 @@ public final class RemoteMachine {
     public func attachAgent(_ id: String, window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
         let stdio = try await attachStdio(id, window: window)
         return RemoteStdioTransport(stdio) { [weak self] in _ = try? await self?.endSession(id) }
+    }
+
+    /// Goes on with the agent `journal` is about at the byte where `recording`, its content, ends,
+    /// and keeps recording. The agent gets what was recorded as sent and never reached it.
+    ///
+    /// Throws `refused` when that isn't possible because the agent is gone or has said or heard
+    /// something the journal doesn't have. Trying again won't help then.
+    public func attachAgent(recordedIn journal: ACPJournal, after recording: ACPRecording = ACPRecording(), window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
+        let id = journal.agent
+        let start = recording.receivedEnd
+        guard let session = try await sessions().first(where: { $0.id == id && $0.kind == .stdio }) else {
+            throw RemoteError.refused(code: "NoSuchSession", message: "")
+        }
+        guard session.oldestOutput <= start, start <= session.outputEnd else { throw RemoteError.refused(code: "OutOfStep", message: "") }
+        let stdio = RemoteStdio(id: id, from: start, window: window, knownInput: (recording.sentStart, recording.sentBytes))
+        try await attach(stdio.channel)
+        // The session can't hold more than this. A larger number would only put off the end of the past.
+        let backlog = min(session.outputEnd - start, UInt64(RemoteSession.outputLimit))
+        return RemoteStdioTransport(stdio, journal: journal, backlog: Int(backlog)) { [weak self] in _ = try? await self?.endSession(id) }
     }
 
     private func attach(_ channel: SessionChannel) async throws {

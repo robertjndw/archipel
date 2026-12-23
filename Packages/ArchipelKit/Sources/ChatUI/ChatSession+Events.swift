@@ -61,12 +61,19 @@ extension ChatSession {
         if working.sessionID != agentSessionID { working.sessionID = agentSessionID }
         var effects: [Event] = []
         var reportedActivity = false
-        let workBefore = BackgroundWork(working)
+        let workBefore = catchUp?.reportedWork ?? BackgroundWork(working)
         var activeSubagents: Set<String> = []
         for event in events {
             fold(event, into: &working, effects: &effects, reportedActivity: &reportedActivity, activeSubagents: &activeSubagents)
         }
-        BackgroundWork(working).report(since: workBefore, active: activeSubagents, into: &effects)
+        if past != nil {
+            effects = []
+        } else if catchUp != nil {
+            catchUp?.withheld += effects
+            effects = []
+        } else {
+            BackgroundWork(working).report(since: workBefore, active: activeSubagents, into: &effects)
+        }
         transcript = working
         refreshPermissionToolCalls()
         reportTitleAndUsage(into: &effects)
@@ -80,6 +87,7 @@ extension ChatSession {
         reportedActivity: inout Bool,
         activeSubagents: inout Set<String>
     ) {
+        if past != nil, foldPast(event, transcript: &transcript) { return }
         switch event {
         case let .sessionUpdate(notification):
             let target = transcript.apply(notification.update, from: notification.sessionId)
@@ -96,7 +104,7 @@ extension ChatSession {
             if case let .subagent(update) = notification.update, !transcript.isReplaying {
                 subagentChanged(update, transcript: &transcript)
             }
-            if target == .main, case let .notice(notice) = notification.update, !transcript.isReplaying {
+            if target == .main, case let .notice(notice) = notification.update, !transcript.isReplaying, past == nil {
                 let shown = ChatAgentNotice(severity: notice.severity, title: notice.title, description: notice.description)
                 agentNotices.append(shown)
                 agentNotices.removeFirst(max(0, agentNotices.count - Self.maximumAgentNotices))
@@ -161,8 +169,14 @@ extension ChatSession {
             if transcript.isReplaying { transcript.endReplay() }
             replayEnded()
 
-        case .authStatus:
+        case .authStatus, .pastEnded:
             break
+
+        case let .recorded(action):
+            foldRecorded(action, transcript: &transcript)
+
+        case .caughtUp:
+            caughtUp(effects: &effects)
 
         case let .closed(reason):
             connectionClosed(reason, transcript: &transcript, effects: &effects)
@@ -217,6 +231,10 @@ extension ChatSession {
             endTurnState(transcript: &transcript)
             if let prompt { pendingRetry = .prompt(prompt) }
             let failure = signInFailure()
+            if past != nil {
+                past?.failure = failure
+                return
+            }
             phase = .failed(failure)
             reportUnfinishedSignIn()
             effects.append(.failed(failure))
@@ -250,7 +268,10 @@ extension ChatSession {
     /// Takes `transcript` because a drain folds into a copy, and this has to record the
     /// questions it ends in that copy.
     func endTurnState(continuesWithQueue: Bool = false, transcript: inout ChatTranscript) {
-        if continuesWithQueue, !queuedPrompts.isEmpty {
+        if past != nil {
+            // Whatever became of the queue is recorded too, or is settled at the recording's end.
+            if !continuesWithQueue { past?.returnQueue(&queuedPrompts) }
+        } else if continuesWithQueue, !queuedPrompts.isEmpty {
             // After the events at hand: they are still being applied to the transcript the next
             // prompt's bubble goes into.
             Task { [weak self] in
@@ -296,9 +317,12 @@ extension ChatSession {
         transcript.endBackgroundWork()
         if transcript.isReplaying { transcript.endReplay() }
         replayEnded()
+        endPast()
         if isTurnRunning { transcript.endTurn(nil) }
         endTurnState(transcript: &transcript)
         dropAllRequests(transcript: &transcript)
+        // Nothing comes after this, so there is nothing left to catch up with.
+        defer { if catchUp != nil { caughtUp(effects: &effects) } }
         // While starting, the step that was waiting on the agent fails and reports it, and a
         // failure already on screen says more than "it quit".
         switch phase {
@@ -375,7 +399,7 @@ extension ChatSession {
     /// Reports title and usage when they changed, but not before the chat is ready: replayed
     /// values go out once, after `.sessionStarted`.
     func reportTitleAndUsage(into effects: inout [Event]) {
-        guard !transcript.isReplaying, !isReplayPending else { return }
+        guard !transcript.isReplaying, !isReplayPending, past == nil, catchUp == nil else { return }
         if case .starting = phase { return }
         if let title = transcript.title, title != reportedTitle {
             reportedTitle = title
@@ -418,9 +442,11 @@ extension ChatSession {
 
 /// What the agent has running besides its turn, as the owner hears of it: the same events a
 /// terminal session's hooks report, so tabs and the sidebar badge a chat alike.
-private struct BackgroundWork {
+struct BackgroundWork {
     var shells: Set<String> = []
     var subagents: Set<String> = []
+
+    init() {}
 
     init(_ transcript: ChatTranscript) {
         // Replayed history says what was started once, not what is running.
