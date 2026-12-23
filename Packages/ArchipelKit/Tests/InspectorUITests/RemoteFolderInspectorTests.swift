@@ -46,6 +46,16 @@ struct RemoteFolderInspectorTests {
         #expect(machine.commands.count == before + 1)
         #expect(model.nodes(in: sources)?.map(\.name) == ["a.swift", "new.swift"])
         #expect(!model.isListed(file))
+        // Told that nothing is new, it keeps what it shows.
+        await model.poll()
+        #expect(model.nodes(in: sources)?.map(\.name) == ["a.swift", "new.swift"] && model.nodes(in: root)?.count == 5)
+        // Shown as gone, and back exactly as it was.
+        try await machine.sh("mv repo/Sources gone")
+        await model.poll()
+        #expect(model.nodes(in: sources)?.isEmpty == true && model.listingError(in: sources) != nil)
+        try await machine.sh("mv gone repo/Sources")
+        await model.poll()
+        #expect(model.nodes(in: sources)?.count == 2 && model.listingError(in: sources) == nil)
     }
 
     @Test func keepsWhatItShowsWithoutAConnectionAndComesBack() async throws {

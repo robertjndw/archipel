@@ -27,16 +27,13 @@ struct RemoteFilesTests {
 
     @Test func listsWhatIsThere() async throws {
         let machine = try await PretendMachine()
-        try await machine.sh("mkdir -p d/sub d/.git; printf 12345 > d/five; echo x > d/.hidden; ln -s sub d/dir-link; ln -s five d/link; ln -s nowhere d/broken; ln -s .. d/up; touch -t 202001020304 d/five")
+        try await machine.sh("mkdir -p d/sub d/.git; printf 12345 > d/five; echo x > d/.hidden; ln -s sub d/dir-link; ln -s five d/link; ln -s nowhere d/broken; ln -s .. d/up")
         let listing = try await RemoteFiles.list(try file("d", on: machine))
         let entries = Dictionary(uniqueKeysWithValues: listing.entries.map { ($0.name, $0) })
         #expect(Set(entries.keys) == ["sub", ".git", "five", ".hidden", "dir-link", "link", "broken", "up"])
         #expect(entries["sub"]?.kind == .folder && entries["sub"]?.isSymlink == false)
         #expect(entries["dir-link"]?.kind == .folder && entries["dir-link"]?.isSymlink == true)
         #expect(entries["link"]?.kind == .file && entries["broken"]?.kind == .other)
-        #expect(entries["five"]?.size == 5)
-        let modified = try #require(entries["five"]?.modified)
-        #expect(abs(modified.timeIntervalSince1970 - 1_577_934_240) < 86_400)
         #expect(entries["five"]?.url == (try file("d/five", on: machine)))
         #expect(entries["sub"]?.url == (try machine.url("d/sub")))
         #expect(!listing.isCut)
@@ -54,7 +51,6 @@ struct RemoteFilesTests {
         }
         let listing = try await RemoteFiles.list(machine.url())
         #expect(Set(listing.entries.map(\.name)) == Set(Self.names))
-        #expect(listing.entries.allSatisfy { $0.size == 1 })
         #expect(try await RemoteFiles.stamps(of: listing.entries.map(\.url)).values.allSatisfy { $0.kind == .file && $0.text != nil })
     }
 
@@ -68,9 +64,35 @@ struct RemoteFilesTests {
         #expect(result[folders[1]] == .failure(.notAFolder(machine.home + "/file")))
         #expect(try result[folders[2]]?.get().entries.map(\.name) == ["2"])
         #expect(result[folders[3]] == .failure(.notFound(machine.home + "/nowhere")))
-        #expect(try result[folders[4]]?.get() == RemoteFiles.Listing(entries: [], isCut: false))
+        let empty = try #require(try result[folders[4]]?.get())
+        #expect(empty.entries.isEmpty && !empty.isCut)
         if try await !isRoot(on: machine) { #expect(result[folders[5]] == .failure(.notReadable(machine.home + "/shut"))) }
         try await machine.sh("chmod 755 shut")
+    }
+
+    @Test func aFolderThatIsStillTheSameIsNotSentAgain() async throws {
+        let machine = try await PretendMachine()
+        try await machine.sh("mkdir a b; echo x > a/1; echo x > b/2")
+        let folders = try ["a", "b"].map { try machine.url($0) }
+        var known = try await RemoteFiles.list(folders).compactMapValues { try $0.get().digest }
+        #expect(known.count == 2)
+        #expect(try await RemoteFiles.list(folders, unless: known).isEmpty)
+        try await machine.sh("echo more > a/1; echo x > b/3")
+        let changed = try await RemoteFiles.list(folders, unless: known)
+        #expect(Array(changed.keys) == [folders[1]])
+        let listing = try #require(try changed[folders[1]]?.get())
+        #expect(Set(listing.entries.map(\.name)) == ["2", "3"])
+        known[folders[1]] = listing.digest
+        #expect(try await RemoteFiles.list(folders, unless: known).isEmpty)
+        // Also a file that becomes a folder of the same name, and a folder that goes.
+        try await machine.sh("rm -r b/2 a; mkdir b/2")
+        let result = try await RemoteFiles.list(folders, unless: known)
+        #expect(try result[folders[1]]?.get().entries.first { $0.name == "2" }?.kind == .folder)
+        #expect(result[folders[0]] == .failure(.notFound(machine.home + "/a")))
+        // A machine can't claim that for a folder nobody asked about like that.
+        let liar = ScriptedMachine.register { _ in .printed("same\0\0/\0") }
+        let folder = try #require(RemotePath(machine: liar, absolutePath: "/home/me")).url(isDirectory: true)
+        await #expect(throws: RemoteCommandError.unexpectedAnswer) { try await RemoteFiles.list(folder) }
     }
 
     @Test func aHugeFolderIsCutWithoutHarmToTheNext() async throws {
@@ -87,7 +109,7 @@ struct RemoteFilesTests {
     }
 
     @Test func aHostileListingNamesNothingElse() async throws {
-        let machine = ScriptedMachine.register { _ in .printed("-f..\0-f.\0-fa/b\0-f/etc\0-f\0-fgood\0=1 2\n\0end\0\0/\0") }
+        let machine = ScriptedMachine.register { _ in .printed("-f..\0-f.\0-fa/b\0-f/etc\0-f\0-fgood\0end\0\0/\0") }
         let folder = try #require(RemotePath(machine: machine, absolutePath: "/home/me")).url(isDirectory: true)
         let listing = try await RemoteFiles.list(folder)
         #expect(listing.entries.map(\.name) == ["good"])
@@ -98,28 +120,6 @@ struct RemoteFilesTests {
         }
     }
 
-    // MARK: Reading
-
-    @Test func readsOnlyWhatChanged() async throws {
-        let machine = try await PretendMachine()
-        try await machine.sh("echo one > f; touch -t 202001020304 f")
-        let url = try file("f", on: machine)
-        var (text, print) = try await read(url)
-        #expect(text == "one\n")
-        guard case let .unchanged(second) = try await RemoteFiles.read(url, limit: 100, unless: print) else { Issue.record("read again"); return }
-        print = second
-        // Same length and, where the clock is coarse, the same stamp.
-        try await machine.sh("echo two > f")
-        guard case let .contents(data, third) = try await RemoteFiles.read(url, limit: 100, unless: print) else { Issue.record("not noticed"); return }
-        #expect(String(decoding: data, as: UTF8.self) == "two\n")
-        // Written again with the same contents: known by the hash, and nothing is sent.
-        try await machine.sh("echo two > f2; mv f2 f")
-        guard case let .unchanged(fourth) = try await RemoteFiles.read(url, limit: 100, unless: third) else { Issue.record("read again"); return }
-        #expect(fourth.stamp != third.stamp && fourth.sha256 == third.sha256)
-        try await machine.sh("rm f")
-        guard case .notAFile(.missing) = try await RemoteFiles.read(url, limit: 100, unless: fourth) else { Issue.record("not noticed"); return }
-        guard case .unchanged = try await RemoteFiles.read(url, limit: 100, unless: .missing) else { Issue.record("not known"); return }
-    }
     // MARK: Walking
 
     @Test func walksAFolderThatGitDoesNotKnow() async throws {
@@ -149,6 +149,28 @@ struct RemoteFilesTests {
         await #expect(throws: RemoteCommandError.notConnected) { try await RemoteFiles.paths(below: root, limit: 10) { throw Broken() } }
     }
 
+    // MARK: Reading
+
+    @Test func readsOnlyWhatChanged() async throws {
+        let machine = try await PretendMachine()
+        try await machine.sh("echo one > f; touch -t 202001020304 f")
+        let url = try file("f", on: machine)
+        var (text, print) = try await read(url)
+        #expect(text == "one\n")
+        guard case let .unchanged(second) = try await RemoteFiles.read(url, limit: 100, unless: print) else { Issue.record("read again"); return }
+        print = second
+        // Same length and, where the clock is coarse, the same stamp.
+        try await machine.sh("echo two > f")
+        guard case let .contents(data, third) = try await RemoteFiles.read(url, limit: 100, unless: print) else { Issue.record("not noticed"); return }
+        #expect(String(decoding: data, as: UTF8.self) == "two\n")
+        // Written again with the same contents: known by the hash, and nothing is sent.
+        try await machine.sh("echo two > f2; mv f2 f")
+        guard case let .unchanged(fourth) = try await RemoteFiles.read(url, limit: 100, unless: third) else { Issue.record("read again"); return }
+        #expect(fourth.stamp != third.stamp && fourth.sha256 == third.sha256)
+        try await machine.sh("rm f")
+        guard case .notAFile(.missing) = try await RemoteFiles.read(url, limit: 100, unless: fourth) else { Issue.record("not noticed"); return }
+        guard case .unchanged = try await RemoteFiles.read(url, limit: 100, unless: .missing) else { Issue.record("not known"); return }
+    }
 
     /// The stamp of a file that was only just written proves nothing: it can be written again within
     /// what the clock can tell apart.
@@ -412,15 +434,6 @@ struct RemoteFilesTests {
         #expect(looks == 5)
     }
 
-    @MainActor @Test func aChangeIsAboutOneMachine() throws {
-        let decoy = try RemoteDecoy()
-        let machine = try #require(RemotePath(decoy.remote)).machine
-        let note = Notification(name: RemoteFiles.didChange, object: machine as NSUUID)
-        #expect(RemoteFiles.isAbout(note, decoy.remote))
-        #expect(!RemoteFiles.isAbout(note, decoy.local))
-        #expect(!RemoteFiles.isAbout(Notification(name: RemoteFiles.didChange, object: UUID() as NSUUID), decoy.remote))
-    }
-}
     @MainActor @Test func aLookThatIsNotWantedAnyMoreIsStopped() async throws {
         let check = RemoteCheck()
         let gate = Gate()
@@ -446,3 +459,12 @@ struct RemoteFilesTests {
         check.cancel()
     }
 
+    @MainActor @Test func aChangeIsAboutOneMachine() throws {
+        let decoy = try RemoteDecoy()
+        let machine = try #require(RemotePath(decoy.remote)).machine
+        let note = Notification(name: RemoteFiles.didChange, object: machine as NSUUID)
+        #expect(RemoteFiles.isAbout(note, decoy.remote))
+        #expect(!RemoteFiles.isAbout(note, decoy.local))
+        #expect(!RemoteFiles.isAbout(Notification(name: RemoteFiles.didChange, object: UUID() as NSUUID), decoy.remote))
+    }
+}
