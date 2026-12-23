@@ -464,6 +464,8 @@ final class AppModel {
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
         remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
         GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress(ofRemote: $0, $1) }
+        webPages.machineBehind = { [weak self] in self?.machineBehind($0) }
+        removeWebsitesOfRemovedMachines()
         connectMachinesInUse()
         if !workspace.allSessionIDs.isEmpty { RemoteChatAgent.removeJournals(in: remoteChatsDirectory, keeping: workspace.allSessionIDs) }
         loadProjectIcons()

@@ -30,6 +30,11 @@ final class RemoteMachineStore {
         didSet { defaults.set(ending, forKey: Key.ending) }
     }
 
+    /// Removed machines whose pages may still have cookies and storage here.
+    @ObservationIgnored private(set) var machinesWithWebsitesToRemove: Set<Machine.ID> {
+        didSet { defaults.set(machinesWithWebsitesToRemove.isEmpty ? nil : machinesWithWebsitesToRemove.map(\.uuidString), forKey: Key.websites) }
+    }
+
     /// What a session was last known to be doing. It reports each change once, so an agent that
     /// was waiting for the user when the app was quit would look idle after the next launch.
     struct LastSeen: Codable, Equatable {
@@ -50,6 +55,7 @@ final class RemoteMachineStore {
         static let machines = "settings.remoteMachines"
         static let ending = "remoteMachines.endingSessions"
         static let lastSeen = "remoteMachines.lastSeen"
+        static let websites = "remoteMachines.websitesToRemove"
         static let addresses = "remoteMachines.approvedAddresses"
     }
 
@@ -65,6 +71,7 @@ final class RemoteMachineStore {
         var ids: Set<Machine.ID> = []
         machines = entries.compactMap(\.machine).filter { ids.insert($0.id).inserted }
         ending = defaults.dictionary(forKey: Key.ending) as? [String: [String]] ?? [:]
+        machinesWithWebsitesToRemove = Set((defaults.stringArray(forKey: Key.websites) ?? []).compactMap(UUID.init))
         lastSeen = defaults.data(forKey: Key.lastSeen).flatMap { try? JSONDecoder().decode([String: LastSeen].self, from: $0) } ?? [:]
     }
 
@@ -96,8 +103,11 @@ final class RemoteMachineStore {
         dropConnection(id)
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
+        machinesWithWebsitesToRemove.insert(id)
         onRemoved(id)
     }
+
+    func removedWebsites(of id: Machine.ID) { machinesWithWebsitesToRemove.remove(id) }
 
     // MARK: Approved addresses
 
@@ -253,6 +263,7 @@ final class RemoteMachineStore {
         self.defaults = defaults
         machines = connections.map(\.machine)
         ending = [:]
+        machinesWithWebsitesToRemove = []
         lastSeen = [:]
         self.connections = Dictionary(uniqueKeysWithValues: connections.map { ($0.machine.id, $0) })
     }

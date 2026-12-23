@@ -229,7 +229,7 @@ struct AppActions {
 
     func reloadFocusedPage() {
         guard let tab = focusedWebTab else { return }
-        _ = model.webPages.page(for: tab.id)?.reload()
+        model.webPages.reload(tab.id)
     }
 
     // MARK: Zoom

@@ -31,6 +31,15 @@ public struct LoopbackAddress: Hashable, Sendable {
         return components?.url
     }
 
+    /// Where a page belongs whose server is reached at `new`, after it was at `old`: the same page
+    /// there, or `new` for one that has not got anywhere yet. Nil once it has gone to another server
+    /// or site, which has nothing to do with this.
+    public static func destination(of page: URL?, from old: URL?, to new: URL) -> URL? {
+        guard let page, let old else { return new }
+        guard let page = LoopbackAddress(page), let old = LoopbackAddress(old), let new = LoopbackAddress(new), page.port == old.port else { return nil }
+        return page.on(port: new.port)
+    }
+
     /// The host to use instead of `raw`: the same where that is one the server is reached at. The
     /// spelling counts, because cookies and permissions of a page go by it.
     private static func reachable(_ raw: String) -> String? {

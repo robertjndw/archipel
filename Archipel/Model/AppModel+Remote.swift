@@ -91,6 +91,7 @@ extension AppModel {
     func machineRemoved(_ id: Machine.ID) {
         try? gitRelay.remove(machine: id)
         remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        removeWebsitesOfRemovedMachines()
     }
 
     /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.

@@ -39,6 +39,26 @@ struct LoopbackAddressTests {
         #expect(LoopbackAddress(url) == nil)
     }
 
+    @Test(arguments: [
+        // Never got anywhere.
+        (nil, "http://localhost:5173/a", "http://localhost:5173/a"),
+        (nil, "http://localhost:9000/a", "http://localhost:9000/a"),
+        // Still on its server, on another page of it by now.
+        ("http://localhost:5173/b?q=1#top", "http://localhost:9000/a", "http://localhost:9000/b?q=1#top"),
+        ("http://127.0.0.1:5173/b", "http://localhost:9000/a", "http://127.0.0.1:9000/b"),
+        ("http://localhost:5173/b", "http://localhost:5173/a", "http://localhost:5173/b"),
+        // Gone to another one.
+        ("https://example.com/login", "http://localhost:9000/a", nil),
+        ("https://example.com/login", "http://localhost:5173/a", nil),
+        ("https://example.com:5173/login", "http://localhost:9000/a", nil),
+        ("http://localhost:3000/", "http://localhost:9000/a", nil),
+    ] as [(String?, String, String?)])
+    func aPageFollowsOnlyItsOwnServer(page: String?, new: String, expected: String?) throws {
+        let old = try #require(URL(string: "http://localhost:5173/a"))
+        let target = LoopbackAddress.destination(of: page.flatMap { URL(string: $0) }, from: old, to: try #require(URL(string: new)))
+        #expect(target?.absoluteString == expected)
+    }
+
     /// Whatever the pill opens is recognized, or it would open this Mac's port.
     @Test(arguments: ["http://localhost:1", "http://127.0.0.1:2/", "http://0.0.0.0:3", "http://[::1]:4", "https://[::]:5/x"])
     func coversEveryDetectedServer(text: String) throws {
