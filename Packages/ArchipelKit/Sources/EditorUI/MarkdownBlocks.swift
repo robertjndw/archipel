@@ -48,9 +48,14 @@ enum MarkdownDocument {
     }
 
     /// Also returns the UTF-8 offset at which each top-level block's first line starts, which the
-    /// stream parser needs to know where it can resume.
-    static func parseWithOffsets(_ source: String, paths: MarkdownPathLinker? = nil) -> (blocks: [MarkdownBlock], offsets: [Int]) {
+    /// stream parser needs to know where it can resume, and whether the text was too much for
+    /// `MarkdownLimits` and is shown as it is.
+    static func parseWithOffsets(_ source: String, paths: MarkdownPathLinker? = nil) -> (blocks: [MarkdownBlock], offsets: [Int], isPlain: Bool) {
         let text = holdingBackAmbiguousLastLine(source)
+        guard source.utf8.count <= MarkdownLimits.bytes, MarkdownLimits.allow(text) else {
+            let (blocks, offsets) = plain(source)
+            return (blocks, offsets, true)
+        }
         // Smart punctuation is off: agents write command lines in prose, and `--force` turning
         // into an en dash, or a quote flipping direction as the next token arrives, is worse
         // than straight quotes.
@@ -73,7 +78,7 @@ enum MarkdownDocument {
             let line = next ?? lines[..<index].last { $0 != nil }.flatMap(\.self) ?? 1
             offsets[index] = lineStarts[min(max(line - 1, 0), lineStarts.count - 1)]
         }
-        return (blocks, offsets)
+        return (blocks, offsets, false)
     }
 
     /// A last line of only `-` or `=` turns the paragraph above it into a setext heading, but while
@@ -362,11 +367,15 @@ struct MarkdownStreamParser {
     let paths: MarkdownPathLinker?
     private(set) var source = ""
     private(set) var blocks: [MarkdownBlock] = []
+    /// What each block costs to lay out, see `TextExcerpt`.
+    private(set) var weights: [Int] = []
     /// UTF-8 offset of the line where the last block starts, or where parsing must resume.
     private var resumeOffset = 0
     /// Blocks before `resumeOffset`.
     private var finalCount = 0
     private var mayHaveDefinitions = false
+    /// The text went over `MarkdownLimits`. More of it doesn't change that.
+    private var isPlain = false
     /// How many updates re-parsed the whole text; for tests and measurements.
     private(set) var fullParseCount = 0
 
@@ -380,30 +389,47 @@ struct MarkdownStreamParser {
         // Compared as bytes: as Characters, a `\r` the new text completes to `\r\n` would not be
         // a prefix, and neither would a letter that gains a combining accent.
         let appends = newSource.utf8.count > source.utf8.count && newSource.utf8.starts(with: source.utf8)
-        if appends && !mayHaveDefinitions {
+        if appends && (isPlain || !mayHaveDefinitions && newSource.utf8.count <= MarkdownLimits.bytes) {
             let tailStart = newSource.utf8.index(newSource.utf8.startIndex, offsetBy: resumeOffset)
             // The resume point is always just after a line break, so this never splits a character.
             let tail = String(newSource[tailStart...])
+            if isPlain {
+                let parsed = MarkdownDocument.plain(tail)
+                append(parsed.blocks, parsed.offsets, of: newSource)
+                return blocks
+            }
             if Self.mayContainDefinition(tail) {
                 mayHaveDefinitions = true
             } else {
                 let parsed = MarkdownDocument.parseWithOffsets(tail, paths: paths)
-                var merged = Array(blocks.prefix(finalCount))
-                for var block in parsed.blocks {
-                    block.id = merged.count
-                    merged.append(block)
+                // Otherwise all of it is parsed again, so that the text looks the same as when it is
+                // shown as a whole the next time.
+                if !parsed.isPlain {
+                    append(parsed.blocks, parsed.offsets, of: newSource)
+                    return blocks
                 }
-                record(newSource, blocks: merged, newOffsets: parsed.offsets.map { $0 + resumeOffset })
-                return blocks
             }
         }
         fullParseCount += 1
         mayHaveDefinitions = Self.mayContainDefinition(newSource)
         let parsed = MarkdownDocument.parseWithOffsets(newSource, paths: paths)
+        isPlain = parsed.isPlain
+        weights = parsed.blocks.map(\.weight)
         finalCount = 0
         resumeOffset = 0
         record(newSource, blocks: parsed.blocks, newOffsets: parsed.offsets)
         return blocks
+    }
+
+    /// Takes in what the text from `resumeOffset` on was parsed to.
+    private mutating func append(_ newBlocks: [MarkdownBlock], _ offsets: [Int], of newSource: String) {
+        var merged = Array(blocks.prefix(finalCount))
+        for var block in newBlocks {
+            block.id = merged.count
+            merged.append(block)
+        }
+        weights = weights.prefix(finalCount) + newBlocks.map(\.weight)
+        record(newSource, blocks: merged, newOffsets: offsets.map { $0 + resumeOffset })
     }
 
     /// `newOffsets` are the start offsets of the blocks from `finalCount` on.

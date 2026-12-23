@@ -28,6 +28,8 @@ let package = Package(
         .package(url: "https://github.com/smittytone/HighlighterSwift.git", exact: "4.0.0"),
         // CommonMark plus GitHub's extensions (tables, task lists, strikethrough) for the Markdown preview.
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
+        // What swift-markdown parses with, to look at a document before it does.
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.9.0"),
     ],
     targets: [
         // How a folder on another machine is written as a URL, the error for code that needs it on
@@ -57,6 +59,8 @@ let package = Package(
                 "UISupport",
                 .product(name: "Highlighter", package: "HighlighterSwift"),
                 .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
             ]
         ),
         // The native chat: one conversation with an agent over ACP, and how its process is launched, here
