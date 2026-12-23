@@ -10,15 +10,19 @@ public struct RemoteCommand: Sendable {
     public var folder: String?
     /// Set on top of the machine's own; nil removes a variable. Nothing of this Mac's goes along.
     public var environment: [String: String?]
+    /// What the program reads. It sees the end after this.
+    public var stdin: Data
     /// Nil waits for as long as the connection lasts.
     public var timeout: Duration?
     /// For stdout and stderr together, in bytes.
     public var outputLimit: Int
 
     public init(
-        _ argv: [String], in folder: String? = nil, environment: [String: String?] = [:], timeout: Duration?, outputLimit: Int = 1 << 20
+        _ argv: [String], in folder: String? = nil, environment: [String: String?] = [:], stdin: Data = Data(), timeout: Duration?,
+        outputLimit: Int = 1 << 20
     ) {
         self.argv = argv
+        self.stdin = stdin
         self.folder = folder
         self.environment = environment
         self.timeout = timeout
@@ -43,10 +47,13 @@ public struct RemoteCommandOutput: Sendable {
 /// Runs commands on one machine.
 ///
 /// A runner stops the command and throws `timedOut` or `outputTooLarge` when it exceeds what the
-/// `RemoteCommand` allows, and when the calling task is cancelled. The program gets no input. For
-/// what `RemoteCommandError` has no case for, a runner throws an error of its own.
+/// `RemoteCommand` allows, and when the calling task is cancelled. For what `RemoteCommandError` has
+/// no case for, a runner throws an error of its own.
 public protocol RemoteCommandRunner: Sendable {
-    func run(_ command: RemoteCommand) async throws -> RemoteCommandOutput
+    /// With `onStdout` that output goes there piece by piece and in order, for what is too large to
+    /// hold, and `stdout` in the result is empty. The program waits while a piece is handled, and
+    /// what that throws stops it. `outputLimit` counts all the same.
+    func run(_ command: RemoteCommand, onStdout: (@Sendable (Data) async throws -> Void)?) async throws -> RemoteCommandOutput
 }
 
 public enum RemoteCommandError: Error, Equatable, Sendable, LocalizedError {
@@ -96,9 +103,11 @@ public enum RemoteCommandRunners {
         entries.withLock { $0[machine] = runner.map { Entry(runner: $0) } }
     }
 
-    public static func run(_ command: RemoteCommand, on machine: UUID) async throws -> RemoteCommandOutput {
+    public static func run(
+        _ command: RemoteCommand, on machine: UUID, onStdout: (@Sendable (Data) async throws -> Void)? = nil
+    ) async throws -> RemoteCommandOutput {
         guard let runner = entries.withLock({ $0[machine]?.runner }) else { throw RemoteCommandError.notConnected }
-        return try await runner.run(command)
+        return try await runner.run(command, onStdout: onStdout)
     }
 
     /// The PATH the user's login shell has over there. A command started over ssh gets a bare one,
