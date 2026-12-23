@@ -4,6 +4,8 @@ import ArchipelCore
 import Foundation
 import Synchronization
 import Testing
+// For the whole target, whose files all wait for something.
+@_exported import TestSupport
 
 /// The agent's side of an in-memory connection. Session setup calls are answered from a script;
 /// prompts are left open for the test to drive.
@@ -259,41 +261,6 @@ final class ScriptedAgent: Sendable {
     }
 }
 
-/// A mutex that closures can share.
-final class Locked<Value: Sendable>: Sendable {
-    private let mutex: Mutex<Value>
-
-    init(_ value: Value) {
-        mutex = Mutex(value)
-    }
-
-    func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
-        mutex.withLock { body(&$0) }
-    }
-}
-
-struct TimedOut: Error, CustomStringConvertible {
-    let description: String
-}
-
-/// Polls `condition` until it holds. Polling is only for waiting; nothing depends on its timing.
-@MainActor
-func waitUntil(
-    _ what: String,
-    timeout: Duration = .seconds(10),
-    sourceLocation: SourceLocation = #_sourceLocation,
-    _ condition: @MainActor () -> Bool
-) async throws {
-    let deadline = ContinuousClock.now + timeout
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("Timed out waiting until \(what)", sourceLocation: sourceLocation)
-            throw TimedOut(description: what)
-        }
-        try await Task.sleep(for: .milliseconds(1))
-    }
-}
-
 /// A chat session wired to scripted agents, one per launch, with its events recorded.
 @MainActor
 final class ChatHarness {
@@ -397,23 +364,6 @@ final class ChatHarness {
             agent.requests(ACPMethod.sessionPrompt).count > before
         }
         return try #require(agent.requests(ACPMethod.sessionPrompt).last?.id, sourceLocation: sourceLocation)
-    }
-}
-
-extension ChatTranscript {
-    /// Items reduced to what a reader sees, so live and replayed transcripts can be compared.
-    var readableItems: [String] {
-        items.map { item in
-            switch item {
-            case let .userMessage(message): "user: \(message.text)"
-            case let .agentMessage(message): "agent: \(message.text)"
-            case let .agentThought(message): "thought: \(message.text)"
-            case let .toolCall(call): "tool \(call.toolCallId) \(call.kind.rawValue) \(call.status.rawValue): \(call.title)"
-            case let .turnStop(stop): "stopped: \(stop.reason.rawString)"
-            case let .compaction(compaction): "compaction \(compaction.compactionId) \(compaction.status.rawString): \(compaction.summary.text)"
-            case let .question(question): "question \(question.outcome): \(question.message)"
-            }
-        }
     }
 }
 

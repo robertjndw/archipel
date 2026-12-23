@@ -5,6 +5,7 @@ import Foundation
 import RemoteFolderKit
 @testable import RemoteKit
 import Testing
+import TestSupport
 
 /// A conversation with everything that can be open in it.
 private let conversation = ScriptedProgram(turns: [

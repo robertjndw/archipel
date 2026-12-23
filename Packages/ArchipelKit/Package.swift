@@ -79,12 +79,15 @@ let package = Package(
         // from a program; it passes on what the app sends.
         .executableTarget(name: "archipel-relay"),
         // Helpers shared by the test targets; see Tests/TestSupport.
-        .target(name: "TestSupport", dependencies: ["RemoteFolderKit"], path: "Tests/TestSupport"),
+        .target(name: "TestSupport", dependencies: ["ACPKit", "RemoteFolderKit"], path: "Tests/TestSupport"),
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "RemoteFolderKit", "TestSupport"]),
         // The executable is a dependency so that it is built before the tests that run it.
         .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
+        // Apart from the others, which have time limits: these start hundreds of processes, and SwiftPM
+        // runs one target after the other.
+        .testTarget(name: "GitKitRemoteTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit", "TestSupport"]),
@@ -95,6 +98,8 @@ let package = Package(
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),
         // RemoteKit and its executable for the tests that install real adapters on a real machine.
         .testTarget(name: "ChatUITests", dependencies: ["ACPKit", "ChatUI", "RemoteFolderKit", "RemoteKit", "archipel-askpass", "TestSupport"]),
+        // Apart for the same reason as GitKitRemoteTests.
+        .testTarget(name: "ChatUIRemoteTests", dependencies: ["ACPKit", "AgentKit", "ArchipelCore", "ChatUI", "GitKit", "RemoteFolderKit", "RemoteKit", "archipel-askpass", "TestSupport"]),
         .testTarget(name: "SuggestionKitTests", dependencies: ["SuggestionKit"]),
     ],
     swiftLanguageModes: [.v6]
