@@ -80,6 +80,12 @@ final class RemoteMachineStore {
         machines[index].name = name
     }
 
+    /// Counts for conversations that start after this.
+    func setClaudeLocation(_ location: Machine.ClaudeLocation, for id: Machine.ID) {
+        guard let index = machines.firstIndex(where: { $0.id == id }), machines[index].claudeRunsOn != location else { return }
+        machines[index].claudeRunsOn = location
+    }
+
     /// A connection to the old destination ends. The next one goes to the new.
     func setDestination(_ destination: SSHDestination, for id: Machine.ID) {
         guard let index = machines.firstIndex(where: { $0.id == id }), machines[index].destination != destination else { return }

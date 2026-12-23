@@ -197,8 +197,10 @@ enum RemotePlace: CaseIterable {
 
 /// The app finds a program that went on without it by this id only.
 @Test func aSessionKeepsTheIDOfItsRemoteProgram() throws {
-    let session = Session(title: "Shell", agent: .shell, remoteID: "5c45302e")
-    #expect(try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(session)).remoteID == "5c45302e")
+    let session = Session(title: "Shell", agent: .shell, remoteID: "5c45302e", runsOnThisMac: true)
+    let read = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(session))
+    #expect(read.remoteID == "5c45302e" && read.runsOnThisMac == true)
     let local = try JSONEncoder().encode(Session(title: "Shell", agent: .shell))
     #expect(!String(decoding: local, as: UTF8.self).contains("remoteID"))
+    #expect(!String(decoding: local, as: UTF8.self).contains("runsOnThisMac"))
 }

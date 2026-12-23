@@ -553,6 +553,8 @@ private struct SessionContent: View {
                     .untinted()
                     .controlSize(.large)
                 }
+            } else if let remote = model.remoteSessions[sessionID] {
+                RemoteSessionLayer(sessionID: sessionID, state: remote)
             } else {
                 OrbitIndicator()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

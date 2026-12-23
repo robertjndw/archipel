@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import Foundation
+import RemoteClaudeKit
 import RemoteFolderKit
 import RemoteKit
 import TerminalKit
@@ -22,6 +23,8 @@ struct RemoteSessionState {
     var terminal: RemoteTerminal?
     var launch: Task<Void, Never>?
     var reports: Task<Void, Never>?
+    /// Set when Claude runs on this Mac. It ends with its terminal, unlike everything else here.
+    var claude: (server: RemoteToolServer, launch: RemoteClaudeLaunch)?
 }
 
 extension AppModel {
@@ -89,6 +92,7 @@ extension AppModel {
         guard session.effectiveInterface == .terminal else {
             return failRemotely(id, String(localized: "Chats don't work on another machine yet. Start this agent in a terminal instead."))
         }
+        if runsClaudeHere(session, on: machine) { return launchClaudeHere(id, on: machine, at: place, launch: launch) }
         let relay: RemoteTerminalRelay
         let terminal: TerminalSession
         do {
@@ -169,7 +173,12 @@ extension AppModel {
         try Task.checkCancellation()
         // Saved before it exists over there. If the answer gets lost, the next try finds it by this.
         let started = UUID().uuidString.lowercased()
-        mutate { $0.updateSession(id: id) { $0.remoteID = started } }
+        mutate {
+            $0.updateSession(id: id) {
+                $0.remoteID = started
+                if session.agent == .claude { $0.runsOnThisMac = false }
+            }
+        }
         apply(.launched, to: id)
         terminalStartTimes[id] = .now
         try await remote.createSession(RemoteSessionRequest(
@@ -215,6 +224,95 @@ extension AppModel {
             [color.red, color.green, color.blue].map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
         }
         return TerminalTheme(foreground: bytes(colors.foreground), background: bytes(colors.background), dark: colors.background.luminance < 0.5)
+    }
+
+    // MARK: Claude on this Mac
+
+    private static var remoteClaudeFolder: URL { supportDirectory.appending(path: "remote-claude", directoryHint: .isDirectory) }
+
+    /// Before anything runs, so every folder there is of a Claude that ended without this app: after
+    /// a crash. They hold the key to its tools.
+    func removeStaleClaudeSessions() {
+        try? FileManager.default.removeItem(at: Self.remoteClaudeFolder.appending(path: "sessions", directoryHint: .isDirectory))
+    }
+
+    /// For quitting. Every Claude on this Mac ends with its terminal.
+    func endClaudesHere() {
+        for (id, state) in remoteSessions where state.claude != nil { dropRemote(id) }
+    }
+
+    private func runsClaudeHere(_ session: Session, on machine: Machine) -> Bool {
+        guard session.agent == .claude, scriptSessions[session.id] == nil, session.remoteID == nil else { return false }
+        if session.agentSessionID != nil, let known = session.runsOnThisMac { return known }
+        return machine.claudeRunsOn == .thisMac
+    }
+
+    /// Starts the user's own Claude, with tools that act on the machine and no way to anything else
+    /// here. If any part of that can't be set up it does not start.
+    private func launchClaudeHere(_ id: Session.ID, on machine: Machine, at place: RemotePath, launch: Int?) {
+        remoteSessions[id] = RemoteSessionState(machine: machine.id, launch: Task { [weak self] in
+            await self?.showClaude(id, on: machine, at: place, launch: launch)
+        })
+        remoteMachines.connect(machine, asking: false)
+    }
+
+    private func showClaude(_ id: Session.ID, on machine: Machine, at place: RemotePath, launch: Int?) async {
+        let connection = remoteMachines.connection(to: machine)
+        // Its tools need the machine. Later the connection may come and go: a tool then fails, and
+        // Claude says so.
+        var ready: (system: RemoteSystem, remote: RemoteMachine)?
+        for await system in Observations({ connection.system }) {
+            guard let system, let remote = connection.remote else { continue }
+            ready = (system, remote)
+            break
+        }
+        guard let ready, !Task.isCancelled, let terminalApp, let session = workspace.session(id: id) else { return }
+        apply(.launched, to: id)
+        let project = RemoteClaudeProject(machineName: machine.name, system: ready.system.summary, folder: place)
+        let server = RemoteToolServer(project: project, commands: MachineCommands(remote: ready.remote))
+        do {
+            let path = await loginPATH.value
+            let exported = await LoginEnvironment.exported.value ?? [:]
+            let adapter = session.agent.adapter
+            let located = Self.locateExecutable(adapter, override: settings.executablePath(for: adapter.id), inPATH: path)
+            guard let executable = located.path else {
+                throw RemoteClaudeError.claudeMissing(located.unusableChosenPath ?? adapter.executableName)
+            }
+            let claude = try await VerifiedClaude.verify(URL(filePath: executable))
+            let endpoint = try await server.start()
+            guard !Task.isCancelled, launch == launchGenerations[id], remoteSessions[id] != nil else { return server.stop() }
+
+            let saved = session.agentSessionID.flatMap { adapter.acceptsSessionID($0) ? $0 : nil }
+            let started = try RemoteClaudeLaunch(RemoteClaudeRequest(
+                claude: claude, project: project, endpoint: endpoint,
+                conversation: saved.map { .resumed(id: $0) } ?? .new(id: adapter.makePresetSessionID()),
+                userArguments: session.arguments.map(ArgumentSplitter.split) ?? settings.extraArguments(for: adapter.id),
+                prompt: saved == nil ? initialPrompts[id] : nil,
+                hook: ownsHookSocket ? .init(program: hookExecutableURL, socket: hookServer.socketURL, archipelSessionID: id) : nil,
+                supportFolder: Self.remoteClaudeFolder,
+                environment: LoginEnvironment.resolvedEnvironment(exported: exported).merging(["TERM": "xterm-ghostty", "TERM_PROGRAM": "ghostty"]) { $1 }
+            ))
+            remoteSessions[id]?.claude = (server, started)
+            // Remote for the terminal as well: what Claude shows can come from the machine.
+            let terminal = try terminalApp.makeSession(.init(
+                workingDirectory: started.workingFolder,
+                command: LaunchCommand(executable: started.executable, arguments: started.arguments, environment: [:]).shellCommandLine,
+                isRemote: true
+            ))
+            terminals[id] = terminal
+            terminalStartTimes[id] = .now
+            initialPrompts[id] = nil
+            terminal.setOccluded(!sessionIDsOnScreen.contains(id))
+            observe(terminal, for: id)
+            mutate { $0.updateSession(id: id) { $0.runsOnThisMac = true } }
+            remoteSessions[id]?.stage = .shown
+            if !ownsHookSocket { apply(.sessionStarted, to: id) }
+        } catch {
+            server.stop()
+            guard !Task.isCancelled, launch == launchGenerations[id] else { return }
+            dropRemote(id)
+            failRemotely(id, error.localizedDescription)
+        }
     }
 
     // MARK: Status
@@ -263,6 +361,8 @@ extension AppModel {
             launchFailures[id] = String(localized: "The session is gone from \(name). Restarting the machine ends its sessions.")
             return false
         case .detached?, nil:
+            // Claude on this Mac is over with its terminal, and so is what it needed.
+            if state.claude != nil { dropRemote(id) }
             return false
         }
     }
@@ -291,12 +391,33 @@ extension AppModel {
     }
 
     /// Ends the program before a restart, so that the next launch starts another.
-    func forgetRemoteProgram(of id: Session.ID) { forgetRemoteID(of: id) }
+    func forgetRemoteProgram(of id: Session.ID) {
+        forgetRemoteID(of: id)
+        dropRemote(id)
+    }
 
     private func dropRemote(_ id: Session.ID) {
         guard let state = remoteSessions.removeValue(forKey: id) else { return }
         state.launch?.cancel()
         state.reports?.cancel()
         state.relay?.stop()
+        if let claude = state.claude {
+            claude.server.stop()
+            claude.launch.removeSessionFolder()
+        }
+    }
+}
+
+/// The machine as the tools of a Claude on this Mac see it.
+nonisolated private struct MachineCommands: RemoteCommands {
+    let remote: RemoteMachine
+
+    @concurrent
+    func run(
+        _ argv: [String], stdin: Data, onOutput: @escaping @Sendable @concurrent (RemoteCommandStream, Data) async -> Void
+    ) async throws -> Int32 {
+        try await remote.run(argv, stdin: stdin) { stream, data in
+            await onOutput(stream == .stdout ? .stdout : .stderr, data)
+        }.status
     }
 }
