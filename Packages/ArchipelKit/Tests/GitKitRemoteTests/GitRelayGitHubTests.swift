@@ -44,6 +44,17 @@ import TestSupport
         #expect(self.asked(world).isEmpty)
     }
 
+    /// Its comments would be read with the login for the other host, and go to an agent on the machine.
+    @Test func aPullRequestIsOnTheServerThatNamedIt() async throws {
+        let world = try await RelayWorld()
+        try await world.there("git config remote.origin.url https://github.example.net/o/r; git checkout -q -b feat")
+        try world.approve("https://github.example.net/o/r")
+        let gitHub = try await gitHub(world, answering: "[\(entry(2))]")
+        #expect(try await gitHub.changeRequest(in: world.repository) == nil)
+        try Data("[\(entry(2).replacing("https://github.com/o/r", with: "https://github.example.net/new/name"))]".utf8).write(to: world.base.appending(path: "answer"))
+        #expect(try await gitHub.changeRequest(in: world.repository)?.number == 2)
+    }
+
     @Test func picksLikeGh() throws {
         func pick(_ entries: String, isDefault: Bool = false, commit: String? = nil) throws -> Int? {
             let branch = GitRelay.GitHubBranch(name: try #require(GitRelayName("feat")), owner: "o", commit: commit, isDefault: isDefault, repositories: [])

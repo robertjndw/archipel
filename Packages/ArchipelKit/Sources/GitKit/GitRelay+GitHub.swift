@@ -105,6 +105,9 @@ struct RelayedGitHub: CodeHost {
         // A fork and the repository it comes from.
         for repository in branch.repositories.prefix(2) {
             let found = try await gitHub.pullRequests(ofBranch: branch.name.text, in: repository.argument)
+                // Its comments are asked for, and resolved, at the host in its link, which is this
+                // server's word. A repository that was renamed has another name there, never another host.
+                .filter { $0.request.url.scheme == "https" && $0.request.url.host()?.lowercased() == repository.host && $0.request.url.port == nil }
             if let request = Self.request(for: branch, among: found) { return request }
         }
         return nil
