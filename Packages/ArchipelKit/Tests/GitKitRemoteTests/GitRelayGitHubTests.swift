@@ -37,7 +37,7 @@ import TestSupport
         #expect(try await gitHub.changeRequest(in: world.repository) == nil)
         #expect(self.asked(world).isEmpty)
         try await world.there("git checkout -q main; git config remote.origin.url https://github.com/o/private")
-        await #expect(throws: GitRelayError.addressNotApproved(remote: "origin", try world.approval("https://github.com/o/private"))) { try await gitHub.changeRequest(in: world.repository) }
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval("https://github.com/o/private"))) { try await gitHub.changeRequest(in: world.repository) }
         try await world.there("git config remote.origin.url https://gitlab.com/o/r")
         try world.approve("https://gitlab.com/o/r")
         await #expect(throws: GitRelayError.notOnGitHub) { try await gitHub.changeRequest(in: world.repository) }
@@ -77,10 +77,23 @@ import TestSupport
         let gitHub = try await gitHub(world, answering: "[]")
         #expect(try await gitHub.changeRequest(in: world.repository) == nil)
         #expect(asked(world).filter { $0.hasPrefix("--repo") } == ["--repo=github.com/o/r"])
-        try world.approve("https://github.com/up/r")
+        try world.approve("https://github.com/up/r", of: "upstream")
         #expect(try await gitHub.changeRequest(in: world.repository) == nil)
         #expect(try await world.relay.gitHubRepository(for: world.repository) == "github.com/up/r")
         #expect(asked(world).filter { $0.hasPrefix("--repo") } == ["--repo=github.com/up/r", "--repo=github.com/o/r"])
+    }
+
+    /// The sheet that lists issues can only offer to approve the address when it knows that this is why.
+    @Test func issuesSayWhichAddressWaitsForAnAnswer() async throws {
+        let world = try await RelayWorld()
+        GitClient.relay(through: world.relay)
+        defer { GitClient.relay(through: nil) }
+        let source = GitHubIssueSource(executable: URL(filePath: "/usr/bin/false"), searchPATH: "/usr/bin:/bin")
+        world.relay.revoke(try world.approval(world.address))
+        let expected = IssueSourceError.addressNotApproved(try world.approval(world.address))
+        await #expect(throws: expected) { try await source.issues(in: world.repository) }
+        await #expect(throws: expected) { try await source.issue("1", in: world.repository) }
+        #expect(expected.localizedDescription.contains(world.address))
     }
 
     @Test func logsAndThreads() async throws {
