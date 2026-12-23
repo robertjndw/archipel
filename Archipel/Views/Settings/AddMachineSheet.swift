@@ -312,6 +312,12 @@ extension AddMachineSheet {
     ))
 }
 
+#Preview("Security key") {
+    AddMachineSheet(previewing: "alex@studio.local", connection: MachineConnection(
+        .preview("studio.local", "alex@studio.local"), preview: .connecting, asking: .previewSecurityKey
+    ))
+}
+
 #Preview("Added") {
     AddMachineSheet(previewing: "alex@studio.local", system: .preview())
 }

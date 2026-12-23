@@ -101,7 +101,50 @@ struct AskpassTests {
         }, onFailure: { _ in Issue.record("failed") })
         #expect(try await run(askpass, "Accept updated hostkeys? (yes/no): ").status == 1)
         #expect(try await run(askpass, "Allow use of key?", kind: "confirm").status == 1)
-        #expect(try await run(askpass, "Confirm user presence for key", kind: "none").status == 0)
+    }
+
+    /// ssh shows it by starting the program, and kills that once the key was touched.
+    @Test func aNoticeStaysUntilSSHIsDone() async throws {
+        let program = try #require(Products.askpass)
+        let shown = Mutex<[SSHQuestion]>([])
+        let isGone = Mutex(false)
+        let askpass = try Askpass(handler: { question in
+            shown.withLock { $0.append(question) }
+            await withTaskCancellationHandler { _ = try? await Promise<Void>().value() } onCancel: { isGone.withLock { $0 = true } }
+            return nil
+        }, onFailure: { _ in Issue.record("failed") })
+        var environment = askpass.environment(program: program)
+        environment["SSH_ASKPASS_PROMPT"] = "none"
+        let process = Process()
+        process.executableURL = program
+        process.arguments = ["Confirm user presence for key ED25519-SK SHA256:abc"]
+        process.environment = environment
+        try process.run()
+        try await eventually("it is shown") { shown.withLock { $0.count } == 1 }
+        #expect(shown.withLock { $0 } == [.notice("Confirm user presence for key ED25519-SK SHA256:abc")])
+        #expect(askpass.isWaiting && !isGone.withLock { $0 })
+        process.terminate()
+        try await eventually("it goes away") { isGone.withLock { $0 } && !askpass.isWaiting }
+        #expect(askpass.failure == nil)
+    }
+
+    @Test func aNoticeEndsWithTheAttemptAndWithItsTime() async throws {
+        let isShown = Promise<Void>()
+        let stopped = try Askpass(handler: { _ in isShown.settle(); return nil }, onFailure: { _ in Issue.record("failed") })
+        let running = Task { try await run(stopped, "Confirm user presence for key", kind: "none") }
+        try await isShown.value()
+        stopped.stop()
+        #expect(try await running.value.status == 1)
+        #expect(stopped.failure == nil)
+
+        // Nobody touches it, and nobody is there to.
+        let cases: [(SSHQuestionHandler?, RemoteError)] = [({ _ in nil }, .questionUnanswered), (nil, .needsAnswer)]
+        for (handler, expected) in cases {
+            let failures = Mutex<[RemoteError]>([])
+            let askpass = try Askpass(handler: handler, limit: .milliseconds(50), onFailure: { error in failures.withLock { $0.append(error) } })
+            #expect(try await run(askpass, "Confirm user presence for key", kind: "none").status == 1)
+            #expect(askpass.failure == expected && failures.withLock { $0 } == [expected])
+        }
     }
 
     @Test func theSocketIsPrivateAndGoesAway() throws {
