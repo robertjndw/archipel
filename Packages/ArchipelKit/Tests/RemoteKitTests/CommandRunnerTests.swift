@@ -35,7 +35,10 @@ import Testing
         let (machine, helper) = try await connected()
         defer { machine.disconnect() }
         let runner = machine.commandRunner
-        await #expect(throws: RemoteCommandError.timedOut) { try await runner.run(RemoteCommand(["sleep", "9"], timeout: .milliseconds(20))) }
+        // Long enough to be sent on a busy Mac. One that never was has nothing to stop.
+        let output = Task { try await runner.run(RemoteCommand(["sleep", "9"], timeout: .seconds(1))) }
+        _ = try await helper.next(.exec)
+        await #expect(throws: RemoteCommandError.timedOut) { try await output.value }
         #expect(try await helper.next(.signal).payload == Data([UInt8(SIGTERM)]))
     }
 

@@ -23,6 +23,15 @@ private final class Surface: Sendable {
         var markers = 0
     }
 
+    /// A shell gives its programs 256 open files. The tests run at the same time and each of these
+    /// takes several, so a slow Mac gets there.
+    private static let hasRoomForFiles: Bool = {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return false }
+        limit.rlim_cur = max(limit.rlim_cur, min(limit.rlim_max, 4096))
+        return setrlimit(RLIMIT_NOFILE, &limit) == 0
+    }()
+
     let pid: pid_t
     private let master: Int32
     private let state = Shared(State())
@@ -33,8 +42,11 @@ private final class Surface: Sendable {
     init(_ command: String, _ environment: [String: String], columns: UInt16 = 80, rows: UInt16 = 24, replies: [(String, String)] = [], isReading: Bool = true, answersMarkers: Bool = true) throws {
         self.replies = replies
         self.answersMarkers = answersMarkers
+        _ = Self.hasRoomForFiles
         master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
-        guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0, let name = ptsname(master) else { throw POSIXError(.EIO) }
+        guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0, let name = ptsname(master) else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
