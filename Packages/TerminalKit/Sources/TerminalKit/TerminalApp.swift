@@ -23,6 +23,8 @@ public final class TerminalApp {
     private static var ghosttyInitialized = false
     /// Another one in tests, which must not touch what the user has copied.
     static var clipboard = NSPasteboard.general
+    /// Only tests, which are never in front, change it.
+    static var isActive: () -> Bool = { NSApp.isActive }
 
     let app: ghostty_app_t
     private var config: ghostty_config_t
@@ -610,7 +612,14 @@ extension TerminalApp {
             items.append(ClipboardContent(mime: String(cString: mime), data: Data(bytes: data, count: item.len)))
         }
         guard !items.isEmpty else { return }
+        let key = sessionKey(userdata)
+        let isOnMain = Thread.isMainThread
         onMain {
+            guard let app = TerminalApp.current else { return }
+            // Ghostty doesn't say who is copying either. What a program sends arrives in a tick, and
+            // what the user does in the terminal never does.
+            let session = app.session(for: key)
+            if session?.isRemote != false, app.isTicking || !isOnMain, session?.surfaceView.isInUse != true { return }
             let pasteboard = TerminalApp.clipboard
             let typed = items.compactMap { item in
                 NSPasteboard.PasteboardType(mimeType: item.mime).map { ($0, item.data) }
