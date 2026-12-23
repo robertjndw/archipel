@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 import SandboxKit
 import Testing
 import TestSupport
@@ -25,9 +26,9 @@ struct EnclosureTests {
 
     private var own: String { "home/.claude/projects/" + (root.path + "/work").map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined() }
 
-    func run(_ program: String, _ arguments: String..., account: ClaudeAccount = .trial(key: "", port: 1), toolPort: UInt16 = 1) async throws -> ProcessOutput {
+    func run(_ program: String, _ arguments: String..., account: ClaudeAccount = .trial(key: "", port: 1), toolPort: UInt16 = 1, environment: [String: String] = [:]) async throws -> ProcessOutput {
         let enclosure = ClaudeEnclosure(
-            claude: program, home: ClaudeHome(home: root.url.appending(path: "home"), environment: [:]), account: account, workingFolder: root.path + "/work",
+            claude: program, home: ClaudeHome(home: root.url.appending(path: "home"), environment: environment), account: account, workingFolder: root.path + "/work",
             temporaryFolder: root.path + "/tmp", toolConfiguration: root.path + "/tools.json", toolPort: toolPort, hook: ("/usr/bin/nc", hooks.path)
         )
         let profile = try ClosedSandboxProfile(allowances: enclosure.allowances()).write(to: root.url, name: UUID().uuidString)
@@ -51,6 +52,71 @@ struct EnclosureTests {
         // A way around by a link in a folder it can write to.
         try FileManager.default.createSymbolicLink(atPath: root.path + "/tmp/link", withDestinationPath: root.path + "/home/.ssh/id")
         #expect(try await run("/bin/cat", root.path + "/tmp/link").status != 0)
+        #expect(try await run("/bin/ln", root.path + "/home/.ssh/id", root.path + "/tmp/same").status != 0)
+    }
+
+    /// As with dotfiles that are kept in a repository.
+    @Test func `folders and files of Claude can be links`() async throws {
+        let files = FileManager.default
+        func move(_ name: String, to target: String) throws {
+            let target = root.path + "/" + target
+            try files.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try files.moveItem(atPath: root.path + "/" + name, toPath: target)
+            try files.createSymbolicLink(atPath: root.path + "/" + name, withDestinationPath: target)
+        }
+        try move("home/.claude", to: "dotfiles/claude")
+        try move("home/.claude.json", to: "dotfiles/state.json")
+        try move("dotfiles/claude/projects", to: "synced/projects")
+        try move("dotfiles", to: "code/dotfiles")
+
+        #expect(try await run("/bin/cat", root.path + "/" + own + "/a.jsonl").text == "content")
+        #expect(try await run("/bin/cat", root.path + "/home/.claude.json").text == "content")
+        for name in [own + "/new", "home/.claude/sessions/new", "home/.claude.json", "home/.claude.json.lock", "dotfiles/state.json.tmp", "home/.claude/.credentials.json"] {
+            #expect(try await run("/usr/bin/touch", root.path + "/" + name).status == 0, "\(name)")
+        }
+        for name in ["home/.claude/settings.json", "home/.claude/projects/-other/b.jsonl", "home/.claude/history.jsonl"] {
+            #expect(try await run("/bin/cat", root.path + "/" + name).status != 0, "\(name)")
+            #expect(try await run("/usr/bin/touch", root.path + "/" + name).status != 0, "\(name)")
+        }
+        // The same by the variable.
+        let config = ["CLAUDE_CONFIG_DIR": root.path + "/home/.claude"]
+        #expect(try await run("/usr/bin/touch", root.path + "/home/.claude/.claude.json", environment: config).status == 0)
+        #expect(try await run("/usr/bin/touch", root.path + "/home/.claude.json", environment: config).status != 0)
+    }
+
+    @Test func `no link can be left for the rules of the next start to follow`() async throws {
+        for name in ["home/.claude.json.x", "home/.claude/sessions/x", own + "/x", "tmp/x"] {
+            #expect(try await run("/bin/ln", "-s", root.path + "/home/.ssh", root.path + "/" + name).status != 0, "\(name)")
+        }
+    }
+
+    /// Terminals are open to every program of the user, so another one's could be read as it is typed in.
+    @Test func `of all terminals only its own can be used`() async throws {
+        let request = RemoteClaudeRequest(
+            claude: VerifiedClaude(untested: "/bin/bash"), project: RemoteClaudeProject(machineName: "m", system: "Linux", folder: RemotePath(machine: UUID(), absolutePath: "/p")!),
+            endpoint: .init(port: 1, token: ""), conversation: .new(id: UUID().uuidString), supportFolder: root.url.appending(path: "support"),
+            environment: [:], homeFolder: root.url.appending(path: "home")
+        )
+        func launch(_ arguments: String...) throws -> RemoteClaudeLaunch {
+            var launch = try RemoteClaudeLaunch(request)
+            launch.arguments = launch.arguments[...(try #require(launch.arguments.firstIndex(of: "/bin/bash")))] + arguments
+            return launch
+        }
+        let other = try TerminalProgram(launch("-c", "read -r line"))
+        defer { other.end() }
+        let check = #"for path in "$@"; do (echo x >"$path") && echo "wrote:$path"; (: <"$path") && echo "read:$path"; done; echo finished"#
+
+        let terminal = try TerminalProgram(launch("-c", "read -r a b; set -- $a $b; " + check))
+        defer { terminal.end() }
+        terminal.type(terminal.path + " " + other.path + "\n")
+        try await terminal.shows("finished")
+        #expect(terminal.text.contains("wrote:" + terminal.path) && terminal.text.contains("read:" + terminal.path), "\(terminal.text)")
+        #expect(!terminal.text.contains("wrote:" + other.path) && !terminal.text.contains("read:" + other.path), "\(terminal.text)")
+
+        // Without one, none.
+        let alone = try launch("-c", check, "bash", other.path)
+        let output = await Program.run(alone.executable, alone.arguments, in: alone.workingFolder).output
+        #expect(output.contains("finished") && !output.contains("wrote:") && !output.contains("read:"), "\(output)")
     }
 
     @Test func `only what Claude keeps can be written`() async throws {

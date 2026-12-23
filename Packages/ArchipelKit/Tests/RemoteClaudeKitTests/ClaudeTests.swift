@@ -229,6 +229,25 @@ struct ClaudeTests {
         #expect(last.contains("devbox"))
     }
 
+    @Test func `a conversation is kept when the folder of Claude is a link`() async throws {
+        let stage = try await Stage { _, _ in [say("remembered answer"), say("second answer")] }
+        // The first launch only fills the home folder.
+        try stage.launch().removeSessionFolder()
+        let root = stage.root.path
+        try FileManager.default.createDirectory(atPath: root + "/dotfiles", withIntermediateDirectories: true)
+        for name in [".claude", ".claude.json"] {
+            try FileManager.default.moveItem(atPath: "\(root)/home/\(name)", toPath: "\(root)/dotfiles/\(name)")
+            try FileManager.default.createSymbolicLink(atPath: "\(root)/home/\(name)", withDestinationPath: "../dotfiles/\(name)")
+        }
+        let id = UUID().uuidString.lowercased()
+        await stage.run(try stage.launch(prompt: "first question", conversation: .new(id: id)))
+        let projects = root + "/dotfiles/.claude/projects"
+        #expect(try FileManager.default.subpathsOfDirectory(atPath: projects).contains { $0.hasSuffix(id + ".jsonl") })
+        #expect(await stage.run(try stage.launch(prompt: "second question", conversation: .resumed(id: id))).output.contains("second answer"))
+        #expect(stage.sent.contains { $0.contains("second question") && $0.contains("remembered answer") })
+        #expect(!stage.leaks && stage.sprung == [])
+    }
+
     @Test func `the arguments of the user cannot give Claude a tool`() async throws {
         let stage = try await Stage { _, _ in [say("done")] }
         let launch = try stage.launch(prompt: "hello", arguments: ["--tools", "default", "--add-dir", "/", "--model", "sonnet", "--dangerously-skip-permissions"])

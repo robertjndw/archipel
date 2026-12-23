@@ -104,6 +104,7 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         if let hook = request.hook {
             enclosure.hook = (SandboxPath.resolvedPath(hook.program), SandboxPath.resolvedPath(hook.socket))
         }
+        enclosure.hasTerminal = true
         var environment = Self.environment(request, home: home, account: account, temporary: Self.path(temporary), enclosure: &enclosure)
         environment.merge(Self.switches) { $1 }
 
@@ -111,16 +112,18 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         let secrets = environment.filter { Self.proxyVariables.contains($0.key) && $0.value.contains("@") }
         var arguments = ["-i"] + environment.filter { secrets[$0.key] == nil }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         do {
-            for url in [working, temporary] + [home.conversations(of: Self.path(working)), home.config + "/sessions", home.config + "/session-env"].compactMap({ $0.map { URL(filePath: $0, directoryHint: .isDirectory) } }) {
+            for url in [working, temporary] + (home.sessionFolders + [home.conversations(of: Self.path(working))].compactMap(\.self)).map({ URL(filePath: $0, directoryHint: .isDirectory) }) {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
             try Self.write(JSONSerialization.data(withJSONObject: Self.toolConfiguration(request.endpoint), options: [.sortedKeys, .withoutEscapingSlashes]), to: configuration)
+            var exports = ""
             if !secrets.isEmpty {
                 let file = folder.appending(path: "environment")
                 let lines = secrets.sorted { $0.key < $1.key }.map { "export \($0.key)='" + $0.value.replacingOccurrences(of: "'", with: #"'\''"#) + "'\n" }
                 try Self.write(Data(lines.joined().utf8), to: file)
-                arguments += ["/bin/sh", "-c", #". "$0"; exec "$@""#, Self.path(file)]
+                exports = Self.path(file)
             }
+            arguments += ["/bin/sh", "-c", Self.start, exports]
             let profile = try ClosedSandboxProfile(allowances: enclosure.allowances()).write(to: folder, name: "claude")
             arguments += [SandboxWrap.executable] + SandboxWrap.arguments(profile: profile, executable: binary, arguments: [])
         } catch {
@@ -166,6 +169,16 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         "--restricted", "--tools", "--strict-mcp-config", "--mcp-config", "--allowedTools", "--settings", "--append-system-prompt",
         "--permission-mode", "--session-id", "--resume", "--print",
     ]
+
+    /// Gets the file with the secrets, or nothing, and then what to run. The profile allows only the
+    /// terminal named here: every program of the user could read what is typed in the other ones.
+    private static let start = """
+    [ -z "$0" ] || . "$0"
+    terminal=$(/usr/bin/tty) || terminal=/dev/null
+    sandbox=$1
+    shift
+    exec "$sandbox" -D "\(ClosedSandboxProfile.terminalParameter)=$terminal" "$@"
+    """
 
     private static let switches = [
         // Files and pasted paths would be read here and sent along.
@@ -223,8 +236,10 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
                 result["no_proxy"] = direct
             }
             if let file = given["NODE_EXTRA_CA_CERTS"], file.hasPrefix("/") {
-                result["NODE_EXTRA_CA_CERTS"] = file
-                enclosure.certificates = SandboxPath.resolvedPath(URL(filePath: file))
+                // The path the sandbox allows, which has no links in it.
+                let real = SandboxPath.resolvedPath(URL(filePath: file))
+                result["NODE_EXTRA_CA_CERTS"] = real
+                enclosure.certificates = real
             }
         }
         return result

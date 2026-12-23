@@ -33,10 +33,13 @@ public struct SandboxAllowances: Equatable, Sendable {
     /// System services it may talk to, by their global Mach name. Many of them do things on behalf
     /// of whoever asks, outside of these rules.
     public var services: [String]
+    /// The terminal it is started in, readable and writable. Which one that is only shows then, so
+    /// sandbox-exec has to be given its path as ``ClosedSandboxProfile/terminalParameter``.
+    public var ownTerminal: Bool
 
     public init(
         readable: [SandboxPath] = [], writable: [SandboxPath] = [], executable: [SandboxPath] = [], visible: [SandboxPath] = [],
-        connections: [SandboxConnection] = [], services: [String] = []
+        connections: [SandboxConnection] = [], services: [String] = [], ownTerminal: Bool = false
     ) {
         self.readable = readable
         self.writable = writable
@@ -44,11 +47,14 @@ public struct SandboxAllowances: Equatable, Sendable {
         self.visible = visible
         self.connections = connections
         self.services = services
+        self.ownTerminal = ownTerminal
     }
 }
 
 /// The counterpart of ``SandboxProfile``: nothing is allowed that is not listed.
 public struct ClosedSandboxProfile: Equatable, Sendable {
+    public static let terminalParameter = "TTY"
+
     public var allowances: SandboxAllowances
 
     public init(allowances: SandboxAllowances) {
@@ -74,13 +80,17 @@ public struct ClosedSandboxProfile: Equatable, Sendable {
             lines += filters.filter { seen.insert($0).inserted }.map { "    " + $0 }
             lines[lines.count - 1] += ")"
         }
-        let writable = try Self.filters(allowances.writable)
+        let terminal = allowances.ownTerminal ? ["(literal (param \"\(Self.terminalParameter)\"))"] : []
+        let writable = try Self.filters(allowances.writable) + terminal
         let executable = try Self.filters(allowances.executable)
         allow("file-read-metadata", try Self.filters(allowances.visible))
         allow("file-read*", try Self.filters(allowances.readable) + writable + executable)
         allow("file-write*", writable)
+        // The rules of the next start go by where links lead, so one left behind in a place it can
+        // write to would open whatever it points at.
+        if !writable.isEmpty { lines.append("(deny file-write-create (vnode-type SYMLINK))") }
         // Raw mode and the window size of a terminal.
-        allow("file-ioctl", writable.filter { $0.contains("/dev/") })
+        allow("file-ioctl", writable.filter { $0.contains("/dev/") } + terminal)
         allow("process-exec", executable)
         var remote: [String] = []
         var local: [String] = []
@@ -123,6 +133,32 @@ extension SandboxPath {
         switch self {
         case let .subpath(text), let .literal(text), let .regex(text): text
         }
+    }
+
+    /// Every link on the way to where `path` leads. A program that opens it has to be able to see
+    /// each of them, although rules for what it opens name the real path.
+    public static func links(in path: String) -> [String] {
+        var found: [String] = []
+        var folder = ""
+        var rest = path.split(separator: "/").map(String.init)[...]
+        while let part = rest.popFirst() {
+            if part == "." { continue }
+            if part == ".." {
+                folder = String(folder[..<(folder.lastIndex(of: "/") ?? folder.startIndex)])
+                continue
+            }
+            let place = folder + "/" + part
+            guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: place) else {
+                folder = place
+                continue
+            }
+            // As many as the kernel follows.
+            guard found.count < 32 else { break }
+            found.append(place)
+            if target.hasPrefix("/") { folder = "" }
+            rest = target.split(separator: "/").map(String.init) + rest
+        }
+        return found
     }
 
     /// Every folder above the given paths. A program that resolves a path looks at each of them.

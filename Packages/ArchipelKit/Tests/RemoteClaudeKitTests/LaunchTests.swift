@@ -29,7 +29,7 @@ struct LaunchTests {
     }
 
     func variables(_ launch: RemoteClaudeLaunch) -> [String: String] {
-        let pairs = launch.arguments.dropFirst().prefix { $0 != SandboxWrap.executable }.map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
+        let pairs = launch.arguments.dropFirst().prefix { $0 != "/bin/sh" }.map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
         return Dictionary(uniqueKeysWithValues: pairs.map { ($0[0], $0.count > 1 ? $0[1] : "") })
     }
 
@@ -148,14 +148,23 @@ struct LaunchTests {
 
         // What would start the sandbox prints what it was given instead.
         let start = try #require(launch.arguments.firstIndex(of: SandboxWrap.executable))
-        let output = try await runProcess(URL(filePath: launch.executable), launch.arguments[..<start] + ["/bin/sh", "-c", #"/usr/bin/env; printf '%s|' "$@""#, "sh", "a b", ""])
+        let printer = try root.write("#!/bin/sh\n/usr/bin/env; printf '%s|' \"$@\"", to: "printer", mode: 0o755)
+        let output = try await runProcess(URL(filePath: launch.executable), launch.arguments[..<start] + [printer, "a b", ""])
         #expect(output.status == 0)
         let lines = output.text.split(separator: "\n").map(String.init)
         for (name, value) in proxies { #expect(lines.contains("\(name)=\(value)")) }
-        #expect(lines.contains("NO_PROXY=127.0.0.1") && lines.last == "a b||")
+        #expect(lines.contains("NO_PROXY=127.0.0.1") && lines.last == "-D|TTY=/dev/null|a b||")
 
         launch.removeSessionFolder()
         #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+    }
+
+    @Test func `a certificate that is a link is given by its real path`() throws {
+        try root.write("", to: "real.pem")
+        try FileManager.default.createSymbolicLink(atPath: root.path + "/ca.pem", withDestinationPath: "real.pem")
+        let launch = try RemoteClaudeLaunch(request { $0.environment = ["NODE_EXTRA_CA_CERTS": root.path + "/ca.pem"] })
+        #expect(variables(launch)["NODE_EXTRA_CA_CERTS"] == root.path + "/real.pem")
+        #expect(try profile(launch).contains("(literal \"\(root.path)/real.pem\")"))
     }
 
     @Test func `a config folder of one's own is used instead of the usual one`() throws {
