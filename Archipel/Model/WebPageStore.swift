@@ -33,6 +33,13 @@ final class WebPageStore {
         }
     }
 
+    /// The tab's `url` is reached at `address` now. Loads it when the page is somewhere else, and leaves
+    /// one alone that already looks there: it may have gone on to another path.
+    func moved(_ tab: Tab.ID, url: URL, to address: URL) {
+        guard let page = page(for: tab, url: url), page.url?.port != address.port else { return }
+        _ = page.load(URLRequest(url: address))
+    }
+
     /// The tab's page if it has one for that URL. Never creates one, so a view body can call it.
     func page(for tab: Tab.ID, url: URL) -> WebPage? {
         guard let entry = pages[tab], entry.url == url else { return nil }

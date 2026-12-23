@@ -65,6 +65,18 @@ extension AppModel {
         }
     }
 
+    /// Disconnecting a machine closes its ports here. The pages that are open in tabs get theirs back
+    /// with the next connection, or not even Reload would find the server again.
+    func reopenPorts(of id: Machine.ID) {
+        for tab in workspace.allWorktrees.filter({ $0.path.machineID == id }).flatMap(\.panes).flatMap(\.tabs) {
+            guard case .web(let url) = tab.content, webPages.page(for: tab.id, url: url) != nil, let address = LoopbackAddress(url) else { continue }
+            Task {
+                guard let reachable = try? await reachable(address, on: id, for: tab.id) else { return }
+                webPages.moved(tab.id, url: url, to: reachable)
+            }
+        }
+    }
+
     /// Runs with every change of the workspace. A port closes with the last thing it was opened for.
     func closeUnusedPorts(webTabs: Set<Tab.ID>) {
         let machines = remoteMachines.connections.values.compactMap(\.remote)

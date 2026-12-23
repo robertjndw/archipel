@@ -47,6 +47,7 @@ extension AppModel {
         refreshWorktreeDiscovery()
         RemoteFiles.changed(on: id)
         machineHasChats(id)
+        reopenPorts(of: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
             // Not only those on screen. The others went on working too, and their rows should say how
