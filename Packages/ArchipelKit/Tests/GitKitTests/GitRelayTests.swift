@@ -6,7 +6,7 @@ import TestSupport
 @testable import GitKit
 
 /// Fetch, pull and push through this Mac, with a real git on both sides and on the server.
-struct GitRelayTests {
+@Suite(.aFewAtATime) struct GitRelayTests {
     @Test func bringsOverWhatTheServerHasAndNothingElse() async throws {
         let world = try await RelayWorld()
         #expect(try await world.there("git for-each-ref --format='%(refname)' refs/remotes") == "refs/remotes/origin/main")

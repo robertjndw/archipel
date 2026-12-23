@@ -6,7 +6,7 @@ import TestSupport
 @testable import GitKit
 
 /// A machine that lies, and what it learns about this Mac.
-struct GitRelayHostileTests {
+@Suite(.aFewAtATime) struct GitRelayHostileTests {
     /// What the machine says when it is asked what the repository looks like.
     private static func survey(
         common: String = "/home/me/repo/.git", head: String = String(repeating: "a", count: 40), status: String = "# branch.oid x\n# branch.head main\n",

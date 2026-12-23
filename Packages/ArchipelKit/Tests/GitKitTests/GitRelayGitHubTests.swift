@@ -5,7 +5,7 @@ import TestSupport
 @testable import GitKit
 
 /// With a `gh` that only writes down what it was asked and prints what it is told to.
-struct GitRelayGitHubTests {
+@Suite(.aFewAtATime) struct GitRelayGitHubTests {
     private func gitHub(_ world: RelayWorld, answering answer: String) async throws -> RelayedGitHub {
         try Data(answer.utf8).write(to: world.base.appending(path: "answer"))
         let gh = world.base.appending(path: "gh")
