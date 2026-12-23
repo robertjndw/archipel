@@ -274,6 +274,31 @@ struct HelperTests {
         }
     }
 
+    /// A dev server left in the background writes for as long as it runs. It has the output of the shell
+    /// that is gone, which must not keep the tab or a command open.
+    @Test(.timeLimit(.minutes(1))) func aChattyBackgroundJobDoesNotKeepItOpen() async throws {
+        try await LocalHelper.run { helper in
+            // More than a pipe holds, so the end is still unread when the program exits.
+            let script = "(i=0; while [ $i -lt 150 ]; do sleep 0.2; echo tick; i=$((i+1)); done) & head -c 60000 /dev/zero | tr '\\0' x; echo last"
+            let start = ContinuousClock.now
+            async let command = helper.machine.run(["sh", "-c", script])
+            try await helper.machine.createSession(.init(id: "p", kind: .stdio, argv: ["sh", "-c", script]))
+            try await helper.machine.createSession(.init(id: "t", kind: .terminal, argv: ["sh", "-c", script]))
+            let stdio = try await helper.machine.attachStdio("p")
+            let terminal = try await helper.machine.attachTerminal("t", size: TerminalSize(columns: 80, rows: 24))
+            async let shown: Void = { while await terminal.next() != nil {} }()
+            var text = ""
+            while let bytes = await stdio.next() { text += bytes.text }
+            await shown
+            #expect(stdio.end == .exited(.exited(0)) && terminal.end == .exited(.exited(0)))
+            #expect(text.contains("xlast\n"))
+            let output = try await command
+            #expect(output.status == 0 && output.stdout.text.contains("xlast\n"))
+            // The job goes on for 30 s.
+            #expect(ContinuousClock.now - start < .seconds(20))
+        }
+    }
+
     @Test func leavingTakesTheHelperAlong() async throws {
         let helper = try LocalHelper()
         try await helper.connected()
