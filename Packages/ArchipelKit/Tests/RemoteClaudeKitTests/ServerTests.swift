@@ -20,10 +20,8 @@ final class RawClient: Sendable {
         target.sin_port = port.bigEndian
         inet_pton(AF_INET, "127.0.0.1", &target.sin_addr)
         let result = withUnsafePointer(to: &target) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-        guard result == 0 else {
-            Darwin.close(fd)
-            throw POSIXError(.ECONNREFUSED)
-        }
+        // deinit runs after this too. Closing it here as well could hit a file another test has just opened.
+        guard result == 0 else { throw POSIXError(.ECONNREFUSED) }
     }
 
     deinit { Darwin.close(fd) }
