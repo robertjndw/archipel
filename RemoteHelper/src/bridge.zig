@@ -85,8 +85,20 @@ const Exec = struct {
     in: Queue = .{},
     in_eof: bool = false,
     exit: ?sys.Exit = null,
-    exited_at: i64 = 0,
+    /// Of stdout and stderr, set with `exit`.
+    endings: [2]flow.Ending = @splat(.at(0)),
     kill_at: ?i64 = null,
+
+    fn outputDue(self: *const Exec) i64 {
+        var due: i64 = 0;
+        if (self.child.stdout >= 0) due = @max(due, self.endings[0].due());
+        if (self.child.stderr >= 0) due = @max(due, self.endings[1].due());
+        return due;
+    }
+
+    fn hasAllOutput(self: *const Exec) bool {
+        return (self.child.stdout < 0 or self.endings[0].has_all) and (self.child.stderr < 0 or self.endings[1].has_all);
+    }
 
     fn closeAll(self: *Exec) void {
         for ([_]*sys.fd_t{ &self.child.stdin, &self.child.stdout, &self.child.stderr }) |fd| closeOne(fd);
@@ -174,7 +186,7 @@ const Bridge = struct {
             const e = &ch.body.exec;
             if (e.kill_at) |t| next = @min(next, t);
             // Not while the client is what holds the output up.
-            if (e.exit != null and e.credit.available > 0) next = @min(next, e.exited_at + 1000);
+            if (e.exit != null and e.credit.available > 0) next = @min(next, e.outputDue());
         };
         return @max(next - now, 0);
     }
@@ -474,12 +486,15 @@ const Bridge = struct {
         const allowed: usize = @intCast(@min(buf.len, e.credit.available));
         if (allowed == 0) return;
         const n = sys.read(fd.*, buf[0..allowed]) catch |err| switch (err) {
-            error.WouldBlock => return,
+            error.WouldBlock => return e.endings[stream].ranDry(),
             error.Closed => 0,
         };
         if (n == 0) return Exec.closeOne(fd);
         _ = e.credit.take(n);
-        if (e.exit != null) e.exited_at = sys.now();
+        const ending = &e.endings[stream];
+        ending.read(n, sys.now());
+        // A pipe hands out all it has.
+        if (n < allowed) ending.ranDry();
         frame.append(&ch.outbox, self.gpa, .data, stream, ch.id, buf[0..n]) catch ch.fail(self, "OutOfMemory");
     }
 
@@ -493,7 +508,13 @@ const Bridge = struct {
         const drained = e.child.stdout < 0 and e.child.stderr < 0;
         // git starts background maintenance that can inherit our pipes. The
         // command is over all the same.
-        if (!drained and (now < e.exited_at + 1000 or e.credit.available == 0)) return;
+        if (!drained) {
+            if (now < e.outputDue() or e.credit.available == 0) return;
+            // The window may only just have opened again, with the end still unread.
+            if (!e.endings[0].has_all) self.readExec(ch, &e.child.stdout, 0);
+            if (!e.endings[1].has_all) self.readExec(ch, &e.child.stderr, 1);
+            if (ch.done or !e.hasAllOutput() or now < e.outputDue()) return;
+        }
         self.append(&ch.outbox, .exit, ch.id, proto.Exit.from(exit, 0));
         ch.finish(self);
     }
@@ -507,7 +528,7 @@ const Bridge = struct {
             const e = &ch.body.exec;
             if (e.exit != null) continue;
             e.exit = sys.reap(e.child.pid) orelse continue;
-            e.exited_at = sys.now();
+            e.endings = @splat(.at(sys.now()));
         }
     }
 

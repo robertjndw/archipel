@@ -11,6 +11,43 @@ pub const default_window = 128 * 1024;
 pub const max_window = 4 * 1024 * 1024;
 
 /// The sending side: how much the peer still allows.
+/// When a program's output is over, which its end does not tell: a job it left in
+/// the background can hold the pipe open and write to it for days.
+///
+/// What the program wrote itself comes before anything a job wrote after it. So
+/// once there was nothing left to read, all of it is here.
+pub const Ending = struct {
+    exited: i64,
+    last: i64,
+    has_all: bool = false,
+    read_since: usize = 0,
+
+    /// More than any pipe holds, for a job that writes without a pause.
+    const most_held = 1 << 20;
+    const quiet = 1000;
+    const patience = 5000;
+
+    pub fn at(now: i64) Ending {
+        return .{ .exited = now, .last = now };
+    }
+
+    pub fn read(self: *Ending, n: usize, now: i64) void {
+        self.last = now;
+        self.read_since += n;
+        if (self.read_since >= most_held) self.has_all = true;
+    }
+
+    pub fn ranDry(self: *Ending) void {
+        self.has_all = true;
+    }
+
+    /// Only while the output is being read.
+    pub fn due(self: *const Ending) i64 {
+        const when_quiet = self.last + quiet;
+        return if (self.has_all) @min(when_quiet, self.exited + patience) else when_quiet;
+    }
+};
+
 pub const Credit = struct {
     available: u64 = 0,
 
@@ -76,6 +113,28 @@ test "credit cannot be pumped past the cap" {
     try c.grant(max_window);
     try testing.expectError(error.WindowOverflow, c.grant(1));
     try testing.expectEqual(max_window, c.available);
+}
+
+test "a chatty background job does not keep a program's output open" {
+    var ending: Ending = .at(1000);
+    // Quiet for a second.
+    try testing.expectEqual(2000, ending.due());
+    ending.read(10, 1800);
+    try testing.expectEqual(2800, ending.due());
+    ending.ranDry();
+    var now: i64 = 1800;
+    while (now < ending.due()) : (now += 300) ending.read(10, now);
+    try testing.expectEqual(6000, ending.due());
+}
+
+test "output that is still on its way is waited for" {
+    var ending: Ending = .at(0);
+    // A slow client: the program's own words take longer than the patience.
+    var now: i64 = 0;
+    while (now < 60_000) : (now += 500) ending.read(1000, now);
+    try testing.expect(ending.due() > 60_000);
+    ending.read(Ending.most_held, now);
+    try testing.expect(ending.due() <= now);
 }
 
 test "a peer that ignores its window is caught" {
