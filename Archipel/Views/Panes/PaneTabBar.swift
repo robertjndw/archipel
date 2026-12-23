@@ -358,8 +358,8 @@ struct PaneTabBar: View {
         }
         if case .web(let url) = tab.content {
             Divider()
-            Button("Open in Browser", systemImage: "safari") { NSWorkspace.shared.open(url) }
-            Button("Copy URL", systemImage: "document.on.document") { model.copyToPasteboard(url.absoluteString) }
+            Button("Open in Browser", systemImage: "safari") { model.openInBrowser(url, in: worktree.id, for: tab.id) }
+            Button("Copy URL", systemImage: "document.on.document") { model.copyWebAddress(url, in: worktree.id, for: tab.id) }
         }
         if case .orchestrator(let runID) = tab.content, let engine = model.orchestrator.engine(for: runID) {
             Divider()
@@ -627,8 +627,8 @@ private struct TabButtonContent: View, Equatable {
             // A narrow tab keeps only the status glyph. The counts and the dev server link would
             // take all of its room; the sidebar row and VoiceOver still report them.
             if width >= Self.badgeWidth {
-                if !label.devServers.isEmpty {
-                    DevServerPill(links: label.devServers)
+                if !label.devServers.isEmpty, case .session(let sessionID) = tab.content {
+                    DevServerPill(links: label.devServers, sessionID: sessionID)
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                 }
                 BackgroundTaskBadge(count: label.activity?.backgroundTasks ?? 0)

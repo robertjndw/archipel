@@ -29,6 +29,9 @@ pub const Type = enum(u8) {
     err = 0x05,
     list = 0x06,
     list_ok = 0x07,
+    /// Which of some ports are listened on. See ports.zig.
+    ports = 0x08,
+    ports_ok = 0x09,
 
     // Opening a channel.
     create = 0x10,
@@ -39,6 +42,10 @@ pub const Type = enum(u8) {
     exec_ok = 0x15,
     /// Ends a session without attaching. Answered with `exit`.
     kill = 0x16,
+    /// Connects to a port of this machine. Then `data`, `window` and `eof` go
+    /// both ways. It is over when both sides sent `eof`, or with `err`.
+    dial = 0x17,
+    dial_ok = 0x18,
 
     // Traffic on an open channel.
     /// Terminal output, a terminal's answers to it, and both ways of an exec.
@@ -49,7 +56,9 @@ pub const Type = enum(u8) {
     data_at = 0x21,
     /// u64: every byte below this offset is safely with the receiver.
     ack = 0x22,
-    /// u32: the sender may send this many more data bytes.
+    /// u32: the sender may send this many more data bytes. On channel 0 it is
+    /// about what all dialed connections together have on the wire: the client
+    /// returns what arrived, whether or not it could pass it on yet.
     window = 0x23,
     eof = 0x24,
     resize = 0x25,
@@ -66,7 +75,8 @@ pub const Type = enum(u8) {
     // Closing.
     detach = 0x30,
     detached = 0x31,
-    /// The client has seen the exit status, so the session may forget it.
+    /// The client has seen the exit status, so the session may forget it. For a
+    /// dialed connection: drop it. Answered with the same, as its last frame.
     close = 0x32,
 
     // Bridge to session only.

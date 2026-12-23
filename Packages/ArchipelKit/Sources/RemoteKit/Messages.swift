@@ -46,9 +46,12 @@ public struct RemoteSystem: Sendable, Equatable, Decodable {
     /// the same arguments. An absolute path that stays the same when the helper is updated. Nil when
     /// it could not be installed. Chosen by the machine, so quote it.
     public let hookPath: String?
+    /// False for a helper from before that, which another Mac with an older Archipel can have put
+    /// there. It would not answer.
+    let forwardsPorts: Bool
     let proto: UInt32
 
-    private enum CodingKeys: String, CodingKey { case os, arch, home, shell, version, proto, hook }
+    private enum CodingKeys: String, CodingKey { case os, arch, home, shell, version, proto, hook, ports }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -58,6 +61,7 @@ public struct RemoteSystem: Sendable, Equatable, Decodable {
         shell = container.lenient(.shell) ?? "/bin/sh"
         helperVersion = container.plainText(.version)
         proto = container.lenient(.proto) ?? 0
+        forwardsPorts = container.lenient(.ports) ?? false
         hookPath = container.lenient(.hook, as: String.self).flatMap { path in
             let isPlain = path.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control }
             return path.hasPrefix("/") && path.utf8.count <= 4096 && isPlain ? path : nil
@@ -189,6 +193,38 @@ struct ExecRequest: Encodable {
 
 struct ExecReply: Decodable {
     let window: UInt32
+}
+
+struct DialRequest: Encodable {
+    let port: Int
+    let host: String
+    let window: UInt32
+}
+
+struct DialReply: Decodable {
+    let window: UInt32
+}
+
+struct PortsRequest: Encodable {
+    let ports: [Int]
+    let owners: Bool
+}
+
+struct PortsReply: Decodable {
+    let ports: [Item]
+
+    struct Item: Decodable {
+        let port: Int
+        let owners: [String]
+
+        private enum CodingKeys: String, CodingKey { case port, owners }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            port = container.lenient(.port) ?? 0
+            owners = container.lenient(.owners) ?? []
+        }
+    }
 }
 
 struct SessionName: Encodable {

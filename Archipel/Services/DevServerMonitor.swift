@@ -3,9 +3,10 @@ import ArchipelCore
 import Darwin
 import Foundation
 import Observation
+import RemoteKit
 import TerminalKit
 
-/// Finds local dev servers that sessions announce in their output, for the
+/// Finds dev servers that sessions announce in their output, for the
 /// link pill on their tabs.
 ///
 /// Ghostty has no output callback, so this polls each live terminal's
@@ -16,6 +17,9 @@ import TerminalKit
 /// which keeps URLs that are merely mentioned (docs, an agent's reply) out. A port whose listener
 /// belongs to another tab's processes is that tab's, so a tab that only mentions another tab's
 /// server gets no pill; see `DevServerAttribution` for why owning the listener is not required.
+///
+/// For a session on another machine, the machine says what listens there. It only ever confirms a
+/// port that the terminal's text names, and nothing opens here before the user clicks the pill.
 @Observable
 final class DevServerMonitor {
     /// Confirmed servers per session, oldest first.
@@ -24,6 +28,8 @@ final class DevServerMonitor {
     @ObservationIgnored private var states: [Session.ID: ScanState] = [:]
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var isScanning = false
+    /// Machines that have yet to answer.
+    @ObservationIgnored private var asked: Set<ObjectIdentifier> = []
     @ObservationIgnored private var tick = 0
     /// When the app last came back to the front, after which the process scan needs a while to catch up.
     @ObservationIgnored private var resumedAt: ContinuousClock.Instant?
@@ -31,25 +37,24 @@ final class DevServerMonitor {
     private struct ScanState {
         /// A restarted session gets a new terminal, and its old servers must not carry over.
         var terminalID: TerminalSession.ID
-        var textHash: Int?
-        /// Seen in the output but not yet accepting connections, with the probes left before giving up.
-        var candidates: [DevServerLink] = []
-        var candidateProbesLeft: [Int: Int] = [:]
-        /// When each candidate port was first found open, to know when its owner should be known.
-        var openSince: [Int: ContinuousClock.Instant] = [:]
-        /// Consecutive failed probes per confirmed port; one alone is not trusted.
-        var misses: [Int: Int] = [:]
+        var servers = DevServerScan()
+    }
+
+    /// Where a session's program runs, when that is not this Mac. This Mac's ports and processes say
+    /// nothing about its servers, so its machine is asked.
+    struct Remote {
+        let machine: RemoteMachine
+        /// The machine's id for the session.
+        let session: String
     }
 
     private static let interval: Duration = .seconds(2)
-    /// Servers often print their URL a moment before they bind, or the first
-    /// probe lands while they restart.
-    private static let candidateProbes = 5
-    private static let missesBeforeRemoval = 2
 
     /// `processIDs` says which processes belong to each session, to tell whose listener a port is.
+    /// `remote` is nil for a session whose program is out of reach, and its servers then stay as they are.
     func start(
         terminals: @escaping () -> [Session.ID: TerminalSession],
+        remote: @escaping (Session.ID) -> Remote? = { _ in nil },
         processIDs: @escaping () -> [Session.ID: [Int32]] = { [:] }
     ) {
         task?.cancel()
@@ -67,13 +72,15 @@ final class DevServerMonitor {
                     try? await Task.sleep(for: Self.interval)
                 }
                 guard !Task.isCancelled, let self else { return }
-                await self.scan(terminals(), processIDs: processIDs(), recheckConfirmed: resumed)
+                await self.scan(terminals(), remote: remote, processIDs: processIDs(), recheckConfirmed: resumed)
                 resumed = false
             }
         }
     }
 
-    private func scan(_ terminals: [Session.ID: TerminalSession], processIDs: [Session.ID: [Int32]], recheckConfirmed: Bool = false) async {
+    private func scan(
+        _ terminals: [Session.ID: TerminalSession], remote: (Session.ID) -> Remote?, processIDs: [Session.ID: [Int32]], recheckConfirmed: Bool
+    ) async {
         guard !isScanning else { return }
         isScanning = true
         defer { isScanning = false }
@@ -87,92 +94,86 @@ final class DevServerMonitor {
         }
 
         var probes: [Session.ID: [DevServerLink]] = [:]
+        var remotes: [Session.ID: Remote] = [:]
         for (id, terminal) in terminals where !terminal.hasExited {
             var state = states[id] ?? ScanState(terminalID: terminal.id)
-            let text = terminal.readVisibleText()
-            let hash = text.hashValue
-            if hash != state.textHash {
-                state.textHash = hash
-                let known = Set((links[id] ?? []).map(\.port))
-                let fresh = DevServerDetector.links(in: text).filter { !known.contains($0.port) }
-                for link in fresh where state.candidateProbesLeft[link.port] == nil {
-                    state.candidateProbesLeft[link.port] = Self.candidateProbes
-                }
-                state.candidates = DevServerDetector.merge(known: state.candidates, detected: fresh)
-            }
+            state.servers.read(terminal.readVisibleText())
             states[id] = state
+            if terminal.isRemote {
+                guard let place = remote(id) else { continue }
+                remotes[id] = place
+            }
             // Confirmed servers are checked at half the rate; a pill that lingers
             // a few seconds after its server stops is harmless.
-            let confirmed = recheckConfirmed || tick.isMultiple(of: 2) ? links[id] ?? [] : []
-            if !state.candidates.isEmpty || !confirmed.isEmpty {
-                probes[id] = confirmed + state.candidates
-            }
+            let confirmed = recheckConfirmed || tick.isMultiple(of: 2) ? state.servers.links : []
+            let wanted = confirmed + state.servers.candidates
+            if !wanted.isEmpty { probes[id] = wanted }
         }
         guard !probes.isEmpty else { return }
 
+        askMachines(probes, remotes, terminals)
+        await scanThisMac(probes.filter { remotes[$0.key] == nil }, terminals, processIDs)
+    }
+
+    private func scanThisMac(
+        _ probes: [Session.ID: [DevServerLink]], _ terminals: [Session.ID: TerminalSession], _ processIDs: [Session.ID: [Int32]]
+    ) async {
+        guard !probes.isEmpty else { return }
         let listening = await Self.listeningPorts(probes)
         // Only open candidates need an owner; confirmed servers were vetted when they appeared.
         let hasOpenCandidate = probes.keys.contains { id in
             let open = listening[id] ?? []
-            return states[id]?.candidates.contains { open.contains($0.port) } == true
+            return states[id]?.servers.candidates.contains { open.contains($0.port) } == true
         }
         let listeners = hasOpenCandidate ? await Self.listenerPorts(of: processIDs) : [:]
         let now = ContinuousClock.now
-
         for (id, probed) in probes {
-            // The session may have closed or restarted while the probes ran.
-            guard let terminal = terminals[id], !terminal.hasExited, var state = states[id],
-                  state.terminalID == terminal.id
-            else { continue }
-            let open = listening[id] ?? []
-            var current = links[id] ?? []
-            for link in probed where current.contains(where: { $0.port == link.port }) {
-                if open.contains(link.port) {
-                    state.misses[link.port] = nil
-                } else {
-                    let misses = (state.misses[link.port] ?? 0) + 1
-                    state.misses[link.port] = misses
-                    if misses >= Self.missesBeforeRemoval {
-                        current.removeAll { $0.port == link.port }
-                        state.misses[link.port] = nil
-                    }
-                }
-            }
-            for link in state.candidates {
-                guard open.contains(link.port) else {
-                    state.openSince[link.port] = nil
-                    state.candidateProbesLeft[link.port, default: 1] -= 1
-                    continue
-                }
-                let since = state.openSince[link.port] ?? now
-                state.openSince[link.port] = since
-                let settled = DevServerAttribution.isSettled(openSince: since, resumedAt: resumedAt, now: now)
-                switch DevServerAttribution.verdict(for: id, port: link.port, listeners: listeners, isSettled: settled) {
-                case .accept:
-                    current = DevServerDetector.merge(known: current, detected: [link])
-                    state.candidateProbesLeft[link.port] = nil
-                case .veto:
-                    // Spent rather than dropped at once: the owner's server may be the one that
-                    // just stopped, with this session's taking the port before the next process scan.
-                    state.candidateProbesLeft[link.port, default: 1] -= 1
-                case .wait:
-                    // Waiting on the process scan is not the server failing to answer, so a slow
-                    // scan cannot run out a real server's probes.
-                    break
-                }
-            }
-            // Drop the counter along with the candidate: a leftover zero would stop the same
-            // port from ever being re-armed when a slow server finally binds and is seen again.
-            for link in state.candidates where (state.candidateProbesLeft[link.port] ?? 0) <= 0 {
-                state.candidateProbesLeft[link.port] = nil
-            }
-            state.candidates.removeAll { state.candidateProbesLeft[$0.port] == nil }
-            state.openSince = state.openSince.filter { port, _ in state.candidates.contains { $0.port == port } }
-            states[id] = state
-            if current != (links[id] ?? []) {
-                links[id] = current.isEmpty ? nil : current
+            update(id, terminals[id], probed: probed, open: listening[id] ?? [], now: now) { port, since in
+                let settled = DevServerAttribution.isSettled(openSince: since, resumedAt: self.resumedAt, now: now)
+                return DevServerAttribution.verdict(for: id, port: port, listeners: listeners, isSettled: settled)
             }
         }
+    }
+
+    /// One question per machine, for all of its sessions together. Not waited for: a machine that is
+    /// slow to answer must not hold up the pills of others. It is asked again once it has answered.
+    private func askMachines(
+        _ probes: [Session.ID: [DevServerLink]], _ remotes: [Session.ID: Remote], _ terminals: [Session.ID: TerminalSession]
+    ) {
+        let sessions = Dictionary(grouping: remotes.filter { probes[$0.key] != nil }) { ObjectIdentifier($0.value.machine) }
+        for (machine, sessions) in sessions where asked.insert(machine).inserted {
+            Task {
+                await scan(sessions.map { ($0.key, $0.value) }, probes, terminals)
+                asked.remove(machine)
+            }
+        }
+    }
+
+    private func scan(_ sessions: [(id: Session.ID, place: Remote)], _ probes: [Session.ID: [DevServerLink]], _ terminals: [Session.ID: TerminalSession]) async {
+        guard let machine = sessions.first?.place.machine else { return }
+        let ports = Set(sessions.flatMap { probes[$0.id] ?? [] }.map(\.port))
+        let needsOwners = sessions.contains { states[$0.id]?.servers.candidates.isEmpty == false }
+        // No answer says nothing about the servers.
+        guard let found = try? await machine.listeningPorts(ports, owners: needsOwners) else { return }
+        var listeners: [String: Set<Int>] = [:]
+        for (port, owners) in found { for owner in owners { listeners[owner, default: []].insert(port) } }
+        for (id, place) in sessions {
+            update(id, terminals[id], probed: probes[id] ?? [], open: Set(found.keys)) { port, _ in
+                // The machine looked at its processes just now, so there is no later scan to wait for.
+                DevServerAttribution.verdict(for: place.session, port: port, listeners: listeners, isSettled: true)
+            }
+        }
+    }
+
+    private func update(
+        _ id: Session.ID, _ terminal: TerminalSession?, probed: [DevServerLink], open: Set<Int>, now: ContinuousClock.Instant = .now,
+        verdict: (Int, ContinuousClock.Instant) -> DevServerAttribution.Verdict
+    ) {
+        // The session may have closed or restarted while the probes ran.
+        guard let terminal, !terminal.hasExited, states[id]?.terminalID == terminal.id else { return }
+        states[id]?.servers.update(probed: probed, open: open, now: now, verdict: verdict)
+        let current = states[id]?.servers.links ?? []
+        if current != (links[id] ?? []) { links[id] = current.isEmpty ? nil : current }
     }
 
     private func forget(_ id: Session.ID) {

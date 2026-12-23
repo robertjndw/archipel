@@ -470,6 +470,7 @@ final class AppModel {
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
         watchSessionInteraction()
         devServers.start(terminals: { [weak self] in self?.terminals ?? [:] },
+                           remote: { [weak self] in self?.remotePlace(of: $0) },
                            processIDs: { [weak self] in self?.resources.processIDs ?? [:] })
         resources.onScan = { [weak self] in self?.reconcileDetectedAgents() }
         resources.start { [weak self] in self?.resourceSources() ?? [:] }
@@ -1001,7 +1002,7 @@ final class AppModel {
     /// it in the view's body would change observed state in the middle of a view update.
     private func openVisibleWebPages() {
         for pane in workspace.openWorktreeIDs.flatMap({ workspace.worktree(id: $0)?.panes ?? [] }) {
-            if let tab = pane.selectedTab, case .web(let url) = tab.content { webPages.open(tab.id, url: url) }
+            if let tab = pane.selectedTab, case .web(let url) = tab.content { openWebPage(url, in: tab.id) }
         }
     }
 
@@ -1777,11 +1778,11 @@ final class AppModel {
     }
 
     /// Opens a web page as a tab, or in the browser when that is the user's choice for web links.
-    /// `alternate` flips that choice.
-    func openWebLink(_ url: URL, alternate: Bool = false, in worktreeID: Worktree.ID? = nil, window: WindowPlace.ID? = nil) {
+    /// `alternate` flips that choice. `session` is the one the link comes from.
+    func openWebLink(_ url: URL, alternate: Bool = false, in worktreeID: Worktree.ID? = nil, window: WindowPlace.ID? = nil, from session: Session.ID? = nil) {
         let destination = alternate ? settings.webLinkDestination.other : settings.webLinkDestination
         guard destination == .archipel else {
-            NSWorkspace.shared.open(url)
+            openInBrowser(url, in: worktreeID ?? window.flatMap { self.window(id: $0) }?.openWorktree?.id ?? activeWindow.openWorktree?.id, for: session)
             return
         }
         open(.web(url), in: worktreeID, window: window, preview: true)
@@ -1795,7 +1796,7 @@ final class AppModel {
         if case .file = link, !canReachFiles(ofWorktree: worktreeID) { return }
         switch link {
         case .web(let url):
-            openWebLink(url, alternate: alternate, in: worktreeID, window: window)
+            openWebLink(url, alternate: alternate, in: worktreeID, window: window, from: sessionID)
         case .file(let url, let position) where !isDirectory(url):
             let destination = alternate ? settings.fileLinkDestination.other : settings.fileLinkDestination
             if destination == .archipel {
@@ -2694,6 +2695,7 @@ final class AppModel {
         // A dirty one is kept: the quit prompt is then the last chance to save those edits.
         for url in filesBefore.subtracting(openFileURLs) where !documents.isDirty(url) { documents.close(url) }
         webPages.retain(only: webTabIDs)
+        closeUnusedPorts(webTabs: webTabIDs)
         for run in orchestrator.retain(only: workspace.allOrchestratorRunIDs) {
             activities[run.id] = nil
             notifier.clear(sessionID: run.id)

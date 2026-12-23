@@ -9,4 +9,6 @@ test {
     _ = @import("reports.zig");
     _ = @import("toml.zig");
     _ = @import("hook.zig");
+    _ = @import("forward.zig");
+    _ = @import("ports.zig");
 }

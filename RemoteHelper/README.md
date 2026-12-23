@@ -13,6 +13,12 @@ running there while the connection comes and goes.
   run it for their hooks. It leaves what they say with its session, which holds it
   until the app confirms it.
 
+The bridge also connects to servers on this machine, for pages the user opens on
+the Mac (`src/forward.zig`), and says which of the ports a terminal's text names
+are listened on, and by which session (`src/ports.zig`). It only ever connects to
+127.0.0.1 and ::1. Each connection has a window of its own, and all of them share
+one for what is on the wire, so that a terminal stays quick beside a download.
+
 The protocol is described in `src/frame.zig` and `src/proto.zig`.
 
 ```sh

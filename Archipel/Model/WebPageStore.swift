@@ -16,11 +16,21 @@ final class WebPageStore {
     /// this when a web tab comes on screen, so the view's `page(for:url:)` only has to look it up:
     /// creating it there would change what other views observe while they are being updated.
     /// A preview tab can be reused for another URL, which then gets a fresh page.
-    func open(_ tab: Tab.ID, url: URL) {
+    ///
+    /// `resolve` is for a page this Mac reaches at another address than the tab's. The page stays
+    /// empty when there is none.
+    func open(_ tab: Tab.ID, url: URL, resolve: (() async -> URL?)? = nil) {
         if let entry = pages[tab], entry.url == url { return }
         let page = WebPage()
-        _ = page.load(URLRequest(url: url))
         pages[tab] = (url, page)
+        guard let resolve else {
+            _ = page.load(URLRequest(url: url))
+            return
+        }
+        Task {
+            guard let address = await resolve(), pages[tab]?.page === page else { return }
+            _ = page.load(URLRequest(url: address))
+        }
     }
 
     /// The tab's page if it has one for that URL. Never creates one, so a view body can call it.

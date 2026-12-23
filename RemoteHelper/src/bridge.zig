@@ -15,6 +15,9 @@ const proto = @import("proto.zig");
 const Queue = @import("queue.zig").Queue;
 const place_mod = @import("place.zig");
 const hook = @import("hook.zig");
+const forward_mod = @import("forward.zig");
+const ports_mod = @import("ports.zig");
+const Dial = forward_mod.Dial;
 const Place = place_mod.Place;
 const Allocator = std.mem.Allocator;
 
@@ -33,7 +36,7 @@ const Channel = struct {
     outbox: Queue = .{},
     /// Nothing more will come. Goes away once the outbox is empty.
     done: bool = false,
-    body: union(enum) { session: Link, exec: Exec },
+    body: union(enum) { session: Link, exec: Exec, dial: Dial },
 
     fn fail(self: *Channel, bridge: *Bridge, code: []const u8) void {
         bridge.append(&self.outbox, .err, self.id, proto.Failure{ .code = code });
@@ -52,6 +55,7 @@ const Channel = struct {
                 if (e.exit == null) sys.killGroup(e.child.pid, 9);
                 e.closeAll();
             },
+            .dial => |*d| if (d.isOver()) d.close() else d.reset(),
         }
         _ = bridge;
     }
@@ -63,6 +67,7 @@ const Channel = struct {
                 l.out.deinit(gpa);
             },
             .exec => |*e| e.in.deinit(gpa),
+            .dial => |*d| d.in.deinit(gpa),
         }
         self.outbox.deinit(gpa);
         gpa.destroy(self);
@@ -122,10 +127,16 @@ const Bridge = struct {
     /// Where the round robin goes on.
     turn: usize = 0,
     greeted: bool = false,
+    /// What dialed connections may put on the wire together. Without it every
+    /// one of them could fill a window of its own in front of a terminal.
+    dial_credit: flow.Credit = .{},
+    /// The connection that read last. The next one goes first, or the first few
+    /// downloads would use up all of `dial_credit` every time.
+    last_reader: u32 = 0,
     idle_timeout: i64 = 10_000,
     last_heard: i64,
 
-    const Source = union(enum) { stdin, stdout, signals, link: *Channel, exec_in: *Channel, exec_out: *Channel, exec_err: *Channel };
+    const Source = union(enum) { stdin, stdout, signals, link: *Channel, exec_in: *Channel, exec_out: *Channel, exec_err: *Channel, dial: *Channel };
 
     fn run(self: *Bridge) !void {
         var fds: std.ArrayList(sys.pollfd) = .empty;
@@ -139,7 +150,9 @@ const Bridge = struct {
             try self.watch(&fds, &sources, 0, sys.POLL.IN, .stdin);
             if (self.wire.len() > 0) try self.watch(&fds, &sources, 1, sys.POLL.OUT, .stdout);
             try self.watch(&fds, &sources, self.signals, sys.POLL.IN, .signals);
-            for (self.channels.items) |ch| {
+            const first = self.firstReader();
+            for (0..self.channels.items.len) |i| {
+                const ch = self.channels.items[(first + i) % self.channels.items.len];
                 if (ch.done) continue;
                 const room = ch.outbox.len() < outbox_high;
                 switch (ch.body) {
@@ -151,6 +164,7 @@ const Bridge = struct {
                             try self.watch(&fds, &sources, e.child.stderr, sys.POLL.IN, .{ .exec_err = ch });
                         }
                     },
+                    .dial => |*d| try self.watch(&fds, &sources, d.fd, d.events(room and self.dial_credit.available > 0), .{ .dial = ch }),
                 }
             }
 
@@ -166,11 +180,16 @@ const Bridge = struct {
                     .exec_in => |ch| if (!ch.done) flushExec(ch, self.gpa),
                     .exec_out => |ch| if (!ch.done) self.readExec(ch, &ch.body.exec.child.stdout, frame.stream_stdout),
                     .exec_err => |ch| if (!ch.done) self.readExec(ch, &ch.body.exec.child.stderr, frame.stream_stderr),
+                    .dial => |ch| if (!ch.done) self.onDial(ch, p.revents) catch |err| ch.fail(self, @errorName(err)),
                 }
             }
             const now = sys.now();
             if (now - self.last_heard >= self.idle_timeout) return error.ClientSilent;
-            for (self.channels.items) |ch| if (!ch.done and ch.body == .exec) self.tendExec(ch, now);
+            for (self.channels.items) |ch| if (!ch.done) switch (ch.body) {
+                .exec => self.tendExec(ch, now),
+                .dial => |*d| if (d.connecting and now >= d.deadline) ch.fail(self, "ConnectionTimedOut"),
+                .session => {},
+            };
         }
     }
 
@@ -183,11 +202,16 @@ const Bridge = struct {
     fn timeout(self: *Bridge) i64 {
         const now = sys.now();
         var next = self.last_heard + self.idle_timeout;
-        for (self.channels.items) |ch| if (!ch.done and ch.body == .exec) {
-            const e = &ch.body.exec;
-            if (e.kill_at) |t| next = @min(next, t);
-            // Not while the client is what holds the output up.
-            if (e.exit != null and e.credit.available > 0) next = @min(next, e.outputDue());
+        for (self.channels.items) |ch| if (!ch.done) switch (ch.body) {
+            .exec => |*e| {
+                if (e.kill_at) |t| next = @min(next, t);
+                // Not while the client is what holds the output up.
+                if (e.exit != null and e.credit.available > 0) next = @min(next, e.outputDue());
+            },
+            .dial => |*d| if (d.connecting) {
+                next = @min(next, d.deadline);
+            },
+            .session => {},
         };
         return @max(next - now, 0);
     }
@@ -298,10 +322,22 @@ const Bridge = struct {
             .create => self.create(arena, f) catch |err| self.refuse(f.channel, err),
             .attach, .kill => self.link(arena, f) catch |err| self.refuse(f.channel, err),
             .exec => self.exec(arena, f) catch |err| self.refuse(f.channel, err),
-            // Frames for a channel that just ended are normal: both sides
-            // were talking at once.
-            else => if (self.find(f.channel)) |ch| self.forward(ch, f) catch |err| ch.fail(self, @errorName(err)),
+            .dial => self.dial(arena, f) catch |err| self.refuse(f.channel, err),
+            .ports => self.ports(arena, f) catch |err| self.refuse(f.channel, err),
+            .window => if (f.channel == 0) try self.dial_credit.grant(try size(f)) else try self.pass(f),
+            else => try self.pass(f),
         }
+    }
+
+    /// Frames for a channel that just ended are normal: both sides were talking
+    /// at once.
+    fn pass(self: *Bridge, f: frame.Frame) !void {
+        if (self.find(f.channel)) |ch| self.forward(ch, f) catch |err| ch.fail(self, @errorName(err));
+    }
+
+    fn size(f: frame.Frame) !u32 {
+        if (f.payload.len != 4) return error.BadFrame;
+        return std.mem.readInt(u32, f.payload[0..4], .little);
     }
 
     /// Next to this program, where installing puts it.
@@ -335,7 +371,7 @@ const Bridge = struct {
         defer sys.close(pair[0]);
         {
             defer sys.close(pair[1]);
-            const args = try arena.dupeSentinel(?[*:0]const u8, &.{ "archipel-remote", "session", "--dir", self.place.dir.ptr }, null);
+            const args = try arena.dupeSentinel(?[*:0]const u8, &.{ "archipel-remote", "session", "--dir", self.place.dir.ptr, "--id", try arena.dupeSentinel(u8, spec.id, 0) }, null);
             try sys.spawnDetached(self.self_path, args, pair[1]);
         }
         var rest = f.payload;
@@ -414,14 +450,27 @@ const Bridge = struct {
                     e.in_eof = true;
                     flushExec(ch, self.gpa);
                 },
-                .window => {
-                    if (f.payload.len != 4) return error.BadFrame;
-                    try e.credit.grant(std.mem.readInt(u32, f.payload[0..4], .little));
-                },
+                .window => try e.credit.grant(try size(f)),
                 // Cancelled: ask first, insist two seconds later.
                 .signal => if (e.exit == null) {
                     sys.killGroup(e.child.pid, if (f.payload.len == 1) f.payload[0] else 15);
                     if (e.kill_at == null) e.kill_at = sys.now() + 2000;
+                },
+                else => {},
+            },
+            .dial => |*d| switch (f.type) {
+                .data => {
+                    try d.receive(self.gpa, f.payload);
+                    try self.flushDial(ch, d);
+                },
+                .eof => {
+                    d.in_eof = true;
+                    try self.flushDial(ch, d);
+                },
+                .window => try d.credit.grant(try size(f)),
+                .close => {
+                    try frame.append(&ch.outbox, self.gpa, .close, 0, ch.id, "");
+                    ch.finish(self);
                 },
                 else => {},
             },
@@ -481,12 +530,14 @@ const Bridge = struct {
         if (e.unhandled > 0 and e.in.len() <= exec_low) {
             const grant = e.window.consumed(e.unhandled);
             e.unhandled = 0;
-            if (grant) |n| {
-                var buf: [4]u8 = undefined;
-                std.mem.writeInt(u32, &buf, n, .little);
-                frame.append(&ch.outbox, gpa, .window, 0, ch.id, &buf) catch {};
-            }
+            if (grant) |n| appendGrant(ch, gpa, n) catch {};
         }
+    }
+
+    fn appendGrant(ch: *Channel, gpa: Allocator, n: u32) !void {
+        var buf: [4]u8 = undefined;
+        std.mem.writeInt(u32, &buf, n, .little);
+        try frame.append(&ch.outbox, gpa, .window, 0, ch.id, &buf);
     }
 
     fn readExec(self: *Bridge, ch: *Channel, fd: *sys.fd_t, stream: u8) void {
@@ -527,6 +578,69 @@ const Bridge = struct {
         }
         self.append(&ch.outbox, .exit, ch.id, proto.Exit.from(exit, 0));
         ch.finish(self);
+    }
+
+    // MARK: Ports
+
+    fn ports(self: *Bridge, arena: Allocator, f: frame.Frame) !void {
+        const req = try proto.parse(proto.Ports, arena, f.payload);
+        self.append(&self.wire, .ports_ok, f.channel, .{ .ports = try ports_mod.find(arena, req.ports, req.owners, self.place.dir) });
+    }
+
+    fn dial(self: *Bridge, arena: Allocator, f: frame.Frame) !void {
+        if (f.channel == 0 or self.find(f.channel) != null) return error.ChannelInUse;
+        const req = try proto.parse(proto.Dial, arena, f.payload);
+        var count: usize = 0;
+        for (self.channels.items) |ch| {
+            if (!ch.done and ch.body == .dial) count += 1;
+        }
+        if (count >= forward_mod.limit) return error.TooManyConnections;
+        var credit: flow.Credit = .{};
+        try credit.grant(req.window);
+        var opened: Dial = try .open(req.port, try .parse(req.host), credit);
+        _ = self.add(f.channel, .{ .dial = opened }) catch |err| {
+            opened.close();
+            return err;
+        };
+    }
+
+    /// Ids only grow, and channels are kept in the order they were opened.
+    fn firstReader(self: *Bridge) usize {
+        for (self.channels.items, 0..) |ch, i| if (ch.id > self.last_reader) return i;
+        return 0;
+    }
+
+    fn onDial(self: *Bridge, ch: *Channel, revents: i16) !void {
+        const d = &ch.body.dial;
+        if (d.connecting) {
+            if (!try d.advance()) return;
+            self.append(&ch.outbox, .dial_ok, ch.id, .{ .window = @as(u32, forward_mod.window) });
+            return self.flushDial(ch, d);
+        }
+        if (revents & sys.POLL.OUT != 0) try self.flushDial(ch, d);
+        if (ch.done or revents & (sys.POLL.IN | sys.POLL.HUP | sys.POLL.ERR) == 0) return;
+        var buf: [frame.data_chunk]u8 = undefined;
+        const allowed: usize = @intCast(@min(buf.len, d.credit.available, self.dial_credit.available));
+        if (allowed == 0 or d.out_eof) return;
+        const n = sys.read(d.fd, buf[0..allowed]) catch |err| switch (err) {
+            error.WouldBlock => return,
+            error.Closed => return error.ConnectionReset,
+        };
+        if (n == 0) {
+            d.out_eof = true;
+            try frame.append(&ch.outbox, self.gpa, .eof, 0, ch.id, "");
+            if (d.isOver()) ch.finish(self);
+            return;
+        }
+        _ = d.credit.take(n);
+        _ = self.dial_credit.take(n);
+        self.last_reader = ch.id;
+        try frame.append(&ch.outbox, self.gpa, .data, 0, ch.id, buf[0..n]);
+    }
+
+    fn flushDial(self: *Bridge, ch: *Channel, d: *Dial) !void {
+        if (try d.flush(self.gpa)) |n| try appendGrant(ch, self.gpa, n);
+        if (d.isOver()) ch.finish(self);
     }
 
     fn onSignals(self: *Bridge) !void {

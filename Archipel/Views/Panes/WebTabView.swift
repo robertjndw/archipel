@@ -12,7 +12,7 @@ struct WebTabView: View {
     var body: some View {
         if let page = model.webPages.page(for: tabID, url: url) {
             VStack(spacing: 0) {
-                WebToolbar(page: page, fallbackURL: url)
+                WebToolbar(page: page, tabID: tabID, fallbackURL: url)
                 Divider()
                 WebView(page)
                     .webViewBackForwardNavigationGestures(.enabled)
@@ -24,13 +24,15 @@ struct WebTabView: View {
             // Should a tab get here without one, it is opened after this update instead of during it.
             Color.clear
                 // The tab is part of the id: two tabs on the same address can follow one another here.
-                .task(id: "\(tabID)|\(url)") { model.webPages.open(tabID, url: url) }
+                .task(id: "\(tabID)|\(url)") { model.openWebPage(url, in: tabID) }
         }
     }
 }
 
 private struct WebToolbar: View {
+    @Environment(AppModel.self) private var model
     let page: WebPage
+    let tabID: ArchipelCore.Tab.ID
     /// Shown until the page reports a URL of its own.
     let fallbackURL: URL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -69,7 +71,10 @@ private struct WebToolbar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 6)
 
-            Button("Open in Browser", systemImage: "safari") { NSWorkspace.shared.open(shownURL) }
+            Button("Open in Browser", systemImage: "safari") {
+                // What the page reports is an address of this Mac already.
+                if let url = page.url { NSWorkspace.shared.open(url) } else { model.openInBrowser(fallbackURL, in: model.workspace.worktree(containingTab: tabID)?.id, for: tabID) }
+            }
                 .help("Open in Browser")
         }
         .labelStyle(.iconOnly)
