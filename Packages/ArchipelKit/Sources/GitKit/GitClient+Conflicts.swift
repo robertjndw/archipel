@@ -8,11 +8,14 @@ public struct BranchConflicts: Equatable, Sendable {
     public var branch: String
     /// Paths that conflict, relative to the repository's top. Empty when the checkout merges cleanly.
     public var files: [String]
+    /// False when the base branch could not be fetched first, so `files` may be about an older one.
+    public var isCurrent: Bool
 
-    public init(remote: String, branch: String, files: [String]) {
+    public init(remote: String, branch: String, files: [String], isCurrent: Bool = true) {
         self.remote = remote
         self.branch = branch
         self.files = files
+        self.isCurrent = isCurrent
     }
 
     /// The remote-tracking branch, such as `origin/main`.
@@ -28,15 +31,20 @@ extension GitClient {
     /// and their answer is about the pushed head, so this is the checkout's own answer: commits not
     /// pushed yet count, which is what an agent working here will meet.
     ///
-    /// On another machine nothing is fetched here. The answer is about the base branch as the
-    /// repository there last saw it, so whoever wants it current fetches first.
+    /// On another machine the fetch may fail, as its address may not be approved. The answer is then
+    /// about the base branch as the repository there last saw it.
     public func conflicts(withBase branch: String, in folder: URL) async throws -> BranchConflicts {
         guard let remote = await baseRemote(in: folder) else {
             throw GitError(message: String(localized: "This repository has no remote to fetch \(branch) from."))
         }
-        if !folder.isRemote { try await fetch(branch: branch, from: remote, in: folder, timeout: Self.conflictFetchTimeout) }
+        var isCurrent = true
+        do {
+            try await fetch(branch: branch, from: remote, in: folder, timeout: Self.conflictFetchTimeout)
+        } catch where folder.isRemote && !(error is CancellationError) {
+            isCurrent = false
+        }
         let files = try await conflictingFiles(merging: "refs/remotes/\(remote)/\(branch)", in: folder)
-        return BranchConflicts(remote: remote, branch: branch, files: files)
+        return BranchConflicts(remote: remote, branch: branch, files: files, isCurrent: isCurrent)
     }
 
     /// The files that conflict when `ref` is merged into HEAD. Nothing is checked out, staged or

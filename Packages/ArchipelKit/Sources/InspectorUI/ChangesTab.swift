@@ -477,7 +477,8 @@ final class ChangesModel {
         pendingChange = Task { _ = await outcome.value }
         Task {
             if let error = await outcome.value {
-                actionError = error.localizedDescription
+                // Such as a no to the question whether to sign in at an address.
+                if !(error is CancellationError) { actionError = error.localizedDescription }
             } else {
                 await onSuccess()
             }

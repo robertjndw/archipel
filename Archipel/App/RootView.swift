@@ -113,6 +113,7 @@ struct RootView: View {
             }
         }
         .machineQuestions(window: window, store: model.remoteMachines)
+        .sheet(item: $window.addressRequest) { RemoteAddressSheet(request: $0) }
         .sheet(item: $window.cloneRequest) { request in
             CloneRepositorySheet(prefill: request.prefill)
         }

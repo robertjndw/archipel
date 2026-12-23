@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import Foundation
+import GitKit
 import Network
 import Observation
 import RemoteFolderKit
@@ -21,6 +22,7 @@ final class RemoteMachineStore {
     @ObservationIgnored var onConnected: (Machine.ID) -> Void = { _ in }
     /// Runs when a machine got another address.
     @ObservationIgnored var onMoved: (Machine.ID) -> Void = { _ in }
+    @ObservationIgnored var onRemoved: (Machine.ID) -> Void = { _ in }
 
     /// Sessions the user closed whose machine has not confirmed it, by machine. Kept on disk, or an
     /// agent closed while offline would work on unseen after the app was quit.
@@ -48,6 +50,7 @@ final class RemoteMachineStore {
         static let machines = "settings.remoteMachines"
         static let ending = "remoteMachines.endingSessions"
         static let lastSeen = "remoteMachines.lastSeen"
+        static let addresses = "remoteMachines.approvedAddresses"
     }
 
     /// Decodes to nothing instead of failing, so one damaged entry does not take the others along.
@@ -93,6 +96,17 @@ final class RemoteMachineStore {
         dropConnection(id)
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
+        onRemoved(id)
+    }
+
+    // MARK: Approved addresses
+
+    static func approvedAddresses(in defaults: UserDefaults) -> [GitRelayApproval] {
+        defaults.data(forKey: Key.addresses).flatMap { try? JSONDecoder().decode([GitRelayApproval].self, from: $0) } ?? []
+    }
+
+    func setApprovedAddresses(_ approvals: [GitRelayApproval]) {
+        defaults.set(try? JSONEncoder().encode(approvals), forKey: Key.addresses)
     }
 
     func machine(at destination: SSHDestination, besides id: Machine.ID? = nil) -> Machine? {

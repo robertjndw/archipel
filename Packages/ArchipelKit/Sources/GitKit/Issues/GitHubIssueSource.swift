@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// Issues through `gh`, for github.com and any GitHub Enterprise host gh is signed in to. gh picks
 /// the repository from the folder's remotes the same way it does for pull requests.
@@ -63,7 +64,12 @@ public struct GitHubIssueSource: IssueSource {
             throw IssueSourceError.toolMissing(help: String(localized: "Install the GitHub command line tool to see issues here, for example with “brew install gh”."))
         }
         do {
-            return try await GitHubClient(executable: executable, searchPATH: searchPATH).run(arguments, in: folder, lane: .network)
+            let client = GitHubClient(executable: executable, searchPATH: searchPATH)
+            if folder.isRemote {
+                guard let relay = GitClient.relay else { throw RemoteFolderError() }
+                return try await client.run(arguments + ["--repo", relay.gitHubRepository(for: folder)], in: GitHubClient.anywhere, lane: .network)
+            }
+            return try await client.run(arguments, in: folder, lane: .network)
         } catch let error as CancellationError {
             throw error
         } catch {

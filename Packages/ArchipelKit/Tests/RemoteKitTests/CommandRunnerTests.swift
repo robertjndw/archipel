@@ -74,6 +74,23 @@ import Testing
         #expect(pieces.withLock { $0 } == [Data("one".utf8), Data("two".utf8)])
     }
 
+    /// The limit on output that only passes through can be gigabytes, and errors are kept in memory.
+    @Test func errorsAreNotKeptWithoutEndWhileStreaming() async throws {
+        let (machine, helper) = try await connected()
+        defer { machine.disconnect() }
+        let runner = machine.commandRunner
+        let output = Task { try await runner.run(RemoteCommand(["x"], timeout: nil, outputLimit: 1 << 30)) { _ in } }
+        let request = try await helper.next(.exec)
+        helper.send(.execOK, request.channel, json: #"{"window":1000}"#)
+        for _ in 0..<10 {
+            // Half the window, which is when it is refilled.
+            for _ in 0..<8 { helper.send(.data, request.channel, Data(count: 16 << 10), flags: 1) }
+            _ = try await helper.next(.window)
+        }
+        helper.send(.exit, request.channel, json: #"{"code":0,"out_end":0}"#)
+        #expect(try await output.value.stderr.count == 1 << 20)
+    }
+
     @Test func aStreamEndsWithItsReaderOrItsLimit() async throws {
         let (machine, helper) = try await connected()
         defer { machine.disconnect() }

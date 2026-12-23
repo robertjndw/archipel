@@ -10,6 +10,7 @@ extension RemoteMachine {
 
 private struct MachineCommandRunner: RemoteCommandRunner {
     let remote: RemoteMachine
+    private static let stderrLimit = 1 << 20
 
     func run(_ command: RemoteCommand, onStdout: (@Sendable (Data) async throws -> Void)?) async throws -> RemoteCommandOutput {
         do {
@@ -35,7 +36,8 @@ private struct MachineCommandRunner: RemoteCommandRunner {
                     guard progress.failure == nil else { return false }
                     progress.count += data.count
                     if progress.count > command.outputLimit { progress.failure = RemoteCommandError.outputTooLarge }
-                    if stream == .stderr { progress.stderr += data }
+                    // The limit can be gigabytes when the output only passes through.
+                    if stream == .stderr { progress.stderr += data.prefix(max(0, Self.stderrLimit - progress.stderr.count)) }
                     return progress.failure == nil
                 }
                 if isFine, stream == .stdout {

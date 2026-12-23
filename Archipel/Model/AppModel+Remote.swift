@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import Foundation
+import GitKit
 import RemoteFolderKit
 import RemoteKit
 import TerminalKit
@@ -75,6 +76,41 @@ extension AppModel {
         dropRemote(id)
         eventTasks.removeValue(forKey: id)?.cancel()
         terminals.removeValue(forKey: id)?.close()
+    }
+
+    func machineRemoved(_ id: Machine.ID) {
+        try? gitRelay.remove(machine: id)
+        remoteMachines.setApprovedAddresses(gitRelay.approvals)
+    }
+
+    /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.
+    func forgetRelay(of project: Project) {
+        guard project.folderURL.isRemote, !workspace.islands.flatMap(\.projects).contains(where: { $0.folderURL == project.folderURL }) else { return }
+        Task {
+            try? await gitRelay.remove(repository: project.folderURL)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        }
+    }
+
+    /// The machine says where its remote is, and this Mac would sign in there. Nil when there is no
+    /// window to ask in.
+    func askAboutAddress(ofRemote remote: String, _ approval: GitRelayApproval) async -> Bool? {
+        let window = activeWindow
+        // The sheet that led here, to name the branch for example, may still be closing.
+        for _ in 0..<20 where !window.readyForSheet() { try? await Task.sleep(for: .milliseconds(100)) }
+        guard window.nsWindow != nil, window.readyForSheet(), window.addressRequest == nil else { return nil }
+        let earlier = gitRelay.approvals.last { $0.machine == approval.machine && $0.repository == approval.repository && $0.address != approval.address }
+        let machine = remoteMachines.machine(approval.machine)?.name ?? String(localized: "the machine")
+        let isApproved = await withCheckedContinuation { continuation in
+            window.addressRequest = AddressRequest(
+                remote: remote, address: approval.address, earlier: earlier?.address, machineName: machine, answer: AddressRequest.Answer(continuation)
+            )
+        }
+        if isApproved {
+            // The relay gets it right after this. Kept from now on.
+            remoteMachines.setApprovedAddresses(gitRelay.approvals + [approval])
+        }
+        return isApproved
     }
 
     // MARK: Starting

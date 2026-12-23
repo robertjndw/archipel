@@ -1,0 +1,99 @@
+import Foundation
+import RemoteFolderKit
+import Testing
+import TestSupport
+@testable import GitKit
+
+/// With a `gh` that only writes down what it was asked and prints what it is told to.
+struct GitRelayGitHubTests {
+    private func gitHub(_ world: RelayWorld, answering answer: String) async throws -> RelayedGitHub {
+        try Data(answer.utf8).write(to: world.base.appending(path: "answer"))
+        let gh = world.base.appending(path: "gh")
+        try Data("#!/bin/sh\nhere=$(dirname \"$0\")\nprintf '%s\\n' \"$PWD\" \"$@\" >> \"$here/asked\"\ncat \"$here/answer\"\n".utf8).write(to: gh)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh.path)
+        return RelayedGitHub(gitHub: GitHubClient(executable: gh, searchPATH: "/usr/bin:/bin"), relay: world.relay)
+    }
+
+    private func asked(_ world: RelayWorld) -> [String] {
+        let text = (try? String(contentsOf: world.base.appending(path: "asked"), encoding: .utf8)) ?? ""
+        try? FileManager.default.removeItem(at: world.base.appending(path: "asked"))
+        return text.split(separator: "\n").map(String.init)
+    }
+
+    private func entry(_ number: Int, _ state: String = "OPEN", branch: String = "feat", owner: String = "O", head: String = "abc") -> String {
+        #"{"number":\#(number),"url":"https://github.com/o/r/pull/\#(number)","title":"T","state":"\#(state)","isDraft":false,"headRefOid":"\#(head)","headRefName":"\#(branch)","headRepositoryOwner":{"login":"\#(owner)"}}"#
+    }
+
+    @Test func asksAboutTheBranchInTheApprovedRepository() async throws {
+        let world = try await RelayWorld()
+        try await world.there("git checkout -q -b 12")
+        let gitHub = try await gitHub(world, answering: "[\(entry(3, branch: "12", owner: "stranger")),\(entry(4, "MERGED", branch: "12")),\(entry(2, branch: "12"))]")
+        #expect(try await gitHub.changeRequest(in: world.repository)?.number == 2)
+        let asked = asked(world)
+        #expect(asked.first == NSHomeDirectory())
+        #expect(asked.contains("--repo=github.com/o/r") && asked.contains("--head=12") && asked.contains("list") && !asked.contains("view"))
+
+        try await world.there("git checkout -q --detach")
+        #expect(try await gitHub.changeRequest(in: world.repository) == nil)
+        #expect(self.asked(world).isEmpty)
+        try await world.there("git checkout -q main; git config remote.origin.url https://github.com/o/private")
+        await #expect(throws: GitRelayError.addressNotApproved(remote: "origin", try world.approval("https://github.com/o/private"))) { try await gitHub.changeRequest(in: world.repository) }
+        try await world.there("git config remote.origin.url https://gitlab.com/o/r")
+        try world.approve("https://gitlab.com/o/r")
+        await #expect(throws: GitRelayError.notOnGitHub) { try await gitHub.changeRequest(in: world.repository) }
+        #expect(self.asked(world).isEmpty)
+    }
+
+    @Test func picksLikeGh() throws {
+        func pick(_ entries: String, isDefault: Bool = false, commit: String? = nil) throws -> Int? {
+            let branch = GitRelay.GitHubBranch(name: try #require(GitRelayName("feat")), owner: "o", commit: commit, isDefault: isDefault, repositories: [])
+            return RelayedGitHub.request(for: branch, among: try GitHubParser.pullRequests(Data("[\(entries)]".utf8)))?.number
+        }
+        #expect(try pick("") == nil)
+        #expect(try pick("\(entry(1)),\(entry(5, "MERGED"))") == 1)
+        #expect(try pick("\(entry(1, "CLOSED")),\(entry(5, "MERGED"))") == 5)
+        #expect(try pick("\(entry(1, "MERGED", head: "mine")),\(entry(5, "MERGED"))", commit: "mine") == 1)
+        #expect(try pick(entry(5, "MERGED"), isDefault: true) == nil)
+        #expect(try pick(entry(5), isDefault: true) == 5)
+        #expect(try pick(entry(1, branch: "Feat")) == nil)
+        #expect(try pick(#"{"number":1,"url":"https://github.com/o/r/pull/1","title":"T","state":"OPEN","isDraft":false,"headRefName":"feat","headRepositoryOwner":null}"#) == nil)
+        #expect(throws: GitError.self) { try GitHubParser.pullRequests(Data("no".utf8)) }
+    }
+
+    @Test func aForkIsAskedAfterWhereItComesFrom() async throws {
+        let world = try await RelayWorld()
+        try await world.there("git remote add upstream https://github.com/up/r; git checkout -q -b feat")
+        let gitHub = try await gitHub(world, answering: "[]")
+        #expect(try await gitHub.changeRequest(in: world.repository) == nil)
+        #expect(asked(world).filter { $0.hasPrefix("--repo") } == ["--repo=github.com/o/r"])
+        try world.approve("https://github.com/up/r")
+        #expect(try await gitHub.changeRequest(in: world.repository) == nil)
+        #expect(try await world.relay.gitHubRepository(for: world.repository) == "github.com/up/r")
+        #expect(asked(world).filter { $0.hasPrefix("--repo") } == ["--repo=github.com/up/r", "--repo=github.com/o/r"])
+    }
+
+    @Test func logsAndThreads() async throws {
+        let world = try await RelayWorld()
+        let gitHub = try await gitHub(world, answering: "build\tstep\t2026-01-01T00:00:00Z broken")
+        // The link of a check is whatever the app that made it says.
+        let check = CICheck(name: "x", status: .failed, detailsURL: URL(string: "https://evil.net/a/b/actions/runs/1/job/2"), logReference: "2")
+        #expect(try await gitHub.failedLog(of: check, in: world.repository) == "broken")
+        let first = asked(world)
+        #expect(first == [NSHomeDirectory(), "run", "view", "--job", "2", "--log-failed", "--repo=github.com/o/r"])
+        #expect(gitHub.fullLogCommand(for: check) == nil)
+
+        let request = GitPullRequest(number: 7, url: try #require(URL(string: "https://github.com/o/r/pull/7")), title: "T", state: .open, isDraft: false)
+        try Data(#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}"#.utf8).write(to: world.base.appending(path: "answer"))
+        #expect(try await gitHub.unresolvedReviewThreads(of: request, in: world.repository).isEmpty)
+        try Data(#"{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}"#.utf8).write(to: world.base.appending(path: "answer"))
+        try await gitHub.resolveReviewThread(ReviewThread(id: "T_1", path: "a", line: 1, comments: []), of: request, in: world.repository)
+        #expect(asked(world).filter { $0 == NSHomeDirectory() }.count == 2)
+    }
+
+    @Test func locations() throws {
+        func location(_ address: String) throws -> String? { GitRelay.GitHubLocation(try GitRelayAddress(address))?.argument }
+        #expect(try location("ssh://git@ssh.github.com:443/o/r.git") == "github.com/o/r")
+        #expect(try location("https://github.example.net/o/r") == "github.example.net/o/r")
+        for address in ["https://gitlab.com/o/r", "work:o/r", "https://github.com/o/r/x", "https://github.com/o"] { #expect(try location(address) == nil) }
+    }
+}

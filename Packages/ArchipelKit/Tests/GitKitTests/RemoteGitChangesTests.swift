@@ -276,7 +276,7 @@ struct RemoteGitChangesTests {
             let error = await #expect(throws: GitError.self) { try await git.conflicts(withBase: "main", in: repository) }
             #expect(error?.message.contains("2.38") == true)
         } else {
-            #expect(try await git.conflicts(withBase: "main", in: repository) == BranchConflicts(remote: "origin", branch: "main", files: ["file"]))
+            #expect(try await git.conflicts(withBase: "main", in: repository) == BranchConflicts(remote: "origin", branch: "main", files: ["file"], isCurrent: false))
         }
     }
 

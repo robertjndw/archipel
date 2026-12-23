@@ -280,6 +280,9 @@ public struct GitClient: Sendable {
     /// call, including a connection that never answers and the wait for a slot behind other
     /// fetches that hang on the same dead network.
     public func fetch(branch: String, from remote: String, in repository: URL, timeout: Duration) async throws {
+        if repository.isRemote {
+            return try await Self.relayed(isAttended: false) { try await $0.fetch(branch: branch, from: remote, in: repository, timeout: timeout) }
+        }
         let (outcomes, outcome) = AsyncStream.makeStream(of: Result<Void, any Error>.self)
         let work = Task {
             do {
@@ -304,6 +307,7 @@ public struct GitClient: Sendable {
     }
 
     public func fetch(branch: String, from remote: String, in repository: URL) async throws {
+        if repository.isRemote { return try await Self.relayed(isAttended: false) { try await $0.fetch(branch: branch, from: remote, in: repository) } }
         let args = [
             "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15",
             "fetch", "--quiet", "--no-tags", "--", remote, "refs/heads/\(branch)",
@@ -475,6 +479,7 @@ public struct GitClient: Sendable {
     /// No BatchMode, unlike the unattended fetches: a push is something the user asked for, so an askpass
     /// helper they set up for their key may still show its window.
     public func push(in folder: URL) async throws {
+        if folder.isRemote { return try await Self.relayed(isAttended: true) { try await $0.push(in: folder) } }
         let summary = try await tracking(in: folder)
         guard summary.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))
@@ -507,6 +512,7 @@ public struct GitClient: Sendable {
     /// instead of waiting for a prompt nobody can answer. A fetch the user asked for is treated like
     /// a push, see there. An ssh command the user chose is left alone, see `sshEnvironment`.
     public func fetch(in folder: URL, userInitiated: Bool = false) async throws {
+        if folder.isRemote { return try await Self.relayed(isAttended: userInitiated) { try await $0.fetch(in: folder, userInitiated: userInitiated) } }
         let result = try await GitProcess.run(
             Self.stallOptions + ["fetch", "--quiet", "--prune"], in: folder, readOnly: false,
             environment: await sshEnvironment(batchMode: !userInitiated, in: folder), lane: .network
@@ -548,6 +554,7 @@ public struct GitClient: Sendable {
     /// Fetches, then fast-forwards the branch to its upstream. Never merges or rebases. A diverged
     /// branch is refused with an explanation, since sorting that out needs someone in a terminal.
     public func pull(in folder: URL) async throws {
+        if folder.isRemote { return try await Self.relayed(isAttended: true) { try await $0.pull(in: folder) } }
         let before = try await tracking(in: folder)
         guard before.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pulling."))

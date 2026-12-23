@@ -106,7 +106,8 @@ extension AppModel {
               let state = gitState(for: worktreeID), let pullRequest = state.pullRequest, pullRequest.hasConflicts,
               !isSendingPullRequestFeedback(in: worktreeID)
         else { return }
-        let strategy = settings.resolveConflictsStrategy
+        // A rebased branch needs a forced push, which Archipel never does for a machine.
+        let strategy = state.root.isRemote ? .merge : settings.resolveConflictsStrategy
         let instructions = settings.resolveConflictsInstructions
         let newSessionAgent = promptAgent
         if target == .newSession, newSessionAgent == nil { return }
@@ -120,7 +121,7 @@ extension AppModel {
             guard let self else { return }
             // The user may have removed the worktree or closed the session while the base downloaded.
             guard self.workspace.worktree(id: worktreeID) != nil else { return }
-            let text = ConflictPrompt.text(request: pullRequest, conflicts: conflicts, strategy: strategy, instructions: instructions)
+            let text = ConflictPrompt.text(request: pullRequest, conflicts: conflicts, strategy: strategy, canFetch: !state.root.isRemote, instructions: instructions)
             let sessionID: Session.ID
             switch target {
             case .session(let id):

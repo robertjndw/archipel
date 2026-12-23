@@ -44,6 +44,8 @@ final class WindowModel {
     /// Set while ssh asks something about that machine.
     var machineAsking: Machine?
     let machinePresence = MachinePresence()
+    /// Asks whether this Mac may sign in where a machine says its repository's remote is.
+    var addressRequest: AddressRequest?
     /// A run the user asked to close while it was still at work.
     var runAwaitingStopDecision: AppModel.RunStopRequest?
     /// A file tab with unsaved edits that the user asked to close.
