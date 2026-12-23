@@ -281,9 +281,21 @@ public final class GitWorktreeState {
         var read: GitStatus?
         var failure: String?
         var isRepository = true
+        let isFresh = diffStatCheckedAt.map { $0.duration(to: .now) < Self.diffStatInterval } ?? false
+        // On another machine every question costs a round trip, so they all go in one. The lines are
+        // counted along when they would be due anyway, going by what was there last time.
+        let countsAlong = root.isRemote && !isFresh && previous?.changedFiles != 0 && environment.countsLines()
+        var snapshot: GitClient.MachineSnapshot?
         do {
-            read = try await git.status(in: root)
+            if root.isRemote {
+                snapshot = try await git.machineSnapshot(in: root, countsLines: countsAlong)
+                read = snapshot?.status
+            } else {
+                read = try await git.status(in: root)
+            }
         } catch {
+            // The counting may be what took too long. The next read then goes without.
+            if countsAlong { diffStatCheckedAt = .now }
             // A folder that is not a repository, or has vanished, throws as well as a repository
             // git could not read for a moment. A machine that can't be asked says neither.
             isRepository = (try? await git.checkIsRepository(root)) ?? true
@@ -295,8 +307,10 @@ public final class GitWorktreeState {
         var countedLines = false
         if let read {
             if read.changedFiles > 0, environment.countsLines() {
-                let isFresh = diffStatCheckedAt.map { $0.duration(to: .now) < Self.diffStatInterval } ?? false
-                if !(isFresh && read == previous && diffStat != nil) {
+                if countsAlong {
+                    diffStat = snapshot?.diffStat
+                    countedLines = true
+                } else if !(isFresh && read == previous && (diffStat != nil || root.isRemote)) {
                     // Throws on an unborn branch, which leaves the line counts out and the file count in.
                     diffStat = try? await git.diffStat(in: root)
                     countedLines = true
@@ -310,7 +324,7 @@ public final class GitWorktreeState {
 
         var remotes: [String]?
         if let read, request.readsRemotes || read.upstream == nil || self.remotes == nil {
-            remotes = await git.remoteNames(in: root)
+            if let snapshot { remotes = snapshot.remotes } else { remotes = await git.remoteNames(in: root) }
         }
 
         guard generation == self.generation else { return }

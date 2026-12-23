@@ -27,12 +27,14 @@ extension GitClient {
     /// out, after fetching that branch. Hosts say that a change request conflicts but not where,
     /// and their answer is about the pushed head, so this is the checkout's own answer: commits not
     /// pushed yet count, which is what an agent working here will meet.
+    ///
+    /// On another machine nothing is fetched here. The answer is about the base branch as the
+    /// repository there last saw it, so whoever wants it current fetches first.
     public func conflicts(withBase branch: String, in folder: URL) async throws -> BranchConflicts {
-        try folder.requireLocal()
         guard let remote = await baseRemote(in: folder) else {
             throw GitError(message: String(localized: "This repository has no remote to fetch \(branch) from."))
         }
-        try await fetch(branch: branch, from: remote, in: folder, timeout: Self.conflictFetchTimeout)
+        if !folder.isRemote { try await fetch(branch: branch, from: remote, in: folder, timeout: Self.conflictFetchTimeout) }
         let files = try await conflictingFiles(merging: "refs/remotes/\(remote)/\(branch)", in: folder)
         return BranchConflicts(remote: remote, branch: branch, files: files)
     }
@@ -41,7 +43,11 @@ extension GitClient {
     /// committed: git merges in memory, so this is safe while an agent works in the folder.
     public func conflictingFiles(merging ref: String, in folder: URL) async throws -> [String] {
         let arguments = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", ref]
-        let result = try await GitProcess.run(arguments, in: folder, readOnly: true)
+        let result = try await GitProcess.run(arguments, in: folder, readOnly: true, reach: .anyMachine)
+        // Git before 2.38 prints its usage, which explains nothing.
+        if folder.isRemote, result.status == 129 {
+            throw GitError(message: String(localized: "Git on the machine is too old to look for conflicts. It takes version 2.38 or newer."))
+        }
         guard let files = Self.conflictingFiles(status: result.status, output: result.stdout) else {
             throw GitError(command: "git merge-tree", output: result)
         }
@@ -70,7 +76,7 @@ extension GitClient {
     /// repository a fork sends its pull requests to, and otherwise it is `origin`.
     func baseRemote(in folder: URL) async -> String? {
         let remotes = await remoteNames(in: folder)
-        let resolved = (try? await run(["config", "--get-regexp", #"^remote\..*\.gh-resolved$"#], in: folder, acceptedExitCodes: [0, 1])) ?? ""
+        let resolved = (try? await run(["config", "--get-regexp", #"^remote\..*\.gh-resolved$"#], in: folder, acceptedExitCodes: [0, 1], reach: .anyMachine)) ?? ""
         return Self.baseRemote(among: remotes, ghResolved: resolved)
     }
 

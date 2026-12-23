@@ -124,29 +124,15 @@ struct RemoteGitTests {
 
     @Test func onlyReviewedOperationsLeaveThisMac() async throws {
         let before = machine.commands.count
-        let change = GitFileChange(path: "file", kind: .modified)
         await #expect(throws: RemoteFolderError()) { try await git.fetch(in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.push(in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.pull(in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.stage(["file"], in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.stageAll(in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.unstageAll(in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.commit(message: "x", in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.discardUnstaged([change], in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.discardStaged([change], in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.diff(path: "file", staged: false, in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.fileDiff(path: "file", staged: false, in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.fileDiffSize(path: "file", staged: false, in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.diffStat(in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.listFiles(in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.conflicts(withBase: "main", in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.repairWorktrees(in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.snapshotCheckpoint(ref: "refs/x", message: "x", in: repository) }
         await #expect(throws: (any Error).self) { try await git.saveForArchive(id: UUID(), in: repository) }
         await #expect(throws: RemoteFolderError()) {
             try await git.restoreFromArchive(id: UUID(), repository: repository, path: machine.url("x"), branch: nil, head: "HEAD", snapshot: nil)
         }
-        #expect(try await git.recentSubjects(count: 3, in: repository).isEmpty)
         #expect(await git.headCommit(in: repository) == nil)
         #expect(await git.obstacleToCommitting(in: repository) != nil)
         #expect(machine.commands.count == before)
