@@ -435,11 +435,17 @@ private struct FolderRow: View {
                 .foregroundStyle(row.folder.isRepository ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(width: 18)
             Text.highlighting(row.folder.name, matches: row.matches)
+    /// Beside the machine and the menu.
+    private static let mostShown = 6
+    private static let mostListed = 30
+
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
         }
         .opacity(row.folder.isHidden ? 0.6 : 1)
+        // Each candidate is laid out, and the machine decides how many folders there are.
+        let fewestHidden = max(crumbs.count - 1 - Self.mostShown, 0)
         .searchRowSelection(isSelected)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.folder.isRepository ? String(localized: "\(row.folder.name), repository") : row.folder.name)
@@ -466,7 +472,7 @@ private struct FolderCrumbs: View {
     }
 
     private func row(hiding count: Int, truncates: Bool = false) -> some View {
-        let hidden = crumbs.dropFirst().prefix(count)
+        let hidden = crumbs.dropFirst().prefix(count).suffix(Self.mostListed)
         return HStack(spacing: 5) {
             Label {
                 name(of: crumbs.first ?? .init(name: "", path: "/"), isLast: crumbs.count < 2)
@@ -516,6 +522,10 @@ private struct FolderCrumbs: View {
     private var separator: some View {
         Image(systemName: "chevron.right")
             .font(.caption2.weight(.semibold))
+        // As deep as a path can be.
+        FolderCrumbs(machineName: "studio", crumbs: RemoteFolderBrowser.crumbs(
+            of: RemotePath(machine: RemotePreview.studioID, absolutePath: String(repeating: "/a", count: 2048))!.url(isDirectory: true)
+        )) { _ in }
             .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
     }

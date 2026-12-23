@@ -25,7 +25,7 @@ public struct RemoteFolderListing: Sendable, Equatable {
         case notFound(String)
         case notAFolder(String)
         case notReadable(String)
-        /// The path is not text, which no URL here can hold.
+        /// The path is not text, which no URL here can hold, or longer than any system allows.
         case unusableName
 
         public var errorDescription: String? {
@@ -33,7 +33,7 @@ public struct RemoteFolderListing: Sendable, Equatable {
             case let .notFound(path): String(localized: "The folder \(path) doesn't exist on the machine.")
             case let .notAFolder(path): String(localized: "\(path) isn't a folder.")
             case let .notReadable(path): String(localized: "You don't have permission to open \(path) on the machine.")
-            case .unusableName: String(localized: "The path of this folder contains characters Archipel can't work with.")
+            case .unusableName: String(localized: "The path of this folder is too long or contains characters Archipel can't work with.")
             }
         }
     }
