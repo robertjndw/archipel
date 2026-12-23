@@ -40,7 +40,14 @@ public final class RemoteMachine {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
     @ObservationIgnored private var link: Link?
+    /// The try under way, if it is one the user is not there for.
+    @ObservationIgnored private var unattended: Task<(Link, RemoteSystem), any Error>?
+    @ObservationIgnored private var restart: Task<Void, Never>?
+    /// The network changed or the Mac woke up since the last connection or the last try.
     @ObservationIgnored private var shouldHurry = false
+    @ObservationIgnored private var hasConnected = false
+    /// Failed in a way that may only mean the user was away, such as a key agent that was locked.
+    @ObservationIgnored private var canResume = false
     @ObservationIgnored private var channels: [SessionChannel] = []
     /// Sessions that were to be ended while there was no connection.
     @ObservationIgnored private var doomed: Set<String> = []
@@ -74,9 +81,15 @@ public final class RemoteMachine {
         case .connecting, .installing, .connected: return
         case .idle, .waiting, .failed: break
         }
+        start(asking: true)
+    }
+
+    private func start(asking: Bool) {
         work?.cancel()
+        forgetAttempt()
+        canResume = false
         phase = .connecting
-        work = Task { [weak self] in await self?.stayConnected() }
+        work = Task { [weak self] in await self?.stayConnected(asking: asking) }
     }
 
     /// Hangs up. Sessions go on over there, and attached ones come back with the next `connect()`.
@@ -86,6 +99,7 @@ public final class RemoteMachine {
         pause?.cancel()
         link?.close(.disconnected(""))
         link = nil
+        forgetAttempt()
         phase = .idle
     }
 
@@ -95,30 +109,63 @@ public final class RemoteMachine {
     /// Call when the Mac woke up.
     public func wake() { hurry() }
 
+    /// Call when the user unlocked the screen. Key agents often refuse everything until then.
+    public func screenUnlocked() { hurry() }
+
     private func hurry() {
         if let link {
             Task { [timing] in
-                guard await !link.isAnswering(within: timing.probe), !link.isClosed else { return }
+                guard await !link.isAnswering(within: timing.probe) else { return }
+                // It may have ended by itself in the meantime, and then the next try is what has to hurry.
+                guard self.link === link else { return self.hurry() }
                 self.shouldHurry = true
                 link.close(.disconnected(""))
             }
-        } else if case .waiting = phase {
+            return
+        }
+        switch phase {
+        case .waiting:
             shouldHurry = true
             pause?.cancel()
+        case .connecting:
+            shouldHurry = true
+            restartSoon()
+        case .installing:
+            // Bytes are flowing, or it fails by itself.
+            shouldHurry = true
+        case .failed where canResume:
+            start(asking: false)
+        case .idle, .connected, .failed:
+            break
+        }
+    }
+
+    /// A try over the route that is gone would only end with ssh's own timeout. One over a good route
+    /// is through by the end of the probe. One the user answers questions for is left alone.
+    private func restartSoon() {
+        guard let unattended, restart == nil else { return }
+        restart = Task { [timing] in
+            try? await Task.sleep(for: timing.probe)
+            guard !Task.isCancelled, self.phase == .connecting else { return }
+            unattended.cancel()
         }
     }
 
     /// Runs until something fails for good or the task is cancelled. After each await the task may
     /// have been cancelled and replaced, and then nothing here may be touched any more.
-    private func stayConnected() async {
-        var handler: SSHQuestionHandler? = questions
+    private func stayConnected(asking: Bool) async {
+        var handler = asking ? questions : nil
         var tries = 0
         while !Task.isCancelled {
             phase = .connecting
+            shouldHurry = false
+            let isAttended = handler != nil
             let reason: RemoteError
             do {
-                let (link, system) = try await connectLink(handler) { [weak self] in await self?.installing() }
+                let (link, system) = try await attempt(handler)
                 guard !Task.isCancelled else { return link.close(.disconnected("")) }
+                // Don't ask for a password again while the user is away.
+                handler = nil
                 let start = ContinuousClock.now
                 begin(link, system)
                 reason = try await link.ended()
@@ -128,10 +175,14 @@ public final class RemoteMachine {
             } catch {
                 guard !Task.isCancelled else { return }
                 reason = (error as? RemoteError) ?? .unreachable(error.localizedDescription)
+                // Unless the network changed under the try the user is waiting for.
+                if !shouldHurry { handler = nil }
             }
-            // Don't keep asking for a password while the user is away.
-            handler = nil
             guard reason.isWorthRetrying else {
+                if !isAttended, hasConnected, reason.canPass {
+                    if shouldHurry { continue }
+                    canResume = true
+                }
                 phase = .failed(reason)
                 return
             }
@@ -148,8 +199,23 @@ public final class RemoteMachine {
                 guard !Task.isCancelled else { return }
                 if shouldHurry { tries = 0 }
             }
-            shouldHurry = false
         }
+    }
+
+    /// In a task of its own, so that it can be given up without giving up on the machine.
+    private func attempt(_ handler: SSHQuestionHandler?) async throws -> (Link, RemoteSystem) {
+        let attempt = Task { [weak self, connectLink] in
+            try await connectLink(handler) { [weak self] in await self?.installing() }
+        }
+        if handler == nil { unattended = attempt }
+        defer { if !Task.isCancelled { forgetAttempt() } }
+        return try await withTaskCancellationHandler { try await attempt.value } onCancel: { attempt.cancel() }
+    }
+
+    private func forgetAttempt() {
+        unattended = nil
+        restart?.cancel()
+        restart = nil
     }
 
     private func installing() {
@@ -158,6 +224,8 @@ public final class RemoteMachine {
 
     private func begin(_ link: Link, _ system: RemoteSystem) {
         self.link = link
+        hasConnected = true
+        shouldHurry = false
         channels.removeAll { $0.end != nil }
         channels.forEach { $0.attach(to: link) }
         for id in doomed {
@@ -283,4 +351,14 @@ public final class RemoteMachine {
     }
 
     private nonisolated var owner: String { machine.id.uuidString.lowercased() }
+}
+
+extension RemoteError {
+    /// Whether a sign-in that worked before may work again once the user is back at the Mac.
+    fileprivate var canPass: Bool {
+        switch self {
+        case .authenticationFailed, .needsAnswer: true
+        default: false
+        }
+    }
 }
