@@ -74,7 +74,7 @@ public final class RemoteChatAgent {
     public nonisolated static func removeJournals(in folder: URL, keeping chats: Set<UUID>) {
         let kept = Set(chats.map { journal(of: $0, in: folder).lastPathComponent })
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for file in files where [".journal", ".journal.new"].contains(where: file.lastPathComponent.hasSuffix) && !kept.contains(file.lastPathComponent) {
+        for file in files where ([""] + ACPJournal.leftoverSuffixes).map({ ".journal" + $0 }).contains(where: file.lastPathComponent.hasSuffix) && !kept.contains(file.lastPathComponent) {
             try? FileManager.default.removeItem(at: file)
         }
     }

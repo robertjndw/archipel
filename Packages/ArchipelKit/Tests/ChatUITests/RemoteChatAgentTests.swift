@@ -454,6 +454,8 @@ struct RemoteChatAgentTests {
         try await first.settled()
         first.session.send(text: "Long one")
         try await first.settled()
+        let journal = try #require(first.session.journal)
+        try await waitUntil("the journal is trimmed") { !journal.isTrimming }
         first.quit()
         #expect(try Data(contentsOf: rig.journalURL).count <= 30_000)
         let second = try await rig.start()
