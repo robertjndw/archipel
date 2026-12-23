@@ -134,11 +134,9 @@ public final class GitRelay: Sendable {
             }
 
             progress?(.toServer(nil))
-            let output = try await store.git(
-                GitClient.stallOptions + ["push", progress == nil ? "--no-progress" : "--progress", "--no-verify", "--", address.description, "\(commit):refs/heads/\(plan.destination.text)"],
-                environment: await Self.sshEnvironment(isAttended: true, store).merging(progress == nil ? [:] : ["LC_ALL": "C"]) { $1 }, lane: .network,
-                onStderr: Self.reader(.push, progress)
-            )
+            let output = try await Self.ask(address, from: store, isAttended: true, onStderr: Self.reader(.push, progress), showsProgress: progress != nil) {
+                GitClient.stallOptions + ["push", progress == nil ? "--no-progress" : "--progress", "--no-verify", "--", $0, "\(commit):refs/heads/\(plan.destination.text)"]
+            }
             guard output.status == 0 else { throw GitError(command: "git push", output: GitRelayPushProgress.withoutProgress(output)) }
             _ = try? await store.git(["update-ref", GitRelayStore.serverBranches(address) + plan.destination.text, commit])
 
@@ -288,13 +286,29 @@ public final class GitRelay: Sendable {
         let refspecs = branches.map { $0.map(\.text).sorted().map { "+refs/heads/\($0):\(prefix)\($0)" } } ?? ["+refs/heads/*:\(prefix)*"]
         // As patient as `GitClient` is with each.
         let stall = branches != nil && !withTags ? ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"] : GitClient.stallOptions
-        let output = try await store.git(
-            stall + ["fetch", progress == nil ? "--quiet" : "--progress", "--prune", "--no-write-fetch-head"] + (withTags ? [] : ["--no-tags"]) + ["--", address.description] + refspecs,
-            environment: await Self.sshEnvironment(isAttended: isAttended, store).merging(progress == nil ? [:] : ["LC_ALL": "C"]) { $1 }, lane: .network,
-            onStderr: Self.reader(.fetch, progress)
-        )
+        let output = try await Self.ask(address, from: store, isAttended: isAttended, onStderr: Self.reader(.fetch, progress), showsProgress: progress != nil) {
+            stall + ["fetch", progress == nil ? "--quiet" : "--progress", "--prune", "--no-write-fetch-head"] + (withTags ? [] : ["--no-tags"]) + ["--", $0] + refspecs
+        }
         guard output.status == 0 else { throw GitError(command: "git fetch", output: GitRelayPushProgress.withoutProgress(output)) }
         progress?(.fromServer(1))
+    }
+
+    /// Runs a fetch or push with the server at `address`. No redirect is followed, see
+    /// `GitRelayStore.hardening`, but GitLab sends everyone on who leaves out the `.git`, and that is
+    /// the same place on the same server.
+    private static func ask(
+        _ address: GitRelayAddress, from store: GitRelayStore, isAttended: Bool, onStderr: (@Sendable (Data) -> Void)?, showsProgress: Bool,
+        _ arguments: (String) -> [String]
+    ) async throws -> GitProcess.Output {
+        let environment = await sshEnvironment(isAttended: isAttended, store).merging(showsProgress ? ["LC_ALL": "C"] : [:]) { $1 }
+        for spelling in [address.description, address.withSuffix].compactMap(\.self) {
+            let output = try await store.git(arguments(spelling), environment: environment, lane: .network, onStderr: onStderr)
+            guard output.status != 0 else { return output }
+            // The second one is only a guess, and that nothing is there says less than the redirect.
+            let isGuess = spelling != address.description
+            guard output.stderr.contains(#/returned error: 3\d\d/#) || (isGuess && output.stderr.contains("not found")) else { return output }
+        }
+        throw GitRelayError.moved(address)
     }
 
     private enum Transfer { case fetch, push }
@@ -649,6 +663,8 @@ public enum GitRelayError: Error, Equatable, Sendable, LocalizedError {
     /// Only for a fetch nobody asked for. The first one has to be the user's.
     case neverFetched
     case tooLarge(limit: Int)
+    /// The server names another address, which nobody approved.
+    case moved(GitRelayAddress)
     /// Git found something wrong with what the machine sent.
     case unusableCommits(String)
     case pushedButNotRecorded(String)
@@ -664,6 +680,8 @@ public enum GitRelayError: Error, Equatable, Sendable, LocalizedError {
         case .neverFetched: String(localized: "Nothing has been fetched for this repository yet.")
         case let .tooLarge(limit):
             String(localized: "This is more than \(Int64(limit).formatted(.byteCount(style: .file))), which is the most Archipel passes on for a repository on another machine.")
+        case let .moved(address):
+            String(localized: "The server says that \(address.description) has moved. Archipel only goes to the address you approved, so change the remote's address on the machine to the new one.")
         case let .unusableCommits(reason): String(localized: "Archipel didn't take the commits from the machine because something is wrong with them: \(reason)")
         case let .pushedButNotRecorded(reason): String(localized: "The branch was pushed, but the machine couldn't be told: \(reason) Fetch to bring it up to date.")
         case .notOnGitHub: String(localized: "This repository isn't on GitHub, or its address there hasn't been approved yet.")

@@ -97,6 +97,11 @@ public struct GitRelayAddress: Hashable, Codable, Sendable, CustomStringConverti
         try container.encode(description)
     }
 
+    /// The same place with `.git` at the end, nil when it has that or is reached over ssh.
+    var withSuffix: String? {
+        description.hasPrefix("https://") && !description.hasSuffix(".git") ? description + ".git" : nil
+    }
+
     private static func isPlain(_ text: some StringProtocol, also others: String) -> Bool {
         text.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || others.unicodeScalars.contains($0) }
     }

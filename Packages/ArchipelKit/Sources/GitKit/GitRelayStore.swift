@@ -50,10 +50,14 @@ struct GitRelayStore: Sendable {
     /// The checks are git's own for a server that takes in what strangers push. Those turned off are
     /// about how old tools wrote dates, names and modes: harmless, and too many public
     /// repositories have such commits. What arrives stays packed, which bounds what it takes up here.
+    ///
+    /// The server is only the one that was approved. One that sends git on to another address would
+    /// have it sign in there, and the machine would get what only this Mac's owner may read.
     private static let hardening: [String] = [
         "core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0", "maintenance.auto=false",
         "transfer.fsckObjects=true", "fetch.fsckObjects=true", "submodule.recurse=false", "fetch.recurseSubmodules=false",
         "push.recurseSubmodules=no", "push.followTags=false", "fetch.pruneTags=false", "fetch.unpackLimit=1", "transfer.unpackLimit=1", "fetch.writeCommitGraph=false", "transfer.bundleURI=false",
+        "http.followRedirects=false", "fetch.uriProtocols=",
     ].flatMap { ["-c", $0] } + [
         "zeroPaddedFilemode", "badTimezone", "missingSpaceBeforeDate", "badDate", "badDateOverflow", "zeroPaddedDate",
         "missingSpaceBeforeEmail", "missingEmail", "missingNameBeforeEmail", "badName", "badEmail", "nullSha1",
