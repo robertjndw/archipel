@@ -102,8 +102,8 @@ struct RemoteFolderInspectorTests {
 
         let folder = decoy.remote.appending(path: "folder", directoryHint: .isDirectory)
         var asked: [URL] = []
-        let remote = await FileActions.trashRemotely([item, folder, folder.appending(path: "inside")]) { asked = $0; return [item] }
-        #expect(asked == [item, folder] && remote.trashed == [folder] && remote.failures.count == 1)
+        let remote = await FileActions.trashRemotely([item, folder, folder.appending(path: "inside")]) { asked = $0; return [.init(url: item, reason: .tooLarge)] }
+        #expect(asked == [item, folder] && remote.trashed == [folder] && remote.failures == [RemoteTrash.Leftover(url: item, reason: .tooLarge).explanation])
         let failed = await FileActions.trashRemotely([item]) { _ in throw RemoteCommandError.notConnected }
         #expect(failed.trashed.isEmpty && failed.failures == [RemoteCommandError.notConnected.localizedDescription])
         #expect(try decoy.snapshot() == before)

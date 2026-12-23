@@ -753,7 +753,7 @@ public struct GitClient: Sendable {
             let prefix = place.absolutePath == "/" ? "/" : place.absolutePath + "/"
             // Nil for a path no worktree has, such as `../x`, which only a lying machine lists.
             let items = paths.map { RemotePath(machine: place.machine, absolutePath: prefix + $0)?.url(isDirectory: false) }
-            let left = Set(try await RemoteTrash.trash(items.compactMap(\.self), in: top, skipsFolders: true))
+            let left = Set(try await RemoteTrash.trash(items.compactMap(\.self), in: top, skipsFolders: true).map(\.url))
             leftovers.paths = zip(paths, items).compactMap { path, item in item.map(left.contains) ?? true ? path : nil }
             return leftovers
         }
