@@ -3,6 +3,7 @@ import AppKit
 import ArchipelCore
 import EditorUI
 import InspectorUI
+import RemoteFolderKit
 import SwiftUI
 import TipKit
 
@@ -140,6 +141,7 @@ struct PaneTabBar: View {
                                 TabButton(
                                     tab: tab,
                                     session: session(of: tab),
+                                    isRemote: worktree.path.isRemote,
                                     subtitle: subtitles[tab.id],
                                     isSelected: tab.id == pane.selectedTab?.id,
                                     isActive: isActive,
@@ -329,23 +331,28 @@ struct PaneTabBar: View {
         }
         if case .file(let url) = tab.content {
             Divider()
-            Button("Show in Finder", systemImage: "folder") { model.revealInFinder(url) }
-            if let editor = model.preferredEditor {
-                Button("Open in \(editor.name)", systemImage: "chevron.left.forwardslash.chevron.right") { model.openInEditor(url) }
+            if !url.isRemote {
+                Button("Show in Finder", systemImage: "folder") { model.revealInFinder(url) }
+                if let editor = model.preferredEditor {
+                    Button("Open in \(editor.name)", systemImage: "chevron.left.forwardslash.chevron.right") { model.openInEditor(url) }
+                }
+                // A file from a clone nobody has read may run when opened; those are shown instead.
+                Button("Open in Default App", systemImage: "arrow.up.forward.app") { InspectorFileOpen.openOrReveal([url]) }
             }
-            // A file from a clone nobody has read may run when opened; those are shown instead.
-            Button("Open in Default App", systemImage: "arrow.up.forward.app") { InspectorFileOpen.openOrReveal([url]) }
-            Button("Copy Path", systemImage: "document.on.document") { model.copyToPasteboard(url.path) }
+            Button("Copy Path", systemImage: "document.on.document") { model.copyToPasteboard(url.pathOnItsMachine) }
         }
         if case .diff(let path, _) = tab.content {
             let url = worktree.path.appending(path: path)
             Divider()
-            Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
-                // A deleted file has nothing to open or reveal.
-                .disabled(!FileManager.default.fileExists(atPath: url.path))
-            Button("Show in Finder", systemImage: "folder") { model.revealInFinder(url) }
-                .disabled(!FileManager.default.fileExists(atPath: url.path))
-            Button("Copy Path", systemImage: "document.on.document") { model.copyToPasteboard(url.path) }
+            // The editor only opens files of this Mac so far.
+            if !url.isRemote {
+                Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
+                    // A deleted file has nothing to open or reveal.
+                    .disabled(!FileManager.default.fileExists(atPath: url.path))
+                Button("Show in Finder", systemImage: "folder") { model.revealInFinder(url) }
+                    .disabled(!FileManager.default.fileExists(atPath: url.path))
+            }
+            Button("Copy Path", systemImage: "document.on.document") { model.copyToPasteboard(url.pathOnItsMachine) }
         }
         if case .web(let url) = tab.content {
             Divider()
@@ -422,6 +429,7 @@ private struct TabButton: View {
     let tab: ArchipelCore.Tab
     /// The session a session tab shows; nil for every other kind of tab.
     let session: Session?
+    let isRemote: Bool
     /// Non-nil when another tab in this pane has the same name.
     let subtitle: String?
     let isSelected: Bool
@@ -446,7 +454,7 @@ private struct TabButton: View {
             let title = session?.displayTitle ?? String(localized: "Session")
             let isChat = session?.effectiveInterface == .acp
             // Off, nothing is bounded, floors included; see `AppModel.boundary(of:in:)`.
-            let isBounded = model.settings.worktreeBoundariesEnabled && session?.boundary == .worktreeOnly
+            let isBounded = model.settings.worktreeBoundariesEnabled && !isRemote && session?.boundary == .worktreeOnly
             let context = model.sessionContexts[id].map { ContextFormat.summary(of: $0, cache: model.promptCaches[id], at: .now) }
             // A chat shows the conversation itself, so the tab only needs to say so where people
             // look for details: the tooltip under the title, not a badge that takes title room.
@@ -468,7 +476,7 @@ private struct TabButton: View {
             return TabLabel(
                 title: url.lastPathComponent,
                 symbol: FileIcon.symbol(for: url.lastPathComponent),
-                detail: url.path,
+                detail: url.pathOnItsMachine,
                 activity: nil,
                 hasUnsavedChanges: model.documents.isDirty(url)
             )

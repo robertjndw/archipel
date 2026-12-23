@@ -50,7 +50,11 @@ struct RemoteMachinesSettingsView: View {
         .formStyle(.grouped)
         .sheet(item: $sheet) { target in
             switch target {
-            case .add: AddMachineSheet(store: store)
+            case .add:
+                AddMachineSheet(store: store) { [model] machine in
+                    // The active main window, which is behind this one.
+                    model.activeWindow.addRemoteProject(on: machine)
+                }
             case .edit(let machine): EditMachineSheet(store: store, machine: machine)
             case .remove(let machine): RemoveMachineSheet(store: store, machine: machine)
             case .question(let machine): ConnectMachineSheet(name: machine.name, connection: store.connection(to: machine))

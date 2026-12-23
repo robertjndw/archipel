@@ -29,8 +29,8 @@
 		AA0000000000000000000114 /* ArchipelCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020F /* ArchipelCore */; };
 		AA0000000000000000000115 /* RemoteFolderKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000210 /* RemoteFolderKit */; };
 		AA0000000000000000000116 /* archipel-askpass in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000308 /* archipel-askpass */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
-		AA0000000000000000000118 /* archipel-relay in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000309 /* archipel-relay */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		AA0000000000000000000117 /* RemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000211 /* RemoteKit */; };
+		AA0000000000000000000118 /* archipel-relay in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000309 /* archipel-relay */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		FD60AF0230D9829B00227E8A /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD60AF0130D9829B00227E8A /* WidgetKit.framework */; };
 		FD60AF0430D9829B00227E8A /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD60AF0330D9829B00227E8A /* SwiftUI.framework */; };
 		FD60AF0F30D9829E00227E8A /* ArchipelLiveActivityExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = FD60AEFF30D9829B00227E8A /* ArchipelLiveActivityExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -931,31 +931,11 @@
 			};
 			name = Debug;
 		};
-		AA0000000000000000000F13 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ENABLE_HARDENED_RUNTIME = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).relay";
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SKIP_INSTALL = YES;
-			};
-			name = Debug;
-		};
 		AA0000000000000000000F11 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ENABLE_HARDENED_RUNTIME = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).askpass";
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SKIP_INSTALL = YES;
-			};
-			name = Release;
-		};
-		AA0000000000000000000F14 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ENABLE_HARDENED_RUNTIME = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).relay";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 			};
@@ -970,6 +950,26 @@
 				SKIP_INSTALL = YES;
 			};
 			name = UITests;
+		};
+		AA0000000000000000000F13 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).relay";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		AA0000000000000000000F14 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).relay";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
 		};
 		AA0000000000000000000F15 /* UITests */ = {
 			isa = XCBuildConfiguration;

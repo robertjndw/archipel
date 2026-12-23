@@ -2,6 +2,7 @@ import AgentKit
 import ArchipelCore
 import EditorUI
 import SwiftUI
+import RemoteKit
 import TerminalKit
 import UISupport
 
@@ -513,6 +514,11 @@ private struct SessionContent: View {
                     // A new identity per session, so SwiftUI swaps the hosted
                     // terminal view instead of reusing one representable.
                     .id(sessionID)
+                    .overlay {
+                        if let remote = model.remoteSessions[sessionID] {
+                            RemoteSessionLayer(sessionID: sessionID, state: remote)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         TerminalSearchBar(search: terminal.search)
                     }
@@ -582,6 +588,56 @@ private struct SessionContent: View {
             .animation(reduceMotion ? nil : Motion.hover, value: signIn?.terminal.id)
             .animation(reduceMotion ? nil : Motion.hover, value: signIn?.exitCode)
         }
+    }
+}
+
+/// What lies over the terminal of a session on another machine: everything until it first shows
+/// something, and after that only what is wrong.
+private struct RemoteSessionLayer: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    let sessionID: Session.ID
+    let state: RemoteSessionState
+    /// Stays while the next try runs, or the pane would switch back and forth with every one.
+    @State private var failure: String?
+
+    var body: some View {
+        let phase = model.remoteMachines.phase(of: state.machine)
+        let background = model.terminalColors.map { Color($0.background) } ?? .black
+        ZStack {
+            if state.stage == .connecting {
+                RemoteSessionPlaceholder(machineName: name, failure: failure, connect: connect)
+                    .background(background)
+            } else {
+                RemoteSessionOverlay(obstacle: obstacle(in: phase), machineName: name, background: background, connect: connect) {
+                    model.reclaimRemoteSession(sessionID)
+                }
+            }
+        }
+        .onChange(of: phase, initial: true) {
+            switch phase {
+            case .waiting(_, let error), .failed(let error): failure = error.localizedDescription
+            case .connected: failure = nil
+            case .idle, .connecting, .installing: break
+            }
+        }
+    }
+
+    private var name: String { model.remoteMachines.machine(state.machine)?.name ?? String(localized: "The machine") }
+
+    private func obstacle(in phase: RemoteMachine.Phase) -> RemoteSessionObstacle? {
+        if state.stage == .takenOver { return .openElsewhere }
+        return switch phase {
+        case .connected: nil
+        case .connecting, .installing, .waiting: .reconnecting
+        case .idle, .failed: .needsConnecting
+        }
+    }
+
+    private func connect() {
+        guard let machine = model.remoteMachines.machine(state.machine) else { return }
+        failure = nil
+        window.connect(to: machine)
     }
 }
 

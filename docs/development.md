@@ -58,9 +58,9 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
   `InspectorUI` (the Files and Changes sidebar), `EditorUI` (the file editor
   and the side-by-side diff view; syntax highlighting comes from highlight.js
   through the HighlighterSwift package), `RemoteFolderKit` (URLs for folders on another
-  machine), `RemoteKit` (the ssh connection to one), `UISupport` (view helpers those two
-  share) and the `archipel-hook` and `archipel-cli` helpers, which agents and
-  terminals call. Run `swift test` here. `editor-demo` opens an editor or diff
+  machine and commands run there), `RemoteKit` (the ssh connection to one and its
+  terminals), `UISupport` (view helpers those two share) and the `archipel-hook` and
+  `archipel-cli` helpers, which agents and terminals call. Run `swift test` here. `editor-demo` opens an editor or diff
   in a window of its own.
 - `ArchipelUITests/` - end-to-end tests that drive the real app against a
   throwaway workspace and fixture git repositories. Run them with

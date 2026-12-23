@@ -35,12 +35,9 @@ extension AppModel {
         for machine in remoteMachines.machines where used.contains(machine.id) { remoteMachines.connect(machine, asking: false) }
     }
 
-    /// The machine a worktree is on, also when it is no longer in the list.
-    func machineID(of folder: URL) -> Machine.ID? { RemotePath(folder)?.machine }
-
     /// Catches up with a machine that is there again.
     func machineConnected(_ id: Machine.ID) {
-        let worktrees = workspace.allWorktrees.filter { machineID(of: $0.path) == id }
+        let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
         refreshGitStatus(of: worktrees.map(\.id), lookingUpPullRequests: false)
         refreshWorktreeDiscovery()
         // Not only those on screen. The others went on working too, and their rows should say how far
@@ -127,8 +124,15 @@ extension AppModel {
     private func runningSession(of id: Session.ID, on remote: RemoteMachine, system: RemoteSystem, at place: RemotePath) async throws -> String {
         guard let session = workspace.session(id: id) else { throw CancellationError() }
         if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.sessions().contains(where: { $0.id == known && $0.isOurs }) {
+            let last = remoteMachines.lastSeen(known)
             apply(.launched, to: id)
             apply(.sessionStarted, to: id)
+            if let reason = last?.asks {
+                // Partial, so that nobody approves from a notification what they can't see in full.
+                apply(.attentionRequested(reason, message: last?.message, isPartial: true), to: id)
+            } else if last?.isWorking == true {
+                apply(.activity, to: id)
+            }
             return known
         }
         let command = try remoteCommand(for: session, system: system, at: place)
@@ -195,6 +199,14 @@ extension AppModel {
         }
     }
 
+    /// Runs with every change of a session's status.
+    func noteRemoteStatus(_ activity: SessionActivity, of id: Session.ID) {
+        guard let state = remoteSessions[id], state.stage == .shown, let session = workspace.session(id: id)?.remoteID else { return }
+        let asks: AttentionReason? = if case .needsAttention(let reason) = activity.status { reason } else { nil }
+        let isWorking = activity.status == .working
+        remoteMachines.note(asks == nil && !isWorking ? nil : .init(isWorking: isWorking, asks: asks, message: activity.lastMessage), for: session)
+    }
+
     /// The program in the terminal ended, which for a remote session has several meanings. True when
     /// it isn't the end of the session.
     func remoteSurfaceEnded(_ id: Session.ID, exitCode: UInt32) -> Bool {
@@ -244,7 +256,7 @@ extension AppModel {
 
     private func forgetRemoteID(of id: Session.ID) {
         guard let session = workspace.session(id: id), let remoteID = session.remoteID,
-              let machine = workspace.worktree(containing: id).flatMap({ machineID(of: $0.path) })
+              let machine = workspace.worktree(containing: id).flatMap(\.path.machineID)
         else { return }
         endRemoteSession(id, remoteID: remoteID, on: machine)
         mutate { $0.updateSession(id: id) { $0.remoteID = nil } }

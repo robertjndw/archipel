@@ -2,6 +2,7 @@ import AgentKit
 import ArchipelCore
 import ChatUI
 import InspectorUI
+import RemoteFolderKit
 import SwiftUI
 import TerminalKit
 
@@ -76,6 +77,10 @@ struct AppActions {
         // The folder picker is presented by the window. Asked for with that closed, it would
         // spring up whenever the window is next opened.
         if window.readyForSheet() { window.isAddingProject = true }
+    }
+
+    func addRemoteProject() {
+        window.addRemoteProject()
     }
 
     func cloneRepository() {
@@ -479,6 +484,9 @@ private struct FileMenuItems: View {
         Divider()
         Button("Add Project…", systemImage: "folder.badge.plus") { actions.addProject() }
             .keyboardShortcut("o", modifiers: [.command, .shift])
+        if model.settings.remoteMachinesEnabled {
+            Button("Add Remote Project…", systemImage: RemoteMachinesFeaturePreview.symbolName) { actions.addRemoteProject() }
+        }
         Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square") { actions.cloneRepository() }
             .keyboardShortcut("o", modifiers: [.command, .option, .shift])
         Button("New Island…", systemImage: "plus.square.on.square") {
@@ -759,7 +767,8 @@ private struct ProjectMenuItems: View {
             if let worktree { model.openInEditor(worktree.path) }
         }
         .keyboardShortcut("e", modifiers: [.command, .shift])
-        .disabled(worktree == nil || model.preferredEditor == nil)
+        // Disabled and not left out for a remote one: the menu bar keeps its items.
+        .disabled(worktree == nil || worktree?.path.isRemote == true || model.preferredEditor == nil)
         Divider()
         Button("New Worktree", systemImage: "plus.square.dashed") { actions.startWorktree() }
             .keyboardShortcut("n", modifiers: [.command, .option])

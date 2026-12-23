@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import GitKit
+import RemoteFolderKit
 import SwiftUI
 
 /// One worktree in the sidebar. Everything it shows comes from `WorktreeRowContent`; this only lays it
@@ -97,7 +98,8 @@ struct SidebarWorktreeRow: View {
         .padding(.leading, Self.indent)
         .padding(.vertical, density.rowPadding)
         .help(hiddenMessage ?? "")
-        .opacity(isMissing || isArchiving ? 0.6 : 1)
+        .opacity(isMissing || isArchiving || isOutOfReach ? 0.6 : 1)
+        .animation(reduceMotion ? nil : Motion.crossfade, value: isOutOfReach)
         .animation(reduceMotion ? nil : Motion.hover, value: isArchiving)
         // As for the project headers: a project drag passing over must not leave the row hovered.
         .onHover { isHovered = $0 && reorder?.lifted == nil }
@@ -107,6 +109,9 @@ struct SidebarWorktreeRow: View {
     }
 
     private var isMissing: Bool { model.missingWorktrees.contains(worktree.id) }
+
+    /// Its machine isn't connected.
+    private var isOutOfReach: Bool { window?.machinePresence.isAway(worktree.path.machineID) == true }
 
     /// On its way out: nothing can be started in it any more.
     private var isArchiving: Bool { model.archivingWorktrees.contains(worktree.id) }
@@ -528,7 +533,8 @@ struct SidebarWorktreeMenu: View {
         var entries: [SidebarMenuEntry] = []
         // Sessions, scripts and the folder actions all need the folder to be there.
         let isMissing = model.missingWorktrees.contains(worktree.id)
-        if isMissing {
+        // The panel it opens shows the folders of this Mac.
+        if isMissing, !worktree.path.isRemote {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Locate Folder…"), symbol: "questionmark.folder") {
                 model.locateFolder(of: worktree.id)
             }))
@@ -688,9 +694,11 @@ struct SidebarBatchMenu: View {
             }
         }
         if pullable > 0 || pushable > 0 { Divider() }
-        Button("Show in Finder", systemImage: "folder") { model.revealInFinder(worktrees.map(\.path)) }
+        if !worktrees.contains(where: \.path.isRemote) {
+            Button("Show in Finder", systemImage: "folder") { model.revealInFinder(worktrees.map(\.path)) }
+        }
         Button("Copy Paths", systemImage: "document.on.document") {
-            model.copyToPasteboard(worktrees.map(\.path.path).joined(separator: "\n"))
+            model.copyToPasteboard(worktrees.map(\.path.pathOnItsMachine).joined(separator: "\n"))
         }
         let branches = worktrees.compactMap(\.branch)
         if !branches.isEmpty {

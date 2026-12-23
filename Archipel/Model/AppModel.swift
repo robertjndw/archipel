@@ -1126,7 +1126,9 @@ final class AppModel {
     @discardableResult
     private func insertProject(folder: URL, to islandID: Island.ID?, in window: WindowPlace.ID) -> Project {
         let main = Worktree(path: folder, isMain: true)
-        let project = Project(name: folder.lastPathComponent, folderURL: folder, worktrees: [main])
+        // The root folder of a machine has no name of its own.
+        let machine = folder.pathOnItsMachine == "/" ? folder.machineID.flatMap(remoteMachines.machine) : nil
+        let project = Project(name: machine?.name ?? folder.lastPathComponent, folderURL: folder, worktrees: [main])
         // An island deleted while git was asked falls back to the one the window shows, and a window
         // closed meanwhile to the active one's.
         let shown = (self.window(id: window) ?? activeWindow).selectedIsland
@@ -2419,6 +2421,7 @@ final class AppModel {
         // re-render every view that reads `activities`.
         guard activity != before, let subject = attentionSubject(id) else { return }
         activities[id] = activity
+        noteRemoteStatus(activity, of: id)
         // Before `notify`, which looks for the line this starts.
         if activity.lastMessage != before.lastMessage { attentionMessageChanged(of: id, to: activity) }
         scheduleSubagentExpiry()
@@ -2640,7 +2643,7 @@ final class AppModel {
         let sessionsBefore = workspace.allSessionIDs
         let filesBefore = openFileURLs
         let remoteBefore = workspace.allWorktrees.filter(\.path.isRemote).flatMap { worktree in
-            worktree.sessions.map { (id: $0.id, remoteID: $0.remoteID, machine: machineID(of: worktree.path)) }
+            worktree.sessions.map { (id: $0.id, remoteID: $0.remoteID, machine: worktree.path.machineID) }
         }
         change(&workspace)
         syncWindowModels()

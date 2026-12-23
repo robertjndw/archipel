@@ -2,156 +2,46 @@ import RemoteKit
 import SwiftUI
 import UISupport
 
-/// Adds a machine by connecting to it once. It only joins the list when that worked, so whoever
-/// cancels on the way leaves nothing in Archipel.
-struct AddMachineSheet: View {
+/// Connects to a machine that isn't in the list yet. It only joins the list when that worked, so
+/// whoever cancels on the way leaves nothing in Archipel.
+@Observable
+final class NewMachineAttempt {
     let store: RemoteMachineStore
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var host = ""
+    var host = "" {
+        didSet { if host != oldValue { failure = nil } }
+    }
     /// Nil while the name follows the host.
-    @State private var typedName: String?
-    @State private var suggestions: [String] = []
-    @State private var connection: MachineConnection?
-    @State private var attempt: Task<Void, Never>?
-    @State private var secret = ""
-    @State private var failure: String?
-    @State private var added: Added?
-    @FocusState private var isHostFocused: Bool
+    private var typedName: String?
+    var secret = ""
+    private(set) var connection: MachineConnection?
+    private(set) var failure: String?
+    private(set) var added: Added?
+    @ObservationIgnored private var task: Task<Void, Never>?
 
-    private struct Added: Equatable {
-        let name: String
+    struct Added {
+        let machine: Machine
         let system: RemoteSystem
     }
 
-    private enum Step: Equatable {
-        case form, connecting, asking(MachineConnection.Asked.ID), added
+    init(store: RemoteMachineStore) {
+        self.store = store
     }
 
-    private var step: Step {
-        if added != nil { return .added }
-        guard let connection else { return .form }
-        return connection.asked.map { .asking($0.id) } ?? .connecting
-    }
+    var trimmedHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var trimmedHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private var name: String {
+    /// What the machine will be called.
+    var name: String {
         let typed = typedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return typed.isEmpty ? MachineFields.name(for: trimmedHost) : typed
     }
 
-    var body: some View {
-        ZStack {
-            switch step {
-            case .form:
-                form.transition(.opacity)
-            case .connecting, .asking:
-                if let connection {
-                    MachineConnectingSteps(connection: connection, name: name, secret: $secret)
-                        .transition(.opacity)
-                }
-            case .added:
-                if let added { addedStep(added).transition(.opacity) }
-            }
-        }
-        .animation(reduceMotion ? nil : Motion.crossfade, value: step)
-        .frame(width: SheetLayout.width, height: SheetLayout.machineHeight)
-        .navigationTitle("Add Machine")
-        .toolbar {
-            if added == nil {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .untinted()
-                        .accessibilityIdentifier("settings.remoteMachines.sheet.cancel")
-                }
-            }
-            ToolbarItem(placement: .confirmationAction) { confirmButton }
-        }
-        .sheetButtons()
-        .task { suggestions = await RemoteMachineStore.configuredHosts() }
-        .onDisappear(perform: stop)
+    /// The text of the name field. The system also writes it back unchanged, which is no edit.
+    var nameText: String {
+        get { typedName ?? MachineFields.name(for: trimmedHost) }
+        set { if newValue != nameText { typedName = newValue } }
     }
 
-    // MARK: Steps
-
-    private var form: some View {
-        Form {
-            Section {
-                TextField("Host", text: $host, prompt: Text("user@host"))
-                    .focused($isHostFocused)
-                    .textInputSuggestions {
-                        ForEach(matches, id: \.self) { Text(verbatim: $0).textInputCompletion($0) }
-                    }
-                    .accessibilityIdentifier("settings.remoteMachines.sheet.host")
-                    .onChange(of: host) { failure = nil }
-                TextField("Name", text: nameField)
-                    .accessibilityIdentifier("settings.remoteMachines.sheet.name")
-            } footer: {
-                if let failure {
-                    SheetFailureLabel(failure)
-                        .accessibilityIdentifier("settings.remoteMachines.sheet.failure")
-                } else {
-                    Text("Enter user@host or a name from your ssh config. Archipel connects with your ssh keys and settings.")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .onAppear { isHostFocused = true }
-    }
-
-    private func addedStep(_ added: Added) -> some View {
-        MachineStep(
-            symbolName: "checkmark.circle.fill", symbolStyle: AnyShapeStyle(.green),
-            title: String(localized: "\(added.name) is connected"), message: added.system.summary
-        ) {
-            Text("You can't open projects on it yet. That comes in a later version.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityIdentifier("settings.remoteMachines.sheet.added")
-        // Escape should close the sheet here too, and there is no Cancel button left to take it.
-        .background {
-            Button("Close") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .opacity(0)
-                .accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder
-    private var confirmButton: some View {
-        if added != nil {
-            Button("Done") { dismiss() }
-                .accessibilityIdentifier("settings.remoteMachines.sheet.done")
-        } else if let connection {
-            MachineAnswerButton(connection: connection, secret: $secret)
-        } else {
-            Button(failure == nil ? "Connect" : "Try Again", action: connect)
-                .disabled(trimmedHost.isEmpty)
-                .accessibilityIdentifier("settings.remoteMachines.sheet.connect")
-        }
-    }
-
-    // MARK: Fields
-
-    /// The system also writes the text back unchanged, which is no edit.
-    private var nameField: Binding<String> {
-        Binding { typedName ?? MachineFields.name(for: trimmedHost) } set: { new in
-            if new != typedName ?? MachineFields.name(for: trimmedHost) { typedName = new }
-        }
-    }
-
-    private var matches: [String] {
-        guard !trimmedHost.isEmpty else { return suggestions }
-        return suggestions.filter { $0.localizedCaseInsensitiveContains(trimmedHost) && $0 != trimmedHost }
-    }
-
-    // MARK: Connecting
-
-    private func connect() {
+    func connect() {
         guard connection == nil else { return }
         let destination: SSHDestination
         switch MachineFields.destination(trimmedHost, in: store) {
@@ -164,12 +54,12 @@ struct AddMachineSheet: View {
         let machine = Machine(name: name, destination: destination)
         let connection = MachineConnection(machine)
         self.connection = connection
-        attempt = Task {
+        task = Task {
             do {
                 let system = try await connection.connectAndWait()
                 guard !Task.isCancelled else { return }
                 store.add(machine, connection: connection)
-                added = Added(name: machine.name, system: system)
+                added = Added(machine: machine, system: system)
             } catch {
                 // Otherwise it keeps trying in the background, although the machine was never added.
                 connection.disconnect()
@@ -180,9 +70,162 @@ struct AddMachineSheet: View {
         }
     }
 
-    private func stop() {
-        attempt?.cancel()
-        if added == nil { connection?.disconnect() }
+    /// Back to the form, with what was typed. Does nothing once the machine is in the list.
+    func stop() {
+        guard added == nil else { return }
+        task?.cancel()
+        connection?.disconnect()
+        connection = nil
+    }
+
+    #if DEBUG
+    init(previewing host: String, failure: RemoteError? = nil, connection: MachineConnection? = nil, system: RemoteSystem? = nil) {
+        store = RemoteMachineStore(preview: [])
+        self.host = host
+        self.failure = failure?.localizedDescription
+        self.connection = connection
+        added = system.map { Added(machine: .preview(MachineFields.name(for: host), host), system: $0) }
+    }
+    #endif
+}
+
+/// Asks for the host and name of a new machine.
+struct NewMachineForm: View {
+    @Bindable var attempt: NewMachineAttempt
+    @State private var suggestions: [String] = []
+    @FocusState private var isHostFocused: Bool
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Host", text: $attempt.host, prompt: Text("user@host"))
+                    .focused($isHostFocused)
+                    .textInputSuggestions {
+                        ForEach(matches, id: \.self) { Text(verbatim: $0).textInputCompletion($0) }
+                    }
+                    .accessibilityIdentifier("settings.remoteMachines.sheet.host")
+                TextField("Name", text: $attempt.nameText)
+                    .accessibilityIdentifier("settings.remoteMachines.sheet.name")
+            } footer: {
+                if let failure = attempt.failure {
+                    SheetFailureLabel(failure)
+                        .accessibilityIdentifier("settings.remoteMachines.sheet.failure")
+                } else {
+                    Text("Enter user@host or a name from your ssh config. Archipel connects with your ssh keys and settings.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { isHostFocused = true }
+        .task { suggestions = await RemoteMachineStore.configuredHosts() }
+    }
+
+    private var matches: [String] {
+        let host = attempt.trimmedHost
+        guard !host.isEmpty else { return suggestions }
+        return suggestions.filter { $0.localizedCaseInsensitiveContains(host) && $0 != host }
+    }
+}
+
+/// The button that goes with `NewMachineForm` and the steps after it.
+struct NewMachineButton: View {
+    @Bindable var attempt: NewMachineAttempt
+
+    var body: some View {
+        if let connection = attempt.connection {
+            MachineAnswerButton(connection: connection, secret: $attempt.secret)
+        } else {
+            Button(attempt.failure == nil ? "Connect" : "Try Again") { attempt.connect() }
+                .disabled(attempt.trimmedHost.isEmpty)
+                .accessibilityIdentifier("settings.remoteMachines.sheet.connect")
+        }
+    }
+}
+
+/// Adds a machine from Settings.
+struct AddMachineSheet: View {
+    /// Goes on to pick a folder on the new machine. Nil offers no such thing.
+    var addProject: ((Machine.ID) -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var attempt: NewMachineAttempt
+
+    init(store: RemoteMachineStore, addProject: ((Machine.ID) -> Void)? = nil) {
+        self.addProject = addProject
+        _attempt = State(initialValue: NewMachineAttempt(store: store))
+    }
+
+    private enum Step: Equatable {
+        case form, connecting, asking(MachineConnection.Asked.ID), added
+    }
+
+    private var step: Step {
+        if attempt.added != nil { return .added }
+        guard let connection = attempt.connection else { return .form }
+        return connection.asked.map { .asking($0.id) } ?? .connecting
+    }
+
+    var body: some View {
+        ZStack {
+            switch step {
+            case .form:
+                NewMachineForm(attempt: attempt).transition(.opacity)
+            case .connecting, .asking:
+                if let connection = attempt.connection {
+                    MachineConnectingSteps(connection: connection, name: attempt.name, secret: $attempt.secret)
+                        .transition(.opacity)
+                }
+            case .added:
+                if let added = attempt.added { addedStep(added).transition(.opacity) }
+            }
+        }
+        .animation(reduceMotion ? nil : Motion.crossfade, value: step)
+        .frame(width: SheetLayout.width, height: SheetLayout.machineHeight)
+        .navigationTitle("Add Machine")
+        .toolbar {
+            if attempt.added == nil {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .untinted()
+                        .accessibilityIdentifier("settings.remoteMachines.sheet.cancel")
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                if attempt.added != nil {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("settings.remoteMachines.sheet.done")
+                } else {
+                    NewMachineButton(attempt: attempt)
+                }
+            }
+        }
+        .sheetButtons()
+        .onDisappear { attempt.stop() }
+    }
+
+    private func addedStep(_ added: NewMachineAttempt.Added) -> some View {
+        MachineStep(
+            symbolName: "checkmark.circle.fill", symbolStyle: AnyShapeStyle(.green),
+            title: String(localized: "\(added.machine.name) is connected"), message: added.system.summary
+        ) {
+            if let addProject {
+                Button("Add Remote Project…") {
+                    dismiss()
+                    addProject(added.machine.id)
+                }
+                .buttonStyle(.link)
+                .accessibilityIdentifier("settings.remoteMachines.sheet.addProject")
+            }
+        }
+        .accessibilityIdentifier("settings.remoteMachines.sheet.added")
+        // Escape should close the sheet here too, and there is no Cancel button left to take it.
+        .background {
+            Button("Close") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -280,11 +323,8 @@ struct EditMachineSheet: View {
 #if DEBUG
 extension AddMachineSheet {
     fileprivate init(previewing host: String, failure: RemoteError? = nil, connection: MachineConnection? = nil, system: RemoteSystem? = nil) {
-        self.init(store: RemoteMachineStore(preview: []))
-        _host = State(initialValue: host)
-        _failure = State(initialValue: failure?.localizedDescription)
-        _connection = State(initialValue: connection)
-        _added = State(initialValue: system.map { Added(name: MachineFields.name(for: host), system: $0) })
+        addProject = { _ in }
+        _attempt = State(initialValue: NewMachineAttempt(previewing: host, failure: failure, connection: connection, system: system))
     }
 }
 

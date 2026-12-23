@@ -1,4 +1,5 @@
 import AppKit
+import ArchipelCore
 import Foundation
 import Network
 import Observation
@@ -25,6 +26,18 @@ final class RemoteMachineStore {
         didSet { defaults.set(ending, forKey: Key.ending) }
     }
 
+    /// What a session was last known to be doing. It reports each change once, so an agent that
+    /// was waiting for the user when the app was quit would look idle after the next launch.
+    struct LastSeen: Codable, Equatable {
+        var isWorking = false
+        var asks: AttentionReason?
+        var message: String?
+    }
+
+    @ObservationIgnored private var lastSeen: [String: LastSeen] {
+        didSet { defaults.set(try? JSONEncoder().encode(lastSeen), forKey: Key.lastSeen) }
+    }
+
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
     @ObservationIgnored private var followers: [Machine.ID: Task<Void, Never>] = [:]
@@ -32,6 +45,7 @@ final class RemoteMachineStore {
     private enum Key {
         static let machines = "settings.remoteMachines"
         static let ending = "remoteMachines.endingSessions"
+        static let lastSeen = "remoteMachines.lastSeen"
     }
 
     /// Decodes to nothing instead of failing, so one damaged entry does not take the others along.
@@ -46,6 +60,7 @@ final class RemoteMachineStore {
         var ids: Set<Machine.ID> = []
         machines = entries.compactMap(\.machine).filter { ids.insert($0.id).inserted }
         ending = defaults.dictionary(forKey: Key.ending) as? [String: [String]] ?? [:]
+        lastSeen = defaults.data(forKey: Key.lastSeen).flatMap { try? JSONDecoder().decode([String: LastSeen].self, from: $0) } ?? [:]
     }
 
     // MARK: The list
@@ -132,7 +147,10 @@ final class RemoteMachineStore {
                 RemoteCommandRunners.register(remote.commandRunner, for: id)
                 let home = try? await RemoteFolderListing.resolve(on: id)
                 guard !Task.isCancelled, let self else { return }
-                if let home, homes[id] != home { homes[id] = home }
+                if let home {
+                    if homes[id] != home { homes[id] = home }
+                    RemoteHomes.shared.set(home)
+                }
                 for session in ending[id.uuidString] ?? [] { endSession(session, on: id) }
                 onConnected(id)
             }
@@ -141,10 +159,18 @@ final class RemoteMachineStore {
 
     // MARK: Sessions
 
+    func lastSeen(_ session: String) -> LastSeen? { lastSeen[session] }
+
+    /// Nil for a session that is over or has nothing to come back to.
+    func note(_ state: LastSeen?, for session: String) {
+        if lastSeen[session] != state { lastSeen[session] = state }
+    }
+
     func isEnding(_ session: String) -> Bool { ending.values.contains { $0.contains(session) } }
 
     /// Ends a session on the machine, or as soon as there is a connection again.
     func endSession(_ session: String, on id: Machine.ID) {
+        note(nil, for: session)
         guard machine(id) != nil else { return }
         let key = id.uuidString
         if !(ending[key] ?? []).contains(session) { ending[key, default: []].append(session) }
@@ -210,6 +236,7 @@ final class RemoteMachineStore {
         self.defaults = defaults
         machines = connections.map(\.machine)
         ending = [:]
+        lastSeen = [:]
         self.connections = Dictionary(uniqueKeysWithValues: connections.map { ($0.machine.id, $0) })
     }
     #endif
