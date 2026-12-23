@@ -1,4 +1,5 @@
 test {
+    _ = @import("sys.zig");
     _ = @import("frame.zig");
     _ = @import("queue.zig");
     _ = @import("flow.zig");
