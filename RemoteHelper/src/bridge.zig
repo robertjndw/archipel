@@ -133,6 +133,8 @@ const Bridge = struct {
     /// The connection that read last. The next one goes first, or the first few
     /// downloads would use up all of `dial_credit` every time.
     last_reader: u32 = 0,
+    /// The same for what they send here, ahead of what is typed into a terminal.
+    dial_window: flow.Window = .init(forward_mod.shared_window),
     idle_timeout: i64 = 10_000,
     last_heard: i64,
 
@@ -314,6 +316,7 @@ const Bridge = struct {
                 .max_payload = frame.max_payload,
                 .hook = self.hookPath(arena),
             });
+            try self.grantDials(forward_mod.shared_window);
             return;
         }
         switch (f.type) {
@@ -325,6 +328,16 @@ const Bridge = struct {
             .dial => self.dial(arena, f) catch |err| self.refuse(f.channel, err),
             .ports => self.ports(arena, f) catch |err| self.refuse(f.channel, err),
             .window => if (f.channel == 0) try self.dial_credit.grant(try size(f)) else try self.pass(f),
+            .data => {
+                // Also for a connection that was refused or has just ended. Returned
+                // at once: going by when it could be passed on, a few servers that
+                // stopped reading would hold all of it.
+                if (f.flags == frame.data_dialed) {
+                    try self.dial_window.received(f.payload.len);
+                    if (self.dial_window.consumed(f.payload.len)) |n| try self.grantDials(n);
+                }
+                try self.pass(f);
+            },
             else => try self.pass(f),
         }
     }
@@ -460,6 +473,7 @@ const Bridge = struct {
             },
             .dial => |*d| switch (f.type) {
                 .data => {
+                    if (f.flags != frame.data_dialed) return error.BadFrame;
                     try d.receive(self.gpa, f.payload);
                     try self.flushDial(ch, d);
                 },
@@ -602,6 +616,12 @@ const Bridge = struct {
             opened.close();
             return err;
         };
+    }
+
+    fn grantDials(self: *Bridge, n: u32) !void {
+        var buf: [4]u8 = undefined;
+        std.mem.writeInt(u32, &buf, n, .little);
+        try frame.append(&self.wire, self.gpa, .window, 0, 0, &buf);
     }
 
     /// Ids only grow, and channels are kept in the order they were opened.

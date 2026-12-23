@@ -7,6 +7,8 @@ import Synchronization
 /// Both directions end separately, as TCP's do. Nothing here waits: what can't be passed on stays
 /// within the window its sender has, so a page that stops reading only ever holds up itself.
 final class ForwardedConnection: LinkChannel {
+    /// The helper's is the same, which is why what the browser says first doesn't have to wait for
+    /// its answer. That would cost every new connection another round trip.
     static let window = 256 * 1024
 
     private enum Stage {
@@ -37,6 +39,16 @@ final class ForwardedConnection: LinkChannel {
         var isShut = false
         var credit = Credit()
         var oursEnded = false
+        /// In line for a turn to send. Nobody asks the socket until then, or it would be asked without end.
+        var isWaiting = false
+
+        /// Whether there is any use in reading what the browser sends.
+        var mayRead: Bool {
+            switch stage {
+            case .dialing, .open: !oursEnded && !isWaiting && credit.available > 0
+            case .waiting, .dropped, .over: false
+            }
+        }
     }
 
     /// The port over there.
@@ -83,6 +95,8 @@ final class ForwardedConnection: LinkChannel {
             let request = DialRequest(port: port, host: host.rawValue, window: UInt32(Self.window))
             guard let body = try? Wording.encode(request), let channel = try? link.open(self, .dial, body) else { return false }
             (state.link, state.arrivals, state.channel, state.stage) = (link, arrivals, channel, .dialing)
+            state.credit.grant(UInt32(Self.window))
+            state.reader.watch(true)
             return true
         }
     }
@@ -130,27 +144,45 @@ final class ForwardedConnection: LinkChannel {
 
     private func canRead() {
         change { state in
-            guard case .open = state.stage, let socket = state.socket, let link = state.link else { return state.reader.watch(false) }
-            // A few pieces, and then the other connections get their turn.
-            for _ in 0..<4 where !state.oursEnded && state.credit.available > 0 {
-                var bytes = Data(count: min(state.credit.available, Frame.dataChunk))
-                let count = bytes.withUnsafeMutableBytes { read(socket.descriptor, $0.baseAddress, $0.count) }
-                guard count >= 0 else {
-                    if errno == EAGAIN || errno == EINTR { break }
-                    return drop(&state)
-                }
-                if count == 0 {
-                    state.oursEnded = true
-                    link.send(.eof, channel: state.channel)
-                } else {
-                    state.credit.spend(count)
-                    link.send(.data, channel: state.channel, bytes.prefix(count))
-                }
+            guard state.mayRead, let link = state.link else { return state.reader.watch(false) }
+            // One piece, and then the other connections get their turn.
+            let allowed = link.forwarding.take(min(state.credit.available, Frame.dataChunk), for: self)
+            guard allowed > 0 else {
+                state.isWaiting = true
+                return state.reader.watch(false)
             }
-            // Asked again only once something can be done with the answer, or it would be asked without end.
-            state.reader.watch(!state.oursEnded && state.credit.available > 0)
-            endIfDone(&state)
+            read(&state, upTo: allowed, on: link)
         }
+    }
+
+    /// `allowed` was taken from `link` for this connection after it had to wait.
+    func hasTurn(_ allowed: Int, on link: Link) {
+        queue.async { [self] in
+            change { state in
+                state.isWaiting = false
+                guard state.link === link, state.mayRead else { return link.forwarding.giveBack(allowed, on: link) }
+                read(&state, upTo: allowed, on: link)
+            }
+        }
+    }
+
+    private func read(_ state: inout State, upTo allowed: Int, on link: Link) {
+        guard let socket = state.socket else { return link.forwarding.giveBack(allowed, on: link) }
+        var bytes = Data(count: min(allowed, state.credit.available))
+        let count = bytes.withUnsafeMutableBytes { Darwin.read(socket.descriptor, $0.baseAddress, $0.count) }
+        let failure = errno
+        link.forwarding.giveBack(allowed - max(count, 0), on: link)
+        if count > 0 {
+            state.credit.spend(count)
+            link.send(.data, channel: state.channel, bytes.prefix(count), flags: Frame.dialed)
+        } else if count == 0 {
+            state.oursEnded = true
+            link.send(.eof, channel: state.channel)
+        } else if failure != EAGAIN, failure != EINTR {
+            return drop(&state)
+        }
+        state.reader.watch(state.mayRead)
+        endIfDone(&state)
     }
 
     // MARK: From the machine
@@ -169,13 +201,14 @@ final class ForwardedConnection: LinkChannel {
             case (.data, _):
                 throw .brokenProtocol("data before a connection")
             case (.dialOK, .dialing):
-                state.credit.grant(try Wording.decode(DialReply.self, from: frame.payload).window)
+                let window = try Wording.decode(DialReply.self, from: frame.payload).window
+                // The rest was there from the start.
+                if window > UInt32(Self.window) { state.credit.grant(window - UInt32(Self.window)) }
                 state.stage = .open
-                state.reader.watch(state.credit.available > 0)
             case (.window, .open):
                 guard let bytes = frame.payload.littleEndian(UInt32.self) else { throw .brokenProtocol("window") }
                 state.credit.grant(bytes)
-                state.reader.watch(!state.oursEnded && state.credit.available > 0)
+                state.reader.watch(state.mayRead)
             case (.eof, .open):
                 state.theirsEnded = true
                 write(&state)
@@ -254,6 +287,52 @@ final class ForwardingWindow: Sendable {
             return window.consume(count)
         }
         if let grant { link.send(.window, channel: 0, .count(grant)) }
+    }
+}
+
+/// What all connections of a link together may have on their way to the machine, which grants it: a
+/// few uploads would otherwise put megabytes in front of what is typed into a terminal. The helper
+/// returns it as soon as it arrives.
+final class ForwardingCredit: Sendable {
+    private struct State {
+        var credit = Credit()
+        /// Who has something to send and found nothing left, in the order of their turns.
+        var line = FIFO<ForwardedConnection>()
+    }
+
+    private let state = Mutex(State())
+
+    /// How many of `wanted` bytes `connection` may send now. With 0 it is in line, and `hasTurn` is called.
+    func take(_ wanted: Int, for connection: ForwardedConnection) -> Int {
+        state.withLock { state in
+            // Whoever comes later goes behind those who wait, also with something left.
+            guard state.line.isEmpty, state.credit.available > 0 else {
+                state.line.append(connection)
+                return 0
+            }
+            let count = min(wanted, state.credit.available)
+            state.credit.spend(count)
+            return count
+        }
+    }
+
+    /// For what was taken and not used.
+    func giveBack(_ count: Int, on link: Link) {
+        if count > 0 { grant(count, on: link) }
+    }
+
+    func grant(_ count: Int, on link: Link) {
+        let turns = state.withLock { state in
+            state.credit.grant(UInt32(clamping: count))
+            var turns: [(ForwardedConnection, Int)] = []
+            while state.credit.available > 0, let next = state.line.popFirst() {
+                let share = min(state.credit.available, Frame.dataChunk)
+                state.credit.spend(share)
+                turns.append((next, share))
+            }
+            return turns
+        }
+        for (connection, share) in turns { connection.hasTurn(share, on: link) }
     }
 }
 

@@ -54,6 +54,17 @@ import Testing
         return visitors
     }
 
+    /// Uploads that go on until their connections are stopped.
+    func endlessUploads(_ count: Int) async throws -> [(visitor: Visitor, work: Task<Void, any Error>)] {
+        var uploads: [(Visitor, Task<Void, any Error>)] = []
+        for _ in 0..<count {
+            let visitor = try await Visitor(here)
+            try await visitor.send("POST /upload HTTP/1.1\r\n\r\n")
+            uploads.append((visitor, Task { while true { try await visitor.send(Data(count: 1 << 20)) } }))
+        }
+        return uploads
+    }
+
     /// Reads the whole response to a plain request and returns the length and hash of its body.
     func download(_ size: Int) async throws -> (count: Int, sha256: String) {
         let visitor = try await Visitor(here)
@@ -242,6 +253,30 @@ struct PortServerTests {
     @Test func aBreakEndsOnlyWhatWasOpen() async throws { try await LocalHelper.run { helper in try await Checks.aBreak(helper.machine) { try await helper.cut() } } }
     @Test func knowsWhoseServerItIs() async throws { try await LocalHelper.run { try await Checks.owners($0.machine) } }
     @Test func onlyLoopbackCanBeReached() async throws { try await LocalHelper.run { try await Checks.refusals($0.machine) } }
+
+    /// The six uploads of one page over 10 Mbit/s.
+    @Test func typingStaysQuickDuringUploads() async throws {
+        try await LocalHelper.run(uplink: 1_250_000) { helper in
+            let served = try await Served(helper.machine)
+            try await helper.machine.createSession(.init(id: "echo", kind: .stdio, argv: ["cat"]))
+            let echo = try await helper.machine.attachStdio("echo")
+            let uploads = try await served.endlessUploads(6)
+            // Until the windows are full.
+            try await Task.sleep(for: .seconds(1))
+            var times: [Duration] = []
+            for _ in 0..<9 {
+                let start = ContinuousClock.now
+                try await echo.send(Data("x".utf8))
+                _ = await echo.next()
+                times.append(ContinuousClock.now - start)
+            }
+            times.sort()
+            print("typing with 6 uploads: median \(times[4]), slowest \(times[8])")
+            #expect(times[4] < .milliseconds(600))
+            uploads.forEach { $0.visitor.stop() }
+            for upload in uploads { _ = await upload.work.result }
+        }
+    }
 }
 
 @MainActor @Suite(

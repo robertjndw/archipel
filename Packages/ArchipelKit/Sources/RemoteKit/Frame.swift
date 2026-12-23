@@ -13,6 +13,8 @@ enum FrameType: UInt8, Sendable {
 
 /// Header, 12 bytes, little endian: u8 type, u8 flags, u16 reserved, u32 channel, u32 payload length.
 struct Frame: Sendable, Equatable {
+    /// `flags` of data for a forwarded connection, which counts against `ForwardingCredit`.
+    static let dialed: UInt8 = 1
     static let headerLength = 12
     static let maxPayload = 256 * 1024
     /// Data is cut far below the limit: while one frame is on the wire no other channel can speak.
