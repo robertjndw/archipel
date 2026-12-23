@@ -119,7 +119,10 @@ public final class GitRelay: Sendable {
 
     /// Like `GitClient.push(in:)`: one branch, never forced, and published to `GitClient.publishRemote`
     /// when it has no upstream yet. The repository's pre-push hook runs, on the machine.
-    public func push(in folder: URL, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+    ///
+    /// Throws before anything is sent when the machine has another branch out than `expected`, or would
+    /// have it go elsewhere.
+    public func push(in folder: URL, expecting expected: GitPushExpectation, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
         try await withRepository(folder, withStatus: true) { place, survey in
             guard let branch = survey.branch else {
                 throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))
@@ -128,6 +131,7 @@ public final class GitRelay: Sendable {
                 throw GitError(message: String(localized: "This branch has no commits to push yet."))
             }
             let plan = try survey.pushPlan(for: branch)
+            try Self.check(plan, of: branch, survey, is: expected)
             let address = try self.approvedAddress(of: plan.remote, forPush: true, for: survey, on: place.machine)
             let store = try await self.store(for: survey, on: place.machine, isAttended: true)
             let tracking = survey.trackingBranches(of: plan.remote)
@@ -157,6 +161,17 @@ public final class GitRelay: Sendable {
                 try await self.recordPush(of: commit, branch, plan, updatesTracking: updates, in: place)
             }
             self.tidyLater(store, Key(machine: place.machine, repository: survey.repository))
+        }
+    }
+
+    /// The machine can say that the branch goes to its upstream, and separately where that is.
+    private static func check(_ plan: GitRelaySurvey.PushPlan, of branch: GitRelayName, _ survey: GitRelaySurvey, is expected: GitPushExpectation) throws {
+        guard expected.branch?.utf8.elementsEqual(branch.text.utf8) == true else {
+            throw GitError(message: String(localized: "The machine is now on the branch \(branch.text), so nothing was pushed. Check it and push again."))
+        }
+        let destination = "\(plan.remote.text)/\(plan.destination.text)"
+        guard survey.status.upstream == expected.upstream, plan.destination == branch || destination.utf8.elementsEqual((expected.upstream ?? "").utf8) else {
+            throw GitError(message: String(localized: "The machine now has \(branch.text) go to \(destination), which isn't what was shown here, so nothing was pushed. Check it and push again."))
         }
     }
 

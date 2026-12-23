@@ -478,8 +478,15 @@ public struct GitClient: Sendable {
     ///
     /// No BatchMode, unlike the unattended fetches: a push is something the user asked for, so an askpass
     /// helper they set up for their key may still show its window.
-    public func push(in folder: URL) async throws {
-        if folder.isRemote { return try await Self.relayed(isAttended: true) { try await $0.push(in: folder) } }
+    ///
+    /// `expected` is what the user was shown. A folder on another machine is not pushed without.
+    public func push(in folder: URL, expecting expected: GitPushExpectation? = nil) async throws {
+        if folder.isRemote {
+            guard let expected else {
+                throw GitError(message: String(localized: "Archipel doesn't know yet which branch the machine is on. Try again in a moment."))
+            }
+            return try await Self.relayed(isAttended: true) { try await $0.push(in: folder, expecting: expected) }
+        }
         let summary = try await tracking(in: folder)
         guard summary.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))

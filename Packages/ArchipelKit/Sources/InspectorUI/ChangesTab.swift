@@ -420,7 +420,8 @@ final class ChangesModel {
 
     func push() {
         guard syncState.canPush else { return }
-        run(.push) { [git, root] in try await git.push(in: root) } onSuccess: { [self] in
+        let expected = GitPushExpectation(status)
+        run(.push) { [git, root] in try await git.push(in: root, expecting: expected) } onSuccess: { [self] in
             // A push can create the remote branch a pull request is opened from.
             await sendOffArrow(.up) { await state.refresh(GitRefreshRequest(readsRemotes: true, pullRequestAge: .zero)) }
         }

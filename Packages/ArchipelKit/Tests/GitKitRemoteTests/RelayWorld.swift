@@ -158,6 +158,14 @@ final class RelayWorld: Sendable {
     }
 }
 
+extension GitRelay {
+    /// Pushes what the machine has out right now, for tests that are about something else.
+    func push(in folder: URL, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+        let status = try await GitClient().status(in: folder)
+        try await push(in: folder, expecting: GitPushExpectation(status), progress: progress)
+    }
+}
+
 /// Gives up after a minute, for a runner that is slow.
 func waitForRelay(_ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(60)

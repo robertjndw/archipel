@@ -64,6 +64,41 @@ import TestSupport
         #expect(world.connections == connections)
     }
 
+    /// The machine is on another branch by the time it is asked, or says so.
+    @Test func onlyTheBranchThatWasShownIsPushed() async throws {
+        let world = try await RelayWorld()
+        try await world.there("git checkout -q -b feature; echo x > x; git add .; git commit -q -m x")
+        let shown = GitPushExpectation(branch: "feature", upstream: nil)
+        try await world.there("git checkout -q main; git merge -q --ff-only feature")
+        let before = try await world.server("for-each-ref"), connections = world.connections
+        await #expect { try await world.relay.push(in: world.repository, expecting: shown) } throws: { $0.localizedDescription.contains("now on the branch main") }
+
+        // The same branch, which would go to another one.
+        try await world.there("git checkout -q feature; git config push.default upstream; git branch -q -u origin/main")
+        await #expect { try await world.relay.push(in: world.repository, expecting: shown) } throws: { $0.localizedDescription.contains("go to origin/main") }
+        try await world.there("git update-ref refs/remotes/origin/feature HEAD~; git branch -q -u origin/feature")
+        let published = GitPushExpectation(try await GitClient().status(in: world.repository))
+        #expect(published == GitPushExpectation(branch: "feature", upstream: "origin/feature"))
+        world.intercept { command, _, run in
+            var output = try await run()
+            if command.relayStep == .survey {
+                // Only the config says otherwise.
+                let text = String(decoding: output.stdout, as: UTF8.self)
+                output.stdout = Data(text.replacing("branch.feature.merge\nrefs/heads/feature", with: "branch.feature.merge\nrefs/heads/main").utf8)
+            }
+            return output
+        }
+        await #expect { try await world.relay.push(in: world.repository, expecting: published) } throws: { $0.localizedDescription.contains("go to origin/main") }
+        world.stopIntercepting()
+        #expect(try await world.server("for-each-ref") == before)
+        #expect(world.connections == connections)
+
+        try await world.relay.push(in: world.repository, expecting: published)
+        #expect(try await world.server("log -1 --format=%s feature") == "x")
+        #expect(try await world.server("log -1 --format=%s main") == "one")
+        await #expect(throws: GitError.self) { try await GitClient().push(in: world.repository) }
+    }
+
     /// Approved for another remote, or for this one before it changed.
     @Test func anApprovalIsForOneRemoteAndItsAddressOfNow() async throws {
         let world = try await RelayWorld()
