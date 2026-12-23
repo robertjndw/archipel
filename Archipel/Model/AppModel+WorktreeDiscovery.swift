@@ -124,7 +124,8 @@ extension AppModel {
     static func aligned(_ entries: [GitWorktreeEntry], to project: Project) -> [GitWorktreeEntry]? {
         var ours: [String: URL] = [:]
         for path in project.dismissedWorktreePaths {
-            ours[resolvedKey(URL(filePath: path, directoryHint: .isDirectory))] = URL(filePath: path, directoryHint: .isDirectory)
+            let folder = RemotePath(pathOfURL: path)?.url(isDirectory: true) ?? URL(filePath: path, directoryHint: .isDirectory)
+            ours[resolvedKey(folder)] = folder
         }
         // Archived ones too, since `untracked` counts them as known by the spelling we keep.
         for worktree in project.archivedWorktrees.map(\.worktree) + project.worktrees { ours[resolvedKey(worktree.path)] = worktree.path }
@@ -144,7 +145,8 @@ extension AppModel {
 
     /// Touches the disk, so keep it out of view bodies.
     static func resolvedKey(_ url: URL) -> String {
-        Project.worktreeKey(url.resolvingSymlinksInPath())
+        // On a machine the paths are resolved over there, before they get here.
+        Project.worktreeKey(url.isRemote ? url : url.resolvingSymlinksInPath())
     }
 
     /// Worktrees worth offering in the sidebar: on disk, not tracked yet, not dismissed.

@@ -23,17 +23,25 @@ extension AppModel {
 
     /// Where a new worktree of this project on `branch` would be created.
     func worktreePath(for project: Project, branch: String) -> URL {
-        WorktreeLocation.path(for: project, branch: branch, defaultRoot: settings.worktreesRoot, among: allProjects)
+        WorktreeLocation.path(for: project, branch: branch, defaultRoot: defaultWorktreesRoot(for: project), among: allProjects)
     }
 
     func worktreesFolder(for project: Project) -> URL {
-        WorktreeLocation.parentFolder(for: project, defaultRoot: settings.worktreesRoot, among: allProjects)
+        WorktreeLocation.parentFolder(for: project, defaultRoot: defaultWorktreesRoot(for: project), among: allProjects)
     }
 
     /// Where the project's worktrees go under the default root when it has no folder of its own.
     /// Not simply `<root>/<name>`: see `WorktreeLocation.defaultParentFolder`.
     func defaultWorktreesFolder(for project: Project) -> URL {
-        WorktreeLocation.defaultParentFolder(for: project, defaultRoot: settings.worktreesRoot, among: allProjects)
+        WorktreeLocation.defaultParentFolder(for: project, defaultRoot: defaultWorktreesRoot(for: project), among: allProjects)
+    }
+
+    /// The folder in Settings is one of this Mac. On a machine it goes by the home folder there, which
+    /// is unknown until it was connected once; `createWorktree` asks for that before it uses this.
+    private func defaultWorktreesRoot(for project: Project) -> URL {
+        guard let place = RemotePath(project.folderURL) else { return settings.worktreesRoot }
+        let home = remoteMachines.homes[place.machine] ?? project.folderURL.deletingLastPathComponent()
+        return WorktreeLocation.machineRoot(home: home)
     }
 
     private var allProjects: [Project] {

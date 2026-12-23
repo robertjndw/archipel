@@ -4,6 +4,7 @@ import ArchipelCore
 import ControlKit
 import EditorUI
 import GitKit
+import RemoteFolderKit
 
 /// The app's side of the `archipel` command. Each command goes through what the UI already uses,
 /// with two differences. Nothing moves the user's selection or brings the app forward unless the
@@ -240,7 +241,8 @@ extension AppModel {
 
         // What waits on git comes first, so everything read from the app afterwards is current
         // when the removal starts.
-        let folderExists = FileManager.default.fileExists(atPath: path)
+        // One on a machine counts as there until git, or the removal itself, says otherwise.
+        let folderExists = selected.path.isRemote || FileManager.default.fileExists(atPath: path)
         var changes = WorktreeRemovalCheck.Changes.clean
         if !command.force, folderExists {
             do {

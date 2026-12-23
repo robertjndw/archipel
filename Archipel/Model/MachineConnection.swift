@@ -17,7 +17,8 @@ final class MachineConnection {
     private(set) var asked: Asked?
     var phase: RemoteMachine.Phase { standIn ?? remote?.phase ?? .idle }
 
-    private var remote: RemoteMachine?
+    /// Nil for a stand-in.
+    private(set) var remote: RemoteMachine?
     /// Shown instead of a real connection, which is then never made.
     private var standIn: RemoteMachine.Phase?
     @ObservationIgnored private var reply: CheckedContinuation<SSHAnswer?, Never>?
@@ -49,9 +50,10 @@ final class MachineConnection {
 
     // MARK: Connecting
 
-    func connect() {
+    /// `asking` is false when the user isn't waiting for it; see `RemoteMachine.connect(asking:)`.
+    func connect(asking: Bool = true) {
         lastSecretPrompt = nil
-        remote?.connect()
+        remote?.connect(asking: asking)
         #if UITESTS
         standIn = .waiting(until: .distantFuture, .unreachable("ssh: connect to host \(machine.destination) port 22: Connection refused"))
         #endif
@@ -83,6 +85,11 @@ final class MachineConnection {
 
     func networkChanged() { remote?.networkChanged() }
     func wake() { remote?.wake() }
+
+    /// What the machine says about itself, while connected.
+    var system: RemoteSystem? {
+        if case .connected(let system) = phase { system } else { nil }
+    }
 
     // MARK: Questions
 

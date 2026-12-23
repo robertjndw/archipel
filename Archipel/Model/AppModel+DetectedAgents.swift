@@ -95,7 +95,7 @@ extension AppModel {
 
     /// Nil when the terminal has no foreground process group, which only happens while it closes.
     private func foregroundObservation(of terminal: TerminalSession, for id: Session.ID) -> ForegroundObservation? {
-        guard let group = terminal.foregroundProcessID else { return nil }
+        guard !terminal.isRemote, let group = terminal.foregroundProcessID else { return nil }
         // A few libproc calls per shell tab. The leader is the command the user typed. Checking it
         // also catches an agent started with `exec`, which the scan skips because it has the
         // shell's pid.

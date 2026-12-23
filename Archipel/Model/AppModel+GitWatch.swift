@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import GitKit
+import RemoteFolderKit
 
 /// Bookkeeping for the repository watchers. Not observed.
 struct GitWatchState {
@@ -63,8 +64,9 @@ extension AppModel {
         gitWatch.unwatchable.formIntersection(ids)
         let tracked = Set(workspace.allWorktrees.map(\.id))
         gitWatch.links = gitWatch.links.filter { tracked.contains($0.key) }
+        // FSEvents only knows this Mac. A project on a machine is kept current by the status poll.
         for project in projects
-        where gitWatch.watchers[project.id] == nil && !gitWatch.resolving.contains(project.id) && !gitWatch.unwatchable.contains(project.id) {
+        where !project.folderURL.isRemote && gitWatch.watchers[project.id] == nil && !gitWatch.resolving.contains(project.id) && !gitWatch.unwatchable.contains(project.id) {
             gitWatch.resolving.insert(project.id)
             let git = git
             let folder = project.folderURL

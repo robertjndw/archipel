@@ -194,3 +194,11 @@ enum RemotePlace: CaseIterable {
 
     private var isArchivedWorktree: Bool { self == .archivedWorktree || self == .archivedWorktreeOfArchivedIsland }
 }
+
+/// The app finds a program that went on without it by this id only.
+@Test func aSessionKeepsTheIDOfItsRemoteProgram() throws {
+    let session = Session(title: "Shell", agent: .shell, remoteID: "5c45302e")
+    #expect(try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(session)).remoteID == "5c45302e")
+    let local = try JSONEncoder().encode(Session(title: "Shell", agent: .shell))
+    #expect(!String(decoding: local, as: UTF8.self).contains("remoteID"))
+}
