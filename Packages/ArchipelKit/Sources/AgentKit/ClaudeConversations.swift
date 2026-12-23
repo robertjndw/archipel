@@ -24,8 +24,15 @@ public struct LocalConversations: Sendable {
     /// files, so keep it off the main actor.
     public var list: @Sendable (_ folder: String, _ environment: [String: String], _ home: URL) -> [LocalConversation]?
 
-    public init(list: @escaping @Sendable (_ folder: String, _ environment: [String: String], _ home: URL) -> [LocalConversation]?) {
+    /// The file of the conversation `id` started in `folder`, or nil when there is none.
+    public var file: @Sendable (_ id: String, _ folder: String, _ environment: [String: String], _ home: URL) -> URL?
+
+    public init(
+        list: @escaping @Sendable (_ folder: String, _ environment: [String: String], _ home: URL) -> [LocalConversation]?,
+        file: @escaping @Sendable (_ id: String, _ folder: String, _ environment: [String: String], _ home: URL) -> URL? = { _, _, _, _ in nil }
+    ) {
         self.list = list
+        self.file = file
     }
 }
 
@@ -34,9 +41,17 @@ public struct LocalConversations: Sendable {
 /// directory. None of this is documented, so everything here is read leniently: a file that
 /// stopped making sense is still a conversation, only without a title.
 enum ClaudeConversations {
-    static let reader = LocalConversations { folder, environment, home in
-        list(folder: folder, configDirectory: environment[ClaudeUserHooks.configDirectoryVariable], home: home)
-    }
+    static let reader = LocalConversations(
+        list: { folder, environment, home in
+            list(folder: folder, configDirectory: environment[ClaudeUserHooks.configDirectoryVariable], home: home)
+        },
+        file: { id, folder, environment, home in
+            guard AgentSessionID.isUUID(id) else { return nil }
+            return directories(folder: folder, configDirectory: environment[ClaudeUserHooks.configDirectoryVariable], home: home)?
+                .lazy.map { $0.appending(path: id + ".jsonl") }
+                .first { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        }
+    )
 
     /// Claude cuts longer folder names short and ends them in a hash of the path, which is not
     /// worth guessing at.
@@ -47,20 +62,30 @@ enum ClaudeConversations {
     static let longestTitle = 200
 
     static func list(folder: String, configDirectory: String?, home: URL) -> [LocalConversation]? {
-        let root = configDirectory.flatMap { $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
-            ?? home.appending(path: ".claude", directoryHint: .isDirectory)
-        // Claude files a conversation under the folder as it sees it, with symlinks resolved,
-        // which is not always how the worktree is spelled here (`/tmp` and `/private/tmp`).
-        let spellings = Set([folder, URL(filePath: folder).resolvingSymlinksInPath().path(percentEncoded: false)])
+        guard let directories = directories(folder: folder, configDirectory: configDirectory, home: home) else { return nil }
         var found: [String: LocalConversation] = [:]
-        for spelling in spellings {
-            guard let name = projectFolderName(for: spelling) else { return nil }
-            let directory = root.appending(path: "projects").appending(path: name, directoryHint: .isDirectory)
+        for directory in directories {
             for conversation in conversations(in: directory) where found[conversation.id] == nil {
                 found[conversation.id] = conversation
             }
         }
         return Array(found.values)
+    }
+
+    /// The folders Claude may keep `folder`'s conversations in, or nil when the name can't be
+    /// worked out.
+    private static func directories(folder: String, configDirectory: String?, home: URL) -> [URL]? {
+        let root = configDirectory.flatMap { $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
+            ?? home.appending(path: ".claude", directoryHint: .isDirectory)
+        // Claude files a conversation under the folder as it sees it, with symlinks resolved,
+        // which is not always how the worktree is spelled here (`/tmp` and `/private/tmp`).
+        let spellings = Set([folder, URL(filePath: folder).resolvingSymlinksInPath().path(percentEncoded: false)])
+        var directories: [URL] = []
+        for spelling in spellings {
+            guard let name = projectFolderName(for: spelling) else { return nil }
+            directories.append(root.appending(path: "projects").appending(path: name, directoryHint: .isDirectory))
+        }
+        return directories
     }
 
     /// The folder's path with everything but ASCII letters and digits turned into a hyphen. Nil

@@ -470,6 +470,7 @@ extension ChatSession {
     }
 
     private func endLocally() {
+        endFollowUp()
         inbox = nil
         connectedCapabilities = nil
         abandonLoad()
@@ -487,6 +488,7 @@ extension ChatSession {
 
     /// Lets go of the current client without hearing from it again, and stops its process.
     func discardClient() {
+        endFollowUp()
         let client = self.client
         self.client = nil
         connection = nil

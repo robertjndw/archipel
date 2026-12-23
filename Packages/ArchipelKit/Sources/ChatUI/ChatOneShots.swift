@@ -351,7 +351,7 @@ extension ChatOneShots {
 
         private func receive(_ event: ChatSession.Event) {
             switch event {
-            case .agent(.turnFinished): finishTurn(.finished)
+            case .agent(.turnFinished), .agent(.turnFailed): finishTurn(.finished)
             case .agent(.processExited): finishTurn(.exited)
             case .failed(let failure): finishTurn(.failed(failure))
             default: break

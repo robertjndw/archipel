@@ -6,7 +6,7 @@ import SwiftUI
 /// What the menu bar panel lists, in the order it lists it: sessions that need the user, then
 /// working ones, then ones with a result or an exit nobody has looked at yet.
 struct MenuBarEntry: Identifiable, Equatable {
-    enum Kind: Int { case needsYou, working, unread }
+    enum Kind: Int { case needsYou, failed, working, unread }
 
     let id: Session.ID
     let kind: Kind
@@ -65,6 +65,7 @@ extension AppModel {
         // under a different heading than the one the icon colors it by.
         switch activity.attention {
         case .needsUser: .needsYou
+        case .failed: .failed
         case .working: .working
         case .unread: .unread
         case nil: nil
@@ -76,7 +77,7 @@ extension AppModel {
         case .needsAttention(.permission): String(localized: "Needs your approval")
         case .needsAttention(.question): String(localized: "Asked you a question")
         // An unread session is not always a finished turn: it may have exited.
-        default: activity.showsProgress ? String(localized: "Working") : activity.status.label
+        default: activity.label
         }
     }
 }
@@ -109,6 +110,7 @@ struct MenuBarExtraLabel: View {
     private static func color(for summary: AttentionSummary) -> NSColor? {
         switch summary.dominant {
         case .needsAttention: .systemOrange
+        case .failed: .systemRed
         case .working: .systemBlue
         case .unread: .systemGreen
         case nil: nil
