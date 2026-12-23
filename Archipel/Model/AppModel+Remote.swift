@@ -22,6 +22,8 @@ struct RemoteSessionState {
     var terminal: RemoteTerminal?
     var launch: Task<Void, Never>?
     var reports: Task<Void, Never>?
+    /// Set while a look at what the agent did is planned.
+    var look: Task<Void, Never>?
 }
 
 extension AppModel {
@@ -40,6 +42,7 @@ extension AppModel {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
         refreshGitStatus(of: worktrees.map(\.id), lookingUpPullRequests: false)
         refreshWorktreeDiscovery()
+        RemoteFiles.changed(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
             // Not only those on screen. The others went on working too, and their rows should say how
@@ -222,10 +225,27 @@ extension AppModel {
     private func receiveReports(of terminal: RemoteTerminal, for id: Session.ID) async {
         while let report = await terminal.nextReport() {
             guard !Task.isCancelled else { return }
-            if let message = HookMessage(fromMachine: id, source: report.source, payload: report.payload) { receive(message) }
+            if let message = HookMessage(fromMachine: id, source: report.source, payload: report.payload) {
+                receive(message)
+                if message.decoded.event != nil { lookSoon(afterReportOf: id) }
+            }
             // An agent sends a few a second at most. A machine that floods us must not take the main
             // thread with it.
             try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// No file events come from another machine, but an agent that reports has probably just done
+    /// something. Several reports in a row lead to one look.
+    private func lookSoon(afterReportOf id: Session.ID) {
+        guard remoteSessions[id]?.look == nil else { return }
+        remoteSessions[id]?.look = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            remoteSessions[id]?.look = nil
+            guard let worktree = workspace.worktree(containing: id), let machine = worktree.path.machineID else { return }
+            RemoteFiles.changed(on: machine)
+            if gitStatusTargets.contains(worktree.id) { refreshGitStatus(of: [worktree.id], lookingUpPullRequests: false) }
         }
     }
 
@@ -297,6 +317,7 @@ extension AppModel {
         guard let state = remoteSessions.removeValue(forKey: id) else { return }
         state.launch?.cancel()
         state.reports?.cancel()
+        state.look?.cancel()
         state.relay?.stop()
     }
 }

@@ -563,7 +563,7 @@ private struct SaveMenuItems: View {
         Button("Save", systemImage: "square.and.arrow.down") { actions.save() }
             .keyboardShortcut("s")
             .disabled(actions.unsavedFocusedFile == nil)
-        Button("Save All", systemImage: "square.and.arrow.down.on.square") { model.saveAllDocuments() }
+        Button("Save All", systemImage: "square.and.arrow.down.on.square") { Task { await model.saveAllDocumentsAndWait() } }
             .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(model.documents.dirtyURLs.isEmpty)
     }

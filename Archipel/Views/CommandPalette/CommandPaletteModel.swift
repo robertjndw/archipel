@@ -268,7 +268,7 @@ struct PaletteCommand: Identifiable {
                 symbol: "square.and.arrow.down.on.square",
                 shortcutHint: "⌥⌘S",
                 isAvailable: !model.documents.dirtyURLs.isEmpty
-            ) { model.saveAllDocuments() },
+            ) { Task { await model.saveAllDocumentsAndWait() } },
             PaletteCommand(
                 id: "rename-session",
                 title: String(localized: "Rename Session…"),

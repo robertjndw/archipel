@@ -1846,7 +1846,17 @@ final class AppModel {
     }
 
     /// Returns false, with the reason shown, when a file could not be saved.
-    @discardableResult
+    func saveAllDocumentsAndWait() async -> Bool {
+        do {
+            try await documents.saveAllAndWait()
+            return true
+        } catch {
+            problem = String(localized: "Not every file could be saved. \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// As above for files of this Mac. Counts one on another machine as not saved.
     func saveAllDocuments() -> Bool {
         do {
             try documents.saveAll()
