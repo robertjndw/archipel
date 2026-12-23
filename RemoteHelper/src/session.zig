@@ -508,7 +508,7 @@ const Session = struct {
             },
             .ack => {
                 if (self.body != .stdio) return error.TerminalHasNoOffsets;
-                try self.body.stdio.out.ack(try int(u64, f.payload));
+                try self.body.stdio.out.ack(self.gpa, try int(u64, f.payload));
             },
             .eof => if (self.body == .stdio) {
                 self.in_eof = true;
