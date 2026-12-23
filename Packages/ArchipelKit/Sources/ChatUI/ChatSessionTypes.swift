@@ -38,8 +38,8 @@ extension ChatSession {
     /// are facts to store.
     public enum Event: Sendable, Equatable {
         /// `.sessionStarted`, `.promptSubmitted`, `.activity` (throttled), `.attentionRequested`
-        /// with `.permission` or `.question`, `.turnFinished` and `.processExited`. Never sent for history that is
-        /// being replayed.
+        /// with `.permission` or `.question`, `.turnFinished`, `.turnFailed` and `.processExited`.
+        /// Never sent for history that is being replayed.
         case agent(AgentEvent)
         /// The agent's own session id, sent once the first prompt got an update or a result: an
         /// agent that merely started has no conversation worth resuming. Not sent for the id the
@@ -63,11 +63,25 @@ extension ChatSession {
         public var loadSession: Duration
         /// How long a turn may go on after `cancel()` before Stop can end it by stopping the agent.
         public var cancelGrace: Duration
+        /// How long a reply without a prompt may be silent before it counts as over. Only a
+        /// fallback, and long because the agent is also silent while it thinks.
+        public var followUpQuiet: Duration
+        /// How long to wait for a reply to a task that ended during the last turn.
+        public var followUpPickup: Duration
+        /// How long to wait after a reply ended, in case the next one starts right away.
+        public var followUpSettle: Duration
 
-        public init(request: Duration = .seconds(30), loadSession: Duration = .seconds(60), cancelGrace: Duration = .seconds(5)) {
+        public init(
+            request: Duration = .seconds(30), loadSession: Duration = .seconds(60), cancelGrace: Duration = .seconds(5),
+            followUpQuiet: Duration = .seconds(90), followUpPickup: Duration = .seconds(10),
+            followUpSettle: Duration = .milliseconds(1500)
+        ) {
             self.request = request
             self.loadSession = loadSession
             self.cancelGrace = cancelGrace
+            self.followUpQuiet = followUpQuiet
+            self.followUpPickup = followUpPickup
+            self.followUpSettle = followUpSettle
         }
     }
 

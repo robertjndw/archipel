@@ -103,7 +103,8 @@ public enum CommandHelp {
 
         Lists the sessions of the current worktree, of the one named by --worktree, or of every
         worktree with --all, with each one's state: not-started, starting, working, needs-input,
-        idle or exited.
+        failed, idle or exited. A session is failed when its last turn ended in an error, and
+        working for as long as something it started still runs in the background.
 
           --worktree <worktree>   A worktree's id, path, branch or name
           --all                   Every worktree (not together with --worktree)
@@ -185,7 +186,7 @@ public enum CommandHelp {
     archipel status                                   # app version, current worktree, agents and presets
     archipel worktree list --all                      # * marks a main checkout
     archipel worktree create fix/login --existing     # check out a branch that already exists
-    archipel session list --worktree fix/login        # states: working, needs-input, idle, exited ...
+    archipel session list --worktree fix/login        # states: working, needs-input, failed, idle ...
     archipel session start --agent codex --worktree fix/login
     archipel open src/login.swift:42:7                # the file must exist
     archipel worktree remove fix/login --delete-branch
