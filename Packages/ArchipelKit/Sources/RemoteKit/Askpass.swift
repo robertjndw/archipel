@@ -126,7 +126,7 @@ final class Askpass: Sendable {
         Darwin.rmdir(folder)
     }
 
-    private static func listen(at path: String) throws -> Int32 {
+    static func listen(at path: String) throws -> Int32 {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)

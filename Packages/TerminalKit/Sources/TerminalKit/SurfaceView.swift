@@ -33,6 +33,10 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
 
     /// Consulted before pasting plain text dropped on the view; see `TerminalApp.acceptsDroppedText`.
     var acceptsDroppedText: (String) -> Bool = { _ in true }
+    /// Whether files dropped here lead to anything, and where a remote session's go; false from the
+    /// second means they are pasted as paths. See `TerminalSession.onFilesForRemote`.
+    var takesFiles: () -> Bool = { true }
+    var takeRemoteFiles: ([URL]) -> Bool = { _ in false }
     /// Drawn over the terminal while a drop is hovering; created on first use.
     var dropHighlightLayer: CALayer?
     /// Asked before Return reaches Ghostty; true means the key was handled.

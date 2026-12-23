@@ -85,7 +85,7 @@ final class SessionChannel: LinkChannel {
     private let ready = Promise<Void>()
 
     /// A terminal answers questions with a few dozen bytes. More than this is not an answer.
-    private static let answerLimit = 4096
+    static let answerLimit = 4096
     private static let openAnswersLimit = 4096
 
     init(id: String, kind: RemoteSession.Kind, window: Int, inputLimit: Int, size: TerminalSize? = nil, theme: TerminalTheme? = nil, from start: UInt64 = 0) {

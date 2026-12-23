@@ -29,6 +29,7 @@
 		AA0000000000000000000114 /* ArchipelCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA000000000000000000020F /* ArchipelCore */; };
 		AA0000000000000000000115 /* RemoteFolderKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000210 /* RemoteFolderKit */; };
 		AA0000000000000000000116 /* archipel-askpass in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000308 /* archipel-askpass */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		AA0000000000000000000118 /* archipel-relay in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000309 /* archipel-relay */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		AA0000000000000000000117 /* RemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000211 /* RemoteKit */; };
 		FD60AF0230D9829B00227E8A /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD60AF0130D9829B00227E8A /* WidgetKit.framework */; };
 		FD60AF0430D9829B00227E8A /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD60AF0330D9829B00227E8A /* SwiftUI.framework */; };
@@ -64,6 +65,13 @@
 			remoteGlobalIDString = AA0000000000000000000505;
 			remoteInfo = "archipel-askpass";
 		};
+		AA0000000000000000000406 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0000000000000000000506;
+			remoteInfo = "archipel-relay";
+		};
 		FD60AF0D30D9829E00227E8A /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = AA0000000000000000000001 /* Project object */;
@@ -82,6 +90,7 @@
 			files = (
 				AA0000000000000000000104 /* archipel-hook in Embed Helpers */,
 				AA0000000000000000000116 /* archipel-askpass in Embed Helpers */,
+				AA0000000000000000000118 /* archipel-relay in Embed Helpers */,
 				AA0000000000000000000111 /* archipel-cli in Embed Helpers */,
 			);
 			name = "Embed Helpers";
@@ -120,6 +129,7 @@
 		AA0000000000000000000306 /* ArchipelUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ArchipelUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000307 /* archipel-cli */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-cli"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000308 /* archipel-askpass */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-askpass"; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000309 /* archipel-relay */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-relay"; sourceTree = BUILT_PRODUCTS_DIR; };
 		FD60AEFF30D9829B00227E8A /* ArchipelLiveActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ArchipelLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		FD60AF0130D9829B00227E8A /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = /System/Library/Frameworks/WidgetKit.framework; sourceTree = "<absolute>"; };
 		FD60AF0330D9829B00227E8A /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = /System/Library/Frameworks/SwiftUI.framework; sourceTree = "<absolute>"; };
@@ -177,6 +187,12 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			name = "archipel-askpass";
 			path = "Packages/ArchipelKit/Sources/archipel-askpass";
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000707 /* archipel-relay */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = "archipel-relay";
+			path = "Packages/ArchipelKit/Sources/archipel-relay";
 			sourceTree = "<group>";
 		};
 		FD60AF0530D9829B00227E8A /* ArchipelLiveActivity */ = {
@@ -241,6 +257,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000806 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FD60AEFC30D9829B00227E8A /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -261,6 +284,7 @@
 				AA0000000000000000000701 /* Archipel */,
 				AA0000000000000000000702 /* archipel-hook */,
 				AA0000000000000000000706 /* archipel-askpass */,
+				AA0000000000000000000707 /* archipel-relay */,
 				AA0000000000000000000704 /* archipel-cli */,
 				AA0000000000000000000703 /* ArchipelUITests */,
 				AA0000000000000000000903 /* Ghostty Resources */,
@@ -277,6 +301,7 @@
 				AA0000000000000000000301 /* Archipel.app */,
 				AA0000000000000000000302 /* archipel-hook */,
 				AA0000000000000000000308 /* archipel-askpass */,
+				AA0000000000000000000309 /* archipel-relay */,
 				AA0000000000000000000307 /* archipel-cli */,
 				AA0000000000000000000306 /* ArchipelUITests.xctest */,
 				FD60AEFF30D9829B00227E8A /* ArchipelLiveActivityExtension.appex */,
@@ -322,6 +347,7 @@
 			dependencies = (
 				AA0000000000000000000D01 /* PBXTargetDependency */,
 				AA0000000000000000000D04 /* PBXTargetDependency */,
+				AA0000000000000000000D05 /* PBXTargetDependency */,
 				AA0000000000000000000D03 /* PBXTargetDependency */,
 				FD60AF0E30D9829E00227E8A /* PBXTargetDependency */,
 			);
@@ -433,6 +459,25 @@
 			productReference = AA0000000000000000000308 /* archipel-askpass */;
 			productType = "com.apple.product-type.tool";
 		};
+		AA0000000000000000000506 /* archipel-relay */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000A07 /* Build configuration list for PBXNativeTarget "archipel-relay" */;
+			buildPhases = (
+				AA0000000000000000000B06 /* Sources */,
+				AA0000000000000000000806 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AA0000000000000000000707 /* archipel-relay */,
+			);
+			name = "archipel-relay";
+			productName = "archipel-relay";
+			productReference = AA0000000000000000000309 /* archipel-relay */;
+			productType = "com.apple.product-type.tool";
+		};
 		FD60AEFE30D9829B00227E8A /* ArchipelLiveActivityExtension */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = FD60AF1430D9829E00227E8A /* Build configuration list for PBXNativeTarget "ArchipelLiveActivityExtension" */;
@@ -489,6 +534,7 @@
 				AA0000000000000000000501 /* Archipel */,
 				AA0000000000000000000502 /* archipel-hook */,
 				AA0000000000000000000505 /* archipel-askpass */,
+				AA0000000000000000000506 /* archipel-relay */,
 				AA0000000000000000000504 /* archipel-cli */,
 				AA0000000000000000000503 /* ArchipelUITests */,
 				FD60AEFE30D9829B00227E8A /* ArchipelLiveActivityExtension */,
@@ -577,6 +623,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000B06 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FD60AEFB30D9829B00227E8A /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -606,6 +659,11 @@
 			isa = PBXTargetDependency;
 			target = AA0000000000000000000505 /* archipel-askpass */;
 			targetProxy = AA0000000000000000000404 /* PBXContainerItemProxy */;
+		};
+		AA0000000000000000000D05 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0000000000000000000506 /* archipel-relay */;
+			targetProxy = AA0000000000000000000406 /* PBXContainerItemProxy */;
 		};
 		FD60AF0E30D9829E00227E8A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -873,6 +931,16 @@
 			};
 			name = Debug;
 		};
+		AA0000000000000000000F13 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).relay";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
 		AA0000000000000000000F11 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -883,11 +951,31 @@
 			};
 			name = Release;
 		};
+		AA0000000000000000000F14 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).relay";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 		AA0000000000000000000F12 /* UITests */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ENABLE_HARDENED_RUNTIME = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).askpass";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = UITests;
+		};
+		AA0000000000000000000F15 /* UITests */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).relay";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 			};
@@ -1021,6 +1109,16 @@
 				AA0000000000000000000F10 /* Debug */,
 				AA0000000000000000000F11 /* Release */,
 				AA0000000000000000000F12 /* UITests */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000A07 /* Build configuration list for PBXNativeTarget "archipel-relay" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000F13 /* Debug */,
+				AA0000000000000000000F14 /* Release */,
+				AA0000000000000000000F15 /* UITests */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

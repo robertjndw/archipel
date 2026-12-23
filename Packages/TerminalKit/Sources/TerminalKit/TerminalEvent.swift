@@ -71,7 +71,14 @@ public enum TerminalLink: Sendable, Equatable {
     /// URLs and files that don't exist. Relative paths resolve against `base`,
     /// the session's directory, because Ghostty only does that itself when the
     /// program reported its pwd.
-    init?(_ string: String, relativeTo base: URL?) {
+    ///
+    /// With `isRemote` the text comes from another machine, and a file with that path on this Mac
+    /// is not the one it means.
+    init?(_ string: String, relativeTo base: URL?, isRemote: Bool = false) {
+        guard !isRemote else {
+            self.init(string, relativeTo: nil) { _ in false }
+            return
+        }
         let allowing = base.map { [SafeLookup.standardized($0.path(percentEncoded: false))] } ?? []
         self.init(string, relativeTo: base) { SafeLookup.exists($0, allowing: allowing) }
     }

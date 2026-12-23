@@ -169,9 +169,14 @@ enum Shells {
 private final class BundleToken {}
 
 enum Products {
-    static let askpass = [Bundle(for: BundleToken.self), Bundle.main]
-        .map { $0.bundleURL.deletingLastPathComponent().appending(path: "archipel-askpass") }
-        .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    static let askpass = program("archipel-askpass")
+    static let relay = program("archipel-relay")
+
+    private static func program(_ name: String) -> URL? {
+        [Bundle(for: BundleToken.self), Bundle.main]
+            .map { $0.bundleURL.deletingLastPathComponent().appending(path: name) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
 
     static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../..").standardizedFileURL
     static let release = repository.appending(path: "RemoteHelper/zig-out/release")

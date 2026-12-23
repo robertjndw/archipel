@@ -65,14 +65,17 @@ public final class RemoteMachine {
 
     /// Starts connecting because the user wants to, which means they are there to answer questions.
     /// Does nothing while connected or on the way there.
-    public func connect() {
+    ///
+    /// With `asking` false nobody asked for it, as when the app starts. It then fails where ssh would
+    /// have had a question.
+    public func connect(asking: Bool = true) {
         switch phase {
         case .connecting, .installing, .connected: return
         case .idle, .waiting, .failed: break
         }
         work?.cancel()
         phase = .connecting
-        work = Task { [weak self] in await self?.stayConnected() }
+        work = Task { [weak self] in await self?.stayConnected(asking: asking) }
     }
 
     /// Hangs up. Sessions go on over there, and attached ones come back with the next `connect()`.
@@ -106,8 +109,8 @@ public final class RemoteMachine {
 
     /// Runs until something fails for good or the task is cancelled. After each await the task may
     /// have been cancelled and replaced, and then nothing here may be touched any more.
-    private func stayConnected() async {
-        var handler: SSHQuestionHandler? = questions
+    private func stayConnected(asking: Bool) async {
+        var handler = asking ? questions : nil
         var tries = 0
         while !Task.isCancelled {
             phase = .connecting

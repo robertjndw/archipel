@@ -15,13 +15,13 @@ public final class RemoteTerminal: Sendable, Identifiable {
 
     static let defaultWindow = 128 * 1024
     /// Room for a large paste into a program that is slow to read it, or while offline.
-    private static let inputLimit = 8 << 20
+    static let inputLimit = 8 << 20
 
     public var id: String { channel.id }
     let channel: SessionChannel
 
-    init(id: String, size: TerminalSize, theme: TerminalTheme?, window: Int) {
-        channel = SessionChannel(id: id, kind: .terminal, window: window, inputLimit: Self.inputLimit, size: size, theme: theme)
+    init(id: String, size: TerminalSize, theme: TerminalTheme?, window: Int, inputLimit: Int = RemoteTerminal.inputLimit) {
+        channel = SessionChannel(id: id, kind: .terminal, window: window, inputLimit: inputLimit, size: size, theme: theme)
     }
 
     /// The next output, or nil when nothing more will come (see `end`) or the task is cancelled.

@@ -17,17 +17,23 @@ public final class TerminalSession: Identifiable {
         /// Keep the surface open after the command exits so output stays
         /// readable. Ghostty forces this on whenever `command` is set.
         public var waitAfterCommand: Bool
+        /// The command only passes on what a program on another machine shows. `workingDirectory` is
+        /// then no more than where the command starts, no path in the output is looked up on this
+        /// Mac, and the program can't read the clipboard, whatever the user's Ghostty config allows.
+        public var isRemote: Bool
 
         public init(
             workingDirectory: URL,
             command: String? = nil,
             environment: [String: String] = [:],
-            waitAfterCommand: Bool = true
+            waitAfterCommand: Bool = true,
+            isRemote: Bool = false
         ) {
             self.workingDirectory = workingDirectory
             self.command = command
             self.environment = environment
             self.waitAfterCommand = waitAfterCommand
+            self.isRemote = isRemote
         }
     }
 
@@ -42,8 +48,10 @@ public final class TerminalSession: Identifiable {
     public let events: AsyncStream<TerminalEvent>
 
     public private(set) var title: String = ""
+    /// What the program reported. Always nil for a remote session, whose folder is not on this Mac.
     public private(set) var workingDirectory: String?
     private var spawnDirectory: URL?
+    public private(set) var isRemote = false
 
     /// Where relative paths in terminal output are most likely relative to:
     /// the program's reported pwd, else the directory it was started in.
@@ -63,6 +71,10 @@ public final class TerminalSession: Identifiable {
     /// Ghostty turns any key on an exited surface into a close request, so
     /// without this the key does nothing unless the host closes on request.
     public var onReturnAfterExit: (() -> Void)?
+
+    /// Run with the files that were dropped, pasted or passed to `pasteFileURLs` in a remote session.
+    /// Their paths mean nothing over there, so nothing is pasted, and without this they are ignored.
+    public var onFilesForRemote: (([URL]) -> Void)?
 
     let key: UInt
     let surfaceView: SurfaceView
@@ -86,6 +98,8 @@ public final class TerminalSession: Identifiable {
         search = TerminalSearch(view: surfaceView)
         (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
         surfaceView.acceptsDroppedText = { [weak app] text in app?.acceptsDroppedText?(text) ?? true }
+        surfaceView.takesFiles = { [weak self] in self.map { !$0.isRemote || $0.onFilesForRemote != nil } ?? false }
+        surfaceView.takeRemoteFiles = { [weak self] urls in self?.takeRemoteFiles(urls) ?? false }
         surfaceView.returnAfterExit = { [weak self] in
             guard let self, self.hasExited, let action = self.onReturnAfterExit else { return false }
             action()
@@ -105,6 +119,7 @@ public final class TerminalSession: Identifiable {
         guard folder.isFileURL, folder.pathComponents.dropFirst().first != ".archipel-remote" else {
             throw TerminalError.folderOnAnotherMachine
         }
+        isRemote = configuration.isRemote
         var surfaceConfig = ghostty_surface_config_new()
         surfaceConfig.platform_tag = GHOSTTY_PLATFORM_MACOS
         surfaceConfig.platform = ghostty_platform_u(macos: ghostty_platform_macos_s(
@@ -133,7 +148,7 @@ public final class TerminalSession: Identifiable {
             return Self.wrap(command, statusFile: statusFile)
         }
 
-        spawnDirectory = configuration.workingDirectory
+        spawnDirectory = isRemote ? nil : configuration.workingDirectory
         let surface: ghostty_surface_t? = configuration.workingDirectory.path(percentEncoded: false).withCString { cwd in
             surfaceConfig.working_directory = cwd
             return withOptionalCString(command) { command in
@@ -199,7 +214,8 @@ public final class TerminalSession: Identifiable {
     }
 
     /// The process group in the foreground of the pty, nil once the surface is gone or nothing
-    /// holds the terminal. Any member's `getsid` leads to the terminal's whole Unix session.
+    /// holds the terminal. Any member's `getsid` leads to the terminal's whole Unix session. In a
+    /// remote session these are only the processes that pass things on.
     public var foregroundProcessID: pid_t? {
         guard let surface else { return nil }
         let pid = ghostty_surface_foreground_pid(surface)
@@ -210,7 +226,8 @@ public final class TerminalSession: Identifiable {
     /// has exited, or while the cursor sits at a prompt that shell integration marked, and true
     /// otherwise. It follows the user's `confirm-close-surface`. Without shell integration Ghostty
     /// cannot see a prompt, so an idle shell reads as true as well and the host has to look at
-    /// `foregroundProcessID` to tell.
+    /// `foregroundProcessID` to tell. Says nothing useful about a remote session, which goes on
+    /// after its surface is closed.
     public var needsCloseConfirmation: Bool {
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)
@@ -260,9 +277,18 @@ public final class TerminalSession: Identifiable {
     }
 
     /// Pastes the paths shell-escaped and space-separated, exactly what
-    /// dropping the same files on the terminal produces.
+    /// dropping the same files on the terminal produces. A remote session hands them to
+    /// `onFilesForRemote` instead.
     public func pasteFileURLs(_ urls: [URL]) {
+        guard !takeRemoteFiles(urls) else { return }
         surfaceView.paste(SurfaceView.droppedText(forFiles: urls))
+    }
+
+    /// True when the session is remote, and so the files must not be pasted.
+    func takeRemoteFiles(_ urls: [URL]) -> Bool {
+        guard isRemote else { return false }
+        if !urls.isEmpty { onFilesForRemote?(urls) }
+        return true
     }
 
     /// The text currently in the viewport (not the scrollback). If the user scrolled back, this is
@@ -312,7 +338,11 @@ public final class TerminalSession: Identifiable {
         var event = event
         switch event {
         case .titleChanged(let title): self.title = title
-        case .workingDirectoryChanged(let pwd): workingDirectory = pwd
+        case .workingDirectoryChanged(let pwd):
+            // Ghostty drops the folder of another host, but the machine can have this Mac's name or
+            // say "localhost".
+            guard !isRemote else { return }
+            workingDirectory = pwd
         case .childExited(let code):
             hasExited = true
             event = .childExited(exitCode: readExitStatus(fallback: code))

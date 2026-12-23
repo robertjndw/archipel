@@ -21,6 +21,8 @@ public final class TerminalApp {
     // app was freed finds nil instead of a dangling object.
     fileprivate static weak var current: TerminalApp?
     private static var ghosttyInitialized = false
+    /// Another one in tests, which must not touch what the user has copied.
+    static var clipboard = NSPasteboard.general
 
     let app: ghostty_app_t
     private var config: ghostty_config_t
@@ -154,7 +156,12 @@ public final class TerminalApp {
         return sessions[key]?.value
     }
 
+    /// What programs ask for arrives in a tick. What the user does calls Ghostty directly.
+    private(set) var isTicking = false
+
     fileprivate func tick() {
+        isTicking = true
+        defer { isTicking = false }
         ghostty_app_tick(app)
     }
 
@@ -458,7 +465,7 @@ extension TerminalApp {
             if url.isFileURL { NSWorkspace.shared.open(url) }
             return
         }
-        guard let link = TerminalLink(string, relativeTo: session?.linkBaseDirectory) else {
+        guard let link = TerminalLink(string, relativeTo: session?.linkBaseDirectory, isRemote: session?.isRemote ?? false) else {
             logger.info("refusing to open untrusted link target")
             return
         }
@@ -501,10 +508,32 @@ extension TerminalApp {
         // on the thread we are already on.
         nonisolated(unsafe) let state = state
         return MainActor.assumeIsolated {
-            guard let surface = TerminalApp.current?.session(for: key)?.surface else {
+            guard let app = TerminalApp.current, let session = app.session(for: key), let surface = session.surface else {
                 return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
             }
-            let pasteboard = NSPasteboard.general
+            let pasteboard = TerminalApp.clipboard
+            if session.isRemote {
+                // Ghostty does not say who is asking, and a config with `clipboard-read = allow`
+                // would let the program have it. Denied, it gets an empty answer or an error.
+                if app.isTicking {
+                    ghostty_surface_deny_clipboard_request(surface, state)
+                    return GHOSTTY_CLIPBOARD_READ_STARTED
+                }
+                let files = pasteboard.fileURLs
+                // A list alone means that the program wants to fetch the paste itself (mode 5522),
+                // which it can't. The text goes there the usual way.
+                if !files.isEmpty || list {
+                    ghostty_surface_deny_clipboard_request(surface, state)
+                    let text = files.isEmpty ? pasteboard.string(forType: .string) : nil
+                    // Not from inside of Ghostty's own paste.
+                    DispatchQueue.main.async { [weak session] in
+                        MainActor.assumeIsolated {
+                            if let text { session?.paste(text) } else { _ = session?.takeRemoteFiles(files) }
+                        }
+                    }
+                    return GHOSTTY_CLIPBOARD_READ_STARTED
+                }
+            }
             var contents: [ClipboardContent] = []
             var seen = Set<String>()
             for mime in requested where seen.insert(mime).inserted {
@@ -582,7 +611,7 @@ extension TerminalApp {
         }
         guard !items.isEmpty else { return }
         onMain {
-            let pasteboard = NSPasteboard.general
+            let pasteboard = TerminalApp.clipboard
             let typed = items.compactMap { item in
                 NSPasteboard.PasteboardType(mimeType: item.mime).map { ($0, item.data) }
             }
@@ -657,6 +686,12 @@ extension NSPasteboard.PasteboardType {
 }
 
 extension NSPasteboard {
+    /// Only files that are there as such: NSURL would also make one of the text "file:///x".
+    var fileURLs: [URL] {
+        guard types?.contains(.fileURL) == true else { return [] }
+        return readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
     /// "text/plain" prefers copied files as shell-escaped paths, matching
     /// what dropping a file into a terminal produces.
     func terminalData(forMime mime: String) -> Data? {
