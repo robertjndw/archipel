@@ -53,8 +53,10 @@ struct SSH: Sendable {
     /// so its words are all there is. It does not translate them.
     static func failure(_ end: WireEnd) -> RemoteError {
         func says(_ parts: String...) -> Bool { parts.contains { end.stderr.contains($0) } }
-        if says("REMOTE HOST IDENTIFICATION HAS CHANGED", "REVOKED HOST KEY") || (says("Host key for") && says("has changed")) {
-            return .hostKeyChanged
+        // Without details, which would tell how to forget the revocation.
+        if says("REVOKED HOST KEY") { return .hostKeyChanged(nil) }
+        if says("REMOTE HOST IDENTIFICATION HAS CHANGED") || (says("Host key for") && says("has changed")) {
+            return .hostKeyChanged(ChangedHostKey(stderr: end.stderr))
         }
         if says("Host key verification failed") { return .hostKeyNotAccepted }
         if says("Permission denied (", "Too many authentication failures") { return .authenticationFailed(end.reason) }

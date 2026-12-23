@@ -237,6 +237,10 @@ extension SSHQuestion {
 }
 
 #Preview("Passphrase again, dark") {
+extension ChangedHostKey {
+    static let preview = ChangedHostKey(host: "[studio.local]:2222", file: NSHomeDirectory() + "/.ssh/known_hosts", line: 12)
+}
+
     ConnectMachineSheet(
         name: "Studio",
         connection: MachineConnection(.preview("Studio", "studio"), preview: .connecting, asking: .previewPassphrase, isRepeated: true)
