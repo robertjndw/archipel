@@ -40,6 +40,50 @@ struct RemoteFolderModelTests {
         #expect(WorktreeLocation.isProvablyGone(decoy.local) { $0 != Project.worktreeKey(decoy.local) })
     }
 
+    /// The same places on this Mac hold what each of these looks for.
+    @Test func nothingIsReadHereAboutARemoteWorktree() throws {
+        let files = FileManager.default
+        let registration = decoy.local.appending(path: "repo/.git/worktrees/tree")
+        try files.createDirectory(at: registration, withIntermediateDirectories: true)
+        for name in ["old", "new"] { try files.createDirectory(at: decoy.local.appending(path: name), withIntermediateDirectories: true) }
+        try Data("gitdir: \(registration.path)\n".utf8).write(to: decoy.local.appending(path: "new/.git"))
+        try Data("\(decoy.local.path)/old/.git\n".utf8).write(to: registration.appending(path: "gitdir"))
+        #expect(WorktreeLocation.movedWorktree(from: decoy.local.appending(path: "old")) != nil)
+        #expect(WorktreeLocation.recordedFolder(ofWorktreeAt: decoy.local.appending(path: "new")) != nil)
+        #expect(WorktreeLocation.registeredWorktreeFolders(ofRepositoryAt: decoy.local.appending(path: "repo")).count == 1)
+        #expect(WorktreeLocation.movedWorktree(from: decoy.remote.appending(path: "old")) == nil)
+        #expect(WorktreeLocation.recordedFolder(ofWorktreeAt: decoy.remote.appending(path: "new")) == nil)
+        #expect(WorktreeLocation.registeredWorktreeFolders(ofRepositoryAt: decoy.remote.appending(path: "repo")).isEmpty)
+    }
+
+    // MARK: New worktrees
+
+    @Test func worktreesGoBelowTheHomeFolderOfTheMachine() throws {
+        let root = WorktreeLocation.machineRoot(home: try remote("/home/me"))
+        #expect(RemotePath(root)?.absolutePath == "/home/me/.archipel/worktrees")
+        var project = Project(name: "My/App", folderURL: try remote("/home/me/code/app"))
+        #expect(try WorktreeLocation.path(for: project, branch: "feature/x", defaultRoot: root) == remote("/home/me/.archipel/worktrees/My-App/feature-x"))
+        // A folder of this Mac says nothing about the machine.
+        project.worktreesDirectory = decoy.local
+        #expect(try WorktreeLocation.path(for: project, branch: "x", defaultRoot: root) == remote("/home/me/.archipel/worktrees/My-App/x"))
+        project.worktreesDirectory = try remote("/data/trees")
+        #expect(try WorktreeLocation.path(for: project, branch: "x", defaultRoot: root) == remote("/data/trees/x"))
+    }
+
+    @Test func aTakenProjectFolderOnTheMachineIsAvoided() throws {
+        let root = WorktreeLocation.machineRoot(home: try remote("/home/me"))
+        func project(_ folder: URL, tree: URL?) -> Project {
+            Project(name: "app", folderURL: folder, worktrees: tree.map { [Worktree(path: $0)] } ?? [])
+        }
+        let new = project(try remote("/home/me/b/app"), tree: nil)
+        let other = project(try remote("/home/me/a/app"), tree: root.appending(path: "app/x", directoryHint: .isDirectory))
+        // The same name at the same path, but here.
+        let local = project(URL(filePath: "/x/app"), tree: URL(filePath: "/home/me/.archipel/worktrees/app/x"))
+        #expect(WorktreeLocation.parentFolder(for: new, defaultRoot: root, among: [new, local]) == root.appending(path: "app", directoryHint: .isDirectory))
+        #expect(WorktreeLocation.parentFolder(for: new, defaultRoot: root, among: [new, other]) == root.appending(path: "app-2", directoryHint: .isDirectory))
+        #expect(WorktreeLocation.parentFolder(for: other, defaultRoot: root, among: [new, other]) == root.appending(path: "app", directoryHint: .isDirectory))
+    }
+
     @Test func keysTellMachinesApart() throws {
         let other = try #require(RemotePath(machine: UUID(), absolutePath: decoy.local.path)).url(isDirectory: true)
         #expect(Set([decoy.local, decoy.remote, other].map(Project.worktreeKey)).count == 3)

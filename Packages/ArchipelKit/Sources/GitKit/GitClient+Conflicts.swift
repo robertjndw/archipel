@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// What stands between a branch and the base of its change request, as git sees it in a checkout.
 public struct BranchConflicts: Equatable, Sendable {
@@ -27,6 +28,7 @@ extension GitClient {
     /// and their answer is about the pushed head, so this is the checkout's own answer: commits not
     /// pushed yet count, which is what an agent working here will meet.
     public func conflicts(withBase branch: String, in folder: URL) async throws -> BranchConflicts {
+        try folder.requireLocal()
         guard let remote = await baseRemote(in: folder) else {
             throw GitError(message: String(localized: "This repository has no remote to fetch \(branch) from."))
         }

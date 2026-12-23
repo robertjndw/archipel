@@ -46,6 +46,18 @@ public struct RemotePath: Sendable {
         self = decoded
     }
 
+    /// The place that `path` names, which was taken from a remote URL and has lost the rest of it.
+    public init?(pathOfURL path: String) {
+        let names = path.utf8.dropFirst(Self.marker.utf8.count + 1)
+        // `URL.path` drops the slash at the end, which is all there is of the root folder.
+        let end = names.firstIndex(of: Self.slash) ?? names.endIndex
+        let rest = end == names.endIndex ? "/" : String(decoding: names[end...], as: UTF8.self)
+        guard Self.isRemote(path: path), let id = String(names[..<end]), let machine = UUID(uuidString: id), machine.uuidString.lowercased() == id,
+              let decoded = RemotePath(machine: machine, absolutePath: rest)
+        else { return nil }
+        self = decoded
+    }
+
     public func url(isDirectory: Bool) -> URL {
         var components = URLComponents()
         components.scheme = Self.scheme
@@ -67,6 +79,21 @@ public struct RemotePath: Sendable {
 
     public static func requireLocal(path: String) throws(RemoteFolderError) {
         if isRemote(path: path) { throw RemoteFolderError() }
+    }
+
+    /// `argument` for a program that runs on `machine`: a path taken from a remote URL as that machine
+    /// spells it, anything else as it is. Throws for a path on another machine.
+    public static func argument(_ argument: String, on machine: UUID) throws(RemoteFolderError) -> String {
+        guard isRemote(path: argument) else { return argument }
+        guard let place = RemotePath(pathOfURL: argument), place.machine == machine else { throw RemoteFolderError() }
+        return place.absolutePath
+    }
+
+    /// Whether both are on this Mac, or both on the same other machine.
+    public static func areOnSameMachine(_ first: URL, _ second: URL) -> Bool {
+        guard first.isRemote || second.isRemote else { return true }
+        guard let first = RemotePath(first), let second = RemotePath(second) else { return false }
+        return first.machine == second.machine
     }
 
     /// The folder a program that ran in `base` reported as `path`, which is on the machine it ran

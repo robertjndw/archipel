@@ -373,7 +373,7 @@ public struct ClaudeAdapter: AgentAdapter {
 
     static func hookSettings(hook: URL) -> String {
         // Claude runs hook commands through a shell, so the path must be quoted.
-        let handler = hookHandler(command: ShellQuoting.quote(hook.path))
+        let handler = hookHandler(command: ShellQuoting.quote(LaunchContext.path(hook)))
         var hooks: [String: Any] = [:]
         for event in hookEvents {
             hooks[event] = [["hooks": [handler]]]
@@ -383,7 +383,7 @@ public struct ClaudeAdapter: AgentAdapter {
         // outside Archipel.
         let statusLine: [String: Any] = [
             "type": "command",
-            "command": ShellQuoting.quote(hook.path) + " statusline",
+            "command": ShellQuoting.quote(LaunchContext.path(hook)) + " statusline",
         ]
         return json(["hooks": hooks, "statusLine": statusLine])
     }

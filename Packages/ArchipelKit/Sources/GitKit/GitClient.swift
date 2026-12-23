@@ -35,8 +35,21 @@ public struct GitClient: Sendable {
     }
 
     public func isRepository(_ folder: URL) async -> Bool {
-        let output = try? await run(["rev-parse", "--is-inside-work-tree"], in: folder)
-        return output?.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+        (try? await checkIsRepository(folder)) ?? false
+    }
+
+    /// Like `isRepository`, but throws when nobody could be asked: the machine the folder is on
+    /// isn't connected, or has no git. Whoever forgets something about a folder that is no
+    /// repository needs to know the difference.
+    public func checkIsRepository(_ folder: URL) async throws -> Bool {
+        do {
+            let output = try await run(["rev-parse", "--is-inside-work-tree"], in: folder, reach: .anyMachine)
+            return output.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+        } catch is GitError {
+            return false
+        } catch RemoteCommandError.folderNotFound {
+            return false
+        }
     }
 
     public func currentBranch(in folder: URL) async -> String? {
@@ -44,7 +57,7 @@ public struct GitClient: Sendable {
         // with its prefix cut off, because `--short` turns `v2` into `heads/v2` when a tag is called
         // `v2` too, and that is no branch name to switch to or compare with.
         let prefix = "refs/heads/"
-        guard let output = try? await run(["symbolic-ref", "-q", "HEAD"], in: folder) else { return nil }
+        guard let output = try? await run(["symbolic-ref", "-q", "HEAD"], in: folder, reach: .anyMachine) else { return nil }
         let ref = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ref.hasPrefix(prefix), ref.count > prefix.count else { return nil }
         return String(ref.dropFirst(prefix.count))
@@ -53,16 +66,31 @@ public struct GitClient: Sendable {
     /// The git directory shared by the main checkout and all its linked worktrees, which is where
     /// refs and the list of worktrees live. Nil for a folder outside any repository.
     public func commonDirectory(of folder: URL) async -> URL? {
-        guard let output = try? await run(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: folder) else { return nil }
-        let path = output.trimmingCharacters(in: .newlines)
+        guard let output = try? await run(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: folder, reach: .anyMachine) else { return nil }
+        var path = output.trimmingCharacters(in: .newlines)
+        if folder.isRemote { path = Self.absolutePath(answer: path, askedIn: folder) }
         return path.isEmpty ? nil : RemotePath.folder(at: path, sameMachineAs: folder)
+    }
+
+    /// git before 2.31, which machines still have, repeats `--path-format=absolute` as its first line
+    /// and answers relative to the folder.
+    private static func absolutePath(answer: String, askedIn folder: URL) -> String {
+        let option = "--path-format=absolute\n"
+        guard answer.hasPrefix(option), let base = RemotePath(folder) else { return answer }
+        let path = String(answer.dropFirst(option.count))
+        guard !path.hasPrefix("/") else { return path }
+        var names = base.absolutePath.split(separator: "/")
+        for name in path.split(separator: "/") where name != "." {
+            if name == ".." { _ = names.popLast() } else { names.append(name) }
+        }
+        return "/" + names.joined(separator: "/")
     }
 
     /// Whether both refs exist and point at the same commit. Full ref names (`refs/heads/x`), so a
     /// branch named like an option or a tag of the same name cannot get in the way.
     public func refsMatch(_ first: String, _ second: String, in folder: URL) async -> Bool {
         // The trailing `--` makes a missing ref an error instead of something to look for as a file.
-        guard let output = try? await run(["rev-parse", first + "^{commit}", second + "^{commit}", "--"], in: folder) else { return false }
+        guard let output = try? await run(["rev-parse", first + "^{commit}", second + "^{commit}", "--"], in: folder, reach: .anyMachine) else { return false }
         let lines = output.split(whereSeparator: \.isNewline)
         return lines.count >= 2 && lines[0] == lines[1]
     }
@@ -71,20 +99,28 @@ public struct GitClient: Sendable {
     /// repository has the same ones, and an unrelated repository has none of them, so they identify
     /// a repository after its folder is gone. Nil outside a repository or before its first commit.
     public func rootCommits(in folder: URL) async -> [String]? {
-        guard let output = try? await run(["rev-list", "--max-parents=0", "HEAD", "--"], in: folder) else { return nil }
+        guard let output = try? await run(["rev-list", "--max-parents=0", "HEAD", "--"], in: folder, reach: .anyMachine) else { return nil }
         let roots = output.split(whereSeparator: \.isNewline).map(String.init).sorted()
         return roots.isEmpty ? nil : roots
     }
 
     public func worktrees(of repository: URL) async throws -> [GitWorktreeEntry] {
-        GitParser.worktrees(try await run(["worktree", "list", "--porcelain", "-z"], in: repository), of: repository)
+        let arguments = ["worktree", "list", "--porcelain"]
+        do {
+            return GitParser.worktrees(try await run(arguments + ["-z"], in: repository, reach: .anyMachine), of: repository)
+        } catch let error as GitError where repository.isRemote {
+            // git before 2.36, as in Ubuntu 22.04, does not know `-z`. A line break in a path then
+            // cuts it short, which names no worktree.
+            guard let output = try? await run(arguments, in: repository, reach: .anyMachine) else { throw error }
+            return GitParser.worktrees(output, of: repository, separator: "\n")
+        }
     }
 
     /// `lstrip=2` rather than `short` here and below: `short` disambiguates against every kind of
     /// ref, so a branch named like a tag would come back as `heads/v2`, and `origin/x` as
     /// `remotes/origin/x` beside a local branch named `origin/x`.
     public func localBranches(in repository: URL) async throws -> [String] {
-        try await run(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"], in: repository)
+        try await run(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"], in: repository, reach: .anyMachine)
             .split(separator: "\n")
             .map(String.init)
     }
@@ -92,7 +128,7 @@ public struct GitClient: Sendable {
     /// Remote-tracking branches as `origin/name`. The symbolic `origin/HEAD` is left out: it only
     /// points at one of the others, and switching to it would leave HEAD detached.
     public func remoteBranches(in repository: URL) async throws -> [String] {
-        try await run(["for-each-ref", "--format=%(refname:lstrip=2)%09%(symref)", "refs/remotes/"], in: repository)
+        try await run(["for-each-ref", "--format=%(refname:lstrip=2)%09%(symref)", "refs/remotes/"], in: repository, reach: .anyMachine)
             .split(separator: "\n")
             .compactMap { line in
                 let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
@@ -114,7 +150,7 @@ public struct GitClient: Sendable {
         case .new(let branch, let base): ["switch", "-c", branch] + (base.map { ["--no-track", "--", $0] } ?? [])
         }
         let before = await currentBranch(in: folder)
-        let result = try await GitProcess.run(args, in: folder, readOnly: false)
+        let result = try await GitProcess.run(args, in: folder, readOnly: false, reach: .anyMachine)
         guard result.status != 0 else { return }
         // A failing post-checkout hook makes git exit with its code after the switch is done. The
         // branch was then switched all the same, and an error would leave the app believing
@@ -141,9 +177,10 @@ public struct GitClient: Sendable {
     public func addWorktree(repository: URL, path: URL, branch: String, createBranch: Bool, base: String? = nil) async throws {
         // --no-track because branching off `origin/main` would otherwise make it the upstream: status
         // then reads "ahead of origin/main" and a plain push is refused for the mismatched name.
+        let folder = try Self.argument(path, for: repository)
         let args = createBranch
-            ? ["worktree", "add", "-b", branch] + (base == nil ? [] : ["--no-track"]) + ["--", path.path] + (base.map { [$0] } ?? [])
-            : ["worktree", "add", "--", path.path, branch]
+            ? ["worktree", "add", "-b", branch] + (base == nil ? [] : ["--no-track"]) + ["--", folder] + (base.map { [$0] } ?? [])
+            : ["worktree", "add", "--", folder, branch]
         try await addWorktree(args, repository: repository, path: path, branch: branch, createsBranch: createBranch)
     }
 
@@ -151,8 +188,15 @@ public struct GitClient: Sendable {
     /// for a branch that so far only exists on the remote. Unlike a new branch off a base, the
     /// remote branch is meant to be the upstream here. Fails when `branch` already exists locally.
     public func addWorktree(repository: URL, path: URL, branch: String, tracking remoteBranch: String) async throws {
-        let args = ["worktree", "add", "--track", "-b", branch, "--", path.path, remoteBranch]
+        let args = ["worktree", "add", "--track", "-b", branch, "--", try Self.argument(path, for: repository), remoteBranch]
         try await addWorktree(args, repository: repository, path: path, branch: branch, createsBranch: true)
+    }
+
+    /// `path` for a git that runs where `repository` is. A folder of this Mac would otherwise be
+    /// made or removed at the same place on the other machine.
+    private static func argument(_ path: URL, for repository: URL) throws(RemoteFolderError) -> String {
+        guard RemotePath.areOnSameMachine(path, repository) else { throw RemoteFolderError() }
+        return path.path
     }
 
     /// git's exit code alone does not say whether the worktree is there. A failing post-checkout
@@ -162,20 +206,30 @@ public struct GitClient: Sendable {
     /// with the same name then runs into.
     private func addWorktree(_ args: [String], repository: URL, path: URL, branch: String, createsBranch: Bool) async throws {
         let branchRef = "refs/heads/\(branch)"
-        let branchExisted = createsBranch ? await refExists(branchRef, in: repository) : true
-        let result = try await GitProcess.run(args, in: repository, readOnly: false)
+        let branchExisted = createsBranch ? await refExists(branchRef, in: repository, reach: .anyMachine) : true
+        let result = try await GitProcess.run(args, in: repository, readOnly: false, reach: .anyMachine)
         guard result.status != 0 else { return }
-        let target = Self.canonicalPath(path)
         let entries = (try? await worktrees(of: repository)) ?? []
-        if let entry = entries.first(where: { Self.canonicalPath($0.path) == target }) {
+        if let entry = await entry(at: path, in: entries) {
             // The hook's complaint has nowhere to go in this API, and the worktree is usable as it is.
             if entry.branch == branch, !entry.isPrunable { return }
-        } else if !branchExisted, !entries.contains(where: { $0.branch == branch }), await refExists(branchRef, in: repository) {
+        } else if !branchExisted, !entries.contains(where: { $0.branch == branch }), await refExists(branchRef, in: repository, reach: .anyMachine) {
             // Only a branch this call created, which nothing can have built on yet. `-D` because a
             // base other than HEAD makes it look unmerged; git still refuses it while checked out.
-            _ = try? await GitProcess.run(["branch", "-D", "--", branch], in: repository, readOnly: false)
+            _ = try? await GitProcess.run(["branch", "-D", "--", branch], in: repository, readOnly: false, reach: .anyMachine)
         }
         throw GitError(worktreeAddFailure: result)
+    }
+
+    private func entry(at path: URL, in entries: [GitWorktreeEntry]) async -> GitWorktreeEntry? {
+        guard path.isRemote else {
+            let target = Self.canonicalPath(path)
+            return entries.first { Self.canonicalPath($0.path) == target }
+        }
+        // Only the machine can resolve its symlinks. What git lists already is resolved.
+        let top = try? await run(["rev-parse", "--show-toplevel"], in: path, reach: .anyMachine).trimmingCharacters(in: .newlines)
+        let target = RemotePath(top.flatMap { RemotePath.folder(at: $0, sameMachineAs: path) } ?? path)?.absolutePath
+        return entries.first { RemotePath($0.path)?.absolutePath == target }
     }
 
     /// git lists worktrees with symlinks resolved (`/private/var` for `/var`), so a path from
@@ -193,12 +247,12 @@ public struct GitClient: Sendable {
     public func remoteDefaultBranch(in repository: URL) async -> String? {
         // Not `--short`, for the same reason as in `currentBranch`.
         let prefix = "refs/remotes/"
-        if let output = try? await run(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], in: repository) {
+        if let output = try? await run(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], in: repository, reach: .anyMachine) {
             let ref = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if ref.hasPrefix(prefix), ref.count > prefix.count { return String(ref.dropFirst(prefix.count)) }
         }
         for name in ["main", "master"] {
-            if await refExists("refs/remotes/origin/\(name)", in: repository) { return "origin/\(name)" }
+            if await refExists("refs/remotes/origin/\(name)", in: repository, reach: .anyMachine) { return "origin/\(name)" }
         }
         return nil
     }
@@ -206,9 +260,9 @@ public struct GitClient: Sendable {
     /// Splits a remote-tracking branch such as `origin/feature/x` into remote and branch, or nil when
     /// `ref` is not one. A local branch of the same name wins, as it does when git resolves the name.
     public func remoteTrackingBranch(_ ref: String, in repository: URL) async -> (remote: String, branch: String)? {
-        guard await !refExists("refs/heads/\(ref)", in: repository),
-              await refExists("refs/remotes/\(ref)", in: repository),
-              let output = try? await run(["remote"], in: repository)
+        guard await !refExists("refs/heads/\(ref)", in: repository, reach: .anyMachine),
+              await refExists("refs/remotes/\(ref)", in: repository, reach: .anyMachine),
+              let output = try? await run(["remote"], in: repository, reach: .anyMachine)
         else { return nil }
         // Remote names may contain slashes themselves, so match against the configured names.
         let remote = output.split(whereSeparator: \.isNewline)
@@ -259,15 +313,15 @@ public struct GitClient: Sendable {
         guard result.status == 0 else { throw GitError(command: "git fetch", output: result) }
     }
 
-    private func refExists(_ ref: String, in repository: URL) async -> Bool {
-        let result = try? await GitProcess.run(["rev-parse", "--verify", "-q", ref], in: repository, readOnly: true)
+    private func refExists(_ ref: String, in repository: URL, reach: GitProcess.Reach = .thisMac) async -> Bool {
+        let result = try? await GitProcess.run(["rev-parse", "--verify", "-q", ref], in: repository, readOnly: true, reach: reach)
         return result?.status == 0
     }
 
     /// Asks git rather than reimplementing check-ref-format's rules. Uses `--branch`, so it also
     /// rejects names git would refuse for a branch specifically, such as `-x` or `HEAD`.
     public func isValidBranchName(_ name: String, in repository: URL) async -> Bool {
-        let result = try? await GitProcess.run(["check-ref-format", "--branch", name], in: repository, readOnly: true)
+        let result = try? await GitProcess.run(["check-ref-format", "--branch", name], in: repository, readOnly: true, reach: .anyMachine)
         return result?.status == 0
     }
 
@@ -292,8 +346,8 @@ public struct GitClient: Sendable {
     /// Without `force` git refuses a worktree with uncommitted or untracked changes. Locked worktrees
     /// stay protected either way: git wants `--force` twice for those, and we never send that.
     public func removeWorktree(repository: URL, path: URL, force: Bool = false) async throws {
-        let args = ["worktree", "remove"] + (force ? ["--force"] : []) + ["--", path.path]
-        try await run(args, in: repository, readOnly: false)
+        let args = ["worktree", "remove"] + (force ? ["--force"] : []) + ["--", try Self.argument(path, for: repository)]
+        try await run(args, in: repository, readOnly: false, reach: .anyMachine)
     }
 
     /// Reconnects worktrees that were moved by hand. Run in a moved linked worktree, it updates the
@@ -310,16 +364,16 @@ public struct GitClient: Sendable {
     /// still at that commit has nothing the pull request did not.
     public func deleteBranch(_ branch: String, in repository: URL, mergedHead: String? = nil) async throws -> GitBranchDeletion {
         // C locale so the message below is not translated.
-        let result = try await GitProcess.run(["branch", "-d", "--", branch], in: repository, readOnly: false, environment: ["LC_ALL": "C"])
+        let result = try await GitProcess.run(["branch", "-d", "--", branch], in: repository, readOnly: false, environment: ["LC_ALL": "C"], reach: .anyMachine)
         if result.status == 0 { return .deleted }
         // git has no dedicated exit code for this, so the message is the only way to tell it apart
         // from a missing branch or one checked out elsewhere.
         guard result.stderr.contains("not fully merged") else { throw GitError(command: "git branch", output: result) }
         guard let mergedHead, !mergedHead.isEmpty,
-              let tip = try? await run(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"], in: repository),
+              let tip = try? await run(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"], in: repository, reach: .anyMachine),
               tip.trimmingCharacters(in: .whitespacesAndNewlines) == mergedHead
         else { return .keptUnmerged }
-        let forced = try await GitProcess.run(["branch", "-D", "--", branch], in: repository, readOnly: false, environment: ["LC_ALL": "C"])
+        let forced = try await GitProcess.run(["branch", "-D", "--", branch], in: repository, readOnly: false, environment: ["LC_ALL": "C"], reach: .anyMachine)
         guard forced.status == 0 else { throw GitError(command: "git branch", output: forced) }
         return .deleted
     }
@@ -327,7 +381,7 @@ public struct GitClient: Sendable {
     /// Plain `-m`, never `-M`: git refusing a name that is already taken is what callers rely on.
     public func renameBranch(_ branch: String, to name: String, in folder: URL) async throws {
         // C locale so the message in the error is not translated.
-        let result = try await GitProcess.run(["branch", "-m", "--", branch, name], in: folder, readOnly: false, environment: ["LC_ALL": "C"])
+        let result = try await GitProcess.run(["branch", "-m", "--", branch, name], in: folder, readOnly: false, environment: ["LC_ALL": "C"], reach: .anyMachine)
         guard result.status == 0 else { throw GitError(command: "git branch", output: result) }
     }
 
@@ -336,7 +390,7 @@ public struct GitClient: Sendable {
     /// that too: a huge untracked folder is nearly always ignored, and an ignored folder costs
     /// nothing either way.
     public func status(in folder: URL) async throws -> GitStatus {
-        try await status(in: folder, untracked: "all")
+        try await status(in: folder, untracked: "all", reach: .anyMachine)
     }
 
     /// The status of `status(in:)` boiled down, with the same count.
@@ -346,12 +400,12 @@ public struct GitClient: Sendable {
 
     /// Branch and upstream for push and pull, which have no use for the files.
     private func tracking(in folder: URL) async throws -> GitStatus {
-        try await status(in: folder, untracked: "no")
+        try await status(in: folder, untracked: "no", reach: .thisMac)
     }
 
-    private func status(in folder: URL, untracked: String) async throws -> GitStatus {
-        var status = GitParser.status(try await run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=\(untracked)"], in: folder))
-        if let missing = status.goneUpstream, await upstreamRemoteHasNoBranches(of: status.branch, in: folder) {
+    private func status(in folder: URL, untracked: String, reach: GitProcess.Reach) async throws -> GitStatus {
+        var status = GitParser.status(try await run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=\(untracked)"], in: folder, reach: reach))
+        if let missing = status.goneUpstream, await upstreamRemoteHasNoBranches(of: status.branch, in: folder, reach: reach) {
             status.goneUpstream = nil
             status.pendingUpstream = missing
         }
@@ -364,12 +418,12 @@ public struct GitClient: Sendable {
     /// branch of its remote at all until the first push.
     ///
     /// Only asked for a branch whose upstream is missing, so the usual poll stays one git call.
-    private func upstreamRemoteHasNoBranches(of branch: String?, in folder: URL) async -> Bool {
-        guard let branch, let configured = try? await run(["config", "--get", "branch.\(branch).remote"], in: folder) else { return false }
+    private func upstreamRemoteHasNoBranches(of branch: String?, in folder: URL, reach: GitProcess.Reach) async -> Bool {
+        guard let branch, let configured = try? await run(["config", "--get", "branch.\(branch).remote"], in: folder, reach: reach) else { return false }
         let remote = configured.trimmingCharacters(in: .whitespacesAndNewlines)
         // "." is a local branch as upstream, which has no remote to be empty.
         guard !remote.isEmpty, remote != "." else { return false }
-        guard let known = try? await run(["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/\(remote)/"], in: folder) else { return false }
+        guard let known = try? await run(["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/\(remote)/"], in: folder, reach: reach) else { return false }
         return known.isEmpty
     }
 
@@ -381,20 +435,20 @@ public struct GitClient: Sendable {
 
     /// The URL of `origin`, or nil without one.
     public func originURL(in folder: URL) async -> String? {
-        guard let output = try? await run(["remote", "get-url", "origin"], in: folder) else { return nil }
+        guard let output = try? await run(["remote", "get-url", "origin"], in: folder, reach: .anyMachine) else { return nil }
         let url = output.trimmingCharacters(in: .whitespacesAndNewlines)
         return url.isEmpty ? nil : url
     }
 
     /// True when any remote is configured.
     public func hasRemote(in folder: URL) async -> Bool {
-        let output = try? await run(["remote"], in: folder)
+        let output = try? await run(["remote"], in: folder, reach: .anyMachine)
         return output?.contains(where: { !$0.isWhitespace }) == true
     }
 
     /// The configured remotes; empty without any, or when git cannot be asked.
     public func remoteNames(in folder: URL) async -> [String] {
-        guard let output = try? await run(["remote"], in: folder) else { return [] }
+        guard let output = try? await run(["remote"], in: folder, reach: .anyMachine) else { return [] }
         return output.split(whereSeparator: \.isNewline).map(String.init)
     }
 
@@ -928,9 +982,10 @@ public struct GitClient: Sendable {
         in folder: URL,
         readOnly: Bool = true,
         acceptedExitCodes: Set<Int32> = [0],
-        lane: GitProcess.Lane = .local
+        lane: GitProcess.Lane = .local,
+        reach: GitProcess.Reach = .thisMac
     ) async throws -> String {
-        let result = try await GitProcess.run(arguments, in: folder, readOnly: readOnly, lane: lane)
+        let result = try await GitProcess.run(arguments, in: folder, readOnly: readOnly, lane: lane, reach: reach)
         guard acceptedExitCodes.contains(result.status) else {
             throw GitError(command: "git \(arguments.first ?? "")", output: result)
         }
@@ -1008,6 +1063,14 @@ enum GitProcess {
         }
     }
 
+    /// Where a call may run. An operation has to be written for a folder on another machine: one that
+    /// also looks at the disk, or makes sense of a path git printed, would mix up the two.
+    enum Reach: Sendable {
+        case thisMac
+        /// The machine the folder is on, over its `RemoteCommandRunner`.
+        case anyMachine
+    }
+
     private static let localLimiter = ProcessLimiter(limit: 8)
     private static let networkLimiter = ProcessLimiter(limit: 4)
     private static let lookupLimiter = ProcessLimiter(limit: 4)
@@ -1044,7 +1107,8 @@ enum GitProcess {
     /// commit hook or a big checkout is legitimate, and stopping one halfway is worse than waiting.
     static let localReadTimeout: Duration = .seconds(120)
 
-    /// `environment` is layered over the defaults below.
+    /// `environment` is layered over the defaults below. For a folder on another machine `searchPATH`,
+    /// `lane` and `onStderr` mean nothing: those are about this Mac and the network it is on.
     static func run(
         _ arguments: [String],
         in folder: URL,
@@ -1053,8 +1117,13 @@ enum GitProcess {
         lane: Lane = .local,
         searchPATH: SearchPATH = GitProcess.searchPATH,
         readTimeout: Duration = GitProcess.localReadTimeout,
+        reach: Reach = .thisMac,
         onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
+        if folder.isRemote, reach == .anyMachine {
+            guard let place = RemotePath(folder) else { throw RemoteFolderError() }
+            return try await runRemotely(arguments, in: place, readOnly: readOnly, environment: extra, timeout: readOnly ? readTimeout : nil)
+        }
         var environment = ["GIT_TERMINAL_PROMPT": "0"].merging(extra) { _, new in new }
         if readOnly {
             // Keeps status from taking index.lock to refresh the index, which would race an agent's own git commands.

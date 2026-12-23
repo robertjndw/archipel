@@ -22,6 +22,9 @@ public struct SubagentRoster: Equatable, Sendable {
     private var ownTasks: [String: Set<String>] = [:]
 
     static let quietLimit: TimeInterval = 10 * 60
+    /// Far more than any session has. The ids come from outside, on another machine from someone
+    /// who may want them to pile up.
+    static let countLimit = 1000
 
     public init() {}
 
@@ -41,10 +44,12 @@ public struct SubagentRoster: Equatable, Sendable {
         expire(at: now)
         switch event {
         case .subagentStarted(let id):
+            guard lastSeen[id] != nil || count < Self.countLimit else { break }
             lastSeen[id] = now
         case .subagentActivity(let id, let startedTask):
+            guard lastSeen[id] != nil || count < Self.countLimit else { break }
             lastSeen[id] = now
-            if let startedTask { ownTasks[id, default: []].insert(startedTask) }
+            if let startedTask, ownTasks[id, default: []].count < Self.countLimit { ownTasks[id, default: []].insert(startedTask) }
         case .subagentFinished(let id, let runningTasks):
             // Without a list there is no telling whether its tasks have ended, and holding a
             // result back for a while is the cheaper mistake.

@@ -77,8 +77,10 @@ enum GitParser {
 
     /// Parses `git worktree list --porcelain -z`: NUL-terminated lines, records separated by an empty line.
     /// The worktrees are on the machine `repository` is on.
-    static func worktrees(_ output: String, of repository: URL) -> [GitWorktreeEntry] {
+    static func worktrees(_ output: String, of repository: URL, separator: Unicode.Scalar = "\0") -> [GitWorktreeEntry] {
         var entries: [GitWorktreeEntry] = []
+        // git lists the main one first, whether or not its path can be used here.
+        var isFirst = true
         var path: String?
         var branch: String?
         var isLocked = false
@@ -90,12 +92,13 @@ enum GitParser {
                 entries.append(GitWorktreeEntry(
                     path: url,
                     branch: branch,
-                    isMain: entries.isEmpty,
+                    isMain: isFirst,
                     isLocked: isLocked,
                     isPrunable: isPrunable,
                     isBare: isBare
                 ))
             }
+            if path != nil { isFirst = false }
             path = nil
             branch = nil
             isLocked = false
@@ -103,7 +106,7 @@ enum GitParser {
             isBare = false
         }
 
-        for line in output.unicodeScalars.split(separator: "\0", omittingEmptySubsequences: false) {
+        for line in output.unicodeScalars.split(separator: separator, omittingEmptySubsequences: false) {
             if line.isEmpty {
                 flush()
             } else if let value = line.dropPrefix("worktree ") {

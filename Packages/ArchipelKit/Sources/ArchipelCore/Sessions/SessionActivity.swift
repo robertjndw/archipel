@@ -193,6 +193,7 @@ public struct SessionActivity: Equatable, Sendable {
         case .attentionPrepared(let reason, let message, let subagent, let isPartial):
             let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
             preparedRequests.removeAll { $0.requester == requester }
+            preparedRequests = preparedRequests.suffix(SubagentRoster.countLimit)
             preparedRequests.append(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial))
             // A request the same asker already has on screen stays: no report says it was answered.
             return
@@ -262,7 +263,7 @@ public struct SessionActivity: Equatable, Sendable {
         // An agent shows one prompt at a time, so a second request from the same one replaces
         // its first. A stand-in is for a request that has now arrived itself.
         pendingRequests.removeAll { $0.requester == request.requester || $0.requester == .unknown }
-        pendingRequests.append(request)
+        pendingRequests = pendingRequests.suffix(SubagentRoster.countLimit) + [request]
         status = .needsAttention(request.reason)
         lastMessage = request.summary ?? lastMessage
     }

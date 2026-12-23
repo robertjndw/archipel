@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 
 /// Everything an adapter needs to build the command line for one session.
 public struct LaunchContext: Sendable {
@@ -11,7 +12,8 @@ public struct LaunchContext: Sendable {
     /// they trusted by command line. Nil when the app could not create it, and those hooks are
     /// then left out.
     public var stableHookURL: URL?
-    public var socketURL: URL
+    /// Nil on another machine, which must never learn of a socket of this Mac.
+    public var socketURL: URL?
     /// The app's support directory, where adapters put what `AgentAdapter.prepare(_:)` installs.
     /// Nil where the app has none to offer; whatever lives there is then left out.
     public var supportDirectory: URL?
@@ -40,6 +42,28 @@ public struct LaunchContext: Sendable {
         self.environment = environment
         self.homeDirectory = homeDirectory
     }
+
+    /// For a session on another machine, where the helper is at `hook` and the user's home folder is
+    /// `home`. Every folder in it is a remote URL, so an adapter that looked for one on this Mac
+    /// would find nothing. There is no support directory, socket or environment to go along.
+    public init(archipelSessionID: UUID, agentSessionID: String?, onMachine hook: RemotePath, home: RemotePath) {
+        self.archipelSessionID = archipelSessionID
+        self.agentSessionID = agentSessionID
+        hookExecutableURL = hook.url(isDirectory: false)
+        // The helper keeps its place there through updates.
+        stableHookURL = hookExecutableURL
+        socketURL = nil
+        supportDirectory = nil
+        environment = [:]
+        homeDirectory = home.url(isDirectory: true)
+    }
+
+    public var isOnMachine: Bool { hookExecutableURL.isRemote }
+
+    /// `url` the way the process that is launched has to spell it.
+    static func path(_ url: URL) -> String {
+        RemotePath(url)?.absolutePath ?? url.path
+    }
 }
 
 public struct LaunchCommand: Equatable, Sendable {
@@ -51,6 +75,18 @@ public struct LaunchCommand: Equatable, Sendable {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
+    }
+
+    /// Stands for the user's login shell on another machine, whichever that is.
+    static let loginShell = "$SHELL"
+
+    /// What to start on another machine: the command inside the user's login shell there, so that
+    /// their PATH applies. Ends with status 127 when the agent is not installed. Nil means the login
+    /// shell itself. The environment is not included.
+    ///
+    /// Only for a command built from a context on that machine.
+    public var machineArguments: [String]? {
+        executable == Self.loginShell ? nil : RemoteLoginShell.argv([executable] + arguments)
     }
 
     /// Executable and arguments as one string for a POSIX shell. The environment is not
@@ -93,8 +129,7 @@ func tomlString(_ value: String) -> String {
 
 /// What every launched process needs so `archipel-hook` can find the app and the session.
 func hookEnvironment(_ context: LaunchContext) -> [String: String] {
-    [
-        "ARCHIPEL_SESSION_ID": context.archipelSessionID.uuidString,
-        "ARCHIPEL_SOCKET": context.socketURL.path,
-    ]
+    var environment = ["ARCHIPEL_SESSION_ID": context.archipelSessionID.uuidString]
+    if !context.isOnMachine, let socket = context.socketURL { environment["ARCHIPEL_SOCKET"] = socket.path }
+    return environment
 }
