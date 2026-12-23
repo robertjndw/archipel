@@ -51,7 +51,7 @@ struct MachinePresenceTracker: View {
 }
 
 extension View {
-    /// Shows what ssh asks about a machine the user connects to from this window.
+    /// Shows what ssh asks about a machine the user connects to from this window, and why it failed.
     func machineQuestions(window: WindowModel, store: RemoteMachineStore) -> some View {
         modifier(MachineQuestions(window: window, store: store))
     }
@@ -65,20 +65,22 @@ private struct MachineQuestions: ViewModifier {
         content
             .onChange(of: asking) { window.machineAsking = asking }
             .sheet(item: $window.machineAsking) { machine in
-                ConnectMachineSheet(name: machine.name, connection: store.connection(to: machine))
+                let connection = store.connection(to: machine)
+                let isExplainedElsewhere = connection.origin == .window(window.id, reportsFailure: false)
+                ConnectMachineSheet(name: machine.name, connection: connection, tryAgain: isExplainedElsewhere ? nil : { window.connect(to: machine) })
             }
     }
 
     private var asking: Machine? {
-        guard let id = window.connectingMachineID, let connection = store.connections[id],
-              let machine = store.machines.first(where: { $0.id == id })
-        else { return nil }
-        if connection.asked != nil { return machine }
-        // Stays between two questions.
-        guard window.machineAsking?.id == id else { return nil }
-        switch connection.phase {
-        case .connecting, .installing: return machine
-        case .idle, .connected, .waiting, .failed: return nil
+        store.machines.first { machine in
+            guard let connection = store.connections[machine.id], case .window(window.id, let reportsFailure) = connection.origin else { return false }
+            if connection.asked != nil { return true }
+            return switch connection.reach {
+            // Stays between two questions, and while it is tried again.
+            case .connecting: window.machineAsking?.id == machine.id
+            case .retrying, .disconnected: reportsFailure && connection.reach.error != nil
+            case .connected: false
+            }
         }
     }
 }

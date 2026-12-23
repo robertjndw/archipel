@@ -17,15 +17,23 @@ final class RemoteMachineStore {
     private(set) var connections: [Machine.ID: MachineConnection] = [:]
     /// The home folders of machines that were connected since the app started, symlinks resolved.
     private(set) var homes: [Machine.ID: URL] = [:]
+    /// Nothing connects while this is false, whoever wants it to.
+    @ObservationIgnored var isEnabled: () -> Bool = { true }
+    /// Whether the sidebar has projects on the machine.
+    @ObservationIgnored var isInUse: (Machine.ID) -> Bool = { _ in false }
     /// Runs with every new connection, once commands can be run on the machine.
     @ObservationIgnored var onConnected: (Machine.ID) -> Void = { _ in }
-    /// Runs when a machine got another address.
+    /// Runs when a machine got another address, or is back in the list.
     @ObservationIgnored var onMoved: (Machine.ID) -> Void = { _ in }
 
     /// Sessions the user closed whose machine has not confirmed it, by machine. Kept on disk, or an
     /// agent closed while offline would work on unseen after the app was quit.
     @ObservationIgnored private var ending: [String: [String]] {
         didSet { defaults.set(ending, forKey: Key.ending) }
+    }
+
+    @ObservationIgnored private var retired: RetiredMachines {
+        didSet { defaults.set(try? JSONEncoder().encode(retired), forKey: Key.retired) }
     }
 
     /// What a session was last known to be doing. It reports each change once, so an agent that
@@ -46,6 +54,7 @@ final class RemoteMachineStore {
 
     private enum Key {
         static let machines = "settings.remoteMachines"
+        static let retired = "remoteMachines.retired"
         static let ending = "remoteMachines.endingSessions"
         static let lastSeen = "remoteMachines.lastSeen"
     }
@@ -61,6 +70,7 @@ final class RemoteMachineStore {
         let entries = defaults.data(forKey: Key.machines).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
         var ids: Set<Machine.ID> = []
         machines = entries.compactMap(\.machine).filter { ids.insert($0.id).inserted }
+        retired = defaults.data(forKey: Key.retired).flatMap { try? JSONDecoder().decode(RetiredMachines.self, from: $0) } ?? .init()
         ending = defaults.dictionary(forKey: Key.ending) as? [String: [String]] ?? [:]
         lastSeen = defaults.data(forKey: Key.lastSeen).flatMap { try? JSONDecoder().decode([String: LastSeen].self, from: $0) } ?? [:]
     }
@@ -73,6 +83,14 @@ final class RemoteMachineStore {
         connections[machine.id] = connection
         follow(connection)
         watch()
+        guard isInUse(machine.id) else { return }
+        retired.returned(machine.id)
+        onMoved(machine.id)
+    }
+
+    /// The id for a machine that is about to be added: the one it had, if projects are waiting for it.
+    func idForNewMachine(at destination: SSHDestination) -> Machine.ID {
+        retired.id(at: destination, isInUse: isInUse) ?? UUID()
     }
 
     func rename(_ id: Machine.ID, to name: String) {
@@ -91,6 +109,7 @@ final class RemoteMachineStore {
     /// Only takes it out of the list. The helper is removed through its connection before this.
     func remove(_ id: Machine.ID) {
         dropConnection(id)
+        if let machine = machine(id) { retired.retire(machine, isInUse: isInUse) }
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
     }
@@ -103,6 +122,8 @@ final class RemoteMachineStore {
 
     func phase(of id: Machine.ID) -> RemoteMachine.Phase { connections[id]?.phase ?? .idle }
 
+    func reach(of id: Machine.ID) -> MachineReach { connections[id]?.reach ?? .disconnected(nil) }
+
     func connection(to machine: Machine) -> MachineConnection {
         if let existing = connections[machine.id] { return existing }
         let connection = MachineConnection(machine)
@@ -113,9 +134,22 @@ final class RemoteMachineStore {
 
     func machine(_ id: Machine.ID) -> Machine? { machines.first { $0.id == id } }
 
-    func connect(_ machine: Machine, asking: Bool = true) {
-        connection(to: machine).connect(asking: asking)
+    func connect(_ machine: Machine, asking: Bool = true, from origin: MachineConnection.Origin = .settings) {
+        guard isEnabled() else { return }
+        connection(to: machine).connect(asking: asking, from: origin)
         watch()
+    }
+
+    /// For a sheet that waits for the outcome, also of a machine that isn't in the list yet.
+    func connectAndWait(_ connection: MachineConnection) async throws -> RemoteSystem {
+        guard isEnabled() else { throw TurnedOff() }
+        defer { stopWatchingIfIdle() }
+        watch()
+        return try await connection.connectAndWait()
+    }
+
+    struct TurnedOff: LocalizedError {
+        var errorDescription: String? { String(localized: "Remote Machines is turned off in Settings.") }
     }
 
     func disconnect(_ id: Machine.ID) {
@@ -147,6 +181,7 @@ final class RemoteMachineStore {
             for await system in Observations({ connection.system }) {
                 guard !Task.isCancelled else { return }
                 guard system != nil, let remote = connection.remote else { continue }
+                connection.finishAttempt()
                 RemoteCommandRunners.register(remote.commandRunner, for: id)
                 let home = try? await RemoteFolderListing.resolve(on: id)
                 guard !Task.isCancelled, let self else { return }
@@ -238,6 +273,7 @@ final class RemoteMachineStore {
         defaults.removePersistentDomain(forName: "ArchipelPreviewRemoteMachines")
         self.defaults = defaults
         machines = connections.map(\.machine)
+        retired = .init()
         ending = [:]
         lastSeen = [:]
         self.connections = Dictionary(uniqueKeysWithValues: connections.map { ($0.machine.id, $0) })

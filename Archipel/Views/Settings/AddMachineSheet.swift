@@ -51,12 +51,12 @@ final class NewMachineAttempt {
             return
         }
         failure = nil
-        let machine = Machine(name: name, destination: destination)
+        let machine = Machine(id: store.idForNewMachine(at: destination), name: name, destination: destination)
         let connection = MachineConnection(machine)
         self.connection = connection
         task = Task {
             do {
-                let system = try await connection.connectAndWait()
+                let system = try await store.connectAndWait(connection)
                 guard !Task.isCancelled else { return }
                 store.add(machine, connection: connection)
                 added = Added(machine: machine, system: system)

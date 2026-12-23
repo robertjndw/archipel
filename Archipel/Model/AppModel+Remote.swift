@@ -35,6 +35,17 @@ extension AppModel {
         for machine in remoteMachines.machines where used.contains(machine.id) { remoteMachines.connect(machine, asking: false) }
     }
 
+    func projectCount(on machine: Machine.ID) -> Int {
+        workspace.islands.flatMap(\.projects).count { $0.folderURL.machineID == machine }
+    }
+
+    /// What keeps this Mac from the machine. Nil while they are connected.
+    func obstacle(on machine: Machine.ID) -> RemoteSessionObstacle? {
+        guard settings.remoteMachinesEnabled else { return .turnedOff }
+        guard remoteMachines.machine(machine) != nil else { return .removed }
+        return RemoteSessionObstacle(remoteMachines.reach(of: machine))
+    }
+
     /// Catches up with a machine that is there again.
     func machineConnected(_ id: Machine.ID) {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
@@ -51,7 +62,8 @@ extension AppModel {
         }
     }
 
-    /// The machine is reached at another address from now on, over a new connection. What was attached
+    /// The machine is reached at another address from now on, or was added again. Either way over a
+    /// new connection. What was attached
     /// to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
         let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver }.keys

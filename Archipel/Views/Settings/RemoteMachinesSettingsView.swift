@@ -33,7 +33,7 @@ struct RemoteMachinesSettingsView: View {
                 }
                 ForEach(store.machines) { machine in
                     MachineRow(
-                        machine: machine, phase: store.phase(of: machine.id),
+                        machine: machine, phase: store.phase(of: machine.id), reach: store.reach(of: machine.id),
                         connect: { store.connect(machine) },
                         disconnect: { store.disconnect(machine.id) },
                         edit: { sheet = .edit(machine) },
@@ -56,7 +56,7 @@ struct RemoteMachinesSettingsView: View {
                     model.activeWindow.addRemoteProject(on: machine)
                 }
             case .edit(let machine): EditMachineSheet(store: store, machine: machine)
-            case .remove(let machine): RemoveMachineSheet(store: store, machine: machine)
+            case .remove(let machine): RemoveMachineSheet(store: store, machine: machine, projectCount: model.projectCount(on: machine.id))
             case .question(let machine): ConnectMachineSheet(name: machine.name, connection: store.connection(to: machine))
             }
         }
@@ -67,7 +67,10 @@ struct RemoteMachinesSettingsView: View {
     }
 
     private var askingMachine: Machine? {
-        model.remoteMachines.machines.first { model.remoteMachines.connections[$0.id]?.asked != nil }
+        model.remoteMachines.machines.first {
+            guard let connection = model.remoteMachines.connections[$0.id] else { return false }
+            return connection.origin == .settings && connection.asked != nil
+        }
     }
 }
 
@@ -95,6 +98,7 @@ private struct MachinesEmptyState: View {
 private struct MachineRow: View {
     let machine: Machine
     let phase: RemoteMachine.Phase
+    let reach: MachineReach
     let connect: () -> Void
     let disconnect: () -> Void
     let edit: () -> Void
@@ -172,20 +176,19 @@ private struct MachineRow: View {
         if case .connected = phase { true } else { false }
     }
 
-    private var isBusy: Bool { phase == .connecting || phase == .installing }
+    private var isBusy: Bool { reach == .connecting }
 
     private var isFailed: Bool {
         if case .failed = phase { true } else { false }
     }
 
     private var status: String {
-        switch phase {
-        case .idle: String(localized: "Not connected")
-        case .connecting: String(localized: "Connecting…")
-        case .installing: String(localized: "Copying Archipel's helper…")
-        case .connected(let system): String(localized: "Connected · \(system.summary)")
-        case .waiting: String(localized: "Offline. Archipel keeps trying.")
-        case .failed(let error): error.localizedDescription
+        if case .connected(let system) = phase { return String(localized: "Connected · \(system.summary)") }
+        return switch reach {
+        case .connected, .connecting:
+            phase == .installing ? String(localized: "Copying Archipel's helper…") : String(localized: "Connecting…")
+        case .retrying: String(localized: "Offline. Archipel keeps trying.")
+        case .disconnected(let error): error?.localizedDescription ?? String(localized: "Not connected")
         }
     }
 }

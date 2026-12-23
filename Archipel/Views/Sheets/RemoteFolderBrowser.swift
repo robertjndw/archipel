@@ -228,7 +228,7 @@ final class RemoteFolderBrowser {
 struct RemoteFolderBrowserView: View {
     @Bindable var browser: RemoteFolderBrowser
     let machineName: String
-    let phase: RemoteMachine.Phase
+    let reach: MachineReach
     let connect: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isFieldFocused: Bool
@@ -276,7 +276,7 @@ struct RemoteFolderBrowserView: View {
         .background { shortcuts }
         .onAppear { browser.start() }
         .onDisappear { browser.stop() }
-        .task(id: Reach(phase)) { await follow(Reach(phase)) }
+        .task(id: reach) { await follow(reach) }
         .onChange(of: browser.listing?.folder) { announce() }
     }
 
@@ -326,14 +326,12 @@ struct RemoteFolderBrowserView: View {
 
     @ViewBuilder
     private var awayState: some View {
-        switch phase {
-        case .failed(let error):
-            lostConnection(error.localizedDescription)
-        case .waiting(_, let error):
-            lostConnection(error.localizedDescription)
-        case .idle:
-            lostConnection(nil)
-        case .connecting, .installing, .connected:
+        switch reach {
+        case .retrying(let error):
+            lostConnection(error, action: String(localized: "Try Now"))
+        case .disconnected(let error):
+            lostConnection(error, action: String(localized: "Connect"))
+        case .connecting, .connected:
             VStack(spacing: 10) {
                 OrbitIndicator()
                 Text("Connecting to \(machineName)…")
@@ -341,10 +339,10 @@ struct RemoteFolderBrowserView: View {
         }
     }
 
-    private func lostConnection(_ reason: String?) -> some View {
+    private func lostConnection(_ error: RemoteError?, action: String) -> some View {
         SheetSearchUnavailable(
-            title: String(localized: "\(machineName) isn't connected"), symbol: RemoteMachinesFeaturePreview.symbolName, message: reason ?? "",
-            action: (String(localized: "Connect"), connect)
+            title: String(localized: "\(machineName) isn't connected"), symbol: RemoteMachinesFeaturePreview.symbolName, message: error?.localizedDescription ?? "",
+            action: (action, connect)
         )
     }
 
@@ -394,29 +392,17 @@ struct RemoteFolderBrowserView: View {
 
     // MARK: Connection
 
-    private enum Reach: Hashable {
-        case connected, reconnecting, lost
-
-        init(_ phase: RemoteMachine.Phase) {
-            switch phase {
-            case .connected: self = .connected
-            case .failed: self = .lost
-            case .idle, .connecting, .installing, .waiting: self = .reconnecting
-            }
-        }
-    }
-
-    private func follow(_ reach: Reach) async {
+    private func follow(_ reach: MachineReach) async {
         switch reach {
         case .connected:
             isAway = false
             // Not when the view appears, which starts by itself.
             if wasInterrupted { browser.connectionReturned() }
             wasInterrupted = false
-        case .lost:
+        case .retrying, .disconnected:
             wasInterrupted = true
             isAway = true
-        case .reconnecting:
+        case .connecting:
             wasInterrupted = true
             guard (try? await Task.sleep(for: MachinePresence.grace)) != nil else { return }
             isAway = true
@@ -435,17 +421,11 @@ private struct FolderRow: View {
                 .foregroundStyle(row.folder.isRepository ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(width: 18)
             Text.highlighting(row.folder.name, matches: row.matches)
-    /// Beside the machine and the menu.
-    private static let mostShown = 6
-    private static let mostListed = 30
-
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
         }
         .opacity(row.folder.isHidden ? 0.6 : 1)
-        // Each candidate is laid out, and the machine decides how many folders there are.
-        let fewestHidden = max(crumbs.count - 1 - Self.mostShown, 0)
         .searchRowSelection(isSelected)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.folder.isRepository ? String(localized: "\(row.folder.name), repository") : row.folder.name)
@@ -455,14 +435,19 @@ private struct FolderRow: View {
 /// The way to the folder shown, from the machine down. Every step but the last goes there. In a
 /// narrow place the middle moves into a menu.
 private struct FolderCrumbs: View {
+    /// Beside the machine and the menu.
+    private static let mostShown = 6
+    private static let mostListed = 30
+
     let machineName: String
     let crumbs: [RemoteFolderBrowser.Crumb]
     let open: (String) -> Void
 
     var body: some View {
+        // Each candidate is laid out, and the machine decides how many folders there are.
+        let fewestHidden = max(crumbs.count - 1 - Self.mostShown, 0)
         ViewThatFits(in: .horizontal) {
-            row(hiding: 0)
-            ForEach(1..<max(crumbs.count - 1, 1), id: \.self) { row(hiding: $0) }
+            ForEach(fewestHidden..<max(crumbs.count - 1, fewestHidden + 1), id: \.self) { row(hiding: $0) }
             row(hiding: max(crumbs.count - 2, 0), truncates: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -522,10 +507,6 @@ private struct FolderCrumbs: View {
     private var separator: some View {
         Image(systemName: "chevron.right")
             .font(.caption2.weight(.semibold))
-        // As deep as a path can be.
-        FolderCrumbs(machineName: "studio", crumbs: RemoteFolderBrowser.crumbs(
-            of: RemotePath(machine: RemotePreview.studioID, absolutePath: String(repeating: "/a", count: 2048))!.url(isDirectory: true)
-        )) { _ in }
             .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
     }
@@ -541,6 +522,10 @@ private struct FolderCrumbs: View {
                 .frame(width: width)
         }
         FolderCrumbs(machineName: "studio", crumbs: Array(crumbs.prefix(1))) { _ in }
+        // As deep as a path can be.
+        FolderCrumbs(machineName: "studio", crumbs: RemoteFolderBrowser.crumbs(
+            of: RemotePath(machine: RemotePreview.studioID, absolutePath: String(repeating: "/a", count: 2048))!.url(isDirectory: true)
+        )) { _ in }
     }
     .padding()
 }

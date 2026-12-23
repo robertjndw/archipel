@@ -450,6 +450,8 @@ final class AppModel {
         refreshWorktreeDiscovery()
         refreshGitStatus(lookingUpPullRequests: true)
         startGitWatching()
+        remoteMachines.isEnabled = { [settings] in settings.remoteMachinesEnabled }
+        remoteMachines.isInUse = { [weak self] in self?.projectCount(on: $0) ?? 0 > 0 }
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
         connectMachinesInUse()
@@ -585,7 +587,10 @@ final class AppModel {
     /// Turns the experimental Remote Machines on or off. Off hangs up everywhere and keeps the list.
     func setRemoteMachines(enabled: Bool) {
         settings.remoteMachinesEnabled = enabled
-        if enabled { connectMachinesInUse() } else { remoteMachines.disconnectAll() }
+        guard !enabled else { return connectMachinesInUse() }
+        remoteMachines.disconnectAll()
+        // Has nothing left to connect to, and takes its own attempt with it.
+        for window in windowModels { window.remoteProjectRequest = nil }
     }
 
     /// Returns nil once the servers listen, else the sentence for the user. The bounded one only

@@ -1,3 +1,4 @@
+import ArchipelCore
 import Foundation
 import Observation
 import RemoteKit
@@ -13,9 +14,21 @@ final class MachineConnection {
         var isRepeated = false
     }
 
+    /// Where the user connects from. What ssh asks appears there and nowhere else.
+    enum Origin: Equatable {
+        case settings
+        /// A sheet that connects by itself.
+        case sheet
+        /// `reportsFailure` is false where the place that was clicked says by itself how it went.
+        case window(WindowPlace.ID, reportsFailure: Bool)
+    }
+
     let machine: Machine
     private(set) var asked: Asked?
+    /// Nil once the user has seen how it went.
+    private(set) var origin: Origin?
     var phase: RemoteMachine.Phase { standIn ?? remote?.phase ?? .idle }
+    var reach: MachineReach { standIn.map { MachineReach($0) } ?? remote?.reach ?? .disconnected(nil) }
 
     /// Nil for a stand-in.
     private(set) var remote: RemoteMachine?
@@ -51,7 +64,10 @@ final class MachineConnection {
     // MARK: Connecting
 
     /// `asking` is false when the user isn't waiting for it; see `RemoteMachine.connect(asking:)`.
-    func connect(asking: Bool = true) {
+    func connect(asking: Bool = true, from origin: Origin = .settings) {
+        // From here on nobody waits for an outcome any more.
+        guard system == nil else { return }
+        if asking { self.origin = origin }
         lastSecretPrompt = nil
         remote?.connect(asking: asking)
         #if UITESTS
@@ -62,7 +78,7 @@ final class MachineConnection {
     /// Connects and waits for the outcome, for someone who is watching. Throws what stopped the
     /// first try. The connection may go on trying after that, until `disconnect()`.
     func connectAndWait() async throws -> RemoteSystem {
-        connect()
+        connect(from: .sheet)
         for await phase in Observations({ self.phase }) {
             switch phase {
             case .connected(let system): return system
@@ -78,10 +94,14 @@ final class MachineConnection {
         // First, so that the open question ends with the attempt and not as its failure.
         remote?.disconnect()
         settle(nil)
+        origin = nil
         #if UITESTS
         standIn = .idle
         #endif
     }
+
+    /// The user knows how their attempt ended. A connection that is lost later is not part of it.
+    func finishAttempt() { origin = nil }
 
     func networkChanged() { remote?.networkChanged() }
     func wake() { remote?.wake() }
