@@ -190,7 +190,7 @@ extension AppModel {
             // git refuses a branch that is checked out elsewhere. A worktree whose folder was deleted
             // does not count here; `createWorktree` asks about that one through LeftoverWorktreeError.
             if let holder = try await git.worktrees(of: folder).first(where: { $0.branch == branch && !Self.isLeftover($0) }) {
-                throw ControlError("The branch \(branch) is already checked out at \(holder.path.path).")
+                throw ControlError("The branch \(branch) is already checked out at \(place(of: holder.path)).")
             }
             return try await createWorktree(in: project, branch: branch, createBranch: false, select: select)
         }
@@ -217,7 +217,7 @@ extension AppModel {
         } catch {
             return ControlResponse(error: error)
         }
-        let path = selected.path.path
+        let path = place(of: selected.path)
         let selector = command.worktree.trimmingCharacters(in: .whitespacesAndNewlines)
         // Elsewhere a path inside a worktree stands for it. Deleting is different: a typo in a
         // path to some subfolder must not take the whole worktree with it.
@@ -242,7 +242,7 @@ extension AppModel {
         // What waits on git comes first, so everything read from the app afterwards is current
         // when the removal starts.
         // One on a machine counts as there until git, or the removal itself, says otherwise.
-        let folderExists = selected.path.isRemote || FileManager.default.fileExists(atPath: path)
+        let folderExists = selected.path.isRemote || FileManager.default.fileExists(atPath: selected.path.path)
         var changes = WorktreeRemovalCheck.Changes.clean
         if !command.force, folderExists {
             do {
@@ -286,7 +286,9 @@ extension AppModel {
             warnings.append("The branch \(name) wasn't deleted: \(reason)")
         }
         return ControlResponse(result: ControlResult(
-            removed: ControlResult.Removed(path: path, branch: branch ?? worktree.branch, branchDeleted: deleted),
+            removed: ControlResult.Removed(
+                path: selected.path.pathOnItsMachine, machine: selected.path.machineID.map(machineName), branch: branch ?? worktree.branch, branchDeleted: deleted
+            ),
             warnings: warnings.isEmpty ? nil : warnings
         ))
     }
@@ -296,7 +298,7 @@ extension AppModel {
         var check = WorktreeRemovalCheck(changes: changes)
         // Resolved, since a file can be open under another spelling of the worktree's path.
         let root = Self.resolvedKey(worktree.path) + "/"
-        check.unsavedFiles = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(root) }.map { $0.path(percentEncoded: false) }.sorted()
+        check.unsavedFiles = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(root) }.map(\.pathOnItsMachine).sorted()
         for session in worktree.sessions {
             let activity = activity(for: session.id)
             // A session still starting may be about to take its first prompt.
@@ -444,6 +446,14 @@ extension AppModel {
 
     // MARK: Results
 
+    private func machineName(_ id: UUID) -> String { remoteMachines.machine(id)?.name ?? "another machine" }
+
+    /// A folder as the messages name it.
+    private func place(of folder: URL) -> String {
+        guard let machine = folder.machineID else { return folder.path }
+        return CommandOutput.place(folder.pathOnItsMachine, on: machineName(machine))
+    }
+
     private func worktreeInfo(_ worktree: Worktree) -> ControlResult.WorktreeInfo? {
         workspace.project(containingWorktree: worktree.id).map { worktreeInfo(worktree, in: $0) }
     }
@@ -454,7 +464,8 @@ extension AppModel {
         ControlResult.WorktreeInfo(
             id: worktree.id,
             project: project.name,
-            path: worktree.path.path,
+            path: worktree.path.pathOnItsMachine,
+            machine: worktree.path.machineID.map(machineName),
             branch: worktree.branch,
             isMain: worktree.isMain,
             sessions: worktree.sessions.count,
@@ -468,7 +479,8 @@ extension AppModel {
             title: session.displayTitle,
             agent: session.agent.rawValue,
             worktree: worktree.id,
-            worktreePath: worktree.path.path,
+            worktreePath: worktree.path.pathOnItsMachine,
+            machine: worktree.path.machineID.map(machineName),
             state: ControlResult.SessionInfo.State(activity(for: session.id))
         )
     }

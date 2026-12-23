@@ -65,7 +65,7 @@ let package = Package(
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
         // The `archipel` command and the app's side of it: protocol, socket, argument parsing.
-        .target(name: "ControlKit", dependencies: ["ArchipelCore"]),
+        .target(name: "ControlKit", dependencies: ["ArchipelCore", "RemoteFolderKit"]),
         // Installed as `archipel`. Built under that name, its module would be the app's on a disk
         // that ignores case.
         .executableTarget(name: "archipel-cli", dependencies: ["ControlKit"]),
@@ -82,7 +82,7 @@ let package = Package(
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "RemoteFolderKit", "TestSupport"]),
         // The executable is a dependency so that it is built before the tests that run it.
-        .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
+        .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
