@@ -100,6 +100,10 @@ extension AppModel {
         } catch {
             return failRemotely(id, error.localizedDescription)
         }
+        terminal.onFilesForRemote = { [weak self] _ in
+            let name = self?.remoteMachines.machine(machine.id)?.name ?? machine.name
+            self?.problem = String(localized: "Files on this Mac can't be used in a session on \(name). Copy them to \(name) first.")
+        }
         terminals[id] = terminal
         terminal.setOccluded(!sessionIDsOnScreen.contains(id))
         observe(terminal, for: id)
