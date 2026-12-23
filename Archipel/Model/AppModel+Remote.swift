@@ -63,6 +63,9 @@ extension AppModel {
     /// The machine is reached at another address from now on, over a new connection. What was attached
     /// to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
+        reopenRuns(on: id)
+        // Agents of runs are still at work there. The next connection ends them.
+        sweptMachines.remove(id)
         let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver }.keys
         guard settings.remoteMachinesEnabled, !sessions.isEmpty, let machine = remoteMachines.machine(id) else { return }
         // The user is right there, in Settings, and can answer.

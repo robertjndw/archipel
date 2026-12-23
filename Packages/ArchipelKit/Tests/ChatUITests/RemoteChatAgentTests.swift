@@ -586,6 +586,27 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    /// The machine got another address, and with it another connection.
+    @Test func anErrandLeftOnAnOldConnectionIsEnded() async throws {
+        let rig = RemoteChatRig()
+        let folder = rig.launch().session.configuration!.workingDirectory
+        let old = rig.runs[0].machine
+        let first = try await RemoteChatAgent.errand(on: old)(RemoteChatRig.launch, folder)
+        let left = try #require(rig.helper.edit { $0.sessions.keys.first })
+        // Another agent of the same run of the app is none of its business.
+        let second = try await RemoteChatAgent.errand(on: old)(RemoteChatRig.launch, folder)
+        #expect(rig.helper.edit { $0.sessions.count } == 2)
+        old.disconnect()
+
+        let new = rig.launch().machine
+        let third = try await RemoteChatAgent.errand(on: new)(RemoteChatRig.launch, folder)
+        #expect(rig.helper.edit { $0.sessions.count == 1 && $0.sessions[left] == nil })
+        withExtendedLifetime((first, second)) {}
+        third.terminateNow()
+        try await waitUntil("it is gone") { rig.helper.edit { $0.sessions.isEmpty } }
+        rig.tearDown()
+    }
+
     // MARK: The machine
 
     @Test func startsThereWithNothingFromHere() async throws {

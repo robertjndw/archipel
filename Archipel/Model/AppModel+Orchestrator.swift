@@ -84,6 +84,18 @@ extension AppModel {
         }
     }
 
+    /// Closes the runs on a machine and opens them again, held for the user, as after a relaunch.
+    /// For when their agents can't be reached any more.
+    func reopenRuns(on machine: UUID) {
+        let engines = orchestrator.entries.values.map(\.engine).filter { $0.run.isActive && $0.run.workspaceRoot?.machineID == machine }
+        guard !engines.isEmpty else { return }
+        for engine in engines { orchestrator.release(engine.run.id) }
+        // First, since it saves before it waits for anything. A save after the file was read again would
+        // put the older state back.
+        for engine in engines { Task { await engine.terminate() } }
+        Task { loadOrchestratorRuns() }
+    }
+
     private func loadRun(_ id: UUID, in worktree: Worktree) {
         do {
             let run = try runStore.load(id)

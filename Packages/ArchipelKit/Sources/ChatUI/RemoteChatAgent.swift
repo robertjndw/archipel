@@ -110,8 +110,10 @@ public final class RemoteChatAgent {
     }
 
     private static func endStrays(among sessions: [RemoteSession], on machine: RemoteMachine, keeping chats: Set<UUID>?) async throws {
-        let kept = Set((chats ?? []).map { chatPrefix + $0.uuidString.lowercased() } + [errandPrefix + run])
-        for session in sessions where session.isOurs && session.kind == .stdio && !kept.contains(session.note) {
+        let kept = Set((chats ?? []).map { chatPrefix + $0.uuidString.lowercased() })
+        // By connection: when a machine gets another address, its agents stay behind on the old one.
+        let errands = Set(errands.filter { $0.machine === machine }.map(\.id))
+        for session in sessions where session.isOurs && session.kind == .stdio && !kept.contains(session.note) && !errands.contains(session.id) {
             guard (chats != nil && session.note.hasPrefix(chatPrefix)) || session.note.hasPrefix(errandPrefix) else { continue }
             try await machine.endSession(session.id)
         }
