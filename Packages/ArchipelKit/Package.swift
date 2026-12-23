@@ -18,6 +18,7 @@ let package = Package(
         .library(name: "SandboxKit", targets: ["SandboxKit"]),
         .library(name: "RemoteFolderKit", targets: ["RemoteFolderKit"]),
         .library(name: "RemoteKit", targets: ["RemoteKit"]),
+        .library(name: "RemoteClaudeKit", targets: ["RemoteClaudeKit"]),
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
         .executable(name: "archipel-cli", targets: ["archipel-cli"]),
         .executable(name: "archipel-askpass", targets: ["archipel-askpass"]),
@@ -38,7 +39,8 @@ let package = Package(
         .target(name: "AgentKit", dependencies: ["ArchipelCore", "RemoteFolderKit", "SandboxKit"]),
         .target(name: "GitKit", dependencies: ["RemoteFolderKit"]),
         // The worktree boundary: Seatbelt profiles that let an agent write only to its worktree,
-        // its repository's git directory and a few more paths. No other target and no git calls.
+        // its repository's git directory and a few more paths. Also closed profiles, which allow
+        // nothing that is not listed. No other target and no git calls.
         .target(name: "SandboxKit"),
         // The Agent Client Protocol client: wire types, the connection to an agent process, and
         // the registry its adapter programs are installed from. No UI and no other target.
@@ -72,6 +74,10 @@ let package = Package(
         // The connection to another machine: ssh, installing the helper there, and the sessions and
         // commands it runs. ACPKit for its child process and because a remote agent is a transport.
         .target(name: "RemoteKit", dependencies: ["ACPKit", "RemoteFolderKit"]),
+        // Claude on this Mac for a project on another machine: the tools that act there, and the launch
+        // that leaves it no others. The connection comes in through a protocol, so RemoteKit is not
+        // needed. ACPKit only for its JSON value.
+        .target(name: "RemoteClaudeKit", dependencies: ["ACPKit", "RemoteFolderKit", "SandboxKit"]),
         // ssh starts this to ask for a password or a host key; it passes the question on to the app.
         .executableTarget(name: "archipel-askpass"),
         // Runs in the terminal that shows a session on another machine, as Ghostty only takes output
@@ -89,6 +95,8 @@ let package = Package(
         .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit", "TestSupport"]),
         // The executables are dependencies so that they are built before the tests that run them.
         .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
+        // The executable is a dependency so that it is built before the tests that run it.
+        .testTarget(name: "RemoteClaudeKitTests", dependencies: ["RemoteClaudeKit", "ACPKit", "RemoteFolderKit", "SandboxKit", "archipel-hook", "TestSupport"]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),
