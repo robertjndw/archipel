@@ -57,12 +57,23 @@ public final class GitRelay: Sendable {
     /// To be stored by the app and passed to `init` the next time.
     public var approvals: [GitRelayApproval] {
         approved.withLock { $0 }.sorted {
-            ($0.machine.uuidString, $0.repository, $0.address.description) < ($1.machine.uuidString, $1.repository, $1.address.description)
+            ($0.machine.uuidString, $0.repository, $0.remote, $0.address.description) < ($1.machine.uuidString, $1.repository, $1.remote, $1.address.description)
         }
     }
 
-    /// Takes the value from `GitRelayError.addressNotApproved`, once the owner has seen the address and agreed.
-    public func approve(_ approval: GitRelayApproval) { approved.withLock { _ = $0.insert(approval) } }
+    /// Takes the value from `GitRelayError.addressNotApproved`, once the owner has seen the address and
+    /// agreed. The remote's address from before is no longer approved then.
+    public func approve(_ approval: GitRelayApproval) {
+        approved.withLock { approved in
+            approved = approved.filter { !approval.replaces($0) }
+            approved.insert(approval)
+        }
+    }
+
+    /// What `approval` would replace: the address the same remote had when the owner was last asked.
+    public func earlierAddress(than approval: GitRelayApproval) -> GitRelayAddress? {
+        approved.withLock { $0.first(where: approval.replaces) }?.address
+    }
 
     public func revoke(_ approval: GitRelayApproval) { approved.withLock { _ = $0.remove(approval) } }
 
@@ -219,8 +230,11 @@ public final class GitRelay: Sendable {
 
     func approvedAddress(of remote: GitRelayName, forPush: Bool, for survey: GitRelaySurvey, on machine: UUID) throws -> GitRelayAddress {
         let address = try survey.address(of: remote, forPush: forPush)
-        let approval = GitRelayApproval(machine: machine, repository: survey.repository, address: address)
-        guard approved.withLock({ $0.contains(approval) }) else { throw GitRelayError.addressNotApproved(remote: remote.text, approval) }
+        let approval = GitRelayApproval(
+            machine: machine, repository: survey.repository, remote: remote.text,
+            isForPushOnly: forPush && (try? survey.address(of: remote, forPush: false)) != address, address: address
+        )
+        guard approved.withLock({ $0.contains(approval) }) else { throw GitRelayError.addressNotApproved(approval) }
         return address
     }
 
@@ -658,7 +672,7 @@ public enum GitRelayProgress: Equatable, Sendable {
 
 public enum GitRelayError: Error, Equatable, Sendable, LocalizedError {
     /// The app asks the owner about the approval's address and passes it to `GitRelay.approve`.
-    case addressNotApproved(remote: String, GitRelayApproval)
+    case addressNotApproved(GitRelayApproval)
     case addressRefused(remote: String, GitRelayAddress.Refusal)
     /// Only for a fetch nobody asked for. The first one has to be the user's.
     case neverFetched
@@ -673,8 +687,8 @@ public enum GitRelayError: Error, Equatable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case let .addressNotApproved(remote, approval):
-            String(localized: "\(remote) is at \(approval.address.description). Archipel needs your approval before it signs in there.")
+        case let .addressNotApproved(approval):
+            String(localized: "\(approval.remote) is at \(approval.address.description). Archipel needs your approval before it signs in there.")
         case let .addressRefused(remote, refusal):
             String(localized: "Archipel can't connect to \(remote). \(refusal.localizedDescription)")
         case .neverFetched: String(localized: "Nothing has been fetched for this repository yet.")

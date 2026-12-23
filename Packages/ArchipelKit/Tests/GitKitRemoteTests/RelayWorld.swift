@@ -82,11 +82,11 @@ final class RelayWorld: Sendable {
         try await machine.sh("cd repo; git checkout -q -B main --track origin/main")
     }
 
-    func approval(_ address: String) throws -> GitRelayApproval {
-        GitRelayApproval(machine: id, repository: machine.home + "/repo", address: try GitRelayAddress(address))
+    func approval(_ address: String, of remote: String = "origin", isForPushOnly: Bool = false) throws -> GitRelayApproval {
+        GitRelayApproval(machine: id, repository: machine.home + "/repo", remote: remote, isForPushOnly: isForPushOnly, address: try GitRelayAddress(address))
     }
 
-    func approve(_ address: String) throws { relay.approve(try approval(address)) }
+    func approve(_ address: String, of remote: String = "origin") throws { relay.approve(try approval(address, of: remote)) }
 
     /// A script on this Mac, in the folder that holds `server` and `work`.
     @discardableResult

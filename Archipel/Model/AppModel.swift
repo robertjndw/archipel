@@ -458,7 +458,7 @@ final class AppModel {
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
         remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
-        GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress(ofRemote: $0, $1) }
+        GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress($0) }
         connectMachinesInUse()
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }

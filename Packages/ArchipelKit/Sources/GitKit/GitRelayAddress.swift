@@ -140,17 +140,33 @@ public struct GitRelayAddress: Hashable, Codable, Sendable, CustomStringConverti
     }
 }
 
-/// That the owner lets this Mac sign in to `address` for a repository on a machine. The app stores these.
+/// That the owner lets this Mac sign in to `address` for a remote of a repository on a machine. The app
+/// stores these.
+///
+/// It is about one remote, which has one address at a time. That is what tells an address that changed
+/// from the one of another remote, and the machine can't go back to an old one unasked.
 public struct GitRelayApproval: Hashable, Codable, Sendable {
     public var machine: UUID
     /// The folder of the main checkout, or of the bare repository, as the machine spells it. All
     /// worktrees share it.
     public var repository: String
+    public var remote: String
+    /// Set for a remote that is pushed to somewhere else than it is fetched from. Those are two addresses
+    /// at the same time.
+    public var isForPushOnly: Bool
     public var address: GitRelayAddress
 
-    public init(machine: UUID, repository: String, address: GitRelayAddress) {
+    public init(machine: UUID, repository: String, remote: String, isForPushOnly: Bool = false, address: GitRelayAddress) {
         self.machine = machine
         self.repository = repository
+        self.remote = remote
+        self.isForPushOnly = isForPushOnly
         self.address = address
+    }
+
+    /// Whether the two can't both hold.
+    func replaces(_ other: GitRelayApproval) -> Bool {
+        machine == other.machine && repository == other.repository && isForPushOnly == other.isForPushOnly
+            && remote.utf8.elementsEqual(other.remote.utf8) && address != other.address
     }
 }

@@ -59,7 +59,7 @@ import TestSupport
         let world = try await RelayWorld(setsUp: false)
         try await world.commitOnServer("one")
         try await world.machine.sh("cd repo; git init -q; git symbolic-ref HEAD refs/heads/main; git remote add origin \(world.address)")
-        await #expect(throws: GitRelayError.addressNotApproved(remote: "origin", try world.approval(world.address))) { try await world.relay.fetch(in: world.repository) }
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval(world.address))) { try await world.relay.fetch(in: world.repository) }
         try world.approve(world.address)
         await #expect(throws: GitRelayError.neverFetched) { try await world.relay.fetch(in: world.repository) }
         #expect(world.connections == 0)
@@ -155,8 +155,8 @@ import TestSupport
         // A fork to push to, which is another address.
         try await world.mac("git clone -q --bare server/o/r.git server/o/fork.git")
         try await world.there("git config push.default simple; git remote add fork git@github.com:o/fork.git; git config remote.pushDefault fork; echo y > x; git commit -q -a -m y")
-        await #expect(throws: GitRelayError.addressNotApproved(remote: "fork", try world.approval("git@github.com:o/fork.git"))) { try await world.relay.push(in: world.repository) }
-        try world.approve("git@github.com:o/fork.git")
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval("git@github.com:o/fork.git", of: "fork"))) { try await world.relay.push(in: world.repository) }
+        try world.approve("git@github.com:o/fork.git", of: "fork")
         try await world.relay.push(in: world.repository)
         #expect(try await world.mac("git -C server/o/fork.git log -1 --format=%s task") == "y")
         #expect(try await world.server("for-each-ref --format='%(refname) %(subject)'") == "refs/heads/main x")
