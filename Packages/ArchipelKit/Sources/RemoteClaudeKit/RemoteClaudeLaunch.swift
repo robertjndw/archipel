@@ -75,8 +75,8 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
     public var workingFolder: URL
     /// Arguments of the user that were left out, to be shown to them.
     public var ignoredArguments: [String]
-    /// Profile, address of the tools and temp folder. To be removed with `removeSessionFolder()` once
-    /// Claude has ended.
+    /// Profile, address of the tools, variables with a password in them and temp folder. To be removed
+    /// with `removeSessionFolder()` once Claude has ended.
     public var sessionFolder: URL
 
     public init(_ request: RemoteClaudeRequest) throws(RemoteClaudeError) {
@@ -107,12 +107,20 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         var environment = Self.environment(request, home: home, account: account, temporary: Self.path(temporary), enclosure: &enclosure)
         environment.merge(Self.switches) { $1 }
 
-        var arguments = ["-i"] + environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        // The address of a proxy can have a password in it.
+        let secrets = environment.filter { Self.proxyVariables.contains($0.key) && $0.value.contains("@") }
+        var arguments = ["-i"] + environment.filter { secrets[$0.key] == nil }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         do {
             for url in [working, temporary] + [home.conversations(of: Self.path(working)), home.config + "/sessions", home.config + "/session-env"].compactMap({ $0.map { URL(filePath: $0, directoryHint: .isDirectory) } }) {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
-            try Self.write(Self.toolConfiguration(request.endpoint), to: configuration)
+            try Self.write(JSONSerialization.data(withJSONObject: Self.toolConfiguration(request.endpoint), options: [.sortedKeys, .withoutEscapingSlashes]), to: configuration)
+            if !secrets.isEmpty {
+                let file = folder.appending(path: "environment")
+                let lines = secrets.sorted { $0.key < $1.key }.map { "export \($0.key)='" + $0.value.replacingOccurrences(of: "'", with: #"'\''"#) + "'\n" }
+                try Self.write(Data(lines.joined().utf8), to: file)
+                arguments += ["/bin/sh", "-c", #". "$0"; exec "$@""#, Self.path(file)]
+            }
             let profile = try ClosedSandboxProfile(allowances: enclosure.allowances()).write(to: folder, name: "claude")
             arguments += [SandboxWrap.executable] + SandboxWrap.arguments(profile: profile, executable: binary, arguments: [])
         } catch {
@@ -179,6 +187,8 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "NO_COLOR",
     ]
 
+    private static let proxyVariables = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+
     private static func environment(
         _ request: RemoteClaudeRequest, home: ClaudeHome, account: ClaudeAccount, temporary: String, enclosure: inout ClaudeEnclosure
     ) -> [String: String] {
@@ -201,7 +211,7 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
             result["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:\(port)"
         case .login:
             let given = request.environment
-            for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+            for name in proxyVariables {
                 guard let value = given[name], let port = proxyPort(value) else { continue }
                 result[name] = value
                 enclosure.proxyPorts.append(port)
@@ -260,9 +270,8 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func write(_ object: [String: Any], to file: URL) throws {
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
-        // With its mode from the start: it has the token in it.
+    private static func write(_ data: Data, to file: URL) throws {
+        // With its mode from the start: there is a secret in it.
         guard FileManager.default.createFile(atPath: path(file), contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)
         }

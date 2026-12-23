@@ -66,6 +66,27 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(try await text("Bash", ["command": "cat run.sh; ls -l run.sh | cut -c1-10; [ -L link ] && echo still a link"]) == "one 2 2\n-rwxr-x--x\nstill a link\n")
     #expect(try await text("Bash", ["command": "touch usual; [ \"$(ls -l plain.txt | cut -c1-10)\" = \"$(ls -l usual | cut -c1-10)\" ] && echo same"]) == "same\n")
     #expect(try await text("Bash", ["command": "ls -A | grep archipel || true"]) == "(no output)")
+    // Where the link leads, or nowhere at all.
+    _ = try await text("Bash", ["command": "mkdir links; ln -s links/turn hop; ln -s ../gone/deep/file links/turn; ln -s circle circle"])
+    #expect(try await text("Write", ["file_path": "hop", "content": "far"]).hasPrefix("Created"))
+    #expect(try await text("Bash", ["command": "cat gone/deep/file; [ -L hop ] && [ -L links/turn ] && echo ' still links'"]) == "far still links\n")
+    #expect(try await call("Write", ["file_path": "circle", "content": "x"]).isError)
+    #expect(try await text("Bash", ["command": "[ -L circle ] && ls x 2>/dev/null || echo untouched"]) == "untouched\n")
+    _ = try await text("Bash", ["command": "rm -r links gone hop circle"])
+
+    // Pages end with whole lines, and say so when there are more
+    let lines = (1...2001).map { "line \($0)" }.joined(separator: "\n")
+    _ = try await text("Write", ["file_path": "pages", "content": .string(lines)])
+    #expect(try await text("Read", ["file_path": "pages"]).hasSuffix("\n2000\tline 2000\n\n[Lines 1 to 2000 of 2001. Go on with offset 2001.]"))
+    #expect(try await text("Read", ["file_path": "pages", "offset": 2001]) == "2001\tline 2001\n")
+    #expect(try await text("Read", ["file_path": "pages", "offset": 2002]) == "The file has only 2001 lines, fewer than the offset.")
+    _ = try await text("Write", ["file_path": "pages", "content": .string(lines + "\n")])
+    #expect(try await text("Read", ["file_path": "pages", "offset": 2002]) == "The file has only 2001 lines, fewer than the offset.")
+    let wide = String(repeating: "x", count: 33_000) + "\n"
+    _ = try await text("Write", ["file_path": "pages", "content": .string(wide + wide + wide + String(repeating: "y", count: 1500) + "END\nlast\n")])
+    #expect(try await text("Read", ["file_path": "pages"]).hasSuffix("[line cut here]\n\n[Lines 1 to 3 of 5. Go on with offset 4.]"))
+    #expect(try await text("Read", ["file_path": "pages", "offset": 4]).hasSuffix("yEND\n5\tlast\n"))
+    _ = try await text("Bash", ["command": "rm pages"])
 
     // Search, first without git
     _ = try await text("Bash", ["command": "mkdir -p tree/src/deep tree/node_modules/x tree/ignored tree/.git-not; cd tree; echo 'let Alpha = 1' >src/a.ts; echo 'let beta = 22' >src/deep/b.tsx; echo 'alpha {x}' >c.md; echo alpha >node_modules/x/i.ts; echo alpha >ignored/z.ts; echo alpha >'odd name.ts'; touch -t 202001010000 src/a.ts; touch -t 202101010000 src/deep/b.tsx; touch -t 202201010000 ignored/z.ts 'odd name.ts'"])
@@ -86,6 +107,8 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(hits.contains("many:250:hit 250\n") && !hits.contains("hit 251") && hits.contains("offset 250"))
     #expect(try await text("Grep", ["pattern": "hit", "path": "many", "output_mode": "content", "offset": 399]) == "many:400:hit 400")
     #expect(try await text("Grep", ["pattern": "hit 20$", "path": "many", "output_mode": "content", "-A": 1]) == "many:20:hit 20\nmany-21-hit 21")
+    try await checkPages(of: tools)
+    try await checkSets(with: tools)
     #expect(try await text("Bash", ["command": "[ -e pwned ] || echo safe"]) == "safe\n")
 
     // and then with it, where there is one
@@ -94,4 +117,33 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(Set(try await text("Glob", ["pattern": "*", "path": "tree"]).split(separator: "\n")) == ["tree/.gitignore", "tree/odd name.ts", "tree/src/deep/b.tsx", "tree/src/a.ts"])
     #expect(try await text("Grep", ["pattern": "alpha", "path": "tree"]) == "tree/odd name.ts")
     #expect(try await text("Grep", ["pattern": "alpha", "path": "tree/ignored"]) == "tree/ignored/z.ts")
+}
+
+/// Following the offsets of Grep has to lead past every result once, however few fit into an answer.
+private func checkPages(of tools: RemoteTools) async throws {
+    _ = try await tools.call("Bash", ["command": "i=1000; while [ $i -lt 1300 ]; do printf 'hit %d %0400d\\n' $i 0; i=$((i+1)); done >pages"])
+    var found: [Int] = []
+    var offset: Int? = 0
+    while let start = offset, found.count < 1000 {
+        let page = try await tools.call("Grep", ["pattern": "hit", "path": "pages", "output_mode": "content", "offset": .number(Double(start))]).text
+        found += page.matches(of: #/hit (\d+) 0/#).compactMap { Int($0.output.1) }
+        offset = page.firstMatch(of: /Go on with offset (\d+)/).flatMap { Int($0.output.1) }
+    }
+    #expect(found == Array(1000..<1300))
+}
+
+/// Every range between characters that brackets treat in some special way, against another engine.
+private func checkSets(with tools: RemoteTools) async throws {
+    let all = (0x21...0x7E).map { String(Character(Unicode.Scalar($0)!)) }
+    _ = try await tools.call("Write", ["file_path": "characters", "content": .string(all.joined(separator: "\n") + "\n")])
+    let special = ["!", "-", ".", "/", ":", "=", "[", "\\", "]", "^", "a"]
+    func escaped(_ text: String) -> String { text == "a" ? text : "\\" + text }
+    var patterns = [#"[\[.]"#, #"[^\[.]"#, #"[\[:]"#, #"[\[=]"#, #"[\[\]\-^]"#, #"[\^\[]"#, #"[\^\[\-]"#, #"[^\^\[]"#, #"[\w\[.]"#, #"[[:alpha:]\[:]"#, "[!-/]", #"[a\-z]"#, #"[\\w]"#, #"[\\]"#, #"[^\\\]]"#]
+    for (index, low) in special.enumerated() { patterns += special[index...].map { "[\(escaped(low))-\(escaped($0)).]" } }
+    for pattern in patterns {
+        let regex = try NSRegularExpression(pattern: pattern)
+        let expected = all.filter { regex.firstMatch(in: $0, range: NSRange(location: 0, length: 1)) != nil }
+        let result = try await tools.call("Grep", ["pattern": .string(pattern), "path": "characters", "output_mode": "content", "-n": false])
+        #expect(result.text == expected.map { "characters:" + $0 }.joined(separator: "\n"), "\(pattern)")
+    }
 }

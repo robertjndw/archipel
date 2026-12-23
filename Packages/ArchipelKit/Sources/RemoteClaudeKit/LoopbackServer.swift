@@ -90,12 +90,22 @@ final class LoopbackServer: Sendable {
         var body = 12 << 20
         /// Also bounds how many requests are worked on at once.
         var connections = 32
-        /// How long a connection may take to bring a request that passes the check, or a body.
+        /// How long a connection may take to bring a request that passes the check, or a body. One that
+        /// has shown who it is may be idle for longer.
         var patience: Duration = .seconds(15)
     }
 
-    /// Looks at a request before its body is read. A reply refuses it and ends the connection.
-    typealias Check = @Sendable (HTTPHead, _ port: UInt16) -> HTTPReply?
+    enum Verdict: Sendable {
+        /// From a client that may keep its connection.
+        case known
+        /// Anyone could have sent it. It is answered, and that ends the connection, or strangers would
+        /// use them up.
+        case anyone
+        case refused(HTTPReply)
+    }
+
+    /// Looks at a request before its body is read.
+    typealias Check = @Sendable (HTTPHead, _ port: UInt16) -> Verdict
     /// Cancelled when the client goes away. Nil when the answer went through the stream.
     typealias Handler = @Sendable (HTTPHead, Data, HTTPStream) async -> HTTPReply?
 
@@ -183,24 +193,26 @@ final class LoopbackServer: Sendable {
         var buffer = Data()
         var isKnown = false
         while !Task.isCancelled {
-            // A client that has shown its token may keep an idle connection. Others would use them up.
             let patience = isKnown && buffer.isEmpty ? nil : limits.patience
             guard let bytes = await within(patience, on: connection, { await Self.head(from: connection, &buffer, limit: limits.head) }) else { return }
-            guard let head = HTTPHead(bytes) else { return await refuse(connection, HTTPReply(status: 400)) }
-            if let reply = check(head, port) { return await refuse(connection, reply) }
-            isKnown = true
+            guard let head = HTTPHead(bytes) else { return await end(connection, with: HTTPReply(status: 400)) }
+            switch check(head, port) {
+            case .known: isKnown = true
+            case .anyone: isKnown = false
+            case let .refused(reply): return await end(connection, with: reply)
+            }
 
-            guard head.headers["transfer-encoding"] == nil else { return await refuse(connection, HTTPReply(status: 411)) }
+            guard head.headers["transfer-encoding"] == nil else { return await end(connection, with: HTTPReply(status: 411)) }
             let length: Int
             switch head.headers["content-length"] {
             case nil: length = 0
             case let text?:
                 guard text.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let number = Int(text) else {
-                    return await refuse(connection, HTTPReply(status: 400))
+                    return await end(connection, with: HTTPReply(status: 400))
                 }
                 length = number
             }
-            guard length <= limits.body else { return await refuse(connection, HTTPReply(status: 413)) }
+            guard length <= limits.body else { return await end(connection, with: HTTPReply(status: 413)) }
             let isComplete: Bool? = await within(limits.patience, on: connection) {
                 while buffer.count < length {
                     guard let more = await connection.receiveSome() else { return nil }
@@ -221,10 +233,11 @@ final class LoopbackServer: Sendable {
                 return more
             }
             let reply = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            if !isKnown, let reply { return await end(connection, with: reply) }
             do {
                 if let reply { try await connection.sendAll(reply.encoded) } else { try await stream.end() }
             } catch { return }
-            guard let more = await next.value else { return }
+            guard isKnown, let more = await next.value else { return }
             buffer.append(more)
         }
     }
@@ -252,7 +265,7 @@ final class LoopbackServer: Sendable {
         return await work()
     }
 
-    private static func refuse(_ connection: NWConnection, _ reply: HTTPReply) async {
+    private static func end(_ connection: NWConnection, with reply: HTTPReply) async {
         var reply = reply
         reply.headers["Connection"] = "close"
         try? await connection.sendAll(reply.encoded)

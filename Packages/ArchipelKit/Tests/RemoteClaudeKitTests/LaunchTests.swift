@@ -134,8 +134,28 @@ struct LaunchTests {
         })
         #expect(variables(launch)["NO_PROXY"] == "intern,127.0.0.1")
         #expect(variables(launch)["HTTP_PROXY"] == nil)
+        #expect(variables(launch)["http_proxy"] == "http://localhost:8888")
         let text = try profile(launch)
         #expect(text.contains("(remote tcp \"*:3128\")") && text.contains("(remote tcp \"localhost:8888\")") && text.contains("(literal \"/private/etc/ca.pem\")"))
+    }
+
+    @Test func `the password of a proxy reaches Claude without being in the arguments`() async throws {
+        let proxies = ["HTTPS_PROXY": "http://user:it's$HOME`x`@proxy.example:3128", "http_proxy": "http://key@proxy.example:3129"]
+        let launch = try RemoteClaudeLaunch(request { $0.environment = proxies })
+        #expect(!launch.arguments.contains { $0.contains("proxy.example") })
+        let file = launch.sessionFolder.appending(path: "environment")
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path(percentEncoded: false))[.posixPermissions] as? Int == 0o600)
+
+        // What would start the sandbox prints what it was given instead.
+        let start = try #require(launch.arguments.firstIndex(of: SandboxWrap.executable))
+        let output = try await runProcess(URL(filePath: launch.executable), launch.arguments[..<start] + ["/bin/sh", "-c", #"/usr/bin/env; printf '%s|' "$@""#, "sh", "a b", ""])
+        #expect(output.status == 0)
+        let lines = output.text.split(separator: "\n").map(String.init)
+        for (name, value) in proxies { #expect(lines.contains("\(name)=\(value)")) }
+        #expect(lines.contains("NO_PROXY=127.0.0.1") && lines.last == "a b||")
+
+        launch.removeSessionFolder()
+        #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
     }
 
     @Test func `a config folder of one's own is used instead of the usual one`() throws {

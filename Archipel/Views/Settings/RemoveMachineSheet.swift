@@ -7,6 +7,8 @@ import UISupport
 struct RemoveMachineSheet: View {
     let store: RemoteMachineStore
     let machine: Machine
+    /// The names of the sessions whose Claude runs on this Mac. The helper does not know of them.
+    var claudesHere: () -> [String] = { [] }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -41,8 +43,12 @@ struct RemoveMachineSheet: View {
                     .transition(.opacity)
             case .failed(let reason):
                 MachineStep(title: String(localized: "The helper is still on the machine"), message: reason) {
-                    Text("You can remove \(machine.name) from the list anyway. The helper and any sessions stay where they are.")
+                    Text("You can remove \(machine.name) from the list anyway. The helper and any sessions there stay where they are.")
                         .font(.callout)
+                    if let claudesEnding {
+                        Text(claudesEnding)
+                            .font(.callout)
+                    }
                     Button("Try Again", action: remove)
                         .buttonStyle(.link)
                         .foregroundStyle(.tint)
@@ -97,6 +103,7 @@ struct RemoveMachineSheet: View {
                 ? String(localized: "This ends the session running there.")
                 : String(localized: "This ends the \(ours) sessions running there."))
         }
+        if let claudesEnding { sentences.append(claudesEnding) }
         let others = sessions?.others ?? 0
         if others > 0 {
             sentences.append(others == 1
@@ -104,6 +111,15 @@ struct RemoveMachineSheet: View {
                 : String(localized: "\(others) sessions belong to other Macs. They keep running, but can't be opened until those Macs connect again."))
         }
         return sentences.joined(separator: " ")
+    }
+
+    private var claudesEnding: String? {
+        let names = claudesHere()
+        guard let first = names.first else { return nil }
+        if names.count == 1 { return String(localized: "This ends \"\(first)\", whose Claude runs on this Mac.") }
+        var shown = names.prefix(3).map { "\"\($0)\"" }
+        if names.count > 3 { shown.append(String(localized: "\(names.count - 3) more")) }
+        return String(localized: "This ends \(names.count) sessions whose Claude runs on this Mac: \(shown.formatted(.list(type: .and))).")
     }
 
     // MARK: Removing
@@ -115,6 +131,7 @@ struct RemoveMachineSheet: View {
 
     private func remove() {
         let connection = store.connection(to: machine)
+        let claudes = claudesHere()
         if case .connected = connection.phase {
             step = .removing
         } else {
@@ -129,7 +146,7 @@ struct RemoveMachineSheet: View {
                 }
                 // Asked again even if it was known: only what the user has read may happen.
                 let current = try await connection.runningSessions()
-                guard current == sessions ?? .init() else {
+                guard current == sessions ?? .init(), claudesHere() == claudes else {
                     sessions = current
                     step = .confirming
                     return
@@ -155,9 +172,9 @@ struct RemoveMachineSheet: View {
 
 #if DEBUG
 extension RemoveMachineSheet {
-    fileprivate init(previewing step: Step, sessions: MachineConnection.RunningSessions? = nil) {
+    fileprivate init(previewing step: Step, sessions: MachineConnection.RunningSessions? = nil, claudes: [String] = []) {
         let connection = MachineConnection(.preview("Studio", "alex@studio.local"), preview: .connecting)
-        self.init(store: RemoteMachineStore(preview: [connection]), machine: connection.machine)
+        self.init(store: RemoteMachineStore(preview: [connection]), machine: connection.machine, claudesHere: { claudes })
         _step = State(initialValue: step)
         _sessions = State(initialValue: sessions)
     }
@@ -170,6 +187,10 @@ extension RemoveMachineSheet {
 #Preview("Remove, sessions, dark") {
     RemoveMachineSheet(previewing: .confirming, sessions: .init(ours: 2, others: 1))
         .preferredColorScheme(.dark)
+}
+
+#Preview("Remove, Claude on this Mac") {
+    RemoveMachineSheet(previewing: .confirming, sessions: .init(ours: 2), claudes: ["Fix the login", "Look into slow tests"])
 }
 
 #Preview("Removing") {

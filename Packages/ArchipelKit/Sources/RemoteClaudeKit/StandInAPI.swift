@@ -15,7 +15,7 @@ final class StandInAPI: Sendable {
     init(answer: @escaping @Sendable (Int) -> [JSONValue] = { _ in [["type": "text", "text": "ok"]] }) {
         let log = Log()
         self.log = log
-        server = LoopbackServer(limits: .init(body: 32 << 20)) { _, _ in nil } handler: { head, body, _ in
+        server = LoopbackServer(limits: .init(body: 32 << 20)) { _, _ in .known } handler: { head, body, _ in
             guard head.method == "POST", head.target.split(separator: "?").first == "/v1/messages" else { return HTTPReply(status: 404) }
             let request = try? JSONDecoder().decode(JSONValue.self, from: body)
             let hasTools = request?["tools"]?.arrayValue?.isEmpty == false

@@ -73,7 +73,7 @@ struct EnclosureTests {
     }
 
     @Test func `on this Mac only the tools and the hook socket can be reached`() async throws {
-        let servers = [LoopbackServer(check: { _, _ in nil }, handler: { _, _, _ in HTTPReply(status: 200, body: Data("tools".utf8)) }), LoopbackServer(check: { _, _ in nil }, handler: { _, _, _ in HTTPReply(status: 200, body: Data("other".utf8)) })]
+        let servers = [LoopbackServer(check: { _, _ in .known }, handler: { _, _, _ in HTTPReply(status: 200, body: Data("tools".utf8)) }), LoopbackServer(check: { _, _ in .known }, handler: { _, _, _ in HTTPReply(status: 200, body: Data("other".utf8)) })]
         let tools = try await servers[0].start(), other = try await servers[1].start()
         defer { servers.forEach { $0.stop() } }
         for account in [ClaudeAccount.login, .trial(key: "", port: 1)] {

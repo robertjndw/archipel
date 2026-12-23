@@ -68,6 +68,8 @@ struct SearchPattern: Equatable, Sendable {
         }
     }
 
+    private static let special: Set<Unicode.Scalar> = ["]", "[", "^", "-"]
+
     /// Between brackets grep knows no escapes. What is special there is told by its place instead.
     private static func set(_ scalars: [Unicode.Scalar], _ index: inout Int) throws(ToolFailure) -> String {
         var isNegated = false
@@ -76,53 +78,71 @@ struct SearchPattern: Equatable, Sendable {
             index += 1
         }
         var body = ""
-        var hasBracket = false, hasDash = false, hasCaret = false
+        var found: Set<Unicode.Scalar> = []
         let start = index
         func add(_ scalar: Unicode.Scalar) {
-            switch scalar {
-            case "]": hasBracket = true
-            case "-": hasDash = true
-            case "^": hasCaret = true
-            default: body.unicodeScalars.append(scalar)
-            }
+            if special.contains(scalar) { found.insert(scalar) } else { body.unicodeScalars.append(scalar) }
         }
         while index < scalars.count {
-            let scalar = scalars[index]
-            index += 1
-            if scalar == "]", index - 1 > start {
+            if scalars[index] == "]", index > start {
+                index += 1
+                let has = { (scalar: Unicode.Scalar) in found.contains(scalar) ? String(scalar) : "" }
                 // A caret goes behind something else, or it would negate.
-                if body.isEmpty, hasCaret, !isNegated, !hasBracket { return hasDash ? "[-^]" : "\\^" }
-                return "[" + (isNegated ? "^" : "") + (hasBracket ? "]" : "") + body + (hasCaret ? "^" : "") + (hasDash ? "-" : "") + "]"
+                if body.isEmpty, found.contains("^"), !isNegated, found.isDisjoint(with: ["]", "["]) { return found.contains("-") ? "[-^]" : "\\^" }
+                // An opening bracket goes where none of `.`, `:` and `=` can follow, with which it would
+                // begin a name.
+                return "[" + (isNegated ? "^" : "") + has("]") + body + has("[") + has("^") + has("-") + "]"
             }
-            if scalar == "[", index < scalars.count, scalars[index] == ":",
-               let end = scalars[index...].firstIndex(of: "]"), scalars[end - 1] == ":" {
-                body.unicodeScalars.append(contentsOf: scalars[(index - 1)...end])
+            if scalars[index] == "[", index + 1 < scalars.count, scalars[index + 1] == ":",
+               let end = scalars[(index + 1)...].firstIndex(of: "]"), scalars[end - 1] == ":" {
+                body.unicodeScalars.append(contentsOf: scalars[index...end])
                 index = end + 1
                 continue
             }
-            var item = scalar
-            if scalar == "\\" {
-                guard index < scalars.count else { break }
-                item = scalars[index]
-                index += 1
-                if let inside = classes[item] {
-                    body += inside
-                    continue
-                }
-                switch item {
-                case "t": item = "\t"
-                case "n", "r": throw oneLine
-                case _ where item.properties.isAlphabetic: throw ToolFailure("\\\(item) is not supported between brackets.")
-                default: break
-                }
+            // Two of them are operators in ripgrep, and would only be characters here.
+            if ["&", "~", "-"].contains(scalars[index]), index > start, index + 2 < scalars.count, scalars[index + 1] == scalars[index], scalars[index + 2] != "]" {
+                throw ToolFailure("\(scalars[index])\(scalars[index]) between brackets is not supported in this pattern. Write \\\(scalars[index]) for the character itself.")
             }
-            if index + 1 < scalars.count, scalars[index] == "-", scalars[index + 1] != "]", scalars[index + 1] != "\\", scalars[index + 1] != "[", item != "]", item != "^" {
-                body.unicodeScalars.append(contentsOf: [item, "-", scalars[index + 1]])
-                index += 2
-            } else {
-                add(item)
+            guard var low = try member(scalars, &index) else {
+                body += classes[scalars[index - 1]]!
+                continue
             }
+            guard index + 1 < scalars.count, scalars[index] == "-", scalars[index + 1] != "]", scalars[index + 1] != "-" else {
+                add(low)
+                continue
+            }
+            index += 1
+            guard var high = try member(scalars, &index), low <= high else { throw ToolFailure("A range between brackets has to go from one character to a later one.") }
+            // The ends of a range cannot be told by their place, so what is special there is taken out
+            // of it.
+            while low < high, special.contains(low) {
+                add(low)
+                low = Unicode.Scalar(low.value + 1)!
+            }
+            while low < high, special.contains(high) {
+                add(high)
+                high = Unicode.Scalar(high.value - 1)!
+            }
+            if low == high { add(low) } else { body.unicodeScalars.append(contentsOf: [low, "-", high]) }
         }
         throw ToolFailure("A [ in the pattern has no matching ]. Write \\[ for the character itself.")
+    }
+
+    /// One character between brackets. Nil for the name of a class such as `\w`.
+    private static func member(_ scalars: [Unicode.Scalar], _ index: inout Int) throws(ToolFailure) -> Unicode.Scalar? {
+        let scalar = scalars[index]
+        index += 1
+        // A set inside of a set in ripgrep.
+        if scalar == "[" { throw ToolFailure("A [ between brackets is not supported in this pattern. Write \\[ for the character itself.") }
+        guard scalar == "\\", index < scalars.count else { return scalar }
+        let escaped = scalars[index]
+        index += 1
+        if classes[escaped] != nil { return nil }
+        switch escaped {
+        case "t": return "\t"
+        case "n", "r": throw oneLine
+        case _ where escaped.properties.isAlphabetic: throw ToolFailure("\\\(escaped) is not supported between brackets.")
+        default: return escaped
+        }
     }
 }

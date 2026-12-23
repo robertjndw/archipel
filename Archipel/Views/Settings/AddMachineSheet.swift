@@ -340,8 +340,9 @@ struct EditMachineSheet: View {
         switch MachineFields.destination(trimmedHost, in: store, besides: machine.id) {
         case .success(let destination):
             store.rename(machine.id, to: trimmedName)
-            store.setDestination(destination, for: machine.id)
             store.setClaudeLocation(claudeRunsOn, for: machine.id)
+            // Last, since it starts sessions again that were waiting for the machine.
+            store.setDestination(destination, for: machine.id)
             dismiss()
         case .failure(let problem):
             failure = problem.message

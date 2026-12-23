@@ -36,14 +36,15 @@ struct TextTests {
     @Test(arguments: [
         ("\\d+\\s\\w", "[0-9]+[[:space:]][[:alnum:]_]"), ("\\S\\D", "[^[:space:]][^0-9]"), ("a.*?b+?", "a.*b+"), ("(?:a|b)??", "(a|b)?"),
         ("x{2,3}?", "x{2,3}"), ("[\\w.-]", "[[:alnum:]_.-]"), ("[\\]a]", "[]a]"), ("[^\\]\\-]", "[^]-]"), ("[\\^]", "\\^"), ("[a^]", "[a^]"),
-        ("[[:alpha:]]", "[[:alpha:]]"), ("\\/\\\"\\-", "/\"-"), ("\\.\\{\\}", "\\.\\{\\}"), ("a\\tb", "a\tb"), ("\\bfoo\\b", "\\bfoo\\b"), ("[+--]", "[+--]"),
+        ("[[:alpha:]]", "[[:alpha:]]"), ("\\/\\\"\\-", "/\"-"), ("\\.\\{\\}", "\\.\\{\\}"), ("a\\tb", "a\tb"), ("\\bfoo\\b", "\\bfoo\\b"), ("[+--]", "[+-]"),
+        ("[!-\\/]", "[!-/]"), ("[\\[.]", "[.[]"), ("[^\\[:]", "[^:[]"), ("[\\^\\[]", "[[^]"), ("[+-\\]]", "[]+-\\]"), ("[\\]-a]", "[]_-a^]"),
     ])
     func `search patterns are put into grep's words`(pattern: String, expected: String) throws {
         #expect(try SearchPattern(pattern).text == expected)
     }
 
     @Test func `search patterns grep cannot do are refused`() throws {
-        for pattern in ["(?=a)", "(?<n>a)", "a\\nb", "a\nb", "\\p{L}", "[a", "a\\", "[\\n]"] { #expect(throws: ToolFailure.self) { try SearchPattern(pattern) } }
+        for pattern in ["(?=a)", "(?<n>a)", "a\\nb", "a\nb", "\\p{L}", "[a", "a\\", "[\\n]", "[z-a]", "[a-\\w]", "[[ab]c]", "[a-[]", "[a-z&&b]", "[a-z--b]", "[a-z~~b]"] { #expect(throws: ToolFailure.self) { try SearchPattern(pattern) } }
         #expect(try SearchPattern("(?i)abc") == { var pattern = try SearchPattern("abc"); pattern.ignoresCase = true; return pattern }())
     }
 

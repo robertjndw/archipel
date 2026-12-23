@@ -45,10 +45,11 @@ enum ToolScripts {
 
     /// Path, first line, number of lines, limit in bytes. Prints checksum, size and line count, then
     /// the lines. The checksum comes first: a file that changes meanwhile then looks changed later.
+    /// `wc` counts line breaks, and the last line may have none.
     static let read = home + checks + """
     export LC_ALL=C
     set -- "$2" "$3" "$4" $(cksum <"$f")
-    printf '%s %s %s\\n' "$4" "$5" $(wc -l <"$f")
+    printf '%s %s %s\\n' "$4" "$5" $(($(wc -l <"$f") + 1 - $(tail -c 1 <"$f" | wc -l)))
     tail -n +"$1" <"$f" | head -n "$2" | head -c "$3"
     """
 
@@ -62,12 +63,18 @@ enum ToolScripts {
     /// Path, size, and what the file has to be for this to go ahead: `absent`, or checksum and size.
     /// The content comes on stdin and is put in place in one step, once all of it is there: a lost
     /// connection ends stdin like a complete file does.
+    ///
+    /// Links are followed by hand. For one that leads to something that is not there yet,
+    /// `readlink -f` prints nothing on Linux and the last folder that exists on macOS.
     static let store = home + """
-    if [ -L "$f" ]; then
-        f=$(readlink -f "$f"; printf x)
-        f=${f%?x}
-        [ -n "$f" ] || exit 80
-    fi
+    links=0
+    while [ -L "$f" ]; do
+        links=$((links + 1))
+        [ $links -le 40 ] || exit 80
+        to=$(readlink "$f" && printf x) || exit 83
+        to=${to%?x}
+        case $to in /*) f=$to ;; *) f=${f%/*}/$to ;; esac
+    done
     [ -d "$f" ] && exit 81
     d=${f%/*}
     if [ -e "$f" ]; then
@@ -153,6 +160,9 @@ enum ToolScripts {
     cd "$f" || exit 83
     limit=$2
     shift 2
+    # A range goes by the order of the locale on macOS, where `!-/` is none in most of them.
+    export LC_CTYPE="${LC_ALL:-${LC_CTYPE:-$LANG}}" LC_COLLATE=C
+    unset LC_ALL
     # busybox only looks at the pattern once it has a line to compare.
     echo | grep "$@" >/dev/null
     [ $? -le 1 ] || exit 87

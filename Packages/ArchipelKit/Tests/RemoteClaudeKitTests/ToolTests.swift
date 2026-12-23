@@ -110,6 +110,14 @@ struct ToolTests {
         #expect(result.image?.type == "image/png")
         try folder.write("text", to: "b.png")
         #expect(try await call("Read", ["file_path": "b.png"]).isError)
+        // The API refuses one that is not what it is said to be, and with it the conversation.
+        for (start, type) in [("\u{89}PNG\r\n", "image/png"), ("\u{FF}\u{D8}\u{FF}", "image/jpeg"), ("GIF89a", "image/gif"), ("RIFF\u{1}\u{2}\u{3}\u{4}WEBPVP8 ", "image/webp")] {
+            let content = try #require(start.data(using: .isoLatin1))
+            try content.write(to: folder.url.appending(path: "c.jpg"))
+            #expect(try await call("Read", ["file_path": "c.jpg"]).image?.type == type)
+        }
+        try folder.write("RIFF1234WAVEfmt ", to: "d.webp")
+        #expect(try await call("Read", ["file_path": "d.webp"]).isError)
     }
 
     @Test func `a machine that answers with nonsense only gets an error`() async throws {
@@ -121,7 +129,7 @@ struct ToolTests {
                 return 0
             }
         }
-        let outputs = [Data(), Data("x\n".utf8), Data("-1 -1 -1\n".utf8), Data("99999999999999999999999 1 1\n".utf8), Data([0, 0, 0]), Data("+++\n1\n".utf8), Data(repeating: 0x2B, count: 1 << 20)]
+        let outputs = [Data(), Data("x\n".utf8), Data("-1 -1 -1\n".utf8), Data("99999999999999999999999 1 1\n".utf8), Data([0, 0, 0]), Data("+++\n1\n".utf8), Data(repeating: 0x2B, count: 1 << 20), Data(repeating: 0, count: 1 << 20)]
         for output in outputs {
             let tools = RemoteTools(commands: Liar(output: output), folder: "/p")
             for (tool, arguments) in [
@@ -130,6 +138,44 @@ struct ToolTests {
             ] as [(String, JSONValue)] {
                 #expect(try await tools.call(tool, arguments).text.utf8.count < 200_000)
             }
+        }
+    }
+
+    @Test func `a search with more results than are looked at says so`() async throws {
+        try folder.write(String(repeating: "hit " + String(repeating: "x", count: 1000) + "\n", count: 5000), to: "many")
+        func grep(_ offset: Int) async throws -> String {
+            try await call("Grep", ["pattern": "hit", "path": "many", "output_mode": "content", "offset": .number(Double(offset))]).text
+        }
+        // What fits into 4 MB, each line with the name, the number and what grep puts between them.
+        let count = Int(try #require(try await grep(5000).firstMatch(of: /only the first (\d+)/)?.output.1)!)!
+        #expect(count > 4000 && count < 5000)
+        let last = try await grep(count - 1)
+        #expect(last.hasPrefix("many:\(count):hit x") && last.contains("[line cut here]\n[") && !last.contains("offset"))
+
+        // One line that is longer than all of that, as in a bundle.
+        try folder.write("hit " + String(repeating: "x", count: 5 << 20), to: "bundle")
+        let bundle = try await call("Grep", ["pattern": "hit", "path": "bundle", "output_mode": "content"]).text
+        #expect(bundle.hasPrefix("bundle:1:hit x") && bundle.contains("[line cut here]"))
+    }
+
+    @Test func `a list of files that was cut is not passed off as whole`() async throws {
+        struct Crowded: RemoteCommands {
+            func run(_ argv: [String], stdin: Data, onOutput: @escaping @Sendable (RemoteCommandStream, Data) async -> Void) async throws -> Int32 {
+                if argv[2] == ToolScripts.files {
+                    await onOutput(.stdout, Data("a.ts\0".utf8))
+                    for _ in 0..<17 { await onOutput(.stdout, Data(repeating: 0x62, count: 1 << 20)) }
+                } else if argv[2] == ToolScripts.search {
+                    await onOutput(.stdout, Data("a.ts\n".utf8))
+                } else {
+                    await onOutput(.stdout, Data("+\n1\n".utf8))
+                }
+                return 0
+            }
+        }
+        let tools = RemoteTools(commands: Crowded(), folder: "/p")
+        for (tool, arguments) in [("Glob", ["pattern": "*"]), ("Grep", ["pattern": "x"])] as [(String, JSONValue)] {
+            let text = try await tools.call(tool, arguments).text
+            #expect(text.hasPrefix("a.ts\n") && text.contains("too many files"), "\(text)")
         }
     }
 

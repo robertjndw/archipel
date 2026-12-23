@@ -453,6 +453,7 @@ final class AppModel {
         startGitWatching()
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
+        remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
         connectMachinesInUse()
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }

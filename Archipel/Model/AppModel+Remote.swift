@@ -57,8 +57,9 @@ extension AppModel {
     /// The machine is reached at another address from now on, over a new connection. What was attached
     /// to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
-        let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver }.keys
-        guard settings.remoteMachinesEnabled, !sessions.isEmpty, let machine = remoteMachines.machine(id) else { return }
+        // A Claude on this Mac goes on. Its tools use whatever connection there is.
+        let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver && $0.value.claude == nil }.keys
+        guard settings.remoteMachinesEnabled, remoteSessions.values.contains(where: { $0.machine == id }), let machine = remoteMachines.machine(id) else { return }
         // The user is right there, in Settings, and can answer.
         remoteMachines.connect(machine)
         for session in sessions {
@@ -75,6 +76,21 @@ extension AppModel {
         dropRemote(id)
         eventTasks.removeValue(forKey: id)?.cancel()
         terminals.removeValue(forKey: id)?.close()
+    }
+
+    /// Without its machine a Claude on this Mac has nothing to work on, and one that waits for the
+    /// connection would wait forever.
+    func machineRemoved(_ id: Machine.ID) {
+        for (session, state) in remoteSessions where state.machine == id && (state.claude != nil || state.stage == .connecting) {
+            letGoOfRemoteSession(session)
+            failRemotely(session, String(localized: "The machine of this project is no longer in Settings."))
+        }
+    }
+
+    /// The names of the sessions whose Claude runs on this Mac and works on the machine.
+    func claudesHere(on machine: Machine.ID) -> [String] {
+        remoteSessions.filter { $0.value.machine == machine && $0.value.claude != nil }
+            .compactMap { workspace.session(id: $0.key)?.displayTitle }.sorted()
     }
 
     // MARK: Starting
@@ -231,8 +247,10 @@ extension AppModel {
     private static var remoteClaudeFolder: URL { supportDirectory.appending(path: "remote-claude", directoryHint: .isDirectory) }
 
     /// Before anything runs, so every folder there is of a Claude that ended without this app: after
-    /// a crash. They hold the key to its tools.
+    /// a crash. They hold the key to its tools. Unless another Archipel is running with this support
+    /// folder, which then has the socket, and whose sessions these may be.
     func removeStaleClaudeSessions() {
+        guard ownsHookSocket else { return }
         try? FileManager.default.removeItem(at: Self.remoteClaudeFolder.appending(path: "sessions", directoryHint: .isDirectory))
     }
 
@@ -260,16 +278,16 @@ extension AppModel {
         let connection = remoteMachines.connection(to: machine)
         // Its tools need the machine. Later the connection may come and go: a tool then fails, and
         // Claude says so.
-        var ready: (system: RemoteSystem, remote: RemoteMachine)?
+        var ready: RemoteSystem?
         for await system in Observations({ connection.system }) {
-            guard let system, let remote = connection.remote else { continue }
-            ready = (system, remote)
+            guard let system else { continue }
+            ready = system
             break
         }
         guard let ready, !Task.isCancelled, let terminalApp, let session = workspace.session(id: id) else { return }
         apply(.launched, to: id)
-        let project = RemoteClaudeProject(machineName: machine.name, system: ready.system.summary, folder: place)
-        let server = RemoteToolServer(project: project, commands: MachineCommands(remote: ready.remote))
+        let project = RemoteClaudeProject(machineName: machine.name, system: ready.summary, folder: place)
+        let server = RemoteToolServer(project: project, commands: MachineCommands { [remoteMachines] in remoteMachines.connections[machine.id]?.remote })
         do {
             let path = await loginPATH.value
             let exported = await LoginEnvironment.exported.value ?? [:]
@@ -410,13 +428,15 @@ extension AppModel {
 
 /// The machine as the tools of a Claude on this Mac see it.
 nonisolated private struct MachineCommands: RemoteCommands {
-    let remote: RemoteMachine
+    /// Asked for every command: another address in Settings replaces the connection.
+    let current: @MainActor @Sendable () -> RemoteMachine?
 
     @concurrent
     func run(
         _ argv: [String], stdin: Data, onOutput: @escaping @Sendable @concurrent (RemoteCommandStream, Data) async -> Void
     ) async throws -> Int32 {
-        try await remote.run(argv, stdin: stdin) { stream, data in
+        guard let remote = await current() else { throw RemoteError.notConnected }
+        return try await remote.run(argv, stdin: stdin) { stream, data in
             await onOutput(stream == .stdout ? .stdout : .stderr, data)
         }.status
     }

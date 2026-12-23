@@ -128,14 +128,14 @@ struct ServerTests {
     }
 
     @Test func `a connection too many is ended at once`() async throws {
-        let server = LoopbackServer(limits: .init(connections: 0), check: { _, _ in nil }, handler: { _, _, _ in nil })
+        let server = LoopbackServer(limits: .init(connections: 0), check: { _, _ in .known }, handler: { _, _, _ in nil })
         let port = try await server.start()
         for _ in 0..<50 { #expect(try await RawClient(port: port).receive() == "") }
         server.stop()
     }
 
     @Test func `strangers cannot hold on to connections`() async throws {
-        let server = LoopbackServer(limits: .init(connections: 4, patience: .milliseconds(400)), check: { _, _ in nil }, handler: { _, _, _ in HTTPReply(status: 200) })
+        let server = LoopbackServer(limits: .init(connections: 4, patience: .milliseconds(400)), check: { _, _ in .known }, handler: { _, _, _ in HTTPReply(status: 200) })
         defer { server.stop() }
         let port = try await server.start()
         // Slow ones are let go, so that a real client gets in again.
@@ -148,6 +148,29 @@ struct ServerTests {
             return try await client.receive(until: "\r\n\r\n").hasPrefix("HTTP/1.1 200 ")
         }
         for client in slow { #expect(try await client.receive() == "") }
+    }
+
+    @Test func `asking whether the tools are ready does not hold on to a connection`() async throws {
+        let server = RemoteToolServer(project: server.project, commands: LocalCommands(), limits: .init(connections: 4, patience: .milliseconds(400)))
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        func request(_ target: String, _ headers: String = "", _ message: String = "") -> String {
+            "POST \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(endpoint.port)\r\n\(headers)Content-Length: \(message.utf8.count)\r\n\r\n\(message)"
+        }
+        let key = "Authorization: Bearer \(endpoint.token)\r\n"
+        let claude = try RawClient(port: endpoint.port)
+        claude.send(request("/mcp", key, #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
+        _ = try await claude.receive(until: "]}}")
+        for _ in 0..<3 {
+            let stranger = try RawClient(port: endpoint.port)
+            stranger.send(request("/ready"))
+            // To its end, which would never come.
+            let reply = try await stranger.receive()
+            #expect(reply.hasPrefix("HTTP/1.1 200 ") && reply.contains("Connection: close"))
+        }
+        // The one with the token stays for as long as it likes.
+        claude.send(request("/mcp", key, #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
+        #expect(try await claude.receive(until: "\"id\":2").hasPrefix("HTTP/1.1 200 "))
     }
 
     @Test func `one connection serves many requests, and a call is answered as a stream`() async throws {

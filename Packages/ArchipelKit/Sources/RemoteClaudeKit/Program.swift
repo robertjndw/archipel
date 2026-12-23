@@ -13,27 +13,44 @@ enum Program {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = pipe
-        let running = Mutex(process)
-        let isLate = Mutex(false)
+        struct State {
+            var isRunning = false
+            var isLate = false
+            var waiting: CheckedContinuation<(status: Int32, output: String), Never>?
+
+            /// Only the first answer counts.
+            mutating func answer(_ status: Int32, _ output: String) {
+                waiting?.resume(returning: (status, output))
+                waiting = nil
+            }
+        }
+        // Never held while waiting for the program, or the timer could not get to it.
+        let state = Mutex(State())
         let timer = Task {
             try await Task.sleep(for: limit)
-            isLate.withLock { $0 = true }
-            running.withLock { if $0.isRunning { kill($0.processIdentifier, SIGKILL) } }
+            state.withLock { state in
+                state.isLate = true
+                if state.isRunning, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                // Not left to the thread below: what the program has started can still hold the pipe
+                // open, and it reads until that ends as well.
+                state.answer(-1, "")
+            }
         }
         defer { timer.cancel() }
-        // On a thread of its own: reading until the end blocks.
-        let output = await withCheckedContinuation { (continuation: CheckedContinuation<(Int32, String)?, Never>) in
+        return await withCheckedContinuation { continuation in
+            state.withLock { $0.waiting = continuation }
+            // On a thread of its own: reading until the end blocks.
             Thread {
-                do { try running.withLock { try $0.run() } } catch { return continuation.resume(returning: nil) }
-                let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
-                let status = running.withLock { process in
-                    process.waitUntilExit()
-                    return process.terminationStatus
+                let hasStarted = state.withLock { state in
+                    state.isRunning = !state.isLate && (try? process.run()) != nil
+                    if !state.isRunning { state.answer(-1, "") }
+                    return state.isRunning
                 }
-                continuation.resume(returning: (status, String(decoding: bytes, as: UTF8.self)))
+                guard hasStarted else { return }
+                let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                state.withLock { $0.answer(process.terminationStatus, String(decoding: bytes, as: UTF8.self)) }
             }.start()
         }
-        guard let output else { return (-1, "") }
-        return (isLate.withLock { $0 } ? -1 : output.0, output.1)
     }
 }

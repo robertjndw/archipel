@@ -56,7 +56,7 @@ struct RemoteMachinesSettingsView: View {
                     model.activeWindow.addRemoteProject(on: machine)
                 }
             case .edit(let machine): EditMachineSheet(store: store, machine: machine)
-            case .remove(let machine): RemoveMachineSheet(store: store, machine: machine)
+            case .remove(let machine): RemoveMachineSheet(store: store, machine: machine, claudesHere: { [model] in model.claudesHere(on: machine.id) })
             case .question(let machine): ConnectMachineSheet(name: machine.name, connection: store.connection(to: machine))
             }
         }

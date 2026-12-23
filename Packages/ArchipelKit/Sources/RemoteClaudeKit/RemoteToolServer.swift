@@ -60,7 +60,7 @@ public final class RemoteToolServer: Sendable {
         self.tools = tools
         self.token = token
         server = LoopbackServer(limits: limits) { head, port in
-            Self.refusal(of: head, port: port, token: token)
+            Self.verdict(on: head, port: port, token: token)
         } handler: { head, body, stream in
             if head.target == Self.readyPath {
                 await session.waitUntilListed(atMost: Self.readyLimit)
@@ -81,15 +81,15 @@ public final class RemoteToolServer: Sendable {
         tools.stop()
     }
 
-    private static func refusal(of head: HTTPHead, port: UInt16, token: String) -> HTTPReply? {
+    private static func verdict(on head: HTTPHead, port: UInt16, token: String) -> LoopbackServer.Verdict {
         // A page that has its own name point to this Mac sends that name, and every page its origin.
-        guard head.headers["host"] == "127.0.0.1:\(port)", head.headers["origin"] == nil else { return HTTPReply(status: 403) }
-        if head.target == readyPath, head.method == "POST" { return nil }
-        guard isSame(head.headers["authorization"] ?? "", "Bearer " + token) else { return HTTPReply(status: 401) }
-        guard head.target == path else { return HTTPReply(status: 404) }
+        guard head.headers["host"] == "127.0.0.1:\(port)", head.headers["origin"] == nil else { return .refused(HTTPReply(status: 403)) }
+        if head.target == readyPath, head.method == "POST" { return .anyone }
+        guard isSame(head.headers["authorization"] ?? "", "Bearer " + token) else { return .refused(HTTPReply(status: 401)) }
+        guard head.target == path else { return .refused(HTTPReply(status: 404)) }
         // GET would open a stream for messages from the server, which has none to send.
-        guard head.method == "POST" else { return HTTPReply(status: 405, headers: ["Allow": "POST"]) }
-        return nil
+        guard head.method == "POST" else { return .refused(HTTPReply(status: 405, headers: ["Allow": "POST"])) }
+        return .known
     }
 
     /// Takes as long for a token that is nearly right as for any other.

@@ -21,6 +21,7 @@ final class RemoteMachineStore {
     @ObservationIgnored var onConnected: (Machine.ID) -> Void = { _ in }
     /// Runs when a machine got another address.
     @ObservationIgnored var onMoved: (Machine.ID) -> Void = { _ in }
+    @ObservationIgnored var onRemoved: (Machine.ID) -> Void = { _ in }
 
     /// Sessions the user closed whose machine has not confirmed it, by machine. Kept on disk, or an
     /// agent closed while offline would work on unseen after the app was quit.
@@ -99,6 +100,7 @@ final class RemoteMachineStore {
         dropConnection(id)
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
+        onRemoved(id)
     }
 
     func machine(at destination: SSHDestination, besides id: Machine.ID? = nil) -> Machine? {

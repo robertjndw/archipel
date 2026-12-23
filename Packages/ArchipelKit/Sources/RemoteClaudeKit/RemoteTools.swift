@@ -198,42 +198,57 @@ final class RemoteTools: Sendable {
 
     private func read(_ arguments: ToolArguments) async throws -> ToolResult {
         let path = try path(try arguments.string("file_path"))
-        if let type = Self.imageTypes[(path as NSString).pathExtension.lowercased()] { return try await image(path, type) }
+        if Self.imageExtensions.contains((path as NSString).pathExtension.lowercased()) { return try await image(path) }
         let first = max(try arguments.int("offset") ?? 1, 1)
         let count = min(max(try arguments.int("limit") ?? 2000, 1), 2000)
-        let answer = try await run(ToolScripts.read, [path, String(first), String(count), String(Self.readLimit)], limit: Self.readLimit)
+        let answer = try await run(ToolScripts.read, [path, String(first), String(count), String(Self.readLimit + 1)], limit: Self.readLimit + 1)
         guard answer.status == 0 else { throw failure(answer.status, answer.stderr, path) }
-        let (state, breaks, content) = try Self.header(answer.stdout)
+        var (state, total, content) = try Self.header(answer.stdout)
         guard !content.contains(0) else { throw ToolFailure("\(ToolText.name(Data(path.utf8))) is a binary file. Look at it with a command that knows its format.") }
         remember(path, state)
 
         guard !state.hasSuffix(" 0") else { return ToolResult(text: "The file exists and is empty.") }
+        guard !content.isEmpty else { return ToolResult(text: "The file has only \(total) lines, fewer than the offset.") }
+        // One byte more than the limit came, so the last line is a part of one. It belongs to the next
+        // page, unless there is nothing else to show.
+        var isPart = content.count > Self.readLimit
+        if isPart, let end = content.lastIndex(of: 0x0A) {
+            content = content[...end]
+            isPart = false
+        }
         var lines = content.split(separator: 0x0A, omittingEmptySubsequences: false)
         if content.last == 0x0A { lines.removeLast() }
-        guard !content.isEmpty else { return ToolResult(text: "The file has only \(breaks) lines, fewer than the offset.") }
 
         var text = ""
         var shown = 0
         for line in lines {
             var visible = ToolText.visible(String(decoding: line.last == 0x0D ? line.dropLast() : line, as: UTF8.self))
-            if visible.count > 2000 { visible = visible.prefix(2000) + "... [line cut here]" }
+            if visible.count > 2000 || isPart { visible = visible.prefix(2000) + "... [line cut here]" }
             let numbered = "\(first + shown)\t\(visible)\n"
             guard text.utf8.count + numbered.utf8.count <= Self.readLimit || shown == 0 else { break }
             text += numbered
             shown += 1
         }
-        // Without a line break at its end, a file has one line more than breaks.
         let next = first + shown
-        if next <= breaks { text += "\n[Lines \(first) to \(next - 1) of \(breaks). Go on with offset \(next).]" }
+        if next <= total { text += "\n[Lines \(first) to \(next - 1) of \(total). Go on with offset \(next).]" }
         return ToolResult(text: text)
     }
 
-    private static let imageTypes = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"]
+    private static let imageExtensions: Set = ["png", "jpg", "jpeg", "gif", "webp"]
 
-    private func image(_ path: String, _ type: String) async throws -> ToolResult {
+    /// By the content. The API refuses an image that is not what it is said to be.
+    private static func imageType(_ content: Data) -> String? {
+        if content.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if content.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if content.starts(with: "GIF8".utf8) { return "image/gif" }
+        // Sound and video come in RIFF as well.
+        if content.starts(with: "RIFF".utf8), content.dropFirst(8).starts(with: "WEBP".utf8) { return "image/webp" }
+        return nil
+    }
+
+    private func image(_ path: String) async throws -> ToolResult {
         let content = try await fetch(path, limit: Self.imageLimit).content
-        let isImage = [Data([0x89, 0x50, 0x4E, 0x47]), Data([0xFF, 0xD8, 0xFF]), Data("GIF8".utf8), Data("RIFF".utf8)].contains { content.starts(with: $0) }
-        guard isImage else { throw ToolFailure("\(ToolText.name(Data(path.utf8))) does not contain an image.") }
+        guard let type = Self.imageType(content) else { throw ToolFailure("\(ToolText.name(Data(path.utf8))) does not contain an image.") }
         return ToolResult(image: (type, content))
     }
 
@@ -337,12 +352,12 @@ final class RemoteTools: Sendable {
         }
     }
 
-    /// The first line of `read` and `fetch`: checksum and size, and the number of line breaks.
-    private static func header(_ output: Data) throws(ToolFailure) -> (state: String, breaks: Int, content: Data) {
+    /// The first line of `read` and `fetch`: checksum and size, and the number of lines.
+    private static func header(_ output: Data) throws(ToolFailure) -> (state: String, lines: Int, content: Data) {
         guard let end = output.firstIndex(of: 0x0A) else { throw ToolFailure("The machine gave no usable answer.") }
         let numbers = String(decoding: output[..<end], as: UTF8.self).split(separator: " ")
-        guard numbers.count == 3, numbers.allSatisfy({ UInt64($0) != nil }), let breaks = Int(numbers[2]) else { throw ToolFailure("The machine gave no usable answer.") }
-        return ("\(numbers[0]) \(numbers[1])", breaks, Data(output[(end + 1)...]))
+        guard numbers.count == 3, numbers.allSatisfy({ UInt64($0) != nil }), let lines = Int(numbers[2]) else { throw ToolFailure("The machine gave no usable answer.") }
+        return ("\(numbers[0]) \(numbers[1])", lines, Data(output[(end + 1)...]))
     }
 
     private func list(_ arguments: ToolArguments) async throws -> ToolResult {
@@ -360,7 +375,7 @@ final class RemoteTools: Sendable {
             default: name
             }
         }
-        return ToolResult(text: Self.fitting(lines.sorted(), note: "entries"))
+        return ToolResult(text: Self.fitting(lines.sorted(), note: "entries").text)
     }
 
     // MARK: Search
@@ -372,7 +387,7 @@ final class RemoteTools: Sendable {
         guard answer.status == 0 else { throw failure(answer.status, answer.stderr, path) }
         let isCut = answer.stdout.count >= Self.listLimit
         var names = answer.stdout.split(separator: 0)
-        if isCut { names.removeLast() }
+        if isCut { _ = names.popLast() }
         // During a merge git lists a file once for every side.
         var known = Set<Data>()
         return (names.compactMap { name in
@@ -395,11 +410,12 @@ final class RemoteTools: Sendable {
         guard let files = try await files(below: folder) else { throw ToolFailure("\(ToolText.name(Data(folder.utf8))) is a file. Give the folder to search.") }
         var found = files.names.filter { glob.matches(String(decoding: $0, as: UTF8.self)) }
         found = try await newestFirst(found, in: folder)
-        guard !found.isEmpty else { return ToolResult(text: "No files found." + (files.isCut ? " There are too many files to look at all of them, so give a path." : "")) }
+        guard !found.isEmpty else { return ToolResult(text: "No files found." + (files.isCut ? " " + Self.tooManyFiles : "")) }
 
         let prefix = prefix(for: folder)
-        var text = Self.fitting(found.prefix(100).map { ToolText.name(prefix + $0) }, note: "files")
+        var text = Self.fitting(found.prefix(100).map { ToolText.name(prefix + $0) }, note: "files").text
         if found.count > 100 { text += "\n[The first 100 of \(found.count). Use a narrower pattern or path.]" }
+        if files.isCut { text += "\n[\(Self.tooManyFiles)]" }
         return ToolResult(text: text)
     }
 
@@ -473,20 +489,30 @@ final class RemoteTools: Sendable {
             if answer.status == ToolScripts.Exit.badPattern.rawValue { throw ToolFailure("The pattern was not understood: \(answer.stderr)") }
             throw failure(answer.status, answer.stderr, place)
         }
-        var lines = answer.stdout.split(separator: 0x0A)
+        // The last line may then be a part of one. When it is the only one it still is a match.
+        let isFull = answer.stdout.count >= limit
+        let end = isFull ? answer.stdout.lastIndex(of: 0x0A) : nil
+        var lines = answer.stdout[..<(end ?? answer.stdout.endIndex)].split(separator: 0x0A)
         if mode == "count" { lines.removeAll { $0.suffix(2).elementsEqual(":0".utf8) } }
-        guard !lines.isEmpty else { return ToolResult(text: "No matches found." + (isCut ? " There are too many files to look at all of them, so give a path." : "")) }
+        guard !lines.isEmpty else { return ToolResult(text: "No matches found." + (isCut ? " " + Self.tooManyFiles : "")) }
 
         let offset = try arguments.int("offset") ?? 0
-        guard offset < lines.count else { return ToolResult(text: "There are only \(lines.count) results, not more than the offset.") }
+        guard offset < lines.count else {
+            return ToolResult(text: isFull ? "The search takes in only the first \(lines.count) results, not more than the offset. Narrow it." : "There are only \(lines.count) results, not more than the offset.")
+        }
         let asked = try arguments.int("head_limit") ?? 250
         let shown = lines[offset...].prefix(asked == 0 ? lines.count : asked).map { line -> String in
             guard !line.elementsEqual("--".utf8) else { return "--" }
             let text = ToolText.visible(String(decoding: prefix + line.prefix(4096), as: UTF8.self))
-            return text.count > 500 ? text.prefix(500) + "... [line cut here]" : text
+            return text.count > 500 || line.count > 4096 ? text.prefix(500) + "... [line cut here]" : text
         }
-        var text = Self.fitting(shown, note: "results")
-        if offset + shown.count < lines.count || answer.stdout.count >= limit { text += "\n[More results follow. Go on with offset \(offset + shown.count) or narrow the search.]" }
+        var (text, count) = Self.fitting(shown, note: "results")
+        if offset + count < lines.count {
+            text += "\n[More results follow. Go on with offset \(offset + count) or narrow the search.]"
+        } else if isFull {
+            text += "\n[There are more results than a search takes in. Narrow it.]"
+        }
+        if isCut { text += "\n[\(Self.tooManyFiles)]" }
         return ToolResult(text: text)
     }
 
@@ -498,13 +524,16 @@ final class RemoteTools: Sendable {
         return Data((path.hasPrefix(own) ? String(path.dropFirst(own.count)) : path).utf8)
     }
 
-    private static func fitting(_ lines: [String], note: String) -> String {
+    private static let tooManyFiles = "There are too many files to look at all of them, so give a path."
+
+    /// `count` is how many of the lines are in the text.
+    private static func fitting(_ lines: [String], note: String) -> (text: String, count: Int) {
         var size = 0
         let shown = lines.prefix { line in
             size += line.count + 1
             return size <= ToolText.limit
         }
         let text = shown.joined(separator: "\n")
-        return shown.count == lines.count ? text : text + "\n[Only the first \(shown.count) of \(lines.count) \(note) fit.]"
+        return (shown.count == lines.count ? text : text + "\n[Only the first \(shown.count) of \(lines.count) \(note) fit.]", shown.count)
     }
 }
