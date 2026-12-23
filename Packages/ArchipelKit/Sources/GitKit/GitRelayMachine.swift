@@ -21,6 +21,8 @@ enum GitRelayMachine {
             ["/bin/sh", "-c", script, "archipel"] + arguments, in: place.absolutePath, environment: environment, stdin: stdin,
             timeout: timeout, outputLimit: outputLimit
         )
+        // Only the history that comes over is streamed.
+        if onStdout != nil { command.outputWindow = RemoteCommand.downloadWindow }
         if let path = await RemoteCommandRunners.searchPATH(on: place.machine, waiting: waitsForPATH) { command.environment["PATH"] = path }
         var output = try await RemoteCommandRunners.run(command, on: place.machine, onStdout: onStdout)
         if isMissingGit(output), command.environment["PATH"] == nil, let path = await RemoteCommandRunners.searchPATH(on: place.machine, waiting: true) {
