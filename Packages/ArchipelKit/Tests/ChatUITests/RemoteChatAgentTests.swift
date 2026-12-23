@@ -557,6 +557,13 @@ struct RemoteChatAgentTests {
         let run = rig.launch()
         try await waitUntil("it is connected") { run.machine.phase.isUp }
         try await run.machine.createSession(.init(id: "shell", kind: .stdio, note: "something else"))
+        rig.helper.edit { state in
+            var errand = PretendHelper.Session(program: ScriptedProgram())
+            errand.meta = #"{"owner":"\#(RemoteChatRig.machineID.uuidString.lowercased())","note":"errand of-another-run"}"#
+            state.sessions["errand"] = errand
+        }
+        try await RemoteChatAgent.endStrays(on: run.machine, keeping: nil)
+        #expect(rig.helper.edit { $0.sessions["errand"] == nil && $0.sessions.count == 2 })
         try await RemoteChatAgent.endStrays(on: run.machine, keeping: [rig.chat])
         #expect(rig.helper.edit { $0.sessions.count } == 2)
         try await RemoteChatAgent.endStrays(on: run.machine, keeping: [])

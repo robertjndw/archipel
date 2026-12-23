@@ -54,7 +54,9 @@ struct OrchestratorSettingsView: View {
 
                 Toggle(isOn: $settings.orchestratorUsesMCPServers) {
                     Text("Use MCP servers")
-                    Text("Agents in a run get the servers from MCP Servers settings.")
+                    Text(model.settings.remoteMachinesEnabled
+                        ? "Agents in a run get the servers from MCP Servers settings, except in projects on another machine."
+                        : "Agents in a run get the servers from MCP Servers settings.")
                 }
                 .accessibilityIdentifier("settings.orchestrator.mcpServers")
             } footer: {

@@ -4,6 +4,7 @@ import ChatUI
 import EditorUI
 import GitKit
 import InspectorUI
+import RemoteFolderKit
 
 /// What a run's views open in the rest of the window: the Changes inspector, a file an agent
 /// touched, a link from a reply. The run's chats are not sessions of the workspace, so the app's
@@ -25,19 +26,29 @@ enum RunWorkspaceActions {
         } else if status?.staged.contains(where: { $0.path == relative }) == true {
             model.openDiff(path: relative, staged: true, preview: true)
         } else {
-            model.openFile(root.appending(path: relative), in: worktreeID, preview: true)
+            guard let url = file(path, in: root) else { return }
+            model.openFile(url, in: worktreeID, preview: true)
         }
     }
 
-    /// Agents mostly name files relative to the worktree, but some write them out in full.
+    /// For a worktree on another machine `path` is that machine's, and so is the file.
     static func relativePath(_ path: String, in root: URL) -> String {
-        let base = root.path(percentEncoded: false)
-        let prefix = base.hasSuffix("/") ? base : base + "/"
-        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+        ChatFolder(root.path(percentEncoded: false)).relativePath(ofAgentPath: path)
+    }
+
+    /// Nil for a path that says nothing on the worktree's machine.
+    static func file(_ path: String, in root: URL) -> URL? {
+        guard root.isRemote else { return root.appending(path: relativePath(path, in: root)) }
+        return ChatFolder(root.path(percentEncoded: false)).url(ofAgentPath: path)
     }
 
     /// A link clicked in one of the run's chats, sent where links from a session's chat go.
     static func openLink(_ url: URL, model: AppModel, worktreeID: Worktree.ID) {
+        if let root = model.workspace.worktree(id: worktreeID)?.path, root.isRemote,
+           let file = ChatLinkPolicy.remoteFile(for: url, in: ChatFolder(root.path(percentEncoded: false))) {
+            if let position = file.position { EditorReveal.request(file.url, line: position.line, column: position.column) }
+            return model.openFile(file.url, in: worktreeID, preview: true)
+        }
         if url.isFileURL, !model.canReachFiles(ofWorktree: worktreeID) { return }
         let alternate = NSEvent.modifierFlags.contains(.option)
         switch ChatLinkPolicy.destination(for: url) {

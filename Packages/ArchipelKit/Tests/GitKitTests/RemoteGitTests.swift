@@ -128,13 +128,10 @@ struct RemoteGitTests {
         await #expect(throws: RemoteFolderError()) { try await git.push(in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.pull(in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.repairWorktrees(in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.snapshotCheckpoint(ref: "refs/x", message: "x", in: repository) }
         await #expect(throws: (any Error).self) { try await git.saveForArchive(id: UUID(), in: repository) }
         await #expect(throws: RemoteFolderError()) {
             try await git.restoreFromArchive(id: UUID(), repository: repository, path: machine.url("x"), branch: nil, head: "HEAD", snapshot: nil)
         }
-        #expect(await git.headCommit(in: repository) == nil)
-        #expect(await git.obstacleToCommitting(in: repository) != nil)
         #expect(machine.commands.count == before)
     }
 

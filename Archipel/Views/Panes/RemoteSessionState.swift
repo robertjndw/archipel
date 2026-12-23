@@ -1,3 +1,4 @@
+import RemoteKit
 import SwiftUI
 import UISupport
 
@@ -9,6 +10,15 @@ enum RemoteSessionObstacle: Equatable {
     case needsConnecting
     /// Another Mac shows the session now.
     case openElsewhere
+
+    /// What a connection in `phase` puts in the way.
+    init?(_ phase: RemoteMachine.Phase) {
+        switch phase {
+        case .connected: return nil
+        case .connecting, .installing, .waiting: self = .reconnecting
+        case .idle, .failed: self = .needsConnecting
+        }
+    }
 }
 
 /// Fills the pane of a remote session that has not shown anything yet.

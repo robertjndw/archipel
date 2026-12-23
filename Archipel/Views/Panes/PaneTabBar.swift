@@ -505,7 +505,7 @@ private struct TabButton: View {
             return TabLabel(
                 title: model.runTitle(runID),
                 symbol: OrchestratorTab.symbolName,
-                detail: OrchestratorTab.tooltip(for: model.orchestrator.engine(for: runID)?.run),
+                detail: OrchestratorTab.tooltip(for: model.orchestrator.engine(for: runID)?.run, waitingFor: model.machineAwaited(byRun: runID)),
                 activity: model.activity(for: runID),
                 kindName: OrchestratorTab.kindName
             )

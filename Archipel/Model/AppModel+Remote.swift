@@ -47,6 +47,7 @@ extension AppModel {
         refreshWorktreeDiscovery()
         RemoteFiles.changed(on: id)
         machineHasChats(id)
+        if sweptRunMachines.insert(id).inserted { removeOrphanedRuns(in: .machine(id)) }
         reopenPorts(of: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {

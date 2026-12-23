@@ -641,11 +641,7 @@ private struct RemoteSessionLayer: View {
 
     private func obstacle(in phase: RemoteMachine.Phase) -> RemoteSessionObstacle? {
         if state.stage == .takenOver { return .openElsewhere }
-        return switch phase {
-        case .connected: nil
-        case .connecting, .installing, .waiting: .reconnecting
-        case .idle, .failed: .needsConnecting
-        }
+        return RemoteSessionObstacle(phase)
     }
 
     private func connect() {
