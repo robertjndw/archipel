@@ -1,5 +1,6 @@
 import AgentKit
 import ArchipelCore
+import ChatUI
 import EditorUI
 import SwiftUI
 import RemoteKit
@@ -536,6 +537,11 @@ private struct SessionContent: View {
                     history: model.chatHistory(forSession: sessionID)
                 )
                 .equatable()
+                .overlay {
+                    if let remote = model.remoteSessions[sessionID] {
+                        RemoteSessionLayer(sessionID: sessionID, state: remote, chat: chat)
+                    }
+                }
             } else if let failure = model.launchFailures[sessionID] {
                 ContentUnavailableView {
                     Label("Can't Start", systemImage: "exclamationmark.triangle")
@@ -598,6 +604,7 @@ private struct RemoteSessionLayer: View {
     @Environment(WindowModel.self) private var window
     let sessionID: Session.ID
     let state: RemoteSessionState
+    var chat: ChatSession?
     /// Stays while the next try runs, or the pane would switch back and forth with every one.
     @State private var failure: String?
 
@@ -605,7 +612,14 @@ private struct RemoteSessionLayer: View {
         let phase = model.remoteMachines.phase(of: state.machine)
         let background = model.terminalColors.map { Color($0.background) } ?? .black
         ZStack {
-            if state.stage == .connecting {
+            if let chat {
+                if chat.phase.isStarting, obstacle(in: phase) != nil {
+                    RemoteSessionPlaceholder(machineName: name, failure: failure, connect: connect)
+                        .background(.background)
+                } else {
+                    RemoteSessionOverlay(obstacle: obstacle(in: phase), machineName: name, background: nil, connect: connect, useHere: {})
+                }
+            } else if state.stage == .connecting {
                 RemoteSessionPlaceholder(machineName: name, failure: failure, connect: connect)
                     .background(background)
             } else {

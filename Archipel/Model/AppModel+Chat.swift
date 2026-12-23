@@ -10,6 +10,8 @@ import TerminalKit
 struct ChatAgentSources {
     let registry: ACPRegistryStore
     let installer: ACPInstaller
+    /// The same for the machines agents run on.
+    let remoteInstaller: ACPRemoteInstaller
 
     /// `ARCHIPEL_ACP_REGISTRY` replaces the registry's address, so UI tests can serve a `file://`
     /// index with stub agents instead of reaching the network. Never in a release build: whoever
@@ -25,6 +27,7 @@ struct ChatAgentSources {
             indexURL: override ?? ACPRegistryStore.defaultIndexURL
         )
         installer = ACPInstaller(root: support.appending(path: "acp-agents", directoryHint: .isDirectory))
+        remoteInstaller = ACPRemoteInstaller(downloads: installer)
     }
 }
 
@@ -167,11 +170,13 @@ extension AppModel {
         )
     }
 
-    private func receive(_ event: ChatSession.Event, for id: Session.ID) {
+    func receive(_ event: ChatSession.Event, for id: Session.ID) {
         guard let session = workspace.session(id: id) else { return }
+        // What an agent offers and has used up there says nothing about the one here.
+        let isRemote = remoteSessions[id] != nil
         switch event {
         case .agent(let event):
-            if event == .sessionStarted, let chat = chats[id] {
+            if !isRemote, event == .sessionStarted, let chat = chats[id] {
                 modelCatalogs.remember(chat.controls, for: session.agent.rawValue)
                 chatFacts.remember(chat.agentCapabilities, for: session.agent.rawValue)
             }
@@ -183,7 +188,7 @@ extension AppModel {
                 apply(event, to: id)
             }
             // The chat's agent writes the same logs as the CLI.
-            if case .turnFinished = event { refreshUsage(of: session.agent.adapter) }
+            if !isRemote, case .turnFinished = event { refreshUsage(of: session.agent.adapter) }
             if event == .sessionStarted, let chat = chats[id], let prompt = initialPrompts.removeValue(forKey: id) {
                 // Taken first, so no later start can send it again. A chat that cannot take it now,
                 // such as one a review comment just began a turn in, gets it as its draft instead.
@@ -293,6 +298,7 @@ extension AppModel {
     /// conversation exists, and then the other side starts a new one.
     func setInterface(_ interface: SessionInterface, for id: Session.ID) {
         guard canSwitchInterface(id), workspace.session(id: id)?.effectiveInterface != interface else { return }
+        forgetRemoteProgram(of: id)
         tearDown(id, restarting: true)
         mutate { $0.updateSession(id: id) { $0.interface = interface } }
         ensureRunning(id)
@@ -305,6 +311,10 @@ extension AppModel {
     /// runs are only shown in Finder, never opened. Option flips where a file or web page opens,
     /// like ⌘⌥-click in a terminal.
     func openChatLink(_ url: URL, from sessionID: Session.ID) {
+        if let worktree = workspace.worktree(containing: sessionID), worktree.path.isRemote,
+           let file = ChatLinkPolicy.remoteFile(for: url, in: ChatFolder(worktree.path.path(percentEncoded: false))) {
+            return openFile(file.url, in: worktree.id, preview: false)
+        }
         // Ahead of the policy, which looks the file up to decide.
         if url.isFileURL, !canReachFiles(ofWorktree: workspace.worktree(containing: sessionID)?.id) { return }
         let alternate = NSEvent.modifierFlags.contains(.option)

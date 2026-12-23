@@ -17,6 +17,10 @@ extension ChatSession {
         public var isReady: Bool {
             if case .ready = self { true } else { false }
         }
+
+        public var isStarting: Bool {
+            if case .starting = self { true } else { false }
+        }
     }
 
     /// What starting is busy with, for the view to describe.
@@ -94,6 +98,8 @@ extension ChatSession {
         /// Whether the agent's machine can be reached: now, and again with every change. The chat
         /// waits while it can't, and no clock runs. Nil for an agent on this Mac.
         public var reachability: (@Sendable () -> AsyncStream<Bool>)?
+        /// Replaces the ways to sign in that the agent names, for when those can't work where it runs.
+        public var signInMethods: (@Sendable ([AuthMethod]) -> [AuthMethod])?
         public var timing: Timing
         /// Lists the working directory's files for @ mentions, as relative paths without what
         /// git ignores. Defaults to asking git. When it throws, as git does outside a repository,

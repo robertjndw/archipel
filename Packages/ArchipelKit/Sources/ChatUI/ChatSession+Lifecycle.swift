@@ -424,7 +424,7 @@ extension ChatSession {
     }
 
     func signInFailure() -> ChatFailure {
-        ChatFailure.signInRequired(agentName: agentName, methods: authMethods)
+        ChatFailure.signInRequired(agentName: agentName, methods: configuration?.signInMethods?(authMethods) ?? authMethods)
     }
 
     /// Says so when the agent refused right after `retry(afterSignIn: true)`. Call after the

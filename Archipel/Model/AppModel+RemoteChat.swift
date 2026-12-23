@@ -1,0 +1,173 @@
+import ACPKit
+import AgentKit
+import ArchipelCore
+import ChatUI
+import Foundation
+import RemoteFolderKit
+import RemoteKit
+import TerminalKit
+
+/// Chats whose agent runs on another machine. It goes on while Archipel is closed, and the chat finds
+/// it again through what `RemoteChatAgent` keeps on this Mac.
+extension AppModel {
+    /// The counterpart of `launchChat`, called by `launchRemotely` once the machine is known.
+    func launchRemoteChat(_ id: Session.ID, on machine: Machine, in worktree: Worktree, launch: Int?) {
+        guard let session = workspace.session(id: id), let launcher = remoteChatLauncher(for: session.agent.adapter, on: machine) else {
+            return failRemotely(id, String(localized: "This agent can't run as a chat."))
+        }
+        let connection = remoteMachines.connection(to: machine)
+        guard let remote = connection.remote else { return failRemotely(id, String(localized: "\(machine.name) isn't connected.")) }
+        SidebarTips.chatOpened()
+        apply(.launched, to: id)
+        remoteSessions[id] = RemoteSessionState(machine: machine.id, isChat: true)
+        remoteMachines.connect(machine, asking: false)
+        Task { [self] in
+            await waitForStoppingChat(of: id)
+            guard launch == launchGenerations[id], chats[id] == nil, terminals[id] == nil, let session = workspace.session(id: id) else { return }
+            var configuration = chatOpener.configuration(
+                for: .conversation(
+                    folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)), resuming: session.agentSessionID, mcpServers: { [] }
+                ),
+                launcher: launcher
+            )
+            let resolve = configuration.resolveLaunch
+            configuration.resolveLaunch = { [weak self] progress in
+                guard let self else { throw CancellationError() }
+                return try await whenConnected(connection) { try await resolve(progress) }
+            }
+            if session.agent.adapter.acp?.deviceSignInArguments != nil {
+                let name = session.agent.adapter.displayName
+                configuration.signInMethods = { _ in [Self.deviceSignIn(to: name)] }
+            }
+            RemoteChatAgent(chat: id, on: remote, journals: remoteChatsDirectory).configure(&configuration)
+            let chat = ChatSession(configuration: configuration)
+            chat.onEvent = { [weak self, weak chat] event in
+                guard let self, let chat, chats[id] === chat else { return }
+                receive(event, for: id)
+                if case .agent = event { lookSoon(afterReportOf: id) }
+            }
+            chats[id] = chat
+            deliverPendingReview(to: id)
+            await chat.start()
+        }
+    }
+
+    func remoteChatLauncher(for adapter: any AgentAdapter, on machine: Machine) -> RemoteChatLauncher? {
+        guard let sources = chatAgents, let support = adapter.acp else { return nil }
+        return RemoteChatLauncher(
+            agentName: adapter.displayName, support: support, executableName: adapter.executableName,
+            machine: machine.id, machineName: machine.name, registry: sources.registry, installer: sources.remoteInstaller
+        )
+    }
+
+    /// An offline machine is something to wait for. Only what goes wrong with a connection that holds
+    /// is worth showing.
+    private func whenConnected(_ connection: MachineConnection, _ work: @Sendable () async throws -> ChatLaunch) async throws -> ChatLaunch {
+        let id = connection.machine.id
+        while true {
+            for await system in Observations({ connection.system }) where system != nil { break }
+            try Task.checkCancellation()
+            // Registered a moment after the connection is there.
+            guard let registration = RemoteCommandRunners.registration(of: id) else {
+                try await Task.sleep(for: .milliseconds(20))
+                continue
+            }
+            do {
+                return try await work()
+            } catch ChatLaunchError.machineFailed where connection.system == nil || RemoteCommandRunners.registration(of: id) != registration {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    // MARK: Agents nobody waits for
+
+    /// Takes up the chats whose agents went on working, on screen or not, so that their rows say how far
+    /// they are. Then ends agents of tabs that were closed while the machine was offline.
+    func machineHasChats(_ id: Machine.ID) {
+        let sessions = workspace.allWorktrees.filter { $0.path.machineID == id }.flatMap(\.sessions)
+        for session in sessions where RemoteChatAgent.hasJournal(of: session.id, in: remoteChatsDirectory) { ensureRunning(session.id) }
+        // An empty workspace is more likely one that could not be read than one without tabs.
+        let known = workspace.allSessionIDs
+        guard !known.isEmpty, !sweptMachines.contains(id), let machine = remoteMachines.machine(id), let remote = remoteMachines.connection(to: machine).remote else { return }
+        sweptMachines.insert(id)
+        Task {
+            do { try await RemoteChatAgent.endStrays(on: remote, keeping: known) } catch { sweptMachines.remove(id) }
+        }
+    }
+
+    // MARK: Side work
+
+    /// For the history of conversations on a machine, when no chat of the agent there is open.
+    func remoteHistoryService(for adapter: any AgentAdapter, on id: Machine.ID) async throws -> ChatAgentService? {
+        guard settings.remoteMachinesEnabled, let machine = remoteMachines.machine(id), let launcher = remoteChatLauncher(for: adapter, on: machine),
+              let remote = remoteMachines.connection(to: machine).remote, remoteMachines.connection(to: machine).system != nil
+        else { throw RemoteCommandError.notConnected }
+        var configuration = try await chatOpener.service(for: .history, launcher: launcher).configuration
+        configuration.connect = RemoteChatAgent.errand(on: remote)
+        return ChatAgentService(configuration: configuration)
+    }
+
+    // MARK: Signing in
+
+    private nonisolated static let deviceSignInID = "archipel.device"
+
+    /// In place of methods that open a browser where the agent runs, which here is the wrong screen.
+    private nonisolated static func deviceSignIn(to agentName: String) -> AuthMethod {
+        AuthMethod(id: deviceSignInID, name: String(localized: "Sign In to \(agentName)"), type: .terminal)
+    }
+
+    /// The sign-in's terminal over there. `chat` has asked for it.
+    func remoteSignIn(_ method: AuthMethod, launch: ChatLaunch, on machine: Machine, for id: Session.ID) throws -> (terminal: TerminalSession, run: RemoteSignIn) {
+        guard let terminalApp, let place = workspace.worktree(containing: id).flatMap({ RemotePath($0.path) }),
+              let adapter = workspace.session(id: id)?.agent.adapter
+        else { throw RemoteCommandError.notConnected }
+        let argv: [String]
+        if method.id == Self.deviceSignInID, let arguments = adapter.acp?.deviceSignInArguments,
+           let command = launch.machineTerminalArguments(runningCLI: adapter.executableName, arguments) {
+            argv = command
+        } else if let arguments = launch.machineTerminalArguments {
+            argv = arguments
+        } else {
+            throw RemoteFolderError()
+        }
+        let relay = try RemoteTerminalRelay(program: Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-relay"))
+        let terminal = try terminalApp.makeSession(.init(
+            workingDirectory: FileManager.default.homeDirectoryForCurrentUser,
+            command: relay.command, environment: relay.environment, waitAfterCommand: true, isRemote: true
+        ))
+        let request = RemoteSessionRequest(
+            id: UUID().uuidString.lowercased(), kind: .terminal, argv: argv, folder: place.absolutePath,
+            environment: launch.machineEnvironment, theme: terminalTheme, note: "sign-in"
+        )
+        let connection = remoteMachines.connection(to: machine)
+        let task = Task { [weak self] in
+            do {
+                guard let remote = connection.remote else { throw RemoteError.notConnected }
+                try await remote.createSession(request)
+                let shown = try await remote.attachTerminal(request.id, size: try await relay.size(), theme: self?.terminalTheme)
+                guard !Task.isCancelled else { return shown.detach() }
+                relay.show(shown)
+            } catch {
+                guard !Task.isCancelled, let self, signIns[id]?.terminal === terminal else { return }
+                endSignIn(of: id)
+                chats[id]?.showHostNotice(String(localized: "Couldn't open a terminal to sign in. \(error.localizedDescription)"))
+            }
+        }
+        return (terminal, RemoteSignIn(machine: machine.id, session: request.id, relay: relay, task: task))
+    }
+
+    func endRemoteSignIn(_ run: RemoteSignIn) {
+        run.task.cancel()
+        run.relay.stop()
+        remoteMachines.endSession(run.session, on: run.machine)
+    }
+}
+
+/// What a sign-in on another machine leaves to clean up.
+struct RemoteSignIn {
+    let machine: Machine.ID
+    let session: String
+    let relay: RemoteTerminalRelay
+    let task: Task<Void, Never>
+}

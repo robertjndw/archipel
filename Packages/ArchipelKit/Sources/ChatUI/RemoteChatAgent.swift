@@ -52,6 +52,11 @@ public final class RemoteChatAgent {
         folder.appending(path: chat.uuidString.lowercased() + ".journal", directoryHint: .notDirectory)
     }
 
+    /// Whether `chat` had an agent when the app was last quit, which may still be at work.
+    public nonisolated static func hasJournal(of chat: UUID, in folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: journal(of: chat, in: folder).path(percentEncoded: false))
+    }
+
     // MARK: Cleaning up
 
     /// Ends agents on `machine` whose chat is gone, and errands of earlier runs. They are left when a

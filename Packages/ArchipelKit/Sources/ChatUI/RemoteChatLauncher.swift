@@ -33,6 +33,14 @@ extension ChatLaunch {
         placed.map { RemoteLoginShell.argv($0, isInteractive: $1) }
     }
 
+    /// For the agent's own CLI in a terminal instead. Codex's adapter brings one along, which serves
+    /// when the machine has none.
+    public func machineTerminalArguments(runningCLI name: String, _ arguments: [String]) -> [String]? {
+        guard let place else { return nil }
+        let script = #"[ -z "$1" ] || PATH="$PATH:$1/node_modules/.bin"; export PATH; shift; exec "$@""#
+        return RemoteLoginShell.argv(["/bin/sh", "-c", script, "archipel", place.installFolder ?? "", name] + arguments, isInteractive: place.isInteractive)
+    }
+
     /// The variables for either; nil removes one. A machine used from one of Archipel's own tabs may
     /// have that tab's, and a chat reports through the protocol and not through hooks.
     public var machineEnvironment: [String: String?] {
