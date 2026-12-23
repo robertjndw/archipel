@@ -1,6 +1,7 @@
 import ACPKit
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 import UniformTypeIdentifiers
 
 extension ChatSession {
@@ -11,10 +12,17 @@ extension ChatSession {
     /// changing nothing, when neither `canSend` nor `canQueue` is true.
     ///
     /// Images are read off the main actor, so the prompt goes out a moment after the bubble shows.
+    ///
+    /// Also false, with `notice` saying why, when an attachment can't reach an agent on another machine.
+    /// It may have been added before the agent said what it takes, or have changed since.
     @discardableResult
     public func send() -> Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments
+        if canSend || canQueue, let problem = undeliverable(among: files) {
+            notice = problem.message
+            return false
+        }
         if canQueue {
             queuedPrompts.append(QueuedPrompt(text: text, attachments: files))
         } else {
@@ -62,12 +70,13 @@ extension ChatSession {
     private func submit(text: String, files: [URL]) -> Bool {
         // The bubble names the files; it never needs their data.
         var bubble: [ContentBlock] = text.isEmpty ? [] : [.text(text)]
-        bubble += files.map { Self.linkBlock(for: $0) }
+        let folder = configuration?.folder ?? ChatFolder("/")
+        bubble += files.map { Self.linkBlock(for: $0, in: folder) }
         let acceptsImages = promptCapabilities.image
         let embedsText = promptCapabilities.embeddedContext
         return submit(showing: bubble) {
             await Task.detached(priority: .userInitiated) {
-                Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText)
+                Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText, in: folder)
             }.value
         }
     }
@@ -166,29 +175,38 @@ extension ChatSession {
 
     /// Reads image and text files, so call it off the main actor. A file that cannot be read goes
     /// as a link. `embedsText` is whether the agent takes file contents in a prompt.
-    nonisolated static func promptBlocks(text: String, attachments: [URL], acceptsImages: Bool, embedsText: Bool = false) -> [ContentBlock] {
+    ///
+    /// An agent on another machine gets its own files as links under their names there. Of a file on
+    /// this Mac it only ever gets the contents and the name: the path would mean another file there.
+    nonisolated static func promptBlocks(
+        text: String, attachments: [URL], acceptsImages: Bool, embedsText: Bool = false, in folder: ChatFolder = ChatFolder("/")
+    ) -> [ContentBlock] {
         var blocks: [ContentBlock] = []
         if !text.isEmpty { blocks.append(.text(text)) }
         var embeddedBytes = 0
         for url in attachments {
-            blocks.append(block(for: url, acceptsImages: acceptsImages, embedsText: embedsText, embeddedBytes: &embeddedBytes))
+            blocks.append(block(for: url, acceptsImages: acceptsImages, embedsText: embedsText, in: folder, embeddedBytes: &embeddedBytes))
         }
         return blocks
     }
 
-    private nonisolated static func block(for url: URL, acceptsImages: Bool, embedsText: Bool, embeddedBytes: inout Int) -> ContentBlock {
+    private nonisolated static func block(for url: URL, acceptsImages: Bool, embedsText: Bool, in folder: ChatFolder, embeddedBytes: inout Int) -> ContentBlock {
+        guard url.isFileURL, !url.isRemote else { return linkBlock(for: url, in: folder) }
+        let uri = attachmentURI(of: url, in: folder)
         let type = UTType(filenameExtension: url.pathExtension)
         if acceptsImages, let type, inlineImageTypes.contains(type), let mimeType = type.preferredMIMEType,
            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= maximumInlineImageBytes,
            let data = try? Data(contentsOf: url)
         {
-            return .image(data: data.base64EncodedString(), mimeType: mimeType, uri: url.absoluteString)
+            return .image(data: data.base64EncodedString(), mimeType: mimeType, uri: uri)
         }
         if embedsText, let text = embeddableText(of: url, type: type, limit: min(maximumEmbeddedFileBytes, maximumEmbeddedPromptBytes - embeddedBytes)) {
             embeddedBytes += text.utf8.count
-            return .resource(EmbeddedResource(uri: url.absoluteString, mimeType: type?.preferredMIMEType, contents: .text(text)))
+            return .resource(EmbeddedResource(uri: uri, mimeType: type?.preferredMIMEType, contents: .text(text)))
         }
-        return linkBlock(for: url)
+        // It could be sent a moment ago. The agent should not go looking for it.
+        if folder.isRemote { return .text(String(localized: "(The attached file \(url.lastPathComponent) couldn't be read.)")) }
+        return linkBlock(for: url, in: folder)
     }
 
     /// The file's text, when it is text and at most `limit` bytes. A type the system does not know
@@ -204,15 +222,93 @@ extension ChatSession {
         return String(bytes: data, encoding: .utf8)
     }
 
-    nonisolated static func linkBlock(for url: URL) -> ContentBlock {
-        .resourceLink(ResourceLink(uri: url.absoluteString, name: url.lastPathComponent, mimeType: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType))
+    /// What the agent is told a file is called: its own address, or only the name for a file it has
+    /// no way to.
+    private nonisolated static func attachmentURI(of url: URL, in folder: ChatFolder) -> String {
+        if let uri = folder.agentURI(of: url) { return uri }
+        return "attachment:///" + (url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(["-", ".", "_"])) ?? "file")
     }
 
-    /// Adds files to the next prompt, skipping ones already there.
+    nonisolated static func linkBlock(for url: URL, in folder: ChatFolder = ChatFolder("/")) -> ContentBlock {
+        .resourceLink(ResourceLink(uri: attachmentURI(of: url, in: folder), name: url.lastPathComponent, mimeType: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType))
+    }
+
+    /// All images of one prompt to another machine. As base64 they grow by a third, and the connection
+    /// takes no message over 32 MB.
+    private static let maximumRemoteImageBytes = 20 << 20
+
+    /// Adds files to the next prompt, skipping ones already there. Leaves out those that can't reach
+    /// an agent on another machine, and says so in `notice`.
     public func addAttachments(_ urls: [URL]) {
+        var refused: Undeliverable?
         for url in urls where !attachments.contains(url) {
-            attachments.append(url)
+            if let problem = undeliverable(among: attachments + [url]) {
+                refused = refused ?? problem
+            } else {
+                attachments.append(url)
+            }
         }
+        if let refused { notice = refused.message }
+    }
+
+    /// Why a file can't go to an agent on another machine. There a link to a file of this Mac leads
+    /// nowhere, or to another file, so only what fits into the prompt itself can go along.
+    enum Undeliverable: Equatable {
+        case kind(file: String, agentName: String)
+        case tooLarge(file: String, megabytes: Int)
+        case tooMuch
+        case elsewhere(file: String, agentName: String)
+
+        var message: String {
+            switch self {
+            case let .kind(file, agentName):
+                String(localized: "\(file) is on this Mac, where \(agentName) can't open it. Copy it to the machine to use it there. Images and text files can be attached.")
+            case let .tooLarge(file, 0):
+                String(localized: "\(file) is too large to send to the other machine. Text files can have up to 128 KB. Copy it to the machine to use it there.")
+            case let .tooLarge(file, megabytes):
+                String(localized: "\(file) is too large to send to the other machine. Images can have up to \(megabytes) MB.")
+            case .tooMuch:
+                String(localized: "The attached files are too large together to send to the other machine. Copy some of them there to use them.")
+            case let .elsewhere(file, agentName):
+                String(localized: "\(file) is on another machine than \(agentName).")
+            }
+        }
+    }
+
+    /// The first of `files` that can't be delivered as they are now. Before the agent has said what it
+    /// takes only the files themselves are judged.
+    private func undeliverable(among files: [URL]) -> Undeliverable? {
+        guard let folder = configuration?.folder else { return nil }
+        guard folder.isRemote else {
+            return files.first(where: \.isRemote).map { .elsewhere(file: $0.lastPathComponent, agentName: agentName) }
+        }
+        let accepts = connectedCapabilities?.promptCapabilities
+        var budget = Self.maximumEmbeddedPromptBytes
+        var imageBudget = Self.maximumRemoteImageBytes
+        for url in files {
+            let name = url.lastPathComponent
+            if url.isRemote || !url.isFileURL {
+                if folder.agentURI(of: url) == nil { return .elsewhere(file: name, agentName: agentName) }
+                continue
+            }
+            let type = UTType(filenameExtension: url.pathExtension)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            if let type, Self.inlineImageTypes.contains(type) {
+                if accepts?.image == false { return .kind(file: name, agentName: agentName) }
+                if size > Self.maximumInlineImageBytes { return .tooLarge(file: name, megabytes: Self.maximumInlineImageBytes >> 20) }
+                imageBudget -= size
+                if imageBudget < 0 { return .tooMuch }
+                continue
+            }
+            if accepts?.embeddedContext == false { return .kind(file: name, agentName: agentName) }
+            guard let text = Self.embeddableText(of: url, type: type, limit: Self.maximumEmbeddedFileBytes) else {
+                let isText = type.map { $0.conforms(to: .text) } ?? false
+                return isText && size > Self.maximumEmbeddedFileBytes ? .tooLarge(file: name, megabytes: 0) : .kind(file: name, agentName: agentName)
+            }
+            budget -= text.utf8.count
+            if budget < 0 { return .tooMuch }
+        }
+        return nil
     }
 
     public func removeAttachment(_ url: URL) {

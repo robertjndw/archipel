@@ -285,7 +285,7 @@ struct ACPInstallerPackageTests {
         ("@a/b.c_d@0.0.1+build.5", "@a/b.c_d"),
     ])
     func packageNamesAreParsed(spec: String, name: String) {
-        #expect(ACPInstaller.packageName(ofSpec: spec) == name)
+        #expect(ACPInstallRules.packageName(ofSpec: spec) == name)
     }
 
     @Test func nonPackageDistributionIsRejected() async throws {

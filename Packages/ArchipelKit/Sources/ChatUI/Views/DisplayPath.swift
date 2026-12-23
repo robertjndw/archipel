@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// A path as the chat shows it: relative to the session's working directory when the file is
 /// inside it, with `~` for the home directory otherwise, and unchanged elsewhere.
@@ -8,6 +9,10 @@ import Foundation
 /// alone: the disk is never asked, and this runs while a transcript scrolls.
 func displayPath(_ path: String, relativeTo workingDirectory: String, home: String = NSHomeDirectory()) -> String {
     guard path.hasPrefix("/") else { return path }
+    if RemotePath.isRemote(path: workingDirectory) {
+        // The home folder over there isn't known here, and this Mac's could be someone else's there.
+        return displayPath(path, relativeTo: ChatFolder(workingDirectory).agentPath, home: "")
+    }
     let target = normalizedPath(path)
 
     let directory = normalizedPath(workingDirectory)

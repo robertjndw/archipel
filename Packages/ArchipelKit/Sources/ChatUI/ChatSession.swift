@@ -3,7 +3,6 @@ import ArchipelCore
 import EditorUI
 import Foundation
 import Observation
-import RemoteFolderKit
 
 /// One chat with an agent: the process, the conversation and everything its view shows.
 ///
@@ -38,8 +37,10 @@ public final class ChatSession {
     /// Counts requests to put the cursor in the composer. The view focuses its field whenever
     /// this changes, which lets the app ask for focus without knowing the view.
     public internal(set) var composerFocusRequests = 0
-    /// Files to send with the next prompt, as file URLs. Images go as image data when the agent
-    /// accepts images, everything else as links the agent reads itself.
+    /// Files to send with the next prompt, as file URLs or, for ones on the machine of an agent
+    /// elsewhere, remote ones. Images go as image data when the agent accepts images, everything
+    /// else as links the agent reads itself. Add with `addAttachments(_:)`, which knows what an agent on
+    /// another machine cannot be given.
     public var attachments: [URL] = []
     /// The agent's name and version, once it started.
     public internal(set) var agentInfo: Implementation?
@@ -83,8 +84,7 @@ public final class ChatSession {
     /// and survive the views. Nil for previews and for an agent on another machine, whose paths
     /// name nothing on this Mac, or worse, a different file.
     @ObservationIgnored private(set) lazy var pathLinker: MarkdownPathLinker? = configuration.flatMap {
-        RemotePath.isRemote(path: $0.workingDirectory)
-            ? nil : MarkdownPathLinker(base: URL(filePath: $0.workingDirectory, directoryHint: .isDirectory))
+        $0.folder.isRemote ? nil : MarkdownPathLinker(base: $0.folder.url)
     }
     /// The files an @ in the composer can mention. Nil only for a preview session that sets
     /// none, where the composer offers no files.
@@ -173,7 +173,7 @@ public final class ChatSession {
         phase = .starting(.preparing)
         transcript = ChatTranscript()
         fileIndex = WorktreeFileIndex(
-            root: URL(filePath: configuration.workingDirectory, directoryHint: .isDirectory),
+            root: configuration.folder.url,
             list: configuration.listFiles
         )
     }

@@ -106,7 +106,7 @@ struct ChatComposer: View {
                 FlowLayout(spacing: 6) {
                     ForEach(session.attachments, id: \.self) { url in
                         AttachmentChip(item: .init(url: url, among: session.attachments)) { session.removeAttachment(url) }
-                            .help(url.path(percentEncoded: false))
+                            .help(ChatFolder(url.path(percentEncoded: false)).agentPath)
                     }
                 }
                 .transition(.opacity)

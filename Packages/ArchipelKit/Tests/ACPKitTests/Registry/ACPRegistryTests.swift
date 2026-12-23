@@ -157,7 +157,32 @@ struct ACPRegistryTests {
         #expect(index.agent(id: "opencode")?.distribution(for: .darwinArm64) != nil)
         #expect(
             index.agent(id: "codex-acp")?.distribution(for: .darwinX64)
-                == .npx(package: "@agentclientprotocol/codex-acp@2.10.0", args: [], env: [:])
+                == .npx(package: "@agentclientprotocol/codex-acp@2.17.0", args: [], env: [:])
         )
+    }
+
+    @Test(arguments: [
+        ("Linux", "x86_64", "glibc", "linux-x86_64"), ("Linux", "aarch64", "musl", "linux-aarch64-musl"), ("Darwin", "arm64", "", "darwin-aarch64"),
+        ("Darwin", "x86_64", "", "darwin-x86_64"), ("Linux", "aarch64", "", "linux-aarch64-unknown"), ("Linux", "riscv64", "glibc", nil), ("FreeBSD", "amd64", "", nil),
+    ] as [(String, String, String, String?)])
+    func platformsOfOtherMachines(_ system: String, _ architecture: String, _ library: String, _ expected: String?) {
+        #expect(ACPPlatform(system: system, architecture: architecture, library: library)?.identifier == expected)
+    }
+
+    @Test func bundledSnapshotCoversTheMachinesAChatCanRunOn() throws {
+        for id in ["claude-acp", "opencode"] {
+            let agent = try #require(ACPBundledRegistry.index.agent(id: id))
+            for system in ["darwin", "linux"] {
+                for arch in ["aarch64", "x86_64"] {
+                    for library in system == "linux" ? ["", "-musl"] : [""] {
+                        guard case .binary(_, _, _, _, let sha256?)? = agent.distribution(for: ACPPlatform("\(system)-\(arch)\(library)")) else {
+                            Issue.record("\(id) has nothing for \(system)-\(arch)\(library)")
+                            continue
+                        }
+                        #expect(sha256.count == 64)
+                    }
+                }
+            }
+        }
     }
 }

@@ -171,12 +171,14 @@ struct HelperSetup: Sendable {
         }
     }
 
-    /// Removes what the script and the helper put there, by name. Whatever else is in the folder
+    /// Removes what the script and the helper put there, by name, and the chat adapters, which
+    /// `ACPRemoteInstaller` keeps in `agents`. Whatever else is in the folder
     /// stays, and then so does the folder: `rmdir` only takes empty ones.
     static func removal(folder: String?) -> String {
         """
         \(assignFolder(folder))
         rm -f "${d:?}/archipel-remote" "${d:?}/archipel-hook" "${d:?}"/upload-* "${d:?}/run/.lock" || exit 1
+        rm -rf "${d:?}/agents"
         rmdir "${d:?}/run" 2>/dev/null
         rmdir "${d:?}" 2>/dev/null
         [ ! -e "${d:?}/archipel-remote" ]

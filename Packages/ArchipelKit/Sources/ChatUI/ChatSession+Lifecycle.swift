@@ -209,7 +209,7 @@ extension ChatSession {
     /// the agent no longer knows it, and makes the chat ready.
     func openSession(restoring existingID: String?, launchID: Int) async {
         guard let client, let configuration else { return }
-        let directory = configuration.workingDirectory
+        let directory = configuration.folder.agentPath
         let timing = configuration.timing
         let meta = resolvedLaunch?.sessionMeta
         restoringID = existingID
@@ -549,6 +549,8 @@ extension ChatSession {
     nonisolated static func launchFailure(_ error: any Error, agentName: String) -> ChatFailure {
         let message = readableMessage(error)
         switch error as? ChatLaunchError {
+        case .nodeMissing(_, .some):
+            return ChatFailure(reason: .nodeMissing, title: String(localized: "Node.js Is Required"), message: message)
         case .nodeMissing:
             return ChatFailure(
                 reason: .nodeMissing, title: String(localized: "Node.js Is Required"),
@@ -556,7 +558,7 @@ extension ChatSession {
             )
         case .notInRegistry, .unsupportedDistribution, .installFailed:
             return ChatFailure(reason: .installFailed, title: String(localized: "Can't Install \(agentName)"), message: message)
-        case .cliNotInstalled, .commandNotFound, .registryUnreachable, .adapterNotInstalled, nil:
+        case .cliNotInstalled, .commandNotFound, .registryUnreachable, .adapterNotInstalled, .machineFailed, nil:
             return .couldNotStart(agentName: agentName, message: message)
         }
     }

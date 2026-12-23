@@ -199,19 +199,19 @@ struct FileMentionCandidateTests {
         #expect(FileMentions.submodulePaths(inGitmodules: "").isEmpty)
     }
 
-    @Test func aSubmoduleInTheListingBecomesAFolder() throws {
+    @Test func aSubmoduleInTheListingBecomesAFolder() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "mentions-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n".write(to: folder.appending(path: ".gitmodules"), atomically: true, encoding: .utf8)
         // git lists a submodule without the slash a folder has.
         var paths = [".gitmodules", "a.txt", "vendor/sub", "vendor/subway.txt"]
-        WorktreeFileIndex.markSubmodules(in: &paths, root: folder)
+        await WorktreeFileIndex.markSubmodules(in: &paths, root: folder)
         #expect(paths == [".gitmodules", "a.txt", "vendor/sub/", "vendor/subway.txt"])
         #expect(FileMentions.candidates(fromFiles: paths).first { $0.path == "vendor/sub" }?.isDirectory == true)
         // Without a .gitmodules in the listing the file is not even looked for.
         var plain = ["a.txt", "vendor/sub"]
-        WorktreeFileIndex.markSubmodules(in: &plain, root: folder)
+        await WorktreeFileIndex.markSubmodules(in: &plain, root: folder)
         #expect(plain == ["a.txt", "vendor/sub"])
     }
 

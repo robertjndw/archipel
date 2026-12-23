@@ -103,6 +103,12 @@ public enum RemoteCommandRunners {
         entries.withLock { $0[machine] = runner.map { Entry(runner: $0) } }
     }
 
+    /// Changes with every `register`, so with every connection. Nil for a machine that has no runner.
+    /// For telling whether something learned about a machine is from this connection.
+    public static func registration(of machine: UUID) -> UUID? {
+        entries.withLock { $0[machine]?.id }
+    }
+
     public static func run(
         _ command: RemoteCommand, on machine: UUID, onStdout: (@Sendable (Data) async throws -> Void)? = nil
     ) async throws -> RemoteCommandOutput {

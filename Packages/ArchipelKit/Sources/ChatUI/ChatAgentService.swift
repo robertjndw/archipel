@@ -1,5 +1,6 @@
 import ACPKit
 import Foundation
+import RemoteFolderKit
 
 /// Why a `ChatAgentService` call did not get its answer.
 public enum ChatAgentServiceError: Error, Sendable, Equatable, LocalizedError {
@@ -49,15 +50,19 @@ public struct ChatAgentService: Sendable {
     /// The agent's conversations, in `cwd` when given, as the agent orders them. Follows
     /// `nextCursor` for up to `pageLimit` pages within one process, since a cursor is not
     /// promised to mean anything to the next one.
+    ///
+    /// `cwd` is a folder as the app knows it, and has to be on the machine the agent runs on.
     public func sessions(in cwd: String?, pageLimit: Int = 10) async throws(ChatAgentServiceError) -> [SessionInfo] {
         let timing = configuration.timing
+        let folder = cwd.map(ChatFolder.init)
+        if let folder, !configuration.folder.isOnSameMachine(as: folder) { throw .failed(RemoteFolderError().localizedDescription) }
         return try await withAgent(requiring: { $0.sessionCapabilities.list }) { client in
             var sessions: [SessionInfo] = []
             var seen: Set<String> = []
             var cursor: String?
             for _ in 0..<max(1, pageLimit) {
                 let requested = cursor
-                let page = try await Self.step(timing.request) { try await client.listSessions(cwd: cwd, cursor: requested) }
+                let page = try await Self.step(timing.request) { try await client.listSessions(cwd: folder?.agentPath, cursor: requested) }
                 for session in page.sessions where seen.insert(session.sessionId).inserted {
                     sessions.append(session)
                 }

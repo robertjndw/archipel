@@ -202,7 +202,10 @@ extension ToolCall {
 }
 
 extension ToolCallLocation {
-    var url: URL { URL(fileURLWithPath: path) }
+    /// The file, on the machine of the agent that named it. Nil when the path names none there.
+    func url(in workingDirectory: String?) -> URL? {
+        ChatFolder(workingDirectory ?? "/").url(ofAgentPath: path)
+    }
 
     /// "LoginViewModel.swift:18".
     var displayName: String {

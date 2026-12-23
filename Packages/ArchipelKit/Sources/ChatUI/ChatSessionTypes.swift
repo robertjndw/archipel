@@ -75,7 +75,8 @@ extension ChatSession {
     public struct Configuration: Sendable {
         /// The agent's name as the user knows it, such as "Claude Code".
         public var agentName: String
-        /// The absolute directory the agent works in.
+        /// The absolute directory the agent works in, as the app knows it: for one on another machine
+        /// the path of its remote URL. `folder` has the name the agent gets.
         public var workingDirectory: String
         /// The agent's session id to restore, or nil to start a new conversation.
         public var existingAgentSessionID: String?

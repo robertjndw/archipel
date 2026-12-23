@@ -41,8 +41,8 @@ let package = Package(
         // its repository's git directory and a few more paths. No other target and no git calls.
         .target(name: "SandboxKit"),
         // The Agent Client Protocol client: wire types, the connection to an agent process, and
-        // the registry its adapter programs are installed from. No UI and no other target.
-        .target(name: "ACPKit"),
+        // the registry its adapter programs are installed from, on this Mac or another machine. No UI.
+        .target(name: "ACPKit", dependencies: ["RemoteFolderKit"]),
         // Short text suggestions (branch names, commit messages, titles) from a small language model.
         // No other target, so the app, the inspector and the tests can all reach it.
         .target(name: "SuggestionKit"),
@@ -85,14 +85,15 @@ let package = Package(
         .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
-        .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit", "TestSupport"]),
         // The executables are dependencies so that they are built before the tests that run them.
         .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),
-        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "RemoteFolderKit", "TestSupport"]),
+        // RemoteKit and its executable for the tests that install real adapters on a real machine.
+        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "RemoteFolderKit", "RemoteKit", "archipel-askpass", "TestSupport"]),
         .testTarget(name: "SuggestionKitTests", dependencies: ["SuggestionKit"]),
     ],
     swiftLanguageModes: [.v6]
