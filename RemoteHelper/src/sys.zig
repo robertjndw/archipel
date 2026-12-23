@@ -224,6 +224,13 @@ pub fn spawnPty(cmd: Command, size: winsize, failure: *Failure) !PtyChild {
     if (openpty(&master, &slave, null, null, &size) != 0) return error.NoPty;
     errdefer close(master);
     cloexec(master);
+    // The system's default is off, and backspace at a prompt that reads whole
+    // lines would then leave half a character behind.
+    var modes: c.termios = undefined;
+    if (c.tcgetattr(slave, &modes) == 0) {
+        modes.iflag.IUTF8 = true;
+        _ = c.tcsetattr(slave, .NOW, &modes);
+    }
     const report = try pipe();
     const pid = c.fork();
     if (pid < 0) return error.ForkFailed;
@@ -314,4 +321,40 @@ pub fn socketPair() ![2]fd_t {
     if (c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds) != 0) return error.SocketFailed;
     for (fds) |fd| cloexec(fd);
     return fds;
+}
+
+const testing = std.testing;
+
+/// Everything the program writes until its pty or pipe closes.
+fn testOutput(fd: fd_t, buf: []u8) ![]const u8 {
+    var len: usize = 0;
+    const deadline = now() + 10_000;
+    while (true) {
+        const n = read(fd, buf[len..]) catch |err| switch (err) {
+            error.WouldBlock => {
+                if (now() >= deadline) return error.Timeout;
+                var fds = [_]pollfd{.{ .fd = fd, .events = POLL.IN, .revents = 0 }};
+                poll(&fds, 100);
+                continue;
+            },
+            error.Closed => 0,
+        };
+        if (n == 0) return buf[0..len];
+        len += n;
+    }
+}
+
+test "backspace takes away a whole character" {
+    const cmd: Command = .{
+        .argv = &.{ "sh", "-c", "read -r x; printf '<%s>' \"$x\"" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+    };
+    var failure: Failure = .{};
+    const child = try spawnPty(cmd, .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 }, &failure);
+    defer close(child.pty);
+    _ = try write(child.pty, "\u{e9}\u{1f600}\x7f\x7fa\n");
+    var buf: [1024]u8 = undefined;
+    const text = try testOutput(child.pty, &buf);
+    _ = c.waitpid(child.pid, null, 0);
+    try testing.expect(std.mem.endsWith(u8, text, "<a>"));
 }
