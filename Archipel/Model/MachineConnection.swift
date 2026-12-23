@@ -88,6 +88,7 @@ final class MachineConnection {
 
     func networkChanged() { remote?.networkChanged() }
     func wake() { remote?.wake() }
+    func screenUnlocked() { remote?.screenUnlocked() }
 
     // MARK: Questions
 

@@ -115,7 +115,32 @@ final class RemoteMachineStore {
                     self?.connections.values.forEach { $0.wake() }
                 }
             },
+            Task { [weak self] in
+                for await _ in Self.screenUnlocks() {
+                    self?.connections.values.forEach { $0.screenUnlocked() }
+                }
+            },
         ]
+    }
+
+    /// macOS only tells this under a name it doesn't document. Should that ever go away, the network
+    /// and waking up remain.
+    private static func screenUnlocks() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let observer = UnlockObserver { continuation.yield() }
+            // The app is rarely the active one at that moment, and would only hear of it once it is.
+            DistributedNotificationCenter.default().addObserver(
+                observer, selector: #selector(UnlockObserver.unlocked), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil,
+                suspensionBehavior: .deliverImmediately
+            )
+            continuation.onTermination = { _ in DistributedNotificationCenter.default().removeObserver(observer) }
+        }
+    }
+
+    private nonisolated final class UnlockObserver: NSObject, Sendable {
+        private let action: @Sendable () -> Void
+        init(_ action: @escaping @Sendable () -> Void) { self.action = action }
+        @objc func unlocked() { action() }
     }
 
     private func stopWatchingIfIdle() {
