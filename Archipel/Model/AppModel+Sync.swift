@@ -94,13 +94,15 @@ extension AppModel {
         else { return }
         var failure: String?
         do {
-            switch action {
-            case .push: try await git.push(in: worktree.path, expecting: expected)
-            case .pull: try await git.pull(in: worktree.path)
-            case .fetch: try await git.fetch(in: worktree.path, userInitiated: true)
+            try await state.runTransfer { [git, path = worktree.path] progress in
+                switch action {
+                case .push: try await git.push(in: path, expecting: expected, progress: progress)
+                case .pull: try await git.pull(in: path, progress: progress)
+                case .fetch: try await git.fetch(in: path, userInitiated: true, progress: progress)
+                }
             }
         } catch is CancellationError {
-            // Nobody is waiting for an answer any more.
+            // Stopped, or a no to the question whether to sign in at an address.
         } catch {
             failure = error.localizedDescription
         }
