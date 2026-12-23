@@ -112,6 +112,12 @@ pub fn lock(fd: fd_t) void {
     while (flock(fd, exclusive) != 0 and interrupted()) {}
 }
 
+/// Whether someone else holds `lock` on the same file. Does not wait.
+pub fn isLocked(fd: fd_t) bool {
+    const shared_nonblocking = 1 | 4;
+    return flock(fd, shared_nonblocking) != 0 and errno() == .AGAIN;
+}
+
 // MARK: Signals
 
 var signal_pipe: [2]fd_t = .{ -1, -1 };

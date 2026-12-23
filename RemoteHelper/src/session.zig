@@ -221,7 +221,7 @@ const Session = struct {
     fn stop(self: *Session) void {
         if (self.quit) return;
         self.quit = true;
-        self.place.remove(self.spec.id);
+        self.place.giveUp(self.spec.id);
         for (self.conns.items) |conn| conn.closing = true;
     }
 
@@ -714,7 +714,7 @@ pub fn main(gpa: Allocator, dir: []const u8) !void {
     session.run() catch session.end();
     // Only if `stop` has not done it. A slow connection can keep us here for
     // a while after that, and by then the name may belong to a new session.
-    if (!session.quit) session.place.remove(session.spec.id);
+    if (!session.quit) session.place.giveUp(session.spec.id);
 }
 
 var failure: sys.Failure = .{};
@@ -744,10 +744,11 @@ fn start(gpa: Allocator, arena: Allocator, dir: []const u8) !Session {
     const place = try Place.open(arena, dir);
     // Listening comes before starting the program: whoever finds the name
     // taken must not have run anything yet.
-    const listener = try place.listen(spec.id);
+    const listeners = try place.listen(spec.id);
     errdefer {
-        sys.close(listener);
-        place.remove(spec.id);
+        place.giveUp(spec.id);
+        sys.close(listeners.session);
+        sys.close(listeners.life);
     }
     const signals = try sys.signals();
 
@@ -756,7 +757,7 @@ fn start(gpa: Allocator, arena: Allocator, dir: []const u8) !Session {
         .gpa = gpa,
         .place = place,
         .spec = spec,
-        .listener = listener,
+        .listener = listeners.session,
         .signals = signals,
         .created = sys.unixTime(),
         .last_output = sys.now(),
