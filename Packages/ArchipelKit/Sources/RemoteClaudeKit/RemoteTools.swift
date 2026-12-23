@@ -466,33 +466,13 @@ final class RemoteTools: Sendable {
             globs.append(glob)
         }
 
-        let folder: String
-        var names: [Data]
-        var isCut = false
-        if let files = try await files(below: place) {
-            folder = place
-            isCut = files.isCut
-            names = files.names.filter { name in globs.allSatisfy { $0.matches(String(decoding: name, as: UTF8.self)) } }
-        } else {
-            // One file, which counts whatever the filters say.
-            let end = place.lastIndex(of: "/")!
-            folder = end == place.startIndex ? "/" : String(place[..<end])
-            names = [Data(place[place.index(after: end)...].utf8)]
-        }
-        guard !names.isEmpty else { return ToolResult(text: "There are no files to search.") }
-        let prefix = prefix(for: folder)
-        names = names.map { $0 + [0] }
-
         let limit = 4 << 20
-        let answer = try await run(ToolScripts.search, [folder, String(limit)] + options, stdin: Data(names.joined()), limit: limit)
-        guard answer.status == 0 else {
-            if answer.status == ToolScripts.Exit.badPattern.rawValue { throw ToolFailure("The pattern was not understood: \(answer.stderr)") }
-            throw failure(answer.status, answer.stderr, place)
-        }
+        guard let (results, folder, isCut) = try await search(place, options, globs, limit: limit) else { return ToolResult(text: "There are no files to search.") }
+        let prefix = prefix(for: folder)
         // The last line may then be a part of one. When it is the only one it still is a match.
-        let isFull = answer.stdout.count >= limit
-        let end = isFull ? answer.stdout.lastIndex(of: 0x0A) : nil
-        var lines = answer.stdout[..<(end ?? answer.stdout.endIndex)].split(separator: 0x0A)
+        let isFull = results.count >= limit
+        let end = isFull ? results.lastIndex(of: 0x0A) : nil
+        var lines = results[..<(end ?? results.endIndex)].split(separator: 0x0A)
         if mode == "count" { lines.removeAll { $0.suffix(2).elementsEqual(":0".utf8) } }
         guard !lines.isEmpty else { return ToolResult(text: "No matches found." + (isCut ? " " + Self.tooManyFiles : "")) }
 
@@ -503,8 +483,10 @@ final class RemoteTools: Sendable {
         let asked = try arguments.int("head_limit") ?? 250
         let shown = lines[offset...].prefix(asked == 0 ? lines.count : asked).map { line -> String in
             guard !line.elementsEqual("--".utf8) else { return "--" }
-            let text = ToolText.visible(String(decoding: prefix + line.prefix(4096), as: UTF8.self))
-            return text.count > 500 || line.count > 4096 ? text.prefix(500) + "... [line cut here]" : text
+            // As find gives the names. git and a list from here have none like that.
+            let named = line.starts(with: "./".utf8) ? line.dropFirst(2) : line
+            let text = ToolText.visible(String(decoding: prefix + named.prefix(4096), as: UTF8.self))
+            return text.count > 500 || named.count > 4096 ? text.prefix(500) + "... [line cut here]" : text
         }
         var (text, count) = Self.fitting(shown, note: "results")
         if offset + count < lines.count {
@@ -514,6 +496,49 @@ final class RemoteTools: Sendable {
         }
         if isCut { text += "\n[\(Self.tooManyFiles)]" }
         return ToolResult(text: text)
+    }
+
+    /// What grep prints, and the folder its names are relative to. Nil when there are no files.
+    ///
+    /// The names only come here when they have to be filtered. In a large project they are megabytes,
+    /// each way, and Claude searches all the time.
+    private func search(_ place: String, _ options: [String], _ globs: [Glob], limit: Int) async throws -> (results: Data, folder: String, isCut: Bool)? {
+        func check(_ answer: (status: Int32, stdout: Data, stderr: String)) throws(ToolFailure) {
+            guard answer.status != 0 else { return }
+            if answer.status == ToolScripts.Exit.badPattern.rawValue { throw ToolFailure("The pattern was not understood: \(answer.stderr)") }
+            throw failure(answer.status, answer.stderr, place)
+        }
+        var isFile = false
+        if globs.isEmpty {
+            let answer = try await run(ToolScripts.searchAll, [place, String(Self.listLimit), String(limit)] + options, limit: limit)
+            isFile = answer.status == ToolScripts.Exit.special.rawValue
+            if !isFile, answer.status != ToolScripts.Exit.unmerged.rawValue {
+                try check(answer)
+                guard let end = answer.stdout.firstIndex(of: 0x0A), let size = Int(String(decoding: answer.stdout[..<end], as: UTF8.self)) else {
+                    throw ToolFailure("The machine gave no usable answer.")
+                }
+                return size > 0 ? (Data(answer.stdout[(end + 1)...]), place, size >= Self.listLimit) : nil
+            }
+        }
+
+        let folder: String
+        var names: [Data]
+        var isCut = false
+        if !isFile, let files = try await files(below: place) {
+            folder = place
+            isCut = files.isCut
+            names = files.names.filter { name in globs.allSatisfy { $0.matches(String(decoding: name, as: UTF8.self)) } }
+        } else {
+            // One file, which counts whatever the filters say.
+            let end = place.lastIndex(of: "/")!
+            folder = end == place.startIndex ? "/" : String(place[..<end])
+            names = [Data(place[place.index(after: end)...].utf8)]
+        }
+        guard !names.isEmpty else { return nil }
+        names = names.map { $0 + [0] }
+        let answer = try await run(ToolScripts.search, [folder, String(limit)] + options, stdin: Data(names.joined()), limit: limit)
+        try check(answer)
+        return (answer.stdout, folder, isCut)
     }
 
     /// What goes before a name found in `folder` to make it a path that the other tools take.

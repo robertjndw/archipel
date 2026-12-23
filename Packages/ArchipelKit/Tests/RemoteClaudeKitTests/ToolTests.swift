@@ -161,7 +161,9 @@ struct ToolTests {
     @Test func `a list of files that was cut is not passed off as whole`() async throws {
         struct Crowded: RemoteCommands {
             func run(_ argv: [String], stdin: Data, onOutput: @escaping @Sendable (RemoteCommandStream, Data) async -> Void) async throws -> Int32 {
-                if argv[2] == ToolScripts.files {
+                if argv[2] == ToolScripts.searchAll {
+                    await onOutput(.stdout, Data("\(16 << 20)\na.ts\n".utf8))
+                } else if argv[2] == ToolScripts.files {
                     await onOutput(.stdout, Data("a.ts\0".utf8))
                     for _ in 0..<17 { await onOutput(.stdout, Data(repeating: 0x62, count: 1 << 20)) }
                 } else if argv[2] == ToolScripts.search {
@@ -173,10 +175,20 @@ struct ToolTests {
             }
         }
         let tools = RemoteTools(commands: Crowded(), folder: "/p")
-        for (tool, arguments) in [("Glob", ["pattern": "*"]), ("Grep", ["pattern": "x"])] as [(String, JSONValue)] {
+        for (tool, arguments) in [("Glob", ["pattern": "*"]), ("Grep", ["pattern": "x"]), ("Grep", ["pattern": "x", "glob": "*.ts"])] as [(String, JSONValue)] {
             let text = try await tools.call(tool, arguments).text
             #expect(text.hasPrefix("a.ts\n") && text.contains("too many files"), "\(text)")
         }
+    }
+
+    /// They are megabytes in a large project, for a search that may find one line.
+    @Test func `the names of the files stay on the machine when nothing filters them`() async throws {
+        for index in 0..<50 { try folder.write(index == 7 ? "needle\n" : "hay\n", to: "src/\(index).txt") }
+        #expect(try await call("Grep", ["pattern": "needle"]).text == "src/7.txt")
+        #expect(commands.calls.withLock { $0.count } == 1)
+        #expect(commands.sent.withLock { $0 } == 0)
+        #expect(try await call("Grep", ["pattern": "needle", "glob": "*.txt"]).text == "src/7.txt")
+        #expect(commands.calls.withLock { $0.count } == 3)
     }
 
     // MARK: Commands

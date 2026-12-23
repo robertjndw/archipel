@@ -1,5 +1,6 @@
 import ACPKit
 import Foundation
+import Synchronization
 import Testing
 @testable import RemoteClaudeKit
 
@@ -102,6 +103,11 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(try await text("Grep", ["pattern": "[\\w]+\\s[^\\]]=", "path": "tree"]) == "No matches found.")
     #expect(try await text("Grep", ["pattern": "-e", "path": "tree"]) == "No matches found.")
     #expect(try await call("Grep", ["pattern": "(", "path": "tree"]).text.contains("not understood"))
+    #expect(try await call("Grep", ["pattern": "alpha", "path": "nowhere"]).text.contains("does not exist"))
+    #expect(try await text("Grep", ["pattern": "alpha", "path": "sub"]) == "There are no files to search.")
+    #expect(try await text("Grep", ["pattern": "beta", "path": "tree", "output_mode": "count"]) == "tree/src/deep/b.tsx:1")
+    _ = try await text("Bash", ["command": "mkdir context; printf 'a\\nhit\\nb\\nc\\nhit\\n' >context/one"])
+    #expect(try await text("Grep", ["pattern": "hit", "path": "context", "output_mode": "content", "-A": 1]) == "context/one:2:hit\ncontext/one-3-b\n--\ncontext/one:5:hit")
     _ = try await text("Bash", ["command": "i=1; while [ $i -le 400 ]; do echo hit $i; i=$((i+1)); done >many"])
     let hits = try await text("Grep", ["pattern": "hit", "path": "many", "output_mode": "content"])
     #expect(hits.contains("many:250:hit 250\n") && !hits.contains("hit 251") && hits.contains("offset 250"))
@@ -117,6 +123,19 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(Set(try await text("Glob", ["pattern": "*", "path": "tree"]).split(separator: "\n")) == ["tree/.gitignore", "tree/odd name.ts", "tree/src/deep/b.tsx", "tree/src/a.ts"])
     #expect(try await text("Grep", ["pattern": "alpha", "path": "tree"]) == "tree/odd name.ts")
     #expect(try await text("Grep", ["pattern": "alpha", "path": "tree/ignored"]) == "tree/ignored/z.ts")
+
+    // A list that was cut in the middle of `part.txt`, where that is the name of a file git ignores
+    _ = try await text("Bash", ["command": "mkdir cut; cd cut; git init -q .; echo hit >part.txt; echo hit >part.t; echo part.t >.git/info/exclude; echo hit >also"])
+    let cut = Mutex(Data())
+    let status = try await commands.run(ToolScripts.argv(ToolScripts.searchAll, [folder + "/cut", "11", "1000", "-l", "-e", "hit"]), stdin: Data()) { stream, bytes in
+        if stream == .stdout { cut.withLock { $0 += bytes } }
+    }
+    #expect(status == 0)
+    #expect(cut.withLock { String(decoding: $0, as: UTF8.self) } == "11\nalso\n")
+
+    // A file with a conflict, which git lists three times
+    _ = try await text("Bash", ["command": "mkdir merge; cd merge; git init -q .; git config user.name a; git config user.email a@b; echo hit 1 >f; git add f; git commit -qm 1; git checkout -qb other; echo hit 2 >f; git commit -qam 2; git checkout -q -; echo hit 3 >f; git commit -qam 3; git merge other; git ls-files | wc -l"])
+    #expect(try await text("Grep", ["pattern": "hit [12]$", "path": "merge", "output_mode": "content"]) == "merge/f:4:hit 2")
 }
 
 /// Following the offsets of Grep has to lead past every result once, however few fit into an answer.

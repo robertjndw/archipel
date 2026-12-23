@@ -13,6 +13,8 @@ final class LocalCommands: RemoteCommands {
     private let environment: [String: String]
     /// Every program that was started, with its arguments.
     let calls = Mutex<[[String]]>([])
+    /// Bytes that went to them.
+    let sent = Mutex(0)
 
     init(prefix: [String] = [], environment: [String: String] = [:]) {
         self.prefix = prefix
@@ -21,6 +23,7 @@ final class LocalCommands: RemoteCommands {
 
     func run(_ argv: [String], stdin: Data, onOutput: @escaping @Sendable (RemoteCommandStream, Data) async -> Void) async throws -> Int32 {
         calls.withLock { $0.append(argv) }
+        sent.withLock { $0 += stdin.count }
         let argv = prefix + argv
         let process = GroupProcess()
         return try await withTaskCancellationHandler {
@@ -170,6 +173,8 @@ func eventually(_ what: Comment, within limit: Duration = .seconds(30), _ isTrue
 
 /// A program on a terminal of its own.
 final class TerminalProgram: Sendable {
+    /// Of the terminal, as the program sees it.
+    let path: String
     private let master: Int32
     private let pid: pid_t
     private let output = Mutex(Data())
@@ -201,6 +206,7 @@ final class TerminalProgram: Sendable {
         let failure = posix_spawn(&pid, launch.executable, &actions, &attributes, arguments, variables)
         close(slave)
         guard failure == 0 else { throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO) }
+        self.path = path
         self.master = master
         self.pid = pid
         Thread { [self, master] in

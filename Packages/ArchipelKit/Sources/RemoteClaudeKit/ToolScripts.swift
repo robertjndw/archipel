@@ -6,7 +6,7 @@ import Foundation
 enum ToolScripts {
     /// How a script says that it did not get to its work. Outside of what the tools in it return.
     enum Exit: Int32 {
-        case missing = 80, folder, special, denied, unread, changed, incomplete, badPattern
+        case missing = 80, folder, special, denied, unread, changed, incomplete, badPattern, unmerged
     }
 
     static func argv(_ script: String, _ arguments: [String]) -> [String] {
@@ -122,19 +122,30 @@ enum ToolScripts {
     done
     """
 
-    /// Folder, limit in bytes. Every file below it that git does not ignore, each with a NUL behind
-    /// it. Outside of a repository, and in a folder that is ignored as a whole, really every file.
-    static let files = home + """
+    /// Goes to the folder. `names` then prints every file below it that git does not ignore, each with
+    /// a NUL behind it. Outside of a repository, and in a folder that is ignored as a whole, really
+    /// every file. `size` is how much that is, up to the limit in $2, when it is git's list.
+    private static let names = home + """
     [ -e "$f" ] || exit 80
     [ -f "$f" ] && exit 82
     cd "$f" || exit 83
-    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        if [ "$(git ls-files -z -co --exclude-standard | head -c 1 | wc -c)" -gt 0 ]; then
-            git ls-files -z -co --exclude-standard | head -c "$2"
-            exit 0
+    names() {
+        if [ $list = git ]; then
+            git ls-files -z -co --exclude-standard
+        else
+            find . -type d \\( -name .git -o -name node_modules \\) -prune -o -type f -print0 2>/dev/null
         fi
-    fi
-    find . -type d \\( -name .git -o -name node_modules \\) -prune -o -type f -print0 2>/dev/null | head -c "$2"
+    }
+    list=git
+    size=0
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then size=$(names | head -c "$2" | wc -c); fi
+    [ "$size" -gt 0 ] || list=find
+
+    """
+
+    /// Folder, limit in bytes.
+    static let files = names + """
+    names | head -c "$2"
     """
 
     /// Folder, with names on stdin. For every bunch of them a line with + or - for each name, for
@@ -155,11 +166,8 @@ enum ToolScripts {
     exit 0
     """
 
-    /// Folder, limit in bytes, then grep's arguments, with file names on stdin.
-    static let search = home + """
-    cd "$f" || exit 83
-    limit=$2
-    shift 2
+    /// Expects grep's arguments, and completes them.
+    private static let pattern = """
     # A range goes by the order of the locale on macOS, where `!-/` is none in most of them.
     export LC_CTYPE="${LC_ALL:-${LC_CTYPE:-$LANG}}" LC_COLLATE=C
     unset LC_ALL
@@ -168,7 +176,44 @@ enum ToolScripts {
     [ $? -le 1 ] || exit 87
     # Not in busybox, which then prints lines of binary files too.
     if printf 'x\\n' | grep -I x >/dev/null 2>&1; then set -- -I "$@"; fi
+
+    """
+
+    /// Folder, limit in bytes, then grep's arguments, with file names on stdin.
+    static let search = home + """
+    cd "$f" || exit 83
+    limit=$2
+    shift 2
+
+    """ + pattern + """
     xargs -0 grep -sH "$@" -- | head -c "$limit"
+    exit 0
+    """
+
+    /// `files` and `search` in one, so that the names stay on the machine. Folder, limit of the list,
+    /// limit of the results, then grep's arguments. Prints the size of the list on a line of its own
+    /// before the results.
+    ///
+    /// During a merge git lists a file once for every side, which cannot be put right here.
+    static let searchAll = names + """
+    if [ $list = git ]; then
+        [ "$(git ls-files -u | head -c 1 | wc -c)" -eq 0 ] || exit 88
+    else
+        size=$(names | head -c "$2" | wc -c)
+    fi
+    most=$2
+    limit=$3
+    shift 3
+    [ "$size" -gt 0 ] || { echo 0; exit 0; }
+
+    """ + pattern + """
+    echo $size
+    {
+        names | head -c "$most"
+        # The last name may be a part of one, and that the name of another file. With a slash behind it
+        # it is none.
+        [ "$size" -lt "$most" ] || printf '/\\0'
+    } | xargs -0 grep -sH "$@" -- | head -c "$limit"
     exit 0
     """
 }
