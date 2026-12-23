@@ -58,6 +58,7 @@ private struct FileEditorContent: View {
                     VStack(spacing: 0) {
                         SaveErrorBar(
                             message: error,
+                            isUnconfirmed: buffer.isSaveUnconfirmed,
                             // A failed attempt shows its own error in this bar.
                             saveAsUTF8: buffer.saveFailedOnEncoding ? { try? buffer.saveAsUTF8() } : nil
                         ) { buffer.saveError = nil }
@@ -248,12 +249,14 @@ private struct SavingBar: View {
 
 private struct SaveErrorBar: View {
     let message: String
+    /// The save may have worked, so the bar must not say that it didn't.
+    var isUnconfirmed = false
     var saveAsUTF8: (() -> Void)?
     let dismiss: () -> Void
 
     var body: some View {
-        InlineBar(systemImage: "xmark.octagon.fill", tint: .red) {
-            Text("Couldn't save: \(message)")
+        InlineBar(systemImage: isUnconfirmed ? "exclamationmark.triangle.fill" : "xmark.octagon.fill", tint: isUnconfirmed ? .orange : .red) {
+            (isUnconfirmed ? Text(verbatim: message) : Text("Couldn't save: \(message)"))
                 .textSelection(.enabled)
         } actions: {
             if let saveAsUTF8 {
@@ -350,6 +353,16 @@ private func previewEditor(_ buffer: TextBuffer) -> some View {
         text: PreviewSamples.swiftSource,
         edit: "// TODO: pause animation\n",
         saveError: "You don't have permission to save the file \u{201C}ActivityBadge.swift\u{201D} in the folder \u{201C}Sources\u{201D}."
+    ))
+}
+
+#Preview("Save Not Confirmed") {
+    previewEditor(.previewSample(
+        url: sampleURL,
+        text: PreviewSamples.swiftSource,
+        edit: "// TODO: pause animation\n",
+        saveError: "The machine didn't confirm the save. Your edits are kept here, and Archipel checks again once it answers.",
+        isSaveUnconfirmed: true
     ))
 }
 

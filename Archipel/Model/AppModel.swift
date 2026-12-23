@@ -1863,6 +1863,9 @@ final class AppModel {
         } catch {
             problem = String(localized: "Not every file could be saved. \(error.localizedDescription)")
             return false
+        } catch RemoteFiles.Failure.unconfirmed {
+            problem = String(localized: "The machine didn't confirm that every file was saved. Your edits are still here, and Archipel checks again once it answers.")
+            return false
         }
     }
 

@@ -86,7 +86,7 @@ public enum RemoteFiles {
             case let .notAFile(path): String(localized: "\(path) isn't a file.")
             case .diskFull: String(localized: "There is no space left on the machine.")
             case let .notWritten(detail): String(localized: "The machine couldn't write the file. \(detail)")
-            case let .unconfirmed(reason): String(localized: "It isn't certain that the file was saved. \(reason)")
+            case let .unconfirmed(reason): String(localized: "The machine didn't confirm that the file was saved. \(reason)")
             }
         }
     }

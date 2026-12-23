@@ -281,7 +281,7 @@ struct RemoteFileTests {
         #expect(buffer.state == .text)
         type("mine ", in: buffer)
         await #expect(throws: RemoteCommandError.notConnected) { try await store.saveAndWait(url) }
-        #expect(buffer.saveError == RemoteCommandError.notConnected.localizedDescription)
+        #expect(buffer.saveError == RemoteCommandError.notConnected.localizedDescription && !buffer.isSaveUnconfirmed)
         #expect(store.isDirty(url) && buffer.text == "mine old\n")
         line.breakDown(nil)
         try await store.saveAndWait(url)
@@ -297,11 +297,12 @@ struct RemoteFileTests {
         type("mine ", in: buffer)
         line.breakDown(.cutWhileSending)
         await #expect(throws: RemoteFiles.Failure.self) { try await store.saveAndWait(url) }
-        #expect(store.isDirty(url) && buffer.saveError != nil && buffer.text == "mine old\n")
+        #expect(store.isDirty(url) && buffer.isSaveUnconfirmed && buffer.saveError != nil && buffer.text == "mine old\n")
         #expect(try await line.machine.sh("cat f; ls -A") == "old\nf\n")
         line.breakDown(nil)
         await buffer.reload()
-        #expect(store.isDirty(url) && buffer.conflict == nil && buffer.saveError != nil)
+        // It is known now that it didn't arrive.
+        #expect(store.isDirty(url) && buffer.conflict == nil && buffer.saveError != nil && !buffer.isSaveUnconfirmed)
         try await store.saveAndWait(url)
         #expect(try await line.machine.sh("cat f") == "mine old\n")
         #expect(!store.isDirty(url) && buffer.saveError == nil)
@@ -316,12 +317,12 @@ struct RemoteFileTests {
         type("1 ", in: buffer)
         line.breakDown(.cutBeforeAnswer)
         await #expect(throws: RemoteFiles.Failure.self) { try await store.saveAndWait(url) }
-        #expect(store.isDirty(url))
+        #expect(store.isDirty(url) && buffer.isSaveUnconfirmed)
         type("2 ", in: buffer)
         line.breakDown(nil)
         if byLooking {
             await buffer.reload()
-            #expect(buffer.conflict == nil && buffer.saveError == nil && store.isDirty(url))
+            #expect(buffer.conflict == nil && buffer.saveError == nil && !buffer.isSaveUnconfirmed && store.isDirty(url))
         }
         try await store.saveAndWait(url)
         #expect(buffer.conflict == nil && !store.isDirty(url))
@@ -357,7 +358,6 @@ struct RemoteFileTests {
 
     // MARK: Closing and quitting
 
-    @Test func quittingCanWaitForASaveThatIsUnderWay() async throws {
     /// A machine whose answer never comes. `stopped` counts the commands that were cancelled.
     private func endless() throws -> (url: URL, asked: Gate, stopped: @Sendable () -> Int) {
         let asked = Gate()
@@ -399,6 +399,7 @@ struct RemoteFileTests {
         #expect(stopped() == 2)
     }
 
+    @Test func quittingCanWaitForASaveThatIsUnderWay() async throws {
         let line = try await Line()
         try await line.machine.sh("echo old > f; echo old > g")
         let urls = try [line.url("f"), line.url("g")]
@@ -644,7 +645,6 @@ struct RemoteFileTests {
         }
     }
 
-    @Test func previewImagesAreNotLookedUpHere() async throws {
     /// WebKit asks for every image of a page at once.
     @Test func aPageFullOfImagesLoadsAFewAtATimeAndStopsWithThePreview() async throws {
         let reads = Counter()
@@ -691,6 +691,7 @@ struct RemoteFileTests {
         #expect(limits.withLock { $0 } == [60, 40, 40])
     }
 
+    @Test func previewImagesAreNotLookedUpHere() async throws {
         let decoy = try RemoteDecoy()
         let local = decoy.local.appending(path: "a.png")
         try Data("here".utf8).write(to: local)
