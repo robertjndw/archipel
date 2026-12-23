@@ -10,6 +10,9 @@ public enum SSHQuestion: Sendable, Equatable {
     /// A password, a key's passphrase or a one-time code. The text comes from ssh, and for some
     /// sign-in methods partly from the machine.
     case secret(prompt: String)
+    /// Nothing to answer: ssh waits for something else, such as a touch on a security key. What the
+    /// handler returns is ignored. Its task is cancelled once ssh has what it waited for.
+    case notice(String)
 
     public struct HostKey: Sendable, Equatable {
         /// The name and address as ssh shows them. With a jump host this can be another machine
@@ -173,8 +176,8 @@ final class Askpass: Sendable {
         else { return _ = Darwin.close(fd) }
 
         switch Self.question(prompt: request.prompt, kind: request.kind) {
-        case .notice:
-            Self.reply("", to: fd)
+        case let .notice(text):
+            show(text, fd)
         case .unknown:
             // Closing without an answer is a no.
             Darwin.close(fd)
@@ -203,6 +206,38 @@ final class Askpass: Sendable {
         if !isStarted { Darwin.close(fd) }
     }
 
+    /// ssh does not read an answer here. It goes on by itself and then ends the program, which is how
+    /// we know that the notice can go.
+    private func show(_ text: String, _ fd: Int32) {
+        guard let handler else { return refuse(fd, .needsAnswer) }
+        let id = UUID()
+        let over = Promise<Void>()
+        let hangup = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        hangup.setEventHandler {
+            over.settle()
+            // Or it would be called over and over.
+            hangup.cancel()
+        }
+        hangup.setCancelHandler { Darwin.close(fd) }
+        hangup.activate()
+        let isStarted = state.withLock { state in
+            guard !state.isStopped else { return false }
+            state.tasks[id] = Task { [self, limit] in
+                let showing = Task { _ = await handler(.notice(text)) }
+                do {
+                    try await within(limit) { try await over.value() }
+                } catch {
+                    if !Task.isCancelled { fail(.questionUnanswered) }
+                }
+                showing.cancel()
+                self.state.withLock { _ = $0.tasks.removeValue(forKey: id) }
+                hangup.cancel()
+            }
+            return true
+        }
+        if !isStarted { hangup.cancel() }
+    }
+
     private func answered(_ question: SSHQuestion, _ answer: SSHAnswer?, _ fd: Int32, _ id: UUID) {
         state.withLock { _ = $0.tasks.removeValue(forKey: id) }
         switch (question, answer) {
@@ -212,14 +247,18 @@ final class Askpass: Sendable {
             queue.async { Self.reply(text, to: fd) }
         case (.hostKey, _):
             refuse(fd, .hostKeyNotAccepted)
-        case (.secret, _):
+        case (.secret, _), (.notice, _):
             refuse(fd, .questionUnanswered)
         }
     }
 
     /// Closes last: that lets ssh go on, and by then the reason has to be known and ssh told to end.
     private func refuse(_ fd: Int32, _ error: RemoteError) {
-        defer { Darwin.close(fd) }
+        fail(error)
+        Darwin.close(fd)
+    }
+
+    private func fail(_ error: RemoteError) {
         let isFirst = state.withLock { state in
             guard !state.isStopped, state.failure == nil else { return false }
             state.failure = error
@@ -231,13 +270,13 @@ final class Askpass: Sendable {
     enum Reading: Equatable {
         case question(SSHQuestion)
         /// "Touch your security key": ssh wants it shown, not answered.
-        case notice
+        case notice(String)
         case unknown
     }
 
     /// `kind` is what ssh puts in SSH_ASKPASS_PROMPT.
     static func question(prompt: String, kind: String?) -> Reading {
-        if kind == "none" { return .notice }
+        if kind == "none" { return .notice(prompt.plain) }
         if prompt.contains("(yes/no") || prompt.contains("'yes'") || kind == "confirm" {
             guard let host = prompt.firstMatch(of: /The authenticity of host '([^'\n]+)' can't be established/),
                   let key = prompt.firstMatch(of: /(\S+) key fingerprint is:?\s+(\S+?)\.?(?:\s|$)/)

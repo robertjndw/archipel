@@ -74,6 +74,9 @@ struct MachineConnectingSteps: View {
                 SecretStep(name: name, prompt: prompt, isRepeated: asked.isRepeated, secret: $secret)
                     // Asked twice in a row it is a new question, and its field gets the focus again.
                     .id(asked.id)
+            case .notice(let text):
+                // The only one there is. The text is from ssh and says which key.
+                MachineStep(symbolName: "key.radiowaves.forward", title: String(localized: "Touch your security key"), message: text) { OrbitIndicator() }
             }
         } else {
             MachineStep(title: title) { OrbitIndicator() }
@@ -108,6 +111,8 @@ struct MachineAnswerButton: View {
             // Nothing typed is no password, and a second Return would send it by accident.
             .disabled(secret.isEmpty)
             .accessibilityIdentifier("settings.remoteMachines.answer")
+        case .notice:
+            EmptyView()
         case nil:
             // Keeps its place, so Cancel does not move between two questions.
             Button("Continue") {}
@@ -230,6 +235,11 @@ extension Machine {
 
 extension SSHQuestion {
     static let previewPassphrase = SSHQuestion.secret(prompt: "Enter passphrase for key '/Users/alex/.ssh/id_ed25519':")
+    static let previewSecurityKey = SSHQuestion.notice("Confirm user presence for key ED25519-SK SHA256:1uZqkQ0v7bXyWc3PpLr5TnE9sHdGfJa2MiKoVeRtYxA")
+}
+
+extension ChangedHostKey {
+    static let preview = ChangedHostKey(host: "[studio.local]:2222", file: NSHomeDirectory() + "/.ssh/known_hosts", line: 12)
 }
 
 #Preview("Passphrase") {
@@ -237,15 +247,16 @@ extension SSHQuestion {
 }
 
 #Preview("Passphrase again, dark") {
-extension ChangedHostKey {
-    static let preview = ChangedHostKey(host: "[studio.local]:2222", file: NSHomeDirectory() + "/.ssh/known_hosts", line: 12)
-}
-
     ConnectMachineSheet(
         name: "Studio",
         connection: MachineConnection(.preview("Studio", "studio"), preview: .connecting, asking: .previewPassphrase, isRepeated: true)
     )
     .preferredColorScheme(.dark)
+}
+
+#Preview("Security key, dark") {
+    ConnectMachineSheet(name: "Studio", connection: MachineConnection(.preview("Studio", "studio"), preview: .connecting, asking: .previewSecurityKey))
+        .preferredColorScheme(.dark)
 }
 
 #Preview("Copying the helper") {

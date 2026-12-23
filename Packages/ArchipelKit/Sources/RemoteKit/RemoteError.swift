@@ -63,7 +63,7 @@ extension RemoteError: LocalizedError {
         case .hostKeyNotAccepted: String(localized: "The machine's key wasn't confirmed.")
         case let .authenticationFailed(detail): String(localized: "The machine didn't accept the sign-in. \(detail)")
         case .questionUnanswered: String(localized: "ssh asked a question that wasn't answered.")
-        case .needsAnswer: String(localized: "ssh needs something from you to reconnect, such as a password.")
+        case .needsAnswer: String(localized: "ssh needs something from you to reconnect, such as a password or a touch on your security key.")
         case let .sshConfiguration(detail): String(localized: "ssh can't use its configuration. \(detail)")
         case let .unsupportedSystem(found): String(localized: "Archipel doesn't support this system: \(found). It works with Linux and macOS on arm64 and x86_64.")
         case let .helperMissing(platform): String(localized: "This copy of Archipel doesn't include its helper for \(platform).")
