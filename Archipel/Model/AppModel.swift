@@ -2027,6 +2027,9 @@ final class AppModel {
         ensureRunning(id)
     }
 
+    /// For a session that is about to start again although it had ended.
+    func forgetActivity(of id: Session.ID) { activities[id] = nil }
+
     func activity(for id: Session.ID) -> SessionActivity {
         activities[id] ?? SessionActivity()
     }

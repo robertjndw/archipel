@@ -74,8 +74,11 @@ extension AppModel {
             }
             do {
                 return try await work()
-            } catch ChatLaunchError.machineFailed where connection.system == nil || RemoteCommandRunners.registration(of: id) != registration {
-                try await Task.sleep(for: .milliseconds(100))
+            } catch let error as ChatLaunchError {
+                guard case .machineFailed = error else { throw error }
+                // What was asked fails a moment before the machine counts as disconnected.
+                try await Task.sleep(for: .milliseconds(300))
+                if connection.system != nil, RemoteCommandRunners.registration(of: id) == registration { throw error }
             }
         }
     }

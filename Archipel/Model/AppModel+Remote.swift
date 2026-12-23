@@ -66,17 +66,23 @@ extension AppModel {
         // The user is right there, in Settings, and can answer.
         remoteMachines.connect(machine)
         for session in sessions {
-            // What is on screen of one that has ended is all there is of it.
-            if case .exited? = activities[session]?.status { continue }
+            if case .exited? = activities[session]?.status {
+                // What is on screen of one that has ended is all there is of it. A chat can be loaded
+                // again, and would try to over the old connection.
+                guard remoteSessions[session]?.isChat == true else { continue }
+                forgetActivity(of: session)
+            }
             letGoOfRemoteSession(session)
             // The others follow once it is connected.
             if sessionIDsOnScreen.contains(session) { ensureRunning(session) }
         }
     }
 
-    /// Without ending it.
+    /// Without ending it. A chat goes on from its journal when it is opened again.
     private func letGoOfRemoteSession(_ id: Session.ID) {
         dropRemote(id)
+        endSignIn(of: id)
+        chats.removeValue(forKey: id)?.terminateNow()
         eventTasks.removeValue(forKey: id)?.cancel()
         terminals.removeValue(forKey: id)?.close()
     }
@@ -148,6 +154,9 @@ extension AppModel {
         observe(terminal, for: id)
         var state = RemoteSessionState(machine: machine.id, relay: relay)
         state.launch = Task { [weak self] in
+            // A switch from a chat resumes its conversation, which its agent may still be at.
+            await self?.waitForStoppingChat(of: id)
+            guard !Task.isCancelled else { return }
             await self?.show(id, on: machine, at: place, through: relay, launch: launch)
         }
         remoteSessions[id] = state
