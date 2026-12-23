@@ -222,10 +222,14 @@ extension AppModel {
     private func receiveReports(of terminal: RemoteTerminal, for id: Session.ID) async {
         while let report = await terminal.nextReport() {
             guard !Task.isCancelled else { return }
-            if let message = HookMessage(fromMachine: id, source: report.source, payload: report.payload) { receive(message) }
+            var cost = Duration.zero
+            if let message = await HookMessage.read(fromMachine: id, source: report.source, payload: report.payload) {
+                guard !Task.isCancelled else { return }
+                cost = ContinuousClock().measure { receive(message) }
+            }
             // An agent sends a few a second at most. A machine that floods us must not take the main
-            // thread with it.
-            try? await Task.sleep(for: .milliseconds(5))
+            // thread with it, whatever its reports cost.
+            try? await Task.sleep(for: max(.milliseconds(5), cost * 4))
         }
     }
 
