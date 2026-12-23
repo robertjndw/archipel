@@ -110,6 +110,8 @@ const Session = struct {
     exit: ?sys.Exit = null,
     output_done: bool = false,
     last_output: i64,
+    /// Set with `exit`.
+    ending: flow.Ending = .at(0),
     ended_at: ?i64 = null,
     kill_at: ?i64 = null,
     /// Someone asked for the end, so output still on its way is not worth
@@ -176,7 +178,7 @@ const Session = struct {
         if (self.kill_at) |t| next = earlier(next, t);
         const ending = self.exit != null and self.ended_at == null;
         if (ending and self.unwanted) return 0;
-        if (ending and self.wantsOutput()) next = earlier(next, self.last_output + 1000);
+        if (ending and self.wantsOutput()) next = earlier(next, self.ending.due());
         if (self.ended_at) |t| next = earlier(next, t + linger_ms);
         if (self.body == .terminal and self.last_output != 0 and !ending) next = earlier(next, self.last_output + compress_after_ms);
         return if (next) |t| @max(t - now, 0) else null;
@@ -195,9 +197,7 @@ const Session = struct {
         // A background job can hold the pty open long after the shell is
         // gone. The session is over when its program is, plus a moment for
         // the last output.
-        if (self.exit != null and self.ended_at == null and
-            (self.unwanted or self.output_done or (self.wantsOutput() and now >= self.last_output + 1000)))
-        {
+        if (self.exit != null and self.ended_at == null and (self.unwanted or self.output_done or try self.isOutputOver(now))) {
             self.closeOutput();
             self.ended_at = now;
             self.kill_at = null;
@@ -210,6 +210,12 @@ const Session = struct {
                 self.last_output = 0;
             }
         }
+    }
+
+    fn isOutputOver(self: *Session, now: i64) !bool {
+        // The window may only just have opened again, with the end still unread.
+        if (now >= self.ending.due() and !self.ending.has_all) try self.readOutput();
+        return self.output_done or (self.wantsOutput() and self.ending.has_all and now >= self.ending.due());
     }
 
     fn stop(self: *Session) void {
@@ -247,10 +253,11 @@ const Session = struct {
                 .stdio => |*s| @min(buf.len, s.out.room()),
             };
             const n = sys.read(self.outputFd(), buf[0..limit]) catch |err| switch (err) {
-                error.WouldBlock => return,
+                error.WouldBlock => return self.ending.ranDry(),
                 error.Closed => 0,
             };
             self.last_output = sys.now();
+            self.ending.read(n, sys.now());
             if (n == 0) return self.closeOutput();
             switch (self.body) {
                 .terminal => |*t| try self.onTerminalOutput(t, buf[0..n]),
@@ -355,6 +362,7 @@ const Session = struct {
         if (self.exit == null) if (sys.reap(self.pid)) |exit| {
             self.exit = exit;
             self.last_output = sys.now();
+            self.ending = .at(self.last_output);
         };
     }
 
