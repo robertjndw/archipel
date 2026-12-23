@@ -1,5 +1,6 @@
 import Foundation
 import RemoteFolderKit
+import Synchronization
 import Testing
 import TestSupport
 @testable import GitKit
@@ -53,6 +54,25 @@ import TestSupport
         #expect(try await gitHub.changeRequest(in: world.repository) == nil)
         try Data("[\(entry(2).replacing("https://github.com/o/r", with: "https://github.example.net/new/name"))]".utf8).write(to: world.base.appending(path: "answer"))
         #expect(try await gitHub.changeRequest(in: world.repository)?.number == 2)
+    }
+
+    /// A look for pull requests is made every minute for every worktree.
+    @Test func branchesOfTheRemoteAreNotAskedFor() async throws {
+        let world = try await RelayWorld()
+        try await world.there("""
+            for i in $(seq 300); do echo "create refs/remotes/origin/b$i HEAD"; done | git update-ref --stdin
+            git update-ref refs/remotes/origin/trunk HEAD; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk; git checkout -q -b trunk
+            """)
+        let answered = Mutex(0)
+        world.intercept { _, _, run in
+            let output = try await run()
+            answered.withLock { $0 += output.stdout.count }
+            return output
+        }
+        let branch = try #require(try await world.relay.gitHubBranch(in: world.repository))
+        #expect(branch.isDefault && branch.name.text == "trunk" && branch.repositories.map(\.argument) == ["github.com/o/r"])
+        _ = try await world.relay.gitHubRepository(for: world.repository)
+        #expect(answered.withLock { $0 } < 4000)
     }
 
     @Test func picksLikeGh() throws {
