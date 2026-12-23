@@ -1,3 +1,4 @@
+import AgentKit
 import RemoteKit
 import SwiftUI
 import UISupport
@@ -259,6 +260,7 @@ enum MachineFields {
 /// Where Claude's own process runs, with what that means for the login.
 struct ClaudeLocationPicker: View {
     @Binding var selection: Machine.ClaudeLocation
+    @Environment(AppModel.self) private var model: AppModel?
 
     var body: some View {
         Picker(selection: $selection) {
@@ -274,8 +276,13 @@ struct ClaudeLocationPicker: View {
     private var explanation: String {
         switch selection {
         case .machine: String(localized: "Keeps working while your Mac sleeps. Your Claude login is stored on the machine.")
-        case .thisMac: String(localized: "Your Claude login stays on this Mac. Claude pauses when your Mac sleeps.")
+        case .thisMac: [String(localized: "Your Claude login stays on this Mac. Claude pauses when your Mac sleeps."), ignored].compactMap(\.self).joined(separator: " ")
         }
+    }
+
+    private var ignored: String? {
+        guard let options = model?.claudeOptionsIgnoredHere, !options.isEmpty else { return nil }
+        return String(localized: "These arguments from your presets aren't used there: \(options.formatted(.list(type: .and)))")
     }
 }
 
@@ -393,6 +400,15 @@ extension AddMachineSheet {
 
 #Preview("Edit") {
     EditMachineSheet(store: RemoteMachineStore(preview: []), machine: .preview("Studio", "alex@studio.local"))
+}
+
+#Preview("Edit, arguments that aren't used") {
+    let model = AppModel.emptyPreview()
+    model.settings.launchPresets = [LaunchPreset(agentID: "claude", name: "Mine", arguments: "--dangerously-skip-permissions --append-system-prompt 'Be brief.'")]
+    var machine = Machine.preview("Studio", "alex@studio.local")
+    machine.claudeRunsOn = .thisMac
+    return EditMachineSheet(store: RemoteMachineStore(preview: []), machine: machine)
+        .environment(model)
 }
 
 #Preview("Edit, dark") {

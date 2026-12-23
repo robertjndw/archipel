@@ -259,6 +259,12 @@ extension AppModel {
         for (id, state) in remoteSessions where state.claude != nil { dropRemote(id) }
     }
 
+    /// What the user has in the presets for Claude that has no effect when it runs on this Mac.
+    var claudeOptionsIgnoredHere: [String] {
+        let presets = settings.launchPresets.filter { $0.agentID == AgentKind.claude.adapter.id }
+        return RemoteClaudeLaunch.ignoredOptions(in: presets.map { ArgumentSplitter.split($0.arguments) })
+    }
+
     private func runsClaudeHere(_ session: Session, on machine: Machine) -> Bool {
         guard session.agent == .claude, scriptSessions[session.id] == nil, session.remoteID == nil else { return false }
         if session.agentSessionID != nil, let known = session.runsOnThisMac { return known }

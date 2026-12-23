@@ -8,6 +8,8 @@ import Foundation
 struct ClaudeArguments: Equatable {
     private(set) var allowed: [String] = []
     private(set) var ignored: [String] = []
+    /// The same without the values, which can be long.
+    private(set) var ignoredOptions: [String] = []
     private(set) var setsPermissionMode = false
 
     private static let withValue: Set<String> = ["--model", "--fallback-model", "--effort", "--permission-mode", "--autocompact", "--name"]
@@ -20,6 +22,7 @@ struct ClaudeArguments: Equatable {
             // Everything after it would be the prompt.
             if argument == "--" {
                 ignored += [argument] + rest
+                ignoredOptions.append(argument)
                 return
             }
             let parts = argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
@@ -29,11 +32,13 @@ struct ClaudeArguments: Equatable {
             } else if Self.withValue.contains(name) {
                 guard let value = parts.count == 2 ? parts[1] : rest.first.flatMap({ $0.hasPrefix("-") ? nil : $0 }) else {
                     ignored.append(argument)
+                    ignoredOptions.append(name)
                     continue
                 }
                 if parts.count == 1 { rest.removeFirst() }
                 guard name != "--permission-mode" || Self.permissionModes.contains(value) else {
                     ignored.append("\(name)=\(value)")
+                    ignoredOptions.append(name)
                     continue
                 }
                 if name == "--permission-mode" { setsPermissionMode = true }
@@ -41,6 +46,7 @@ struct ClaudeArguments: Equatable {
                 allowed.append("\(name)=\(value)")
             } else {
                 ignored.append(argument)
+                ignoredOptions.append(argument.hasPrefix("-") ? parts[0] : argument)
                 // What follows may be its value or a prompt. Neither may be left standing alone.
                 while let value = rest.first, !value.hasPrefix("-") {
                     ignored.append(value)

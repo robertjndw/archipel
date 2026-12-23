@@ -200,6 +200,14 @@ struct LaunchTests {
         #expect(mixed.ignored == ["--model", "--tools", "Bash"])
     }
 
+    @Test func `what will be ignored can be told before, without the values`() {
+        #expect(RemoteClaudeLaunch.ignoredOptions(in: [["--model", "opus", "--verbose"]]) == [])
+        #expect(RemoteClaudeLaunch.ignoredOptions(in: [
+            ["--append-system-prompt", "Be brief.", "--model", "opus", "--settings={\"a\":1}", "--permission-mode=bypassPermissions"],
+            ["--dangerously-skip-permissions", "--settings", "x", "--model"], ["a prompt"], ["--", "--model", "x"],
+        ]) == ["--append-system-prompt", "--settings", "--permission-mode", "--dangerously-skip-permissions", "--model", "a prompt", "--"])
+    }
+
     @Test func `permission requests name the tools like Claude's own`() throws {
         for tool in RemoteTool.allCases {
             let payload = try JSONEncoder().encode(["hook_event_name": "PermissionRequest", "tool_name": tool.fullName])

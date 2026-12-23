@@ -73,7 +73,7 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
     public var executable: String
     public var arguments: [String]
     public var workingFolder: URL
-    /// Arguments of the user that were left out, to be shown to them.
+    /// Arguments of the user that were left out. `ignoredOptions` tells them before.
     public var ignoredArguments: [String]
     /// Profile, address of the tools, variables with a password in them and temp folder. To be removed
     /// with `removeSessionFolder()` once Claude has ended.
@@ -158,6 +158,13 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         workingFolder = working
         ignoredArguments = user.ignored
         sessionFolder = folder
+    }
+
+    /// Which of the arguments the user has set, in one or several sets, a launch would leave out. Each
+    /// once and without its value.
+    public static func ignoredOptions(in sets: [[String]]) -> [String] {
+        var seen = Set<String>()
+        return sets.flatMap { ClaudeArguments($0).ignoredOptions }.map { ToolText.line($0, limit: 40) }.filter { seen.insert($0).inserted }
     }
 
     public func removeSessionFolder() {
