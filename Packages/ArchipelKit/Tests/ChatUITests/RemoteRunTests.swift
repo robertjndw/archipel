@@ -11,7 +11,7 @@ import TestSupport
 /// Whole runs in a worktree on another machine, from the engine down to the frames of the connection
 /// and a real git, with that connection breaking at every possible moment.
 @MainActor
-@Suite(.timeLimit(.minutes(3)))
+@Suite(.aFewAtATime, .timeLimit(.minutes(3)))
 struct RemoteRunTests {
     // MARK: Losing the connection
 
