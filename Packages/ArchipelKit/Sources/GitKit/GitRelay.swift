@@ -35,6 +35,9 @@ public final class GitRelay: Sendable {
     private let environment: [String: String]
     private let approved: Mutex<Set<GitRelayApproval>>
     private let running = KeyedLock<Key>()
+    /// What packs up a relay in the background, or waits to.
+    private let tidying = Mutex<[Key: Task<Void, Never>]>([:])
+    private let tidy: @Sendable (GitRelayStore) async throws -> Void
     /// How many operations have ended on each machine. Which repository one is about is only known
     /// once the machine has answered.
     private let finished = Mutex<[UUID: Int]>([:])
@@ -44,11 +47,15 @@ public final class GitRelay: Sendable {
         self.init(root: root, approvals: approvals, limits: Limits(), environment: [:])
     }
 
-    /// `environment` is for tests, which stand in for ssh that way.
-    init(root: URL, approvals: [GitRelayApproval] = [], limits: Limits, environment: [String: String]) {
+    /// `environment` is for tests, which stand in for ssh that way, and so is `tidy`.
+    init(
+        root: URL, approvals: [GitRelayApproval] = [], limits: Limits, environment: [String: String],
+        tidy: @escaping @Sendable (GitRelayStore) async throws -> Void = { try await $0.tidy() }
+    ) {
         self.root = root
         self.limits = limits
         self.environment = environment
+        self.tidy = tidy
         approved = Mutex(Set(approvals))
     }
 
@@ -200,7 +207,7 @@ public final class GitRelay: Sendable {
         guard let place = RemotePath(repository) else { throw RemoteFolderError() }
         approved.withLock { $0 = $0.filter { $0.machine != place.machine || $0.repository != place.absolutePath } }
         let key = Key(machine: place.machine, repository: place.absolutePath)
-        try await running.acquire(key)
+        try await acquire(key)
         defer { running.release(key) }
         for isSHA256 in [false, true] {
             try Self.removeFolder(GitRelayStore.folder(root: root, machine: place.machine, repository: place.absolutePath, isSHA256: isSHA256))
@@ -224,7 +231,7 @@ public final class GitRelay: Sendable {
         let before = finished.withLock { $0[place.machine] }
         var survey = try await GitRelaySurvey.take(in: place, withStatus: withStatus)
         let key = Key(machine: place.machine, repository: survey.repository)
-        try await running.acquire(key)
+        try await acquire(key)
         defer {
             finished.withLock { $0[place.machine, default: 0] += 1 }
             running.release(key)
@@ -270,13 +277,22 @@ public final class GitRelay: Sendable {
         return store
     }
 
-    /// Packs up what many small fetches left. Nobody has to wait for it.
+    /// Packs up what many small fetches left. Nobody has to wait for it: whoever comes next stops it.
     private func tidyLater(_ store: GitRelayStore, _ key: Key) {
-        Task.detached(priority: .utility) { [running] in
-            guard (try? await running.acquire(key)) != nil else { return }
-            defer { running.release(key) }
-            if store.exists { try? await store.tidy() }
+        tidying.withLock { tidying in
+            tidying[key]?.cancel()
+            tidying[key] = Task.detached(priority: .utility) { [running, tidy] in
+                guard (try? await running.acquire(key)) != nil else { return }
+                defer { running.release(key) }
+                if store.exists, !Task.isCancelled { try? await tidy(store) }
+            }
         }
+    }
+
+    /// For everything but tidying.
+    private func acquire(_ key: Key) async throws {
+        tidying.withLock { $0.removeValue(forKey: key) }?.cancel()
+        try await running.acquire(key)
     }
 
     // MARK: Fetching
