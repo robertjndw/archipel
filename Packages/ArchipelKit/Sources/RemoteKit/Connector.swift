@@ -6,6 +6,8 @@ struct Connector: Sendable {
     let destination: SSHDestination
     let setup: HelperSetup
     let askpass: URL
+    /// The user's shell environment. `SSH` picks what ssh gets to see of it.
+    var environment: @Sendable () async -> [String: String] = { ProcessInfo.processInfo.environment }
     var ssh = SSH()
     var idle: Duration = .seconds(20)
     var limits = Limits()
@@ -19,12 +21,15 @@ struct Connector: Sendable {
     }
 
     func connect(asking handler: SSHQuestionHandler?, onInstall: @escaping @Sendable () async -> Void) async throws -> (Link, RemoteSystem) {
+        // The shell may still be starting. That is not the machine's time, so it counts against no limit.
+        let environment = await environment()
+        try Task.checkCancellation()
         let link = Mutex<Link?>(nil)
         let questions = try Askpass(handler: handler, limit: limits.question) { error in
             link.withLock { $0 }?.close(error)
         }
         defer { questions.stop() }
-        let launch = ssh.launch(destination, command: Shell.command(setup.script), askpass: questions.environment(program: askpass))
+        let launch = ssh.launch(destination, command: Shell.command(setup.script), environment: environment, askpass: questions.environment(program: askpass))
         let made = Link(ProcessWire(launch), hasSetup: true, idle: idle)
         link.withLock { $0 = made }
 

@@ -47,9 +47,13 @@ public final class RemoteMachine {
 
     /// `helpers` holds the helper for each system as `<os>-<arch>/archipel-remote`, and `askpass` is
     /// the `archipel-askpass` program. `onQuestion` is only used while connecting on the user's
-    /// request, never when reconnecting.
-    public convenience init(_ machine: Machine, helpers: URL, askpass: URL, onQuestion: @escaping SSHQuestionHandler) {
-        let connector = Connector(destination: machine.destination, setup: HelperSetup(helpers: helpers), askpass: askpass)
+    /// request, never when reconnecting. `environment` is what a program started from the user's shell
+    /// would see, for the key agent and proxy commands ssh finds through it.
+    public convenience init(
+        _ machine: Machine, helpers: URL, askpass: URL,
+        environment: @escaping @Sendable () async -> [String: String], onQuestion: @escaping SSHQuestionHandler
+    ) {
+        let connector = Connector(destination: machine.destination, setup: HelperSetup(helpers: helpers), askpass: askpass, environment: environment)
         self.init(machine, onQuestion: onQuestion) { try await connector.connect(asking: $0, onInstall: $1) }
     }
 
