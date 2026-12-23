@@ -40,9 +40,38 @@ extension AppModel {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
         refreshGitStatus(of: worktrees.map(\.id), lookingUpPullRequests: false)
         refreshWorktreeDiscovery()
-        // Not only those on screen. The others went on working too, and their rows should say how far
-        // they are.
-        for session in worktrees.flatMap(\.sessions) where session.remoteID != nil { ensureRunning(session.id) }
+        guard let remote = remoteMachines.connections[id]?.remote else { return }
+        Task {
+            // Not only those on screen. The others went on working too, and their rows should say how
+            // far they are. One whose program is gone, after a restart of the machine for example, must
+            // not start another by itself.
+            guard let running = try? await Set(remote.sessions().filter(\.isOurs).map(\.id)) else { return }
+            let sessions = workspace.allWorktrees.filter { $0.path.machineID == id }.flatMap(\.sessions)
+            for session in sessions where session.remoteID.map(running.contains) == true { ensureRunning(session.id) }
+        }
+    }
+
+    /// The machine is reached at another address from now on, over a new connection. What was attached
+    /// to the old one would wait for it forever.
+    func machineMoved(_ id: Machine.ID) {
+        let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver }.keys
+        guard settings.remoteMachinesEnabled, !sessions.isEmpty, let machine = remoteMachines.machine(id) else { return }
+        // The user is right there, in Settings, and can answer.
+        remoteMachines.connect(machine)
+        for session in sessions {
+            // What is on screen of one that has ended is all there is of it.
+            if case .exited? = activities[session]?.status { continue }
+            letGoOfRemoteSession(session)
+            // The others follow once it is connected.
+            if sessionIDsOnScreen.contains(session) { ensureRunning(session) }
+        }
+    }
+
+    /// Without ending it.
+    private func letGoOfRemoteSession(_ id: Session.ID) {
+        dropRemote(id)
+        eventTasks.removeValue(forKey: id)?.cancel()
+        terminals.removeValue(forKey: id)?.close()
     }
 
     // MARK: Starting
@@ -91,9 +120,11 @@ extension AppModel {
     /// nothing special, so every step can be taken again.
     private func show(_ id: Session.ID, on machine: Machine, at place: RemotePath, through relay: RemoteTerminalRelay, launch: Int?) async {
         let connection = remoteMachines.connection(to: machine)
-        for await system in Observations({ connection.system }) {
+        while true {
+            for await system in Observations({ connection.system }) where system != nil { break }
             guard !Task.isCancelled else { return }
-            guard let system, let remote = connection.remote else { continue }
+            guard let system = connection.system else { continue }
+            guard let remote = connection.remote else { return }
             do {
                 let sessionID = try await runningSession(of: id, on: remote, system: system, at: place)
                 let terminal = try await remote.attachTerminal(sessionID, size: try await relay.size(), theme: terminalTheme)
@@ -105,15 +136,14 @@ extension AppModel {
                 return
             } catch is CancellationError {
                 return
-            } catch RemoteError.notConnected {
-                continue
+            } catch let error as RemoteError where error == .notConnected || error.isWorthRetrying {
+                // What was asked fails a moment before the machine counts as disconnected.
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
             } catch {
                 // The connection can also have been what failed, under whatever name.
                 guard connection.system != nil else { continue }
                 guard !Task.isCancelled, launch == launchGenerations[id] else { return }
-                dropRemote(id)
-                eventTasks.removeValue(forKey: id)?.cancel()
-                terminals.removeValue(forKey: id)?.close()
+                letGoOfRemoteSession(id)
                 return failRemotely(id, error.localizedDescription)
             }
         }
@@ -240,9 +270,7 @@ extension AppModel {
     /// Takes a session back that another Mac has open.
     func reclaimRemoteSession(_ id: Session.ID) {
         guard remoteSessions[id]?.stage == .takenOver else { return }
-        dropRemote(id)
-        eventTasks.removeValue(forKey: id)?.cancel()
-        terminals.removeValue(forKey: id)?.close()
+        letGoOfRemoteSession(id)
         ensureRunning(id)
     }
 

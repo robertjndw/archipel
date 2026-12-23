@@ -451,6 +451,7 @@ final class AppModel {
         refreshGitStatus(lookingUpPullRequests: true)
         startGitWatching()
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
+        remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
         connectMachinesInUse()
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
@@ -1499,8 +1500,12 @@ final class AppModel {
         if worktree.path.isRemote {
             // Only asked when it matters. A row can leave the sidebar without a connection, but a folder
             // must not count as deleted because nobody could be asked.
-            folderExists = deleteFolder ? try await !RemoteFolderListing.existing([worktree.path]).isEmpty : true
-            isGone = !folderExists
+            let parent = worktree.path.deletingLastPathComponent()
+            let there = deleteFolder ? try await RemoteFolderListing.existing([worktree.path, parent]) : [worktree.path]
+            folderExists = there.contains(worktree.path)
+            // Without the folder that held it, it is more likely on a disk that isn't mounted there. As
+            // below, its record has to stay then.
+            isGone = !folderExists && there.contains(parent)
         } else {
             folderExists = FileManager.default.fileExists(atPath: worktree.path.path(percentEncoded: false))
             // Missing is not the same as deleted: on an unmounted volume the worktree is all still there.

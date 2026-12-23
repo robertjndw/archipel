@@ -19,6 +19,8 @@ final class RemoteMachineStore {
     private(set) var homes: [Machine.ID: URL] = [:]
     /// Runs with every new connection, once commands can be run on the machine.
     @ObservationIgnored var onConnected: (Machine.ID) -> Void = { _ in }
+    /// Runs when a machine got another address.
+    @ObservationIgnored var onMoved: (Machine.ID) -> Void = { _ in }
 
     /// Sessions the user closed whose machine has not confirmed it, by machine. Kept on disk, or an
     /// agent closed while offline would work on unseen after the app was quit.
@@ -83,6 +85,7 @@ final class RemoteMachineStore {
         guard let index = machines.firstIndex(where: { $0.id == id }), machines[index].destination != destination else { return }
         dropConnection(id)
         machines[index].destination = destination
+        onMoved(id)
     }
 
     /// Only takes it out of the list. The helper is removed through its connection before this.
