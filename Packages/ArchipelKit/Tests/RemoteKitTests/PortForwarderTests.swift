@@ -228,6 +228,18 @@ private struct Played {
         #expect(ports == [wanted])
     }
 
+    /// Whoever looks for servers of this Mac has to leave these out.
+    @Test func knowsWhichPortsHereAreNoServersOfThisMac() async throws {
+        let played = try await Played()
+        let occupant = try #require(Occupant("127.0.0.1"))
+        let free = Occupant.freePort()
+        let moved = try await played.forwarder.open(occupant.port, for: played.owner)
+        _ = try await played.forwarder.open(free, for: played.owner)
+        #expect(played.forwarder.localPorts == [moved, free])
+        played.forwarder.retain(only: [])
+        #expect(played.forwarder.localPorts.isEmpty)
+    }
+
     @Test func closesWithItsLastOwner() async throws {
         let played = try await Played()
         let port = Occupant.freePort()

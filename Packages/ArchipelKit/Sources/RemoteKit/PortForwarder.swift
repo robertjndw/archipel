@@ -72,6 +72,9 @@ public final class PortForwarder: Sendable {
         }
     }
 
+    /// The ports of this Mac that lead to the machine at the moment.
+    public var localPorts: Set<Int> { state.withLock { Set($0.listeners.values.map(\.entry.port)) } }
+
     private func openNow(_ port: Int, for owner: UUID, round: Int) throws -> Int {
         let known = state.withLock { state in
             state.listeners[port]?.owners.insert(owner)

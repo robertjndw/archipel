@@ -65,6 +65,11 @@ extension AppModel {
         }
     }
 
+    /// The ports of this Mac that lead to a machine.
+    var forwardedPorts: Set<Int> {
+        remoteMachines.connections.values.reduce(into: []) { $0.formUnion($1.remote?.ports.localPorts ?? []) }
+    }
+
     /// Disconnecting a machine closes its ports here. The pages that are open in tabs get theirs back
     /// with the next connection, or not even Reload would find the server again.
     func reopenPorts(of id: Machine.ID) {

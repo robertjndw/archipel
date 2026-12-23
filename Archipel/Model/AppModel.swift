@@ -471,7 +471,8 @@ final class AppModel {
         watchSessionInteraction()
         devServers.start(terminals: { [weak self] in self?.terminals ?? [:] },
                            remote: { [weak self] in self?.remotePlace(of: $0) },
-                           processIDs: { [weak self] in self?.resources.processIDs ?? [:] })
+                           processIDs: { [weak self] in self?.resources.processIDs ?? [:] },
+                           forwardedPorts: { [weak self] in self?.forwardedPorts ?? [] })
         resources.onScan = { [weak self] in self?.reconcileDetectedAgents() }
         resources.start { [weak self] in self?.resourceSources() ?? [:] }
         terminalApp?.acceptsDroppedText = { [weak self] in !(self?.isInternalDragPayload($0) ?? false) }
