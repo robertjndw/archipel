@@ -156,6 +156,48 @@ extension RemoteMachine.Phase {
         machine.disconnect()
     }
 
+    /// Its last words can be asked for after the exit, so its link still knows it then. Nothing may
+    /// be left of it once it is ended, as the connection can last for days.
+    @Test(arguments: [true, false]) func anEndedSessionIsLetGoOfWhileTheConnectionLasts(isRefused: Bool) async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts)
+        machine.connect()
+        let helper = try await attempts.accept()
+        try await reach(machine, "connected", \.isConnected)
+
+        func attach(_ id: String) async throws -> (RemoteStdio, UInt32) {
+            let attaching = Task { try await machine.attachStdio(id) }
+            let list = try await helper.next(.list).channel
+            helper.send(.listOK, list, json: #"{"sessions":[{"id":"\#(id)","kind":"stdio","running":true,"attached":false,"meta":"","out_end":0,"out_held":0}]}"#)
+            let channel = try await helper.next(.attach).channel
+            helper.send(.attachOK, channel, json: #"{"kind":"stdio","window":100,"in_next":0}"#)
+            return (try await attaching.value, channel)
+        }
+        var (session, channel): (RemoteStdio?, UInt32) = try await attach("one")
+        weak let left = session?.channel
+        helper.send(.exit, channel, json: #"{"code":0,"out_end":0}"#)
+        try await eventually("it ended") { [session] in session?.end != nil }
+        // Another one comes in the meantime.
+        _ = try await attach("two")
+        let words = Task { [session] in try await session?.stderrTail() }
+        _ = try await helper.next(.stderrTail)
+        helper.send(.stderrTail, channel, Data("bye".utf8))
+        #expect(try await words.value == "bye")
+
+        let ending = Task { try await machine.endSession("one") }
+        let kill = try await helper.next(.kill).channel
+        if isRefused {
+            helper.send(.err, kill, json: #"{"code":"NoSuchSession","message":""}"#)
+        } else {
+            helper.send(.exit, kill, json: #"{"code":0,"out_end":0}"#)
+        }
+        try await ending.value
+        session = nil
+        try await eventually("nothing holds it") { left == nil }
+        #expect(machine.phase.isConnected)
+        machine.disconnect()
+    }
+
     @Test func disconnectingEndsTheWaitingToo() async throws {
         let attempts = Attempts()
         let machine = machine(attempts, delay: .seconds(3600))

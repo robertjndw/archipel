@@ -28,7 +28,8 @@ struct FIFO<Element: Sendable>: Sendable {
     mutating func dropFirst(_ n: Int) {
         head += min(max(n, 0), count)
         guard head == storage.count || (head > 64 && head > storage.count / 2) else { return }
-        storage.removeSubrange(..<head)
+        // Otherwise one big prompt or paste would keep its memory for as long as the session is open.
+        if head == storage.count, storage.capacity > 4096 { storage = [] } else { storage.removeSubrange(..<head) }
         head = 0
     }
 

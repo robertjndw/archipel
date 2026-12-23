@@ -228,7 +228,10 @@ public final class RemoteMachine {
     }
 
     /// The same as a transport for `ACPKit`. Closing it ends the agent.
-    public func attachAgent(_ id: String, window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
+    ///
+    /// The larger `window` is for loading a long conversation from a machine that is far away, which
+    /// gets no further than one window in each round trip. A terminal's is small so that Ctrl-C is quick.
+    public func attachAgent(_ id: String, window: Int = 1 << 20) async throws -> RemoteStdioTransport {
         let stdio = try await attachStdio(id, window: window)
         return RemoteStdioTransport(stdio) { [weak self] in _ = try? await self?.endSession(id) }
     }
@@ -238,7 +241,7 @@ public final class RemoteMachine {
     ///
     /// Throws `refused` when that isn't possible because the agent is gone or has said or heard
     /// something the journal doesn't have. Trying again won't help then.
-    public func attachAgent(recordedIn journal: ACPJournal, after recording: ACPRecording = ACPRecording(), window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
+    public func attachAgent(recordedIn journal: ACPJournal, after recording: ACPRecording = ACPRecording(), window: Int = 1 << 20) async throws -> RemoteStdioTransport {
         let id = journal.agent
         let start = recording.receivedEnd
         guard let session = try await sessions().first(where: { $0.id == id && $0.kind == .stdio }) else {
@@ -254,7 +257,8 @@ public final class RemoteMachine {
 
     private func attach(_ channel: SessionChannel) async throws {
         let link = try liveLink()
-        channels.removeAll { $0.end != nil }
+        // The ones held are for `endSession` to let go of.
+        channels.removeAll { $0.end != nil && !$0.isHeldAfterExit }
         channels.append(channel)
         channel.attach(to: link)
         do {
@@ -277,13 +281,20 @@ public final class RemoteMachine {
             doomed.remove(id)
             let exit = try Wording.decode(ExitMessage.self, from: answer).exit
             attached.forEach { $0.finish(.exited(exit)) }
+            forget(attached)
         } catch let error as RemoteError {
             // Tried again on the next connection only if the machine never answered.
             guard case let .refused(code, _) = error else { throw error }
             doomed.remove(id)
             attached.forEach { $0.finish(.lost(error)) }
+            forget(attached)
             guard ["NoSuchSession", "SessionDied"].contains(code) else { throw error }
         }
+    }
+
+    private func forget(_ ended: [SessionChannel]) {
+        ended.forEach { $0.release() }
+        channels.removeAll { channel in ended.contains { $0 === channel } }
     }
 
     // MARK: Leaving

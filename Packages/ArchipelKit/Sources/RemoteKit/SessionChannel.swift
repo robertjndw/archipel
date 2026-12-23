@@ -198,6 +198,24 @@ final class SessionChannel: LinkChannel {
         if case let .lost(error) = end { ready.settle(.failure(error)) } else { ready.settle(.failure(RemoteError.sessionEnded)) }
     }
 
+    /// Whether an exited program's last words can still be asked for, until `release()`.
+    var isHeldAfterExit: Bool {
+        kind == .stdio && state.withLock { $0.exitLink.map { !$0.isClosed } ?? false }
+    }
+
+    /// Call when the machine has forgotten the session. An exited one stays known to its link until
+    /// then, and would for as long as the connection lasts.
+    func release() {
+        let stderr: Promise<Data>? = state.withLock { state in
+            guard state.end != nil else { return nil }
+            state.exitLink?.forget(state.channel)
+            state.exitLink = nil
+            defer { state.stderrWaiter = nil }
+            return state.stderrWaiter
+        }
+        stderr?.settle(.failure(RemoteError.sessionEnded))
+    }
+
     // MARK: From the session
 
     func received(_ frame: Frame, on link: Link) throws(RemoteError) {
