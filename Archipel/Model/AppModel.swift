@@ -1938,6 +1938,8 @@ final class AppModel {
             state = activity.backgroundTasks == 1 ? String(localized: "it is running a background task") : String(localized: "it is running background tasks")
         } else if let command = foregroundCommand(of: id) {
             state = String(localized: "\(command) is running")
+        } else if let unseen = unseenWork(of: session) {
+            state = unseen
         } else {
             return nil
         }

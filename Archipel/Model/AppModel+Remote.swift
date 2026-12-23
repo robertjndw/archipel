@@ -229,6 +229,19 @@ extension AppModel {
         }
     }
 
+    /// Whether what a session or a run does carries on while this Mac is asleep or off.
+    func goesOnWithoutThisMac(_ id: UUID) -> Bool {
+        workspace.worktree(containing: id)?.path.isRemote == true
+    }
+
+    /// What the program of a session that isn't shown was last seen doing. Nobody knows whether it
+    /// still is, so ending it should ask.
+    func unseenWork(of session: Session) -> String? {
+        guard remoteSessions[session.id]?.stage != .shown, let last = session.remoteID.flatMap(remoteMachines.lastSeen) else { return nil }
+        if last.asks != nil { return String(localized: "it may be waiting for you") }
+        return last.isWorking ? String(localized: "it may still be working") : nil
+    }
+
     /// Runs with every change of a session's status.
     func noteRemoteStatus(_ activity: SessionActivity, of id: Session.ID) {
         guard let state = remoteSessions[id], state.stage == .shown, let session = workspace.session(id: id)?.remoteID else { return }
@@ -272,6 +285,16 @@ extension AppModel {
         guard remoteSessions[id]?.stage == .takenOver else { return }
         letGoOfRemoteSession(id)
         ensureRunning(id)
+    }
+
+    /// Looks for the program of a session that couldn't be shown, and starts one only if it is gone.
+    /// False when there is nothing to look for, or the user wants to start over.
+    func showAgain(_ id: Session.ID, fresh: Bool) -> Bool {
+        let hasProgram = workspace.session(id: id)?.remoteID != nil
+        guard RemoteRetry(hasProgram: hasProgram, failed: launchFailures[id] != nil, fresh: fresh) == .showAgain else { return false }
+        tearDown(id, restarting: true)
+        ensureRunning(id)
+        return true
     }
 
     // MARK: Ending
