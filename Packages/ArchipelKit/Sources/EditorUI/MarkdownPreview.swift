@@ -1,4 +1,5 @@
 import AppKit
+import RemoteFolderKit
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
@@ -205,13 +206,16 @@ enum PreviewNavigation {
             // `//elsewhere/etc/hosts` resolves to this scheme with another host. The path alone
             // would then name a local file the link never spelled out.
             guard PreviewScheme.hasOwnAuthority(url) else { return .cancel }
-            return .open(PreviewScheme.fileURL(for: url))
+            guard let file = PreviewScheme.fileURL(for: url, from: documentURL) else { return .cancel }
+            return .open(file)
         }
         return HTMLSanitizer.scriptSchemes.contains(scheme) ? .cancel : .open(url)
     }
 }
 
-/// `archipel-preview://local/<absolute path>` stands for that file on disk.
+/// `archipel-preview://local/<absolute path>` stands for that file on disk. In a preview of a file on
+/// another machine it stands for the file there, however the path is spelled: `/etc/hosts`, and what
+/// enough `../` make of a path with the machine in it, name nothing on this Mac.
 enum PreviewScheme {
     static let name = "archipel-preview"
     static let host = "local"
@@ -228,7 +232,9 @@ enum PreviewScheme {
         // Relative image and link paths resolve against the file and are served from disk here.
         // A file URL as the base would only reach the file's own folder, not `../images`.
         if let scheme = URLScheme(name) {
-            configuration.urlSchemeHandlers[scheme] = Handler(root: servedRoot(for: fileURL, root: root), document: fileURL)
+            configuration.urlSchemeHandlers[scheme] = Handler(
+                root: fileURL.isRemote ? root ?? fileURL.deletingLastPathComponent() : servedRoot(for: fileURL, root: root), document: fileURL
+            )
         }
         return configuration
     }
@@ -251,6 +257,25 @@ enum PreviewScheme {
 
     static func fileURL(for url: URL) -> URL {
         URL(filePath: url.path(percentEncoded: false))
+    }
+
+    /// The file a link in the preview of `documentURL` names. Nil when that is none on its machine.
+    static func fileURL(for url: URL, from documentURL: URL) -> URL? {
+        let document = documentURL.path(percentEncoded: false)
+        guard RemotePath.isRemote(path: document) else { return fileURL(for: url) }
+        guard let machine = RemotePath(pathOfURL: document)?.machine,
+              let place = remotePlace(ofPath: url.path(percentEncoded: false), on: machine)
+        else { return nil }
+        return place.url(isDirectory: false)
+    }
+
+    /// `path` as a path on `machine`, whether it was taken from a remote URL or is written the way the
+    /// machine writes it.
+    static func remotePlace(ofPath path: String, on machine: UUID) -> RemotePath? {
+        let path = SafeFileLookup.lexicallyStandardized(path)
+        guard RemotePath.isRemote(path: path) else { return RemotePath(machine: machine, absolutePath: path) }
+        guard let place = RemotePath(pathOfURL: path), place.machine == machine else { return nil }
+        return place
     }
 
     /// Denies everything and then allows what the preview shows: its own stylesheet, and images
@@ -379,7 +404,7 @@ enum PreviewScheme {
                 Task.detached {
                     do {
                         guard let url = request.url else { throw URLError(.badURL) }
-                        let resource = try resource(for: url)
+                        let resource = try await document.isRemote ? remoteResource(for: url) : resource(for: url)
                         let response = URLResponse(url: url, mimeType: resource.mimeType, expectedContentLength: resource.data.count, textEncodingName: nil)
                         continuation.yield(.response(response))
                         continuation.yield(.data(resource.data))
@@ -408,6 +433,21 @@ enum PreviewScheme {
             let data = try handle.read(upToCount: maximumSize + 1) ?? Data()
             guard data.count <= maximumSize else { throw URLError(.dataLengthExceedsMaximum) }
             return Resource(data: data, mimeType: Self.mimeType(for: file))
+        }
+
+        /// Images only, since the page can load nothing else and asking costs a round trip. The
+        /// machine follows the symlinks and refuses what they lead to outside `root`.
+        func remoteResource(for url: URL) async throws -> Resource {
+            guard PreviewScheme.hasOwnAuthority(url), let machine = RemotePath(document)?.machine,
+                  let file = PreviewScheme.remotePlace(ofPath: url.path(percentEncoded: false), on: machine)?.url(isDirectory: false)
+            else { throw URLError(.noPermissionsToReadFile) }
+            let type = Self.mimeType(for: file)
+            guard type.hasPrefix("image/") else { throw URLError(.noPermissionsToReadFile) }
+            switch try await RemoteFiles.read(file, limit: maximumSize, inside: root) {
+            case .contents(let data, _): return Resource(data: data, mimeType: type)
+            case .tooLarge: throw URLError(.dataLengthExceedsMaximum)
+            case .notAFile, .unchanged: throw URLError(.fileDoesNotExist)
+            }
         }
 
         /// Only images get a type of their own, since images are all the page may load. Anything

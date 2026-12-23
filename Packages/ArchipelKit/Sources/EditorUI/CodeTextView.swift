@@ -261,6 +261,12 @@ final class CodeNSTextView: NSTextView {
 
     /// The app's File > Save menu sends this to the first responder.
     @IBAction func saveDocument(_ sender: Any?) {
+        if let buffer, buffer.isRemote {
+            Task {
+                do { try await buffer.saveRemotely() } catch is SaveConflictError { NSSound.beep() } catch {}
+            }
+            return
+        }
         do {
             try buffer?.save()
         } catch is SaveConflictError {

@@ -22,6 +22,8 @@ public struct InspectorView: View {
     /// With `onPublishBranch`, publishing a branch that has no upstream calls it instead of pushing,
     /// for the host to ask for a name first and push itself.
     /// With `onSuggestCommitMessage`, the commit message field gets a button that fills it in.
+    /// `onTrashRemotely` moves files on another machine to the Trash there and returns those it left
+    /// behind; `root` is the worktree they are in. Without it such files have no Move to Trash.
     /// The Pull Request tab shows while the worktree has one; `pullRequestActions` lets it send
     /// feedback to agents and open links and lines through the host, and without it the tab is read-only.
     public init(
@@ -33,6 +35,7 @@ public struct InspectorView: View {
         onPublishBranch: (() -> Void)? = nil,
         onSuggestCommitMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil,
         onTrash: @escaping (_ urls: [URL]) -> Void = { _ in },
+        onTrashRemotely: ((_ items: [URL], _ root: URL) async throws -> [URL])? = nil,
         onProblem: @escaping (_ message: String) -> Void = { _ in },
         pullRequestActions: PullRequestActions? = nil
     ) {
@@ -42,7 +45,7 @@ public struct InspectorView: View {
         actions = InspectorActions(
             openFile: onOpenFile, openDiff: onOpenDiff, switchBranch: onSwitchBranch, publishBranch: onPublishBranch,
             suggestCommitMessage: onSuggestCommitMessage,
-            didTrash: onTrash, reportProblem: onProblem
+            didTrash: onTrash, trashRemotely: onTrashRemotely, reportProblem: onProblem
         )
     }
 
@@ -310,6 +313,7 @@ struct InspectorActions {
     var suggestCommitMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil
     /// Lets the app close tabs for whatever was just trashed.
     var didTrash: (_ urls: [URL]) -> Void = { _ in }
+    var trashRemotely: ((_ items: [URL], _ root: URL) async throws -> [URL])? = nil
     var reportProblem: (_ message: String) -> Void = { _ in }
 }
 

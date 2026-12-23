@@ -1,4 +1,5 @@
 import AppKit
+import RemoteFolderKit
 import SwiftUI
 import UISupport
 
@@ -36,6 +37,7 @@ private struct FileEditorContent: View {
     let store: FileDocumentStore
     var root: URL?
     var onOpenLink: (URL) -> Void = { PreviewLinkPolicy.openByDefault($0) }
+    @State private var showsSaving = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -63,6 +65,13 @@ private struct FileEditorContent: View {
                     }
                     .transition(.disclosure)
                 }
+                if showsSaving {
+                    VStack(spacing: 0) {
+                        SavingBar()
+                        Divider()
+                    }
+                    .transition(.disclosure)
+                }
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -72,19 +81,29 @@ private struct FileEditorContent: View {
         // there, not on their text, so a second save error replaces the first in place.
         .animation(reduceMotion ? nil : Motion.disclosure, value: buffer.conflict != nil)
         .animation(reduceMotion ? nil : Motion.disclosure, value: buffer.saveError != nil)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: showsSaving)
+        // A save to another machine is over within a round trip as a rule. Only one that takes longer
+        // is worth a word, or the bar would jump with every Cmd-S.
+        .task(id: buffer.isSaving) {
+            if buffer.isSaving { try? await Task.sleep(for: .seconds(2)) }
+            if !Task.isCancelled { showsSaving = buffer.isSaving }
+        }
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear { buffer.beginWatching() }
         .onDisappear { buffer.endWatching() }
         // The watch sees edits; the poll covers a file that comes back after being deleted, which
-        // no watch can see.
-        .refreshing(every: .seconds(2)) { await buffer.reload() }
+        // no watch can see, and everything about a file on another machine.
+        .refreshing(every: .seconds(2)) { await buffer.poll() }
+        .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
+            if RemoteFiles.isAbout(change, buffer.fileURL) { Task { await buffer.reload() } }
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         switch buffer.state {
         case .loading:
-            Color.clear
+            if buffer.isRemote { LateOrbitIndicator() } else { Color.clear }
         case .text:
             if buffer.isMarkdown, buffer.showsPreview {
                 MarkdownPreview(buffer: buffer, root: root, onOpenLink: onOpenLink)
@@ -92,7 +111,7 @@ private struct FileEditorContent: View {
                 CodeTextView(buffer: buffer)
             }
         case .preview:
-            QuickLookPreview(url: buffer.fileURL, revision: buffer.revision)
+            if let url = buffer.previewURL { QuickLookPreview(url: url, revision: buffer.revision) }
         case .missing:
             ContentUnavailableView(
                 "File Deleted",
@@ -101,11 +120,23 @@ private struct FileEditorContent: View {
             )
         case .unreadable(let message):
             ContentUnavailableView("Can't Open File", systemImage: "exclamationmark.triangle", description: Text(message))
+        case .unreachable(let message):
+            ContentUnavailableView(
+                "Can't Reach the Machine",
+                systemImage: "network.slash",
+                description: Text("\(message) The file shows up here once the machine answers.")
+            )
         case .tooLarge(let size):
             ContentUnavailableView {
                 Label("File Too Large", systemImage: "doc.text.magnifyingglass")
             } description: {
-                Text("\(buffer.name) is \(size.formatted(.byteCount(style: .file))). Files over \(TextBuffer.maximumTextSize.formatted(.byteCount(style: .file))) open in their default app.")
+                let limit = buffer.sizeLimit.formatted(.byteCount(style: .file))
+                let size = size.formatted(.byteCount(style: .file))
+                if buffer.isRemote {
+                    Text("\(buffer.name) is \(size). Files over \(limit) on another machine aren't shown.")
+                } else {
+                    Text("\(buffer.name) is \(size). Files over \(limit) open in their default app.")
+                }
             } actions: {
                 openInDefaultApp
             }
@@ -113,7 +144,12 @@ private struct FileEditorContent: View {
             ContentUnavailableView {
                 Label("Lines Too Long", systemImage: "text.alignleft")
             } description: {
-                Text("\(buffer.name) has a line of \(length.formatted()) characters, probably minified. Files with lines over \(TextBuffer.maximumLineLength.formatted()) characters open in their default app.")
+                let limit = TextBuffer.maximumLineLength.formatted()
+                if buffer.isRemote {
+                    Text("\(buffer.name) has a line of \(length.formatted()) characters, probably minified. Files with lines over \(limit) characters aren't shown.")
+                } else {
+                    Text("\(buffer.name) has a line of \(length.formatted()) characters, probably minified. Files with lines over \(limit) characters open in their default app.")
+                }
             } actions: {
                 openInDefaultApp
             }
@@ -128,14 +164,18 @@ private struct FileEditorContent: View {
         }
     }
 
+    @ViewBuilder
     private var openInDefaultApp: some View {
-        // A script, an executable or an app bundle would run rather than open, and the file may
-        // come from a clone nobody has read. Those are shown in Finder, and the button says so.
-        Button(ExternalFileOpen.runsCodeWhenOpened(buffer.fileURL) ? "Show in Finder" : "Open in Default App") {
-            ExternalFileOpen.openOrReveal(buffer.fileURL)
+        // There is nothing on this Mac to open for a file on another machine.
+        if !buffer.isRemote {
+            // A script, an executable or an app bundle would run rather than open, and the file may
+            // come from a clone nobody has read. Those are shown in Finder, and the button says so.
+            Button(ExternalFileOpen.runsCodeWhenOpened(buffer.fileURL) ? "Show in Finder" : "Open in Default App") {
+                ExternalFileOpen.openOrReveal(buffer.fileURL)
+            }
+                .buttonStyle(.glass)
+                .controlSize(.large)
         }
-            .buttonStyle(.glass)
-            .controlSize(.large)
     }
 }
 
@@ -188,6 +228,21 @@ private struct ConflictBar: View {
                 .buttonStyle(.glass)
                 .help("Your next save overwrites the file on disk")
         }
+    }
+}
+
+private struct SavingBar: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            OrbitIndicator()
+                .controlSize(.small)
+            Text("Saving on the machine…")
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 }
 
@@ -327,5 +382,9 @@ private func previewEditor(_ buffer: TextBuffer) -> some View {
 
 #Preview("Unreadable") {
     previewEditor(.previewSample(url: PreviewSamples.url("Sources"), state: .unreadable("This is a folder.")))
+}
+
+#Preview("Machine Not Connected") {
+    previewEditor(.previewSample(url: sampleURL, state: .unreachable("The machine isn't connected.")))
 }
 #endif

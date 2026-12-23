@@ -9,6 +9,10 @@ import UniformTypeIdentifiers
 /// Buffers are keyed by the file a path leads to, with symlinks resolved. Opened once through a
 /// link and once directly, a file would otherwise get two buffers, and whichever saved last would
 /// silently undo the other's edits.
+///
+/// Where a path on another machine leads only that machine knows, so there two spellings do get two
+/// buffers. What the file has become is checked over there with every save, so the second one ends in
+/// a conflict and undoes nothing.
 @MainActor @Observable
 public final class FileDocumentStore {
     /// The files with unsaved changes, each under the first path it was opened by that is still open. That is the
@@ -30,13 +34,45 @@ public final class FileDocumentStore {
         return dirty.contains(buffer.url)
     }
 
+    /// The files whose text is on its way to another machine. They count as dirty until it confirms.
+    public var savingURLs: Set<URL> {
+        let dirty = dirtyURLs
+        guard !dirty.isEmpty else { return [] }
+        return Set(buffers.values.filter { dirty.contains($0.url) && $0.isSaving }.map(\.url))
+    }
+
     /// Does nothing when the file is not open or has no unsaved changes. Throws without writing when
     /// the file changed on disk underneath the edits and the user has not chosen to overwrite it.
+    ///
+    /// Saving to another machine only starts here. The file stays dirty until that is done, and what
+    /// goes wrong shows in the editor. Whoever has to know uses `saveAndWait`.
     public func save(_ url: URL) throws {
         try buffers[key(for: url)]?.save()
     }
 
-    /// Saves every dirty buffer it can, then reports the first failure.
+    /// Like `save`, and returns once the file is saved wherever it is. Cancelling the task does not
+    /// stop a save.
+    public func saveAndWait(_ url: URL) async throws {
+        guard let buffer = buffers[key(for: url)] else { return }
+        if buffer.isRemote { try await buffer.saveRemotely() } else { try buffer.save() }
+    }
+
+    /// Saves every dirty buffer it can, then reports the first failure. Before quitting, wait for this.
+    public func saveAllAndWait() async throws {
+        let dirty = buffers.values.filter { dirtyURLs.contains($0.url) }.sorted { $0.url.path < $1.url.path }
+        // All at once, or every file would add a round trip.
+        let saves = dirty.map { buffer in
+            Task { if buffer.isRemote { try await buffer.saveRemotely() } else { try buffer.save() } }
+        }
+        var firstError: (any Error)?
+        for save in saves {
+            if case .failure(let error) = await save.result { firstError = firstError ?? error }
+        }
+        if let firstError { throw firstError }
+    }
+
+    /// Saves every dirty buffer it can, then reports the first failure. A file on another machine is
+    /// one, since nothing is saved there yet: the caller could be about to quit.
     public func saveAll() throws {
         var firstError: Error?
         let dirty = buffers.values.filter { dirtyURLs.contains($0.url) }
@@ -48,6 +84,7 @@ public final class FileDocumentStore {
             }
         }
         if let firstError { throw firstError }
+        if let pending = dirty.first(where: \.isRemote) { throw SaveUnderWayError(fileName: pending.name) }
     }
 
     /// Reverts the buffer to what is on disk.
@@ -58,7 +95,7 @@ public final class FileDocumentStore {
     /// The app calls this when the last tab showing `url` closes. The buffer goes with the last
     /// path it was opened by: tabs that reached the same file another way are still using it.
     public func close(_ url: URL) {
-        let closed = url.standardizedFileURL
+        let closed = Self.standardized(url)
         let key = keys.removeValue(forKey: closed) ?? key(for: url)
         guard let buffer = buffers[key] else { return }
         // Sorted so the same tabs always leave the buffer under the same name.
@@ -96,7 +133,7 @@ public final class FileDocumentStore {
     }
 
     func buffer(for url: URL) -> TextBuffer {
-        let opened = url.standardizedFileURL
+        let opened = Self.standardized(url)
         let key = key(for: opened)
         keys[opened] = key
         if let buffer = buffers[key] { return buffer }
@@ -111,8 +148,23 @@ public final class FileDocumentStore {
     }
 
     private func key(for url: URL) -> URL {
-        let standardized = url.standardizedFileURL
-        return keys[standardized] ?? standardized.resolvingSymlinksInPath()
+        let standardized = Self.standardized(url)
+        return keys[standardized] ?? (standardized.isRemote ? standardized : standardized.resolvingSymlinksInPath())
+    }
+
+    /// Never looks at this Mac's disk for a path on another machine.
+    private static func standardized(_ url: URL) -> URL {
+        guard url.isRemote else { return url.standardizedFileURL }
+        return (RemotePath(url) ?? RemotePath(pathOfURL: url.path(percentEncoded: false)))?.url(isDirectory: false) ?? url
+    }
+}
+
+/// What `saveAll` throws for a file it can't wait for.
+struct SaveUnderWayError: LocalizedError, Equatable {
+    var fileName: String
+
+    var errorDescription: String? {
+        String(localized: "\(fileName) is still being saved on its machine.")
     }
 }
 
@@ -126,6 +178,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         case preview
         case missing
         case unreadable(String)
+        /// Nothing could be loaded yet because its machine didn't answer.
+        case unreachable(String)
         case tooLarge(Int64)
         /// Text whose longest line is this many UTF-16 units, over `maximumLineLength`.
         case lineTooLong(Int)
@@ -153,7 +207,10 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     let fileURL: URL
     let grammar: String?
     private(set) var state = State.loading
+    /// Also while a save to another machine is under way: until it confirms, the text here is the
+    /// only copy known to exist.
     private(set) var isDirty = false
+    private(set) var isSaving = false
     /// Set when the file changed on disk while the buffer had unsaved edits.
     private(set) var conflict: Conflict?
     var saveError: String?
@@ -182,6 +239,23 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     @ObservationIgnored private var watcher: FileWatcher?
     @ObservationIgnored private var watchCount = 0
     @ObservationIgnored private let onDirtyChange: (Bool) -> Void
+    /// A buffer that lost its place in the store can still have a save under way, and must not report
+    /// for the one that took its place.
+    @ObservationIgnored private var isClosed = false
+
+    /// What is on the other machine, for a file there. `fingerprint` is then unused.
+    @ObservationIgnored private var remoteFingerprint: RemoteFiles.Fingerprint?
+    /// What Quick Look shows of a file on another machine.
+    private var download: RemoteDownload?
+    @ObservationIgnored private let check = RemoteCheck()
+    @ObservationIgnored private var lastSave: Task<Void, any Error>?
+    @ObservationIgnored private var pendingSaves = 0 {
+        didSet { if isSaving != (pendingSaves > 0) { isSaving = pendingSaves > 0 } }
+    }
+    /// Texts whose save never got an answer. Finding one of them over there is no conflict.
+    @ObservationIgnored private var unconfirmedTexts: [String] = []
+    /// The text the user went back to while a save was under way.
+    @ObservationIgnored private var discardedTo: String?
 #if DEBUG
     /// Preview samples have no file behind them, so a reload would only turn them into "missing".
     @ObservationIgnored fileprivate var isPreviewSample = false
@@ -199,13 +273,18 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     var name: String { url.lastPathComponent }
     var text: String { textStorage.string }
     var isMarkdown: Bool { grammar == "markdown" }
+    var isRemote: Bool { fileURL.isRemote }
+    /// The file for Quick Look, on this Mac in any case. Nil for a remote one that isn't there yet.
+    var previewURL: URL? { isRemote ? download?.file : fileURL }
+    /// What `State.tooLarge` is over.
+    var sizeLimit: Int64 { isRemote ? Int64(Self.remoteLimit(for: fileURL)) : Self.maximumTextSize }
 
     // MARK: Watching
 
     /// Views call this while they are visible; the buffer watches the file as long as one does.
     func beginWatching() {
         watchCount += 1
-        guard watcher == nil else { return }
+        guard watcher == nil, !isRemote else { return }
         let watcher = FileWatcher(url: fileURL) { [weak self] in
             Task { await self?.reload() }
         }
@@ -221,6 +300,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     }
 
     fileprivate func close() {
+        isClosed = true
         watcher?.stop()
         watcher = nil
     }
@@ -233,6 +313,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 #if DEBUG
         if isPreviewSample { return }
 #endif
+        if isRemote { return await check.run(isUrgent: true) { try await self.lookOnMachine() } }
         generation += 1
         let current = generation
         watcher?.rearm()
@@ -240,10 +321,27 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         guard current == generation, let result else { return }
         fingerprint = result.fingerprint
         revision += 1
+        show(result.content)
+    }
 
-        switch result.content {
+    /// The regular look while a view shows the file. On another machine it is left out when the last
+    /// ones failed.
+    func poll() async {
+        guard isRemote else { return await reload() }
+#if DEBUG
+        if isPreviewSample { return }
+#endif
+        await check.run(isUrgent: false) { try await self.lookOnMachine() }
+    }
+
+    private func show(_ content: Content) {
+        switch content {
         case .text(let text, let format):
             if state == .text {
+                if isRemote, unconfirmedTexts.contains(text) || text == textStorage.string {
+                    confirm(text, format: format)
+                    return
+                }
                 if text == savedText {
                     // Only the line endings, BOM or encoding changed. Taking them is what keeps the
                     // next save from quietly turning an agent's CRLF-to-LF rewrite back.
@@ -286,9 +384,11 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
                 // to show yet. Forgetting the fingerprint makes the reload below look at the file
                 // again instead of trusting that the buffer already matches it.
                 fingerprint = nil
+                remoteFingerprint = nil
             }
             replaceFromDisk(savedText, format: format)
         }
+        if pendingSaves > 0 { discardedTo = textStorage.string }
         Task { await reload() }
     }
 
@@ -321,11 +421,9 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     /// `encoding` overrides the file's own for this save and every later one, once it succeeds.
     func save(encoding: (encoding: String.Encoding, hasBOM: Bool)? = nil) throws {
-        do {
-            try fileURL.requireLocal()
-        } catch {
-            saveError = error.localizedDescription
-            throw error
+        if isRemote {
+            Task { try? await saveRemotely(encoding: encoding) }
+            return
         }
         guard state == .text, isDirty || conflict != nil else { return }
         do {
@@ -421,6 +519,195 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         return TextSniffer.decodeWithFormat(data)
     }
 
+    // MARK: On another machine
+
+    /// Saves once the saves before it are done. Edits made in the meantime are not part of it and
+    /// stay dirty. Cancelling the caller leaves the save alone.
+    ///
+    /// Whether the file is still the one the edits were made to is checked by the machine, right
+    /// before it puts the new one in place.
+    func saveRemotely(encoding: (encoding: String.Encoding, hasBOM: Bool)? = nil) async throws {
+        guard pendingSaves > 0 || (state == .text && (hasEdits || conflict != nil)) else { return }
+        let previous = lastSave
+        pendingSaves += 1
+        updateDirty()
+        let save = Task {
+            defer {
+                pendingSaves -= 1
+                if pendingSaves == 0 { discardedTo = nil }
+                updateDirty()
+            }
+            _ = await previous?.result
+            try await replaceOnMachine(encoding: encoding)
+        }
+        lastSave = save
+        try await save.value
+    }
+
+    private func replaceOnMachine(encoding: (encoding: String.Encoding, hasBOM: Bool)?) async throws {
+        guard state == .text, hasEdits || conflict != nil else { return }
+        // A look that is under way may have read the file before this save and would bring that back.
+        generation += 1
+        let text = textStorage.string
+        do {
+            if let conflict { throw SaveConflictError(fileName: name, conflict: conflict) }
+            // More than once only when the file was touched without anything to lose, see `lookBeforeSaving`.
+            for _ in 0..<3 {
+                var written = format
+                if let encoding {
+                    written.encoding = encoding.encoding
+                    written.hasBOM = encoding.hasBOM
+                }
+                let data = try written.encode(text)
+                if let expected = remoteFingerprint {
+                    do {
+                        remoteFingerprint = try await RemoteFiles.write(data, to: fileURL, expecting: expected)
+                        return confirm(text, format: written)
+                    } catch RemoteFiles.Failure.changed {
+                        // Shown as a conflict below, unless it is none.
+                    }
+                }
+                try await lookBeforeSaving()
+            }
+            throw RemoteFiles.Failure.changed
+        } catch let error as SaveConflictError {
+            refusedSaveCount += 1
+            throw error
+        } catch {
+            if case RemoteFiles.Failure.unconfirmed = error, !unconfirmedTexts.contains(text) { unconfirmedTexts.append(text) }
+            saveError = error.localizedDescription
+            saveFailedOnEncoding = error is TextFileFormat.EncodingError
+            throw error
+        }
+    }
+
+    /// The remote part of `checkForExternalChange`: finds out what the file has become. Throws when the
+    /// save would destroy something.
+    private func lookBeforeSaving() async throws {
+        let reading = try await RemoteFiles.read(fileURL, limit: Int(Self.maximumTextSize))
+        pendingDiskText = nil
+        switch reading {
+        case .contents(let data, let fingerprint):
+            remoteFingerprint = fingerprint
+            let disk = TextSniffer.decodeWithFormat(data)
+            // By bytes: equal strings can still differ in how an accent is written.
+            if let disk, ([savedText] + unconfirmedTexts).contains(where: { $0.utf8.elementsEqual(disk.text.utf8) }) {
+                // Rewritten with the same contents, or an earlier save that did arrive.
+                savedText = disk.text
+                format = disk.format
+                return
+            }
+            pendingDiskText = disk.flatMap { TextSniffer.longestLineLength($0.text) <= Self.maximumLineLength ? $0 : nil }
+            conflict = .changed
+        case .tooLarge(_, let fingerprint), .unchanged(let fingerprint):
+            remoteFingerprint = fingerprint
+            conflict = .changed
+        case .notAFile(let fingerprint):
+            remoteFingerprint = fingerprint
+            conflict = fingerprint.kind == .missing ? .deleted : .changed
+        }
+        if let conflict { throw SaveConflictError(fileName: name, conflict: conflict) }
+    }
+
+    /// `text` is known to be what the machine has.
+    private func confirm(_ text: String, format: TextFileFormat) {
+        self.format = format
+        savedText = text
+        generation += 1
+        conflict = nil
+        pendingDiskText = nil
+        saveError = nil
+        saveFailedOnEncoding = false
+        unconfirmedTexts = []
+        // Discarded while it was on its way, which could not be stopped any more. What is over there
+        // now is what a discarded file shows, unless the user went on typing.
+        if let discardedTo, textStorage.string == discardedTo { replaceFromDisk(text, format: format) }
+        discardedTo = nil
+        updateDirty()
+    }
+
+    private func lookOnMachine() async throws {
+        while pendingSaves > 0, let lastSave { _ = await lastSave.result }
+        generation += 1
+        let current = generation
+        let isLoaded = switch state {
+        case .loading, .unreachable: false
+        default: true
+        }
+        let result: RemoteContent
+        do {
+            result = try await Self.loadRemotely(fileURL, unless: isLoaded ? remoteFingerprint : nil)
+        } catch {
+            guard current == generation else { return }
+            switch error {
+            case RemoteFiles.Failure.changedWhileReading:
+                break
+            case RemoteFiles.Failure.notReadable, is RemoteFolderError:
+                // Edits stay on screen. A save says the same.
+                if !hasEdits {
+                    remoteFingerprint = nil
+                    if state != .unreadable(error.localizedDescription) { state = .unreadable(error.localizedDescription) }
+                }
+            default:
+                // What was loaded before stays, and can be edited without the machine.
+                if !isLoaded, state != .unreachable(error.localizedDescription) { state = .unreachable(error.localizedDescription) }
+            }
+            throw error
+        }
+        guard current == generation else { return }
+        switch result {
+        case .unchanged(let fingerprint):
+            remoteFingerprint = fingerprint
+        case .changed(let content, let fingerprint, let download):
+            remoteFingerprint = fingerprint
+            self.download = download
+            revision += 1
+            show(content)
+        }
+    }
+
+    private enum RemoteContent {
+        case unchanged(RemoteFiles.Fingerprint)
+        case changed(Content, RemoteFiles.Fingerprint, RemoteDownload?)
+    }
+
+    private nonisolated static func remoteLimit(for url: URL) -> Int {
+        isPreviewable(url) ? RemoteDownload.maximumSize : Int(maximumTextSize)
+    }
+
+    @concurrent
+    private nonisolated static func loadRemotely(_ url: URL, unless known: RemoteFiles.Fingerprint?) async throws -> RemoteContent {
+        let isPreviewable = isPreviewable(url)
+        // The rest of those is text as often as not, see `isTextInMediaClothing`.
+        let isSurelyPreviewed = isPreviewable && isRenderedEvenAsText(url)
+        var reading = try await RemoteFiles.read(url, limit: isSurelyPreviewed ? RemoteDownload.maximumSize : Int(maximumTextSize), unless: known)
+        if isPreviewable, !isSurelyPreviewed, case .tooLarge(let head, _) = reading, TextSniffer.isBinary(head) {
+            reading = try await RemoteFiles.read(url, limit: RemoteDownload.maximumSize)
+        }
+        switch reading {
+        case .unchanged(let fingerprint):
+            return .unchanged(fingerprint)
+        case .notAFile(let fingerprint):
+            let state: State = switch fingerprint.kind {
+            case .missing: .missing
+            case .folder: .unreadable(String(localized: "This is a folder."))
+            default: .unreadable(String(localized: "This isn't a regular file."))
+            }
+            return .changed(.other(state), fingerprint, nil)
+        case .tooLarge(_, let fingerprint):
+            return .changed(.other(.tooLarge(fingerprint.size)), fingerprint, nil)
+        case .contents(let data, let fingerprint):
+            if isPreviewable, isSurelyPreviewed || TextSniffer.isBinary(data) {
+                do {
+                    return .changed(.other(.preview), fingerprint, try RemoteDownload(data, name: url.lastPathComponent))
+                } catch {
+                    return .changed(.other(.unreadable(error.localizedDescription)), fingerprint, nil)
+                }
+            }
+            return .changed(content(of: data), fingerprint, nil)
+        }
+    }
+
     // MARK: Editing
 
     nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
@@ -431,12 +718,16 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     private func updateDirty() {
         // Runs on every keystroke. Most edits change the length, which settles it without comparing
         // the whole bridged string; utf16.count of the native saved text is cached after the first call.
-        let dirty = state == .text || state == .loading
-            ? textStorage.length != savedText.utf16.count || textStorage.string != savedText
-            : false
+        let dirty = pendingSaves > 0 || hasEdits
         guard dirty != isDirty else { return }
         isDirty = dirty
-        onDirtyChange(dirty)
+        if !isClosed { onDirtyChange(dirty) }
+    }
+
+    private var hasEdits: Bool {
+        state == .text || state == .loading
+            ? textStorage.length != savedText.utf16.count || textStorage.string != savedText
+            : false
     }
 
     // MARK: Disk
@@ -448,8 +739,6 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     @concurrent
     private nonisolated static func load(_ url: URL, unlessMatching previous: FileFingerprint?) async -> (content: Content, fingerprint: FileFingerprint)? {
-        // Would come out as missing below, which reads as deleted.
-        if url.isRemote { return (.other(.unreadable(RemoteFolderError().localizedDescription)), .missing) }
         guard let fingerprint = FileFingerprint(url) else {
             return previous == nil || previous?.exists == true ? (.other(.missing), .missing) : nil
         }
@@ -464,10 +753,14 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         } catch {
             return (.other(.unreadable(error.localizedDescription)), fingerprint)
         }
-        guard let decoded = TextSniffer.decodeWithFormat(data) else { return (.other(.binary), fingerprint) }
+        return (content(of: data), fingerprint)
+    }
+
+    private nonisolated static func content(of data: Data) -> Content {
+        guard let decoded = TextSniffer.decodeWithFormat(data) else { return .other(.binary) }
         let longest = TextSniffer.longestLineLength(decoded.text)
-        if longest > maximumLineLength { return (.other(.lineTooLong(longest)), fingerprint) }
-        return (.text(decoded.text, decoded.format), fingerprint)
+        if longest > maximumLineLength { return .other(.lineTooLong(longest)) }
+        return .text(decoded.text, decoded.format)
     }
 
     /// Types Quick Look renders better than a text view. SVG and XBM are images to UTType but their
@@ -486,16 +779,21 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     /// as a Keynote presentation, and `.obj`, `.ply`, `.stl`, `.dae` and `.usda` models are plain
     /// text more often than not. So look at the bytes: the real binary formats are full of NULs.
     ///
-    /// Not for images, PDFs, fonts and RTF. Those can pass for text in their first few kilobytes
-    /// (a PDF or RTF header, an ASCII PPM) and are still better off in Quick Look.
+    /// Not for the types of `isRenderedEvenAsText`.
     nonisolated static func isTextInMediaClothing(_ url: URL) -> Bool {
-        let renderedEvenAsText: [UTType] = [.image, .pdf, .font, .rtf]
-        guard let type = UTType(filenameExtension: url.pathExtension),
-              !renderedEvenAsText.contains(where: { type.conforms(to: $0) }),
+        guard UTType(filenameExtension: url.pathExtension) != nil, !isRenderedEvenAsText(url),
               let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         guard let head = try? handle.read(upToCount: TextSniffer.sniffLength) else { return false }
         return !TextSniffer.isBinary(head)
+    }
+
+    /// Images, PDFs, fonts and RTF can pass for text in their first few kilobytes (a PDF or RTF
+    /// header, an ASCII PPM) and are still better off in Quick Look.
+    private nonisolated static func isRenderedEvenAsText(_ url: URL) -> Bool {
+        let types: [UTType] = [.image, .pdf, .font, .rtf]
+        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        return types.contains { type.conforms(to: $0) }
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 import Synchronization
 import SwiftUI
 
@@ -13,6 +14,9 @@ import SwiftUI
 ///   went away, all on the main thread. Symlinks are followed by hand so none can lead there
 ///   either; see `SafeFileLookup`.
 /// - A link only says where the file is. Whoever opens it still decides what is safe to do with it.
+///
+/// - With a `base` on another machine nothing becomes a link. The text means files over there, and one
+///   at the same path here is not the one it means.
 ///
 /// Positions written as `path:line` or `path:line:column` go into the link as a `#L12` or `#L12C3`
 /// fragment, the form GitHub uses.
@@ -35,6 +39,10 @@ public final class MarkdownPathLinker: Sendable {
     static let unsafePrefixes = ["/net", "/Network", "/Volumes", "/home", "/automount", "/System/Volumes", "/dev"]
 
     public convenience init(base: URL?) {
+        if let base, base.isRemote {
+            self.init(base: nil) { _ in false }
+            return
+        }
         let allowing = base.map { SafeFileLookup.spellings(of: $0.path(percentEncoded: false)) } ?? []
         self.init(base: base) { SafeFileLookup.lookUp($0, refusing: Self.unsafePrefixes, allowing: allowing) != nil }
     }
