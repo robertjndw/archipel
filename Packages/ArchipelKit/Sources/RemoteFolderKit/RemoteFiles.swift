@@ -565,3 +565,20 @@ public final class RemoteCheck {
         await task.value
     }
 }
+    /// Which look `running` is. One that was cancelled can end after the next has begun.
+    private var turn = 0
+        turn += 1
+        let current = turn
+                    guard current == turn else { return }
+                } catch where current != turn {
+                    return
+
+    /// Stops the look that is under way, and what it runs on the machine, when nobody wants the answer
+    /// any more. Cancelling the task that called `run` doesn't: another caller may wait for the same look.
+    public func cancel() {
+        guard let running else { return }
+        turn += 1
+        isWantedAgain = false
+        self.running = nil
+        running.cancel()
+    }

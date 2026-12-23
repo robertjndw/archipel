@@ -298,12 +298,16 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         watcher?.stop()
         watcher = nil
     }
+        // It may be fetching megabytes that nobody will see. A text is small, and its edits are better
+        // off when it is known what became of the file.
+        if isRemote, state != .text { check.cancel() }
 
     fileprivate func close() {
         isClosed = true
         watcher?.stop()
         watcher = nil
     }
+        check.cancel()
 
     // MARK: Loading
 
@@ -649,6 +653,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
                     if state != .unreadable(error.localizedDescription) { state = .unreadable(error.localizedDescription) }
                 }
             default:
+            // Stopped because nobody was looking any more, which says nothing about the machine.
+            if Task.isCancelled { throw error }
                 // What was loaded before stays, and can be edited without the machine.
                 if !isLoaded, state != .unreachable(error.localizedDescription) { state = .unreachable(error.localizedDescription) }
             }

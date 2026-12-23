@@ -392,3 +392,28 @@ struct RemoteFilesTests {
         #expect(!RemoteFiles.isAbout(Notification(name: RemoteFiles.didChange, object: UUID() as NSUUID), decoy.remote))
     }
 }
+    @MainActor @Test func aLookThatIsNotWantedAnyMoreIsStopped() async throws {
+        let check = RemoteCheck()
+        let gate = Gate()
+        var wasStopped = false
+        let first = Task {
+            await check.run(isUrgent: false) {
+                await gate.pass()
+                wasStopped = Task.isCancelled
+                try Task.checkCancellation()
+            }
+        }
+        await gate.reached()
+        check.cancel()
+        // The next one waits neither for it nor because it failed.
+        var looks = 0
+        await check.run(isUrgent: false) { looks += 1 }
+        #expect(looks == 1 && !wasStopped)
+        gate.open()
+        await first.value
+        #expect(wasStopped)
+        await check.run(isUrgent: false) { looks += 1 }
+        #expect(looks == 2)
+        check.cancel()
+    }
+
