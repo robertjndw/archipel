@@ -1,4 +1,5 @@
 import ACPKit
+import AgentKit
 import Foundation
 import RemoteFolderKit
 import SandboxKit
@@ -197,6 +198,13 @@ struct LaunchTests {
         let mixed = ClaudeArguments(["--model", "--tools", "Bash", "--effort", "low"])
         #expect(mixed.allowed == ["--effort=low"])
         #expect(mixed.ignored == ["--model", "--tools", "Bash"])
+    }
+
+    @Test func `permission requests name the tools like Claude's own`() throws {
+        for tool in RemoteTool.allCases {
+            let payload = try JSONEncoder().encode(["hook_event_name": "PermissionRequest", "tool_name": tool.fullName])
+            #expect(HookDecoder.decode(source: "claude", payload: payload)?.event == .attentionRequested(.permission, message: tool.rawValue))
+        }
     }
 
     // MARK: Which Claude

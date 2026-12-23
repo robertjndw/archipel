@@ -12,6 +12,7 @@ enum Fixtures {
     static let userPromptSubmit = #"{\#(common), "hook_event_name": "UserPromptSubmit", "prompt": "Write a factorial function"}"#
     static let preToolUse = #"{\#(common), "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_use_id": "toolu_01ABC"}"#
     static let postToolUse = #"{\#(common), "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_response": {}, "tool_use_id": "toolu_01ABC"}"#
+    static let longCommand = "ls " + String(repeating: "a", count: 71)
     static let permissionRequest = #"{\#(common), "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "rm -rf node_modules"}, "permission_suggestions": []}"#
     static func notification(_ type: String) -> String {
         #"{\#(common), "hook_event_name": "Notification", "message": "Claude needs your permission", "title": "Permission needed", "notification_type": "\#(type)"}"#
@@ -123,6 +124,10 @@ struct ClaudeHookDecodingTests {
         (#"{"session_id": "abc", "hook_event_name": "StopFailure", "agent_id": "a1", "error": "rate_limit"}"#, .subagentFinished(id: "a1")),
         // A subagent asking for approval still needs the user.
         (#"{"session_id": "abc", "hook_event_name": "PermissionRequest", "agent_id": "a1", "tool_name": "Bash"}"#, .attentionRequested(.permission, message: "Bash", subagent: "a1")),
+        // The tools for another machine, and those of other servers. 74 columns still fit with the short name.
+        (#"{"session_id": "abc", "hook_event_name": "PermissionRequest", "tool_name": "mcp__remote__Bash", "tool_input": {"command": "\#(Fixtures.longCommand)"}}"#, .attentionRequested(.permission, message: "Bash: \(Fixtures.longCommand)")),
+        (#"{"session_id": "abc", "hook_event_name": "PermissionRequest", "tool_name": "mcp__remote__deploy"}"#, .attentionRequested(.permission, message: "mcp__remote__deploy")),
+        (#"{"session_id": "abc", "hook_event_name": "PermissionRequest", "tool_name": "mcp__db__query"}"#, .attentionRequested(.permission, message: "mcp__db__query")),
     ])
     func subagentEvents(json: String, expected: AgentEvent) throws {
         #expect(try claude(json).event == expected)
