@@ -195,6 +195,52 @@ public enum RemoteFiles {
             } | head -c "$n"
           )
           printf '\000/\000'
+    // MARK: Walking
+
+    private static let skippedFolders = ["node_modules", ".build", "DerivedData"]
+
+    /// The files below `root` as paths relative to it, for a list to search in. `listed` asks git, which
+    /// knows what is ignored. Where that is no use, because the folder is no repository or git isn't
+    /// there, all files count but those in hidden folders and build output, `limit` at most.
+    public static func paths(below root: URL, limit: Int, listed: @Sendable () async throws -> [String]) async throws -> [String] {
+        do {
+            return try await listed()
+        } catch let error where error is CancellationError || error as? RemoteCommandError == .timedOut {
+            throw error
+        } catch {
+            // Anything else that is wrong with the machine or the folder, this runs into as well.
+            return try await walk(root, limit: limit)
+        }
+    }
+
+    /// In one round trip. `find` goes through one folder after the other, so what the machine cuts off
+    /// is cut anywhere, and only what arrived can be cut by depth.
+    public static func walk(_ root: URL, limit: Int) async throws -> [String] {
+        let (machine, places) = try places([root])
+        let bytes = 4 << 20
+        let output = try await run(walkScript, [places[0].absolutePath, String(bytes)] + skippedFolders.flatMap { ["-o", "-name", $0] }, on: machine, answer: bytes)
+        var fields = output.split(separator: 0, omittingEmptySubsequences: false)[...]
+        switch fields.popFirst().map({ String(decoding: $0, as: UTF8.self) }) {
+        case "ok": break
+        case "missing": throw Failure.notFound(places[0].absolutePath)
+        case "denied": throw Failure.notReadable(places[0].absolutePath)
+        default: throw RemoteCommandError.unexpectedAnswer
+        }
+        // Behind the last zero is a name that was cut in two, or nothing.
+        let files = fields.dropLast().compactMap { String(validating: $0.dropFirst(2), as: UTF8.self) }.filter { !$0.isEmpty }
+        guard files.count > limit else { return files.sorted() }
+        func depth(_ path: String) -> Int { path.utf8.count { $0 == UInt8(ascii: "/") } }
+        return files.map { (depth($0), $0) }.sorted { $0 < $1 }.prefix(limit).map(\.1).sorted()
+    }
+
+    /// The folder, how much it may send, and what else not to look into, as words for `find`.
+    private static let walkScript = shared + #"""
+        cd -P -- "$1" 2>/dev/null || { if [ -e "$1" ]; then say denied; else say missing; fi; exit 0; }
+        n=$2; shift 2
+        say ok
+        find . ! -name . -type d \( -name '.*' "$@" \) -prune -o ! -type d -print0 2>/dev/null | head -c "$n"
+        """#
+
         done
         """#
 

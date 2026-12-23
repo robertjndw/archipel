@@ -120,6 +120,35 @@ struct RemoteFilesTests {
         guard case .notAFile(.missing) = try await RemoteFiles.read(url, limit: 100, unless: fourth) else { Issue.record("not noticed"); return }
         guard case .unchanged = try await RemoteFiles.read(url, limit: 100, unless: .missing) else { Issue.record("not known"); return }
     }
+    // MARK: Walking
+
+    @Test func walksAFolderThatGitDoesNotKnow() async throws {
+        struct NoRepository: Error {}
+        let machine = try await PretendMachine()
+        try await machine.sh("mkdir -p d/src/deep d/.git d/node_modules/x 'd/a b'; cd d; echo x > .env; echo x > top; echo x > src/deep/c; echo x > .git/HEAD; echo x > node_modules/x/y; echo x > 'a b/new\nline'; ln -s .. up")
+        let root = try machine.url("d")
+        let all = try await RemoteFiles.paths(below: root, limit: 100) { throw NoRepository() }
+        #expect(all == [".env", "a b/new\nline", "src/deep/c", "top", "up"])
+        // What lies deepest goes first.
+        #expect(try await RemoteFiles.walk(root, limit: 4) == [".env", "a b/new\nline", "top", "up"])
+        #expect(try await RemoteFiles.paths(below: root, limit: 100) { ["from git"] } == ["from git"])
+    }
+
+    /// An empty list would say that the folder is empty.
+    @Test func aFolderThatCannotBeWalkedSaysWhy() async throws {
+        struct Broken: Error {}
+        let machine = try await PretendMachine()
+        try await machine.sh("echo x > f")
+        await #expect(throws: RemoteFiles.Failure.notFound(machine.home + "/nope")) { try await RemoteFiles.walk(machine.url("nope"), limit: 10) }
+        let root = try machine.url()
+        // The walk would take as long again.
+        let before = machine.commands.count
+        await #expect(throws: RemoteCommandError.timedOut) { try await RemoteFiles.paths(below: root, limit: 10) { throw RemoteCommandError.timedOut } }
+        #expect(machine.commands.count == before)
+        machine.disconnect()
+        await #expect(throws: RemoteCommandError.notConnected) { try await RemoteFiles.paths(below: root, limit: 10) { throw Broken() } }
+    }
+
 
     /// The stamp of a file that was only just written proves nothing: it can be written again within
     /// what the clock can tell apart.
