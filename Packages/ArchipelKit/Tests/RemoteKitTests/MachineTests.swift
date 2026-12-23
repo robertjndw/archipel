@@ -67,6 +67,7 @@ import Testing
           LogLevel QUIET
           SendEnv *
           GSSAPIDelegateCredentials yes
+          Compression no
         """, to: "config")
         let ssh = SSH(extraArguments: ["-G", "-F", config.path])
         let launch = ssh.launch(try #require(SSHDestination("x")), command: "true", askpass: [:])
@@ -78,6 +79,7 @@ import Testing
             "port 2222", "requesttty false", "sessiontype default", "stdinnull no", "forkafterauthentication no", "forwardagent no", "forwardx11 no",
             "clearallforwardings yes", "tunnel false", "permitlocalcommand no", "controlmaster false", "stricthostkeychecking ask", "batchmode no",
             "loglevel error", "gssapidelegatecredentials no", "serveraliveinterval 15", "connecttimeout 15",
+            "compression yes",
         ] { #expect(lines.contains(line), "\(line)") }
         #expect(!lines.contains { $0.hasPrefix("controlpath /") || $0.hasPrefix("remotecommand tmux") || $0.contains("forward 999") }, "\(lines)")
     }
