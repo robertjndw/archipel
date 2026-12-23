@@ -33,7 +33,12 @@ final class MachineConnection {
         remote = RemoteMachine(
             machine,
             helpers: Bundle.main.bundleURL.appending(path: "Contents/Resources/remote-helper", directoryHint: .isDirectory),
-            askpass: Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-askpass")
+            askpass: Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-askpass"),
+            environment: {
+                var environment = await LoginEnvironment.resolvedEnvironment()
+                environment["PATH"] = await LoginEnvironment.resolvePATH()
+                return environment
+            }
         ) { [weak self] in await self?.ask($0) }
         #endif
     }

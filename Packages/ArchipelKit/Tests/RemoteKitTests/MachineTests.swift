@@ -70,7 +70,7 @@ import Testing
           Compression no
         """, to: "config")
         let ssh = SSH(extraArguments: ["-G", "-F", config.path])
-        let launch = ssh.launch(try #require(SSHDestination("x")), command: "true", askpass: [:])
+        let launch = ssh.launch(try #require(SSHDestination("x")), command: "true", environment: ProcessInfo.processInfo.environment, askpass: [:])
         #expect(launch.arguments.suffix(3) == ["--", "x", "true"])
         let result = try await runProcess(URL(filePath: launch.executable), launch.arguments, environment: launch.environment)
         #expect(result.status == 0, "\(result.stderr.text)")
@@ -85,8 +85,8 @@ import Testing
     }
 
     @Test func sshSeesOnlyAFewVariables() {
-        let environment = SSH.environment(from: ["HOME": "/h", "USER": "u", "LOGNAME": "u", "SSH_AUTH_SOCK": "/a", "ANTHROPIC_API_KEY": "secret", "LANG": "C"])
-        #expect(environment == ["HOME": "/h", "USER": "u", "LOGNAME": "u", "SSH_AUTH_SOCK": "/a", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
+        let environment = SSH.environment(from: ["HOME": "/h", "USER": "u", "LOGNAME": "u", "SSH_AUTH_SOCK": "/a", "SSH_SK_PROVIDER": "/p", "ANTHROPIC_API_KEY": "secret", "LANG": "C"])
+        #expect(environment == ["HOME": "/h", "USER": "u", "LOGNAME": "u", "SSH_AUTH_SOCK": "/a", "SSH_SK_PROVIDER": "/p", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
     }
 
     @Test func readsWhatSSHSays() {
@@ -98,6 +98,46 @@ import Testing
         #expect(failure("/c: line 1: Bad configuration option: x\n/c: terminating, 1 bad configuration options\n").isWorthRetrying == false)
         #expect(failure("This account is not available", 1) == .helperFailed("This account is not available"))
         #expect(failure("a\u{1B}[31mb\u{202E}c") == .unreachable("a [31mb c"))
+    }
+}
+
+/// With a stand-in for ssh that writes down what it got to see.
+@Suite(.timeLimit(.minutes(1))) struct ConnectorTests {
+    @Test func sshGetsTheShellsEnvironmentAndNothingElseOfIt() async throws {
+        let folder = try ShortFolder()
+        let program = try folder.write("#!/bin/sh\n/usr/bin/env > '\(folder.path)/seen'\nexit 255\n", to: "ssh", executable: true)
+        var connector = Connector(
+            destination: try #require(SSHDestination("x")), setup: HelperSetup(helpers: folder.url), askpass: URL(filePath: "/askpass"),
+            environment: { ["PATH": "/opt/homebrew/bin:/usr/bin", "SSH_AUTH_SOCK": "/agent", "SSH_SK_PROVIDER": "/provider", "GITHUB_TOKEN": "secret"] }
+        )
+        connector.ssh.executable = program.path
+        await #expect(throws: RemoteError.self) { try await connector.connect(asking: nil) {} }
+        let seen = try String(contentsOf: folder.url.appending(path: "seen"), encoding: .utf8).split(separator: "\n").map(String.init)
+        #expect(seen.contains("PATH=/opt/homebrew/bin:/usr/bin") && seen.contains("SSH_AUTH_SOCK=/agent") && seen.contains("SSH_SK_PROVIDER=/provider"))
+        #expect(!seen.contains { $0.contains("secret") || $0.hasPrefix("HOME=") }, "\(seen)")
+    }
+
+    @Test func aTryCalledOffWhileTheShellStartsRunsNothing() async throws {
+        let folder = try ShortFolder()
+        let program = try folder.write("#!/bin/sh\ntouch '\(folder.path)/ran'\n", to: "ssh", executable: true)
+        let shell = Promise<Void>()
+        let asked = Promise<Void>()
+        var connector = Connector(
+            destination: try #require(SSHDestination("x")), setup: HelperSetup(helpers: folder.url), askpass: URL(filePath: "/askpass"),
+            environment: {
+                asked.settle()
+                // Like the real one, which doesn't notice being cancelled.
+                await Task.detached { try? await shell.value() }.value
+                return [:]
+            }
+        )
+        connector.ssh.executable = program.path
+        let connecting = Task { [connector] in try await connector.connect(asking: nil) {} }
+        try await asked.value()
+        connecting.cancel()
+        shell.settle()
+        await #expect(throws: CancellationError.self) { try await connecting.value }
+        #expect(!FileManager.default.fileExists(atPath: folder.path + "/ran"))
     }
 }
 

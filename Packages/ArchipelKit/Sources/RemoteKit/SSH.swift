@@ -32,18 +32,19 @@ struct SSH: Sendable {
         "ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=3",
     ]
 
-    func launch(_ destination: SSHDestination, command: String, askpass: [String: String]) -> Launch {
+    /// `environment` is what the user's shell has. Only a few variables of it get to ssh.
+    func launch(_ destination: SSHDestination, command: String, environment: [String: String], askpass: [String: String]) -> Launch {
         Launch(
             executable: executable,
             arguments: extraArguments + Self.options.flatMap { ["-o", $0] } + ["--", destination.text, command],
-            environment: Self.environment(from: ProcessInfo.processInfo.environment).merging(askpass) { _, new in new }
+            environment: Self.environment(from: environment).merging(askpass) { _, new in new }
         )
     }
 
     /// The config can name variables to send along with `SendEnv`, with wildcards. What is not in
-    /// here cannot be sent. The PATH is for proxy commands.
+    /// here cannot be sent. The PATH is for proxy commands, the last two are where the keys are.
     static func environment(from all: [String: String]) -> [String: String] {
-        var result = all.filter { ["HOME", "USER", "LOGNAME", "PATH", "SSH_AUTH_SOCK"].contains($0.key) }
+        var result = all.filter { ["HOME", "USER", "LOGNAME", "PATH", "SSH_AUTH_SOCK", "SSH_SK_PROVIDER"].contains($0.key) }
         result["PATH"] = result["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         return result
     }
