@@ -43,14 +43,22 @@ extension ChatSession {
             for await event in events {
                 guard inbox.append(event) else { continue }
                 Task { @MainActor [weak self] in
-                    self?.drain(inbox)
+                    let events = inbox.takeAll()
+                    self?.fold(events, from: inbox)
+                    // Also what nobody wants any more. The agent waits for it.
+                    for case let .read(bytes) in events { client.handled(bytes) }
                 }
             }
         }
     }
 
     func drain(_ inbox: EventInbox) {
-        let events = inbox.takeAll()
+        fold(inbox.takeAll(), from: inbox)
+    }
+
+    private func fold(_ all: [ACPEvent], from inbox: EventInbox) {
+        // Most of a long message's pieces come with nothing else, and nothing changes then.
+        let events = all.filter { if case .read = $0 { false } else { true } }
         guard inbox === self.inbox, !events.isEmpty else { return }
 
         // Folded on a uniquely held copy and stored once, so observers see one change per drain
@@ -75,6 +83,7 @@ extension ChatSession {
             BackgroundWork(working).report(since: workBefore, active: activeSubagents, into: &effects)
         }
         transcript = working
+        if transcript.isMissingBeginning, !isHistoryUnavailable { isHistoryUnavailable = true }
         refreshPermissionToolCalls()
         reportTitleAndUsage(into: &effects)
         emit(effects)
@@ -169,7 +178,11 @@ extension ChatSession {
             if transcript.isReplaying { transcript.endReplay() }
             replayEnded()
 
-        case .authStatus, .pastEnded:
+        case let .promptDelivered(sessionId):
+            guard isOwnSession(sessionId), isTurnRunning else { return }
+            promptDelivered()
+
+        case .authStatus, .pastEnded, .read:
             break
 
         case let .recorded(action):
@@ -229,7 +242,7 @@ extension ChatSession {
             transcript.endTurn(nil)
             let prompt = runningPrompt
             endTurnState(transcript: &transcript)
-            if let prompt { pendingRetry = .prompt(prompt) }
+            if let prompt, let blocks = prompt.blocks { pendingRetry = .prompt(blocks, prompt.source) }
             let failure = signInFailure()
             if past != nil {
                 past?.failure = failure
@@ -318,7 +331,10 @@ extension ChatSession {
         if transcript.isReplaying { transcript.endReplay() }
         replayEnded()
         endPast()
-        if isTurnRunning { transcript.endTurn(nil) }
+        if isTurnRunning {
+            takeBackUndeliveredPrompt(transcript: &transcript)
+            transcript.endTurn(nil)
+        }
         endTurnState(transcript: &transcript)
         dropAllRequests(transcript: &transcript)
         // Nothing comes after this, so there is nothing left to catch up with.

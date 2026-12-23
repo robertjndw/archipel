@@ -18,6 +18,8 @@ extension ChatSession {
         var failure: ChatFailure?
         var transcriptBeforeLoad: ChatTranscript?
         var couldNotLoad = false
+        /// The user stopped the turn, and that never got on its way.
+        var hasUnsentStop = false
         /// The queue a stopped or failed turn gave back to the composer. Where that text went after
         /// that is not recorded, but the next prompt most likely has it.
         var returned: [QueuedPrompt] = []
@@ -42,8 +44,6 @@ extension ChatSession {
         var reportedWork = BackgroundWork()
         var reportedRequest: JSONRPCID?
         var reportedTurn = false
-        /// Prompts from before the agent was attached, which it can't have got.
-        var unsent: [QueuedPrompt] = []
     }
 
     enum Continued {
@@ -66,7 +66,7 @@ extension ChatSession {
         }
         guard let found else { return .failed(restoring: existingID) }
 
-        let client = ACPClient(continuing: found.recording)
+        let client = ACPClient(continuing: found.recording, limits: clientLimits)
         let inbox = EventInbox()
         (continuation, journal, self.client, self.inbox) = (found, found.journal, client, inbox)
         past = Past()
@@ -90,7 +90,6 @@ extension ChatSession {
         continuation = nil
         isAttaching = false
         outages += 1
-        catchUp?.unsent = []
         agentProcesses.register(attached.connection, owner: agentProcessOwner)
         connection = attached.connection
         await client.attach(attached.connection.transport, backlog: attached.backlog)
@@ -130,7 +129,11 @@ extension ChatSession {
         emit(effects)
         if isTurnRunning {
             if isCancelling, let configuration { startCancelGrace(configuration.timing.cancelGrace) }
+            if past.hasUnsentStop, let client, let agentSessionID {
+                Task { await client.cancel(sessionId: agentSessionID, note: ACPNote(clears: Self.stopKey)) }
+            }
         } else {
+            if past.hasUnsentStop { journal?.setNote(nil, for: Self.stopKey) }
             // The app was closed between a turn's end and the next prompt, or before a prompt was out.
             sendNextQueuedPrompt()
         }
@@ -142,8 +145,12 @@ extension ChatSession {
         let conversation = isAgentSessionIDConfirmed ? agentSessionID : existingID
         let wasReady = catchUp != nil
         let work = BackgroundWork(transcript)
-        let reported = catchUp
-        queuedPrompts = (reported?.unsent ?? []) + (past?.returned ?? []) + queuedPrompts
+        queuedPrompts = (past?.returned ?? []) + queuedPrompts
+        // Refused until the user signs in, and the agent that would have got it then is gone.
+        if case let .prompt(_, source?) = pendingRetry {
+            transcript.removeLastPrompt()
+            queuedPrompts.insert(source, at: 0)
+        }
         let wasWorking = isTurnRunning || isAwaitingUser
         discardClient()
         transcript.endBackgroundWork()
@@ -198,7 +205,7 @@ extension ChatSession {
             resumePastWaiters()
         case let .replayStarted(sessionId):
             past?.transcriptBeforeLoad = transcript
-            transcript = ChatTranscript()
+            transcript = newTranscript()
             use(session: sessionId, in: &transcript)
             transcript.beginReplay()
         case let .sessionLoaded(_, result):
@@ -210,7 +217,7 @@ extension ChatSession {
             case let .success(setup):
                 transcript.apply(setup)
                 sessionOpened(isConfirmed: true)
-                isHistoryUnavailable = false
+                isHistoryUnavailable = transcript.isMissingBeginning
             case .failure:
                 transcript = previous ?? transcript
                 past?.couldNotLoad = true
@@ -261,7 +268,8 @@ extension ChatSession {
             isTurnRunning = true
             isCancelling = false
             turnCount += 1
-            runningPrompt = request.prompt
+            past?.hasUnsentStop = false
+            runningPrompt = RunningPrompt(source: shown?.prompt.map(Self.prompt), blocks: request.prompt, isSent: true)
 
         case let .cancelSent(sessionId):
             // The connection answered the open requests with it, unless the app died in between.
@@ -317,12 +325,22 @@ extension ChatSession {
             pendingRetry = isAgentSessionIDConfirmed ? agentSessionID.map { .openSession(restoring: $0) } : nil
             if past != nil { past?.failure = signInFailure() } else if phase.isReady { phase = .failed(signInFailure()) }
 
+        case .note(Self.stopKey, let data):
+            past?.hasUnsentStop = data != nil
+            if data != nil, let agentSessionID { foldRecorded(.cancelSent(sessionId: agentSessionID), transcript: &transcript) }
+
+        case .noteCleared(Self.stopKey):
+            past?.hasUnsentStop = false
+
+        case .note(Self.deliveredKey, let data):
+            if let id = runningPrompt?.source?.id, data == Data(id.uuidString.utf8) { runningPrompt?.isDelivered = true }
+
         case let .note(key, data):
             guard let data else {
                 queuedPrompts.removeAll { $0.id.uuidString == key }
                 return
             }
-            guard let prompt = Self.prompt(from: data) else { return }
+            guard let prompt = (try? JSONDecoder().decode(KeptPrompt.self, from: data)).map(Self.prompt) else { return }
             past?.returned = []
             if let index = queuedPrompts.firstIndex(where: { $0.id == prompt.id }) { queuedPrompts[index] = prompt } else { queuedPrompts.append(prompt) }
 
@@ -373,32 +391,58 @@ extension ChatSession {
         var text: String
         var attachments: [URL]
         var displayedAs: String?
+
+        init(_ prompt: QueuedPrompt) {
+            (id, text, attachments, displayedAs) = (prompt.id, prompt.text, prompt.attachments, prompt.displayedAs)
+        }
     }
 
-    /// How a prompt that was sent looks in the transcript. Without a bubble it was sent again.
+    /// How a prompt that was sent looks in the transcript, and what it was made from. Without a bubble
+    /// it was sent again.
     private struct ShownPrompt: Codable {
         var bubble: [ContentBlock]?
+        var prompt: KeptPrompt?
     }
+
+    /// The key of the note that the user stopped the turn. The prompts have their ids for keys.
+    static let stopKey = "stop"
+    /// The key of the note with the id of the last prompt that got where the agent runs.
+    private static let deliveredKey = "delivered"
 
     func keep(_ prompt: QueuedPrompt) {
         guard let journal else { return }
-        let kept = KeptPrompt(id: prompt.id, text: prompt.text, attachments: prompt.attachments, displayedAs: prompt.displayedAs)
-        journal.setNote(try? JSONEncoder().encode(kept), for: prompt.id.uuidString)
+        journal.setNote(try? JSONEncoder().encode(KeptPrompt(prompt)), for: prompt.id.uuidString)
     }
 
     func forget(_ prompt: QueuedPrompt) {
         journal?.setNote(nil, for: prompt.id.uuidString)
     }
 
-    private static func prompt(from data: Data) -> QueuedPrompt? {
-        guard let kept = try? JSONDecoder().decode(KeptPrompt.self, from: data) else { return nil }
+    func promptDelivered() {
+        runningPrompt?.isDelivered = true
+        if let id = runningPrompt?.source?.id { journal?.setNote(Data(id.uuidString.utf8), for: Self.deliveredKey) }
+    }
+
+    /// Call when a turn ends with its agent. A prompt that never got to the other machine goes to the
+    /// front of the queue, which goes back to the composer, and not to both: the transcript says what
+    /// was sent. An app's own prompt has no use there and is left to whoever sent it.
+    func takeBackUndeliveredPrompt(transcript: inout ChatTranscript) {
+        guard configuration?.folder.isRemote == true, let running = runningPrompt, !running.isDelivered, let prompt = running.source,
+              prompt.displayedAs == nil || journal != nil
+        else { return }
+        transcript.removeLastPrompt()
+        queuedPrompts.insert(prompt, at: 0)
+        runningPrompt = nil
+    }
+
+    private static func prompt(_ kept: KeptPrompt) -> QueuedPrompt {
         var prompt = QueuedPrompt(id: kept.id, text: kept.text, attachments: kept.attachments)
         prompt.displayedAs = kept.displayedAs
         return prompt
     }
 
     static func note(showing bubble: [ContentBlock]?, of prompt: QueuedPrompt?) -> ACPNote {
-        ACPNote(data: try? JSONEncoder().encode(ShownPrompt(bubble: bubble)), clears: prompt?.id.uuidString)
+        ACPNote(data: try? JSONEncoder().encode(ShownPrompt(bubble: bubble, prompt: prompt.map(KeptPrompt.init))), clears: prompt?.id.uuidString)
     }
 
     /// Files by name, as the composer shows them.

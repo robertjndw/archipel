@@ -125,7 +125,7 @@ public final class ChatSession {
     @ObservationIgnored var isCheckingSignIn = false
     @ObservationIgnored var pendingRetry: PendingRetry?
     /// The prompt of the running turn, kept so a sign-in can resend it.
-    @ObservationIgnored var runningPrompt: [ContentBlock]?
+    @ObservationIgnored var runningPrompt: RunningPrompt?
     /// Counts turns, so work for one turn can tell when a later one replaced it.
     @ObservationIgnored var turnCount = 0
     /// Waits out `Timing.cancelGrace` after a cancel.
@@ -175,8 +175,28 @@ public final class ChatSession {
     /// What to do once a sign-in succeeds.
     enum PendingRetry {
         case openSession(restoring: String?)
-        case prompt([ContentBlock])
+        case prompt([ContentBlock], QueuedPrompt?)
     }
+
+    struct RunningPrompt {
+        /// What the composer let go of. Nil when there was nothing to keep.
+        var source: QueuedPrompt?
+        /// Nil until the files in it are read.
+        var blocks: [ContentBlock]?
+        /// The client has it. Stopping the turn before that is up to whoever hands it over.
+        var isSent = false
+        /// It is where the agent runs. Until then an agent on another machine may never get it.
+        var isDelivered = false
+    }
+
+    /// An agent on another machine isn't trusted with this Mac's memory.
+    private static func newTranscript(for configuration: Configuration?) -> ChatTranscript {
+        ChatTranscript(limits: configuration?.folder.isRemote == true ? .remote : nil)
+    }
+
+    func newTranscript() -> ChatTranscript { Self.newTranscript(for: configuration) }
+
+    var clientLimits: ACPLimits { configuration?.folder.isRemote == true ? .remote : .local }
 
     /// The newest notices are the ones that matter; an agent that keeps sending them must not
     /// bury the chat.
@@ -193,7 +213,7 @@ public final class ChatSession {
         self.configuration = configuration
         agentName = configuration.agentName
         phase = .starting(.preparing)
-        transcript = ChatTranscript()
+        transcript = Self.newTranscript(for: configuration)
         fileIndex = WorktreeFileIndex(
             root: configuration.folder.url,
             list: configuration.listFiles

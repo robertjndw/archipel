@@ -384,6 +384,168 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    // MARK: Prompts are sent once or handed back
+
+    /// The next run of the app, with the machine offline.
+    private func launchOffline(_ rig: RemoteChatRig) async throws -> (run: RemoteChatRig.Run, starting: Task<Void, Never>) {
+        rig.helper.goOffline()
+        let run = rig.launch()
+        let starting = Task { await run.session.start() }
+        try await waitUntil("it is ready") { run.session.phase.isReady }
+        #expect(run.session.isWaitingForMachine)
+        return (run, starting)
+    }
+
+    @Test(arguments: [true, false]) func aPromptThatWasStoppedBeforeItLeftIsHandedBack(isTogether: Bool) async throws {
+        let rig = RemoteChatRig()
+        let first = try await rig.start()
+        first.session.send(text: "Hello")
+        try await first.settled()
+        first.quit()
+        let (second, starting) = try await launchOffline(rig)
+        second.session.draft = "Delete it all"
+        #expect(second.session.send())
+        // Stopped once it waits to be sent, or while it is still being put together.
+        if !isTogether { try await waitUntil("it waits") { second.session.runningPrompt?.isSent == true } }
+        second.session.draft = "Typed since"
+        await second.session.cancel()
+        try await second.settled()
+        #expect(second.session.draft == "Delete it all\n\nTyped since" && second.session.transcript.readableItems == ["user: Hello", "agent: Re: Hello"])
+        #expect(second.agentEvents == [.sessionStarted, .promptSubmitted, .turnFinished(message: nil)])
+        second.quit()
+        await starting.value
+
+        rig.helper.goOnline()
+        let third = try await rig.start()
+        try await third.settled()
+        third.session.send(text: "Next")
+        try await third.settled()
+        #expect(rig.helper.heardPrompts == ["Hello", "Next"] && rig.helper.session?.program.isCancelled == false)
+        #expect(third.session.transcript.readableItems == ["user: Hello", "agent: Re: Hello", "user: Next", "agent: Re: Next"])
+        rig.tearDown()
+    }
+
+    /// The same without quitting: the machine comes back, and another prompt is sent instead.
+    @Test func aStoppedPromptStaysBackWhenTheMachineReturns() async throws {
+        let rig = RemoteChatRig()
+        try await rig.start().quit()
+        let (run, starting) = try await launchOffline(rig)
+        run.session.draft = "Wrong"
+        run.session.send()
+        await run.session.cancel()
+        try await run.settled()
+        run.session.draft = "Right"
+        run.session.send()
+        rig.helper.goOnline()
+        await starting.value
+        try await run.settled()
+        #expect(rig.helper.heardPrompts == ["Right"] && run.session.transcript.readableItems == ["user: Right", "agent: Re: Right"])
+        #expect(run.session.draft.isEmpty)
+        rig.tearDown()
+    }
+
+    @Test func aStopFromBeforeTheMachineWasBackIsNotLost() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [ScriptedProgram.permission(0, tool: "a.swift")]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await first.settled()
+        first.quit()
+        let (second, starting) = try await launchOffline(rig)
+        #expect(second.session.isTurnRunning)
+        await second.session.cancel()
+        second.quit()
+        await starting.value
+        #expect(rig.helper.session?.program.isCancelled == false)
+
+        rig.helper.goOnline()
+        let third = try await rig.start()
+        #expect(third.session.permissionRequests.isEmpty && third.attentions == 0)
+        try await third.settled()
+        #expect(third.session.transcript.lastStopReason == .cancelled)
+        func stops() -> Int {
+            rig.helper.session?.program.heard.count { if case .notification(ACPMethod.sessionCancel, _) = $0 { true } else { false } } ?? 0
+        }
+        #expect(stops() == 1 && rig.helper.session?.program.answered == [.int(0)])
+        third.session.send(text: "Next")
+        try await third.settled()
+        third.quit()
+        // It was meant for that turn only.
+        let fourth = try await rig.start()
+        try await fourth.settled()
+        #expect(stops() == 1 && fourth.session.lastAgentText == "Re: Next")
+        rig.tearDown()
+    }
+
+    /// The machine was restarted while it was away, with the prompt still here.
+    @Test(arguments: [false, true]) func aPromptTheAgentNeverGotIsHandedBack(isQuit: Bool) async throws {
+        let rig = RemoteChatRig(ScriptedProgram(history: [ScriptedProgram.text("Old")]))
+        let first = try await rig.start()
+        first.session.send(text: "Hello")
+        try await first.settled()
+        rig.helper.goOffline()
+        try await waitUntil("it knows") { first.session.isWaitingForMachine }
+        first.session.draft = "A long prompt"
+        #expect(first.session.send())
+        try await waitUntil("it is on its way") { first.session.runningPrompt?.isSent == true }
+        first.session.draft = "queued"
+        first.session.send()
+        rig.helper.edit { $0.sessions = [:] }
+        var last = first
+        if isQuit {
+            // Only the queued one is still kept as one that waits.
+            try await waitUntil("it is recorded") { ACPJournal.peek(at: rig.journalURL)?.notes.map(\.key) == ["delivered", first.session.queuedPrompts[0].id.uuidString] }
+            first.quit()
+            rig.helper.goOnline()
+            last = try await rig.start()
+        } else {
+            rig.helper.goOnline()
+            try await waitUntil("it ended") { first.session.phase.ending != nil }
+            #expect(first.session.transcript.readableItems == ["user: Hello", "agent: Re: Hello"])
+            #expect(first.session.draft == "A long prompt\n\nqueued")
+            await first.session.retry()
+        }
+        #expect(last.session.phase == .ready && last.session.draft == "A long prompt\n\nqueued" && last.session.queuedPrompts.isEmpty)
+        #expect(last.session.transcript.readableItems == ["agent: Old"] && !last.session.isTurnRunning)
+        #expect(rig.helper.heardPrompts == [])
+        rig.tearDown()
+    }
+
+    /// It may have done what it was asked, and the conversation says so. Asking twice is up to the user.
+    @Test(arguments: [false, true]) func aPromptTheAgentGotIsNotHandedBack(isQuit: Bool) async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": []]))
+        let first = try await rig.start()
+        first.session.draft = "Go"
+        first.session.send()
+        try await waitUntil("it got there") { first.session.runningPrompt?.isDelivered == true }
+        var last = first
+        if isQuit { first.quit() }
+        rig.helper.goOffline()
+        rig.helper.edit { $0.sessions = [:] }
+        rig.helper.goOnline()
+        if isQuit {
+            last = try await rig.start()
+        } else {
+            try await waitUntil("it ended") { first.session.phase.ending != nil }
+            #expect(first.session.transcript.readableItems == ["user: Go"])
+        }
+        #expect(last.session.draft.isEmpty && last.session.queuedPrompts.isEmpty)
+        rig.tearDown()
+    }
+
+    /// The prompt waits for the user to sign in, and the agent that refused it is gone by then.
+    @Test func aRefusedPromptIsHandedBackWithoutItsAgent() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(refused: [ACPMethod.sessionPrompt: JSONRPCError(code: JSONRPCError.authenticationRequired, message: "no")]))
+        let first = try await rig.start()
+        first.session.draft = "Hello"
+        first.session.send()
+        try await waitUntil("it asks for a sign-in") { first.session.phase.failure != nil }
+        first.quit()
+        rig.helper.edit { $0.sessions = [:] }
+        let second = try await rig.start()
+        #expect(second.session.draft == "Hello" && second.session.transcript.readableItems == [] && rig.helper.heardPrompts == [])
+        rig.tearDown()
+    }
+
     /// The journal lost its end in a power cut, wherever that was.
     @Test func aJournalThatIsBehindIsNotBelieved() async throws {
         let whole = RemoteChatRig(conversation)
@@ -715,6 +877,28 @@ struct RemoteChatAgentTests {
         try await waitUntil("it caught up") { second.session.lastAgentText == "One two" }
         #expect(second.session.isTurnRunning && second.session.permissionRequests.isEmpty && second.session.phase == .ready)
         try await waitUntil("the stray request is refused") { rig.helper.session?.program.answered == [.int(-1)] }
+        rig.tearDown()
+    }
+
+    /// What it said is in the journal by the time anything goes wrong with it, so it would go wrong in
+    /// every run from then on.
+    @Test func whatNobodyCouldShowDoesNoHarmInAnyRun() async throws {
+        let deep = String(repeating: ">", count: 20_000), long = String(repeating: "word ", count: 500_000)
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [
+            .update(ScriptedProgram.text(deep)),
+            .update(#"{"sessionUpdate":"tool_call","toolCallId":"t","title":"Read","status":"completed"}"#),
+            .update(ScriptedProgram.text(long)), .update(ScriptedProgram.text(long)),
+            .finish("end_turn"),
+        ]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await first.settled()
+        let items = first.session.transcript.items
+        #expect(items.count == 4 && items.allSatisfy { $0.message?.text.utf8.count ?? 0 < 2 << 20 })
+        first.quit()
+        let second = try await rig.start()
+        #expect(second.session.transcript.items == items)
+        for item in items { #expect(!ChatFindSearch.fields(of: item, workingDirectory: nil).isEmpty) }
         rig.tearDown()
     }
 

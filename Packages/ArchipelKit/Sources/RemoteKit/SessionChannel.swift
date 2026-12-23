@@ -432,6 +432,22 @@ final class SessionChannel: LinkChannel {
         }
     }
 
+    /// Waits until the session has confirmed all input so far. False when it ends before that.
+    func delivered() async -> Bool {
+        let target = state.withLock { $0.outbox.appended }
+        while true {
+            let (isDelivered, wait): (Bool, Promise<Void>?) = state.withLock { state in
+                if state.outbox.confirmed >= target { return (true, nil) }
+                guard state.end == nil else { return (false, nil) }
+                let waiter = state.roomWaiter ?? Promise<Void>()
+                state.roomWaiter = waiter
+                return (false, waiter)
+            }
+            guard let wait else { return isDelivered }
+            guard (try? await wait.value()) != nil else { return false }
+        }
+    }
+
     func closeInput() {
         state.withLock { state in
             state.wantsEOF = true

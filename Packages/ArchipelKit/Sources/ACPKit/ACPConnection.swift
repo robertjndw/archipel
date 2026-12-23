@@ -73,6 +73,12 @@ public enum ACPEvent: Sendable, Hashable {
     case recorded(ACPRecordedAction)
     /// The end of the recording an `ACPClient(continuing:)` started with.
     case pastEnded(ACPPastEnd)
+    /// The transport took the prompt all the way to where its agent runs. Only for one that can tell;
+    /// see `ACPTransport.delivered()`.
+    case promptDelivered(sessionId: String)
+    /// So many bytes were read up to here. Only with `ACPLimits.unhandled`, and then whoever reads the
+    /// events has to pass it on to `ACPClient.handled(_:)`, or the agent is not listened to any more.
+    case read(bytes: Int)
     /// Everything the agent had said by the time of `attach(_:backlog:)` came before this.
     case caughtUp
     /// Always the last event. Every outstanding request has failed by then.
@@ -160,6 +166,8 @@ public actor ACPConnection {
     private var elicitationModes: (form: Bool, url: Bool) = (false, false)
     private var endReason: ACPCloseReason?
     private var framer: JSONRPCLineFramer
+    private let limits: ACPLimits
+    private nonisolated let pace: ReadingPace?
 
     // Continuing a recording.
     private var past: ACPRecording?
@@ -167,6 +175,8 @@ public actor ACPConnection {
     private var isReliving = false
     /// Answers the recording has not shown to be sent, in order.
     private var owedAnswers: [(id: JSONRPCID, line: Data)] = []
+    /// What was sent before `attach(_:backlog:)`, nil once it is on its way.
+    private var unsent: [Outgoing]?
     /// How much more there is to read until everything from before the attach is, nil after that.
     private var backlog: Int?
 
@@ -186,6 +196,8 @@ public actor ACPConnection {
     private struct Outgoing {
         var line: Data
         var note: ACPNote?
+        /// Set for a prompt.
+        var prompt: JSONRPCID?
     }
 
     private struct Pending {
@@ -205,12 +217,13 @@ public actor ACPConnection {
         var scopeRequest: JSONRPCID?
     }
 
-    /// `maximumMessageSize` bounds a single incoming line; a longer one ends the connection.
     /// `cancellationGrace` is how long a request whose task was cancelled waits for the agent to
     /// answer the `$/cancel_request` before it fails with `-32800` on its own.
-    public init(transport: any ACPTransport, maximumMessageSize: Int = 256 << 20, cancellationGrace: Duration = .seconds(2)) {
+    public init(transport: any ACPTransport, limits: ACPLimits = .local, cancellationGrace: Duration = .seconds(2)) {
         self.transport = transport
-        framer = JSONRPCLineFramer(maximumLineLength: maximumMessageSize)
+        framer = JSONRPCLineFramer(maximumLineLength: limits.message)
+        self.limits = limits
+        pace = limits.unhandled.map(ReadingPace.init)
         self.cancellationGrace = cancellationGrace
         (events, eventSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
         (outgoing, outbox) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
@@ -223,9 +236,12 @@ public actor ACPConnection {
     /// Everything recorded comes through `events` first, up to `.pastEnded`, and nothing is sent
     /// for it a second time. Then the connection is as it was, open requests included, and can be
     /// used. What is sent waits until `attach(_:backlog:)` brings the pipe.
-    public init(continuing recording: ACPRecording, maximumMessageSize: Int = 256 << 20, cancellationGrace: Duration = .seconds(2)) {
+    public init(continuing recording: ACPRecording, limits: ACPLimits = .local, cancellationGrace: Duration = .seconds(2)) {
         past = recording
-        framer = JSONRPCLineFramer(maximumLineLength: maximumMessageSize)
+        unsent = []
+        framer = JSONRPCLineFramer(maximumLineLength: limits.message)
+        self.limits = limits
+        pace = limits.unhandled.map(ReadingPace.init)
         self.cancellationGrace = cancellationGrace
         (events, eventSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
         (outgoing, outbox) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
@@ -241,8 +257,14 @@ public actor ACPConnection {
         self.transport = transport
         self.backlog = backlog
         noteRead(0)
+        unsent?.forEach { outbox.yield($0) }
+        unsent = nil
         Task { await self.readLoop(transport) }
         Task { await self.writeLoop(transport) }
+        // One from the recording may not have got there yet.
+        for (id, entry) in pending {
+            if case .prompt = entry.ordered { followDelivery(of: id, by: transport) }
+        }
     }
 
     /// Why the connection ended, or nil while it is open.
@@ -286,8 +308,20 @@ public actor ACPConnection {
         try ensureOpen()
         let (id, line) = try makeRequest(ACPMethod.sessionPrompt, params: params)
         pending[id] = Pending(sequence: nextID, method: ACPMethod.sessionPrompt, continuation: nil, ordered: .prompt(sessionId: params.sessionId))
-        enqueue(line, note: note)
+        enqueue(line, note: note, prompt: id)
         return id
+    }
+
+    /// Takes a prompt back that waits for `attach(_:backlog:)`. False when there is none: it may be on
+    /// its way by now, and has to be cancelled then.
+    public func withdrawPrompt(sessionId: String) -> Bool {
+        guard endReason == nil, let index = unsent?.firstIndex(where: { line in
+            guard let id = line.prompt, case let .prompt(session)? = pending[id]?.ordered else { return false }
+            return session == sessionId
+        }), let id = unsent?.remove(at: index).prompt else { return false }
+        pending[id] = nil
+        queuedLines -= 1
+        return true
     }
 
     /// Sends `session/load` and waits for it. `events` brackets the replayed history with
@@ -299,9 +333,9 @@ public actor ACPConnection {
         return try Self.decodeResult(SessionSetup.self, from: data).get()
     }
 
-    public func notify(_ method: String, params: some Encodable & Sendable) throws {
+    public func notify(_ method: String, params: some Encodable & Sendable, note: ACPNote? = nil) throws {
         try ensureOpen()
-        enqueue(try encode { try JSONRPCEncoding.notification(method: method, params: params) })
+        enqueue(try encode { try JSONRPCEncoding.notification(method: method, params: params) }, note: note)
     }
 
     /// Answers a request the agent sent.
@@ -353,9 +387,10 @@ public actor ACPConnection {
     /// Sends `session/cancel` for `sessionId` and answers every open request of the sessions in
     /// `sessions` as cancelled, oldest first. Cancelling a parent leaves a subagent's requests
     /// open until the subagent reports it stopped: until then the user may still answer them.
-    public func cancel(sessionId: String, answeringRequestsOf sessions: Set<String>) {
+    /// `note` is as for `sendPrompt`.
+    public func cancel(sessionId: String, answeringRequestsOf sessions: Set<String>, note: ACPNote? = nil) {
         guard endReason == nil else { return }
-        try? notify(ACPMethod.sessionCancel, params: SessionIdParams(sessionId: sessionId))
+        try? notify(ACPMethod.sessionCancel, params: SessionIdParams(sessionId: sessionId), note: note)
         let open = openAgentRequests.filter { $0.sessionId.map(sessions.contains) ?? false }
         for request in open {
             answerAsCancelled(request.id)
@@ -396,9 +431,10 @@ public actor ACPConnection {
         await finish(.closedByClient)
     }
 
-    private func enqueue(_ line: Data, note: ACPNote? = nil) {
+    private func enqueue(_ line: Data, note: ACPNote? = nil, prompt: JSONRPCID? = nil) {
         queuedLines += 1
-        outbox.yield(Outgoing(line: line, note: note))
+        let next = Outgoing(line: line, note: note, prompt: prompt)
+        if unsent == nil { outbox.yield(next) } else { unsent?.append(next) }
     }
 
     private func enqueueAnswer(to id: JSONRPCID, _ line: Data) {
@@ -508,10 +544,26 @@ public actor ACPConnection {
                 return
             }
             noteRead(chunk.count)
+            await waitForReader(chunk.count)
         }
         guard endReason == nil else { return }
         await finish(await transport.closeReason())
     }
+
+    /// How many lines may wait for an agent that doesn't read them. It gets an answer to every request
+    /// this side doesn't know, so what it sends could pile up here as well.
+    private static let unwrittenLimit = 1000
+
+    /// Asking the transport for more is what lets the agent go on.
+    private func waitForReader(_ count: Int) async {
+        guard let pace else { return }
+        eventSink.yield(.read(bytes: count))
+        await pace.add(count)
+        while endReason == nil, queuedLines - writtenLines > Self.unwrittenLimit { await flush(within: .seconds(1)) }
+    }
+
+    /// See `ACPEvent.read`.
+    public nonisolated func handled(_ bytes: Int) { pace?.take(bytes) }
 
     private func noteRead(_ count: Int) {
         guard let left = backlog else { return }
@@ -524,6 +576,7 @@ public actor ACPConnection {
             do {
                 try await transport.send(next.line, note: next.note)
                 writtenLines += 1
+                if let id = next.prompt { followDelivery(of: id, by: transport) }
                 for (id, waiter) in flushWaiters where waiter.target <= writtenLines {
                     resumeFlushWaiter(id)
                 }
@@ -536,6 +589,17 @@ public actor ACPConnection {
                 return
             }
         }
+    }
+
+    private func followDelivery(of id: JSONRPCID, by transport: any ACPTransport) {
+        Task { [weak self] in
+            if await transport.delivered() { await self?.wasDelivered(id) }
+        }
+    }
+
+    private func wasDelivered(_ id: JSONRPCID) {
+        guard endReason == nil, case let .prompt(sessionId)? = pending[id]?.ordered else { return }
+        eventSink.yield(.promptDelivered(sessionId: sessionId))
     }
 
     private func receive(_ line: Data) {
@@ -558,6 +622,12 @@ public actor ACPConnection {
     }
 
     private func receiveRequest(id: JSONRPCID, method: String, line: Data) {
+        // Cards with an answer to give, and nobody goes through more than these.
+        if [ACPMethod.sessionRequestPermission, ACPMethod.elicitationCreate].contains(method),
+           line.count > limits.request ?? .max || agentRequests.count >= limits.openRequests ?? .max {
+            try? respond(to: id, error: JSONRPCError(code: JSONRPCError.invalidParams, message: "Too much to ask at once"))
+            return
+        }
         switch method {
         case ACPMethod.sessionRequestPermission:
             guard let params = (try? ACPCoding.decode(ParamsEnvelope<RequestPermissionRequest>.self, from: line))?.params else {
@@ -644,7 +714,12 @@ public actor ACPConnection {
         case ACPMethod.sessionUpdate:
             // A malformed update is dropped on its own; the rest of the turn is still worth showing.
             guard let params = (try? ACPCoding.decode(ParamsEnvelope<SessionNotification>.self, from: line))?.params else { return }
-            eventSink.yield(.sessionUpdate(params))
+            guard let limit = limits.text else {
+                eventSink.yield(.sessionUpdate(params))
+                return
+            }
+            guard let update = (line.count > limit ? params.update.shortened(to: limit) : params.update)?.withShortLabels() else { return }
+            eventSink.yield(.sessionUpdate(SessionNotification(sessionId: params.sessionId, update: update)))
         case "$/cancel_request":
             // The id is one of the agent's, so it can only name a request the agent sent us.
             // Ours live in `pending` and are never confused with it, even when both are 0.
@@ -696,6 +771,7 @@ public actor ACPConnection {
     private func finish(_ reason: ACPCloseReason) async {
         guard endReason == nil else { return }
         endReason = reason
+        pace?.end()
         let error = ACPError.connectionClosed(reason)
         let failed = pending.values.sorted { $0.sequence < $1.sequence }
         pending = [:]

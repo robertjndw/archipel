@@ -280,7 +280,7 @@ struct PromptSuggestionSessionTests {
         let agent = try harness.agent()
         try agent.update("s-new", Self.suggestions)
         try await waitUntil("the suggestions arrive") { !harness.session.promptSuggestions.isEmpty }
-        #expect(harness.session.submit([.text("Resent after a sign-in")], showsBubble: false))
+        #expect(harness.session.resubmit([.text("Resent after a sign-in")], from: nil))
         #expect(harness.session.promptSuggestions.isEmpty)
         await harness.session.shutDown()
     }
