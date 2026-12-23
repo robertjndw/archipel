@@ -5,7 +5,7 @@ import Foundation
 public enum RemoteError: Error, Equatable, Sendable {
     /// The machine shows another key than the one this Mac knows. Either it was set up again or
     /// something is between it and this Mac. The user is not asked, and it is not retried.
-    case hostKeyChanged
+    case hostKeyChanged(ChangedHostKey?)
     /// The user did not confirm the key of an unknown machine.
     case hostKeyNotAccepted
     case authenticationFailed(String)
@@ -57,7 +57,8 @@ extension RemoteError: LocalizedError {
 
     private var message: String {
         switch self {
-        case .hostKeyChanged:
+        case let .hostKeyChanged(key?): key.message
+        case .hostKeyChanged(nil):
             String(localized: "The machine's key has changed. If you didn't reinstall it, someone may be intercepting the connection. Only remove the old key from known_hosts if you know why it changed.")
         case .hostKeyNotAccepted: String(localized: "The machine's key wasn't confirmed.")
         case let .authenticationFailed(detail): String(localized: "The machine didn't accept the sign-in. \(detail)")

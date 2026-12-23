@@ -117,7 +117,7 @@ extension RemoteMachine.Phase {
         machine.disconnect()
     }
 
-    @Test(arguments: [RemoteError.hostKeyChanged, .authenticationFailed(""), .unsupportedSystem("Plan 9"), .needsAnswer, .questionUnanswered, .hostKeyNotAccepted, .protocolMismatch("2")])
+    @Test(arguments: [RemoteError.hostKeyChanged(nil), .authenticationFailed(""), .unsupportedSystem("Plan 9"), .needsAnswer, .questionUnanswered, .hostKeyNotAccepted, .protocolMismatch("2")])
     func stopsWhereTryingAgainIsPointless(_ error: RemoteError) async throws {
         let attempts = Attempts()
         let machine = machine(attempts)

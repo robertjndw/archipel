@@ -91,13 +91,62 @@ import Testing
 
     @Test func readsWhatSSHSays() {
         func failure(_ text: String, _ status: Int32? = 255) -> RemoteError { SSH.failure(WireEnd(status: status, stderr: text)) }
-        #expect(failure("@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@\nHost key verification failed.\n") == .hostKeyChanged)
+        #expect(failure("@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@\nHost key verification failed.\n") == .hostKeyChanged(nil))
         #expect(failure("Host key verification failed.\n") == .hostKeyNotAccepted)
         #expect(failure("me@h: Permission denied (publickey).\n") == .authenticationFailed("me@h: Permission denied (publickey)."))
         #expect(failure("ssh: Could not resolve hostname x\r\n") == .unreachable("ssh: Could not resolve hostname x"))
         #expect(failure("/c: line 1: Bad configuration option: x\n/c: terminating, 1 bad configuration options\n").isWorthRetrying == false)
         #expect(failure("This account is not available", 1) == .helperFailed("This account is not available"))
         #expect(failure("a\u{1B}[31mb\u{202E}c") == .unreachable("a [31mb c"))
+    }
+}
+
+@Suite struct ChangedHostKeyTests {
+    /// What ssh 10 prints at LogLevel=ERROR when a jump host has another key.
+    private func words(host: String, entry: String) -> String {
+        """
+        @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r
+        @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r
+        @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r
+        The fingerprint for the ED25519 key sent by the remote host is\nSHA256:abc.\r
+        Add correct host key in \(entry) to get rid of this message.\r
+        Offending ED25519 key in \(entry)\r
+        Host key for \(host) has changed and you have requested strict checking.\r
+        Host key verification failed.\r
+        Connection closed by UNKNOWN port 65535\r
+
+        """
+    }
+
+    private func read(host: String, entry: String) -> RemoteError { SSH.failure(WireEnd(status: 255, stderr: words(host: host, entry: entry))) }
+
+    @Test func namesTheMachineAndTheEntry() throws {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let error = read(host: "[jump.example.com]:2222", entry: home + "/.ssh/known_hosts:12")
+        #expect(error == .hostKeyChanged(ChangedHostKey(host: "[jump.example.com]:2222", file: home + "/.ssh/known_hosts", line: 12)))
+        let text = try #require(error.errorDescription)
+        #expect(text.contains("The key of [jump.example.com]:2222 has changed.") && text.contains("~/.ssh/known_hosts, line 12."))
+        #expect(text.hasSuffix(" with: ssh-keygen -R '[jump.example.com]:2222'"))
+        #expect(!error.isWorthRetrying)
+    }
+
+    @Test func anotherFileIsPartOfTheCommand() {
+        let error = read(host: "h", entry: "/my keys/it's:3:7")
+        #expect(error.errorDescription?.hasSuffix(#" ssh-keygen -f '/my keys/it'\''s:3' -R 'h'"#) == true)
+    }
+
+    /// The last lines can come from the machine, and what they say must not become a command.
+    @Test(arguments: [
+        ("a b", "/k:1"), ("$(touch /x)", "/k:1"), ("h'; touch /x; '", "/k:1"), ("-f", "/k:1"), ("h\u{202E}", "/k:1"),
+        (String(repeating: "h", count: 300), "/k:1"), ("h", "k:1"), ("h", "/k"), ("h", "/k\u{1B}[31m:1"), ("h", "/k:99999999999999999999"),
+    ])
+    func anythingOddGivesNoCommand(_ host: String, _ entry: String) {
+        #expect(read(host: host, entry: entry) == .hostKeyChanged(nil))
+    }
+
+    @Test func aRevokedKeyIsNotToBeForgotten() {
+        let text = words(host: "h", entry: "/k:1") + "@       WARNING: REVOKED HOST KEY DETECTED!               @\r\n"
+        #expect(SSH.failure(WireEnd(status: 255, stderr: text)) == .hostKeyChanged(nil))
     }
 }
 

@@ -297,7 +297,7 @@ extension AddMachineSheet {
 }
 
 #Preview("Failed, longest, dark") {
-    AddMachineSheet(previewing: "alex@studio.local", failure: .hostKeyChanged)
+    AddMachineSheet(previewing: "alex@studio.local", failure: .hostKeyChanged(.preview))
         .preferredColorScheme(.dark)
 }
 
