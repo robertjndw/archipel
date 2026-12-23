@@ -23,8 +23,6 @@ struct RemoteSessionState {
     var terminal: RemoteTerminal?
     var launch: Task<Void, Never>?
     var reports: Task<Void, Never>?
-    /// Set while a look at what the agent did is planned.
-    var look: Task<Void, Never>?
 }
 
 extension AppModel {
@@ -274,11 +272,11 @@ extension AppModel {
     /// No file events come from another machine, but an agent that reports has probably just done
     /// something. Several reports in a row lead to one look.
     private func lookSoon(afterReportOf id: Session.ID) {
-        guard remoteSessions[id]?.look == nil else { return }
-        remoteSessions[id]?.look = Task { [weak self] in
+        guard remoteLooks[id] == nil else { return }
+        remoteLooks[id] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
-            remoteSessions[id]?.look = nil
+            remoteLooks[id] = nil
             guard let worktree = workspace.worktree(containing: id), let machine = worktree.path.machineID else { return }
             RemoteFiles.changed(on: machine)
             if gitStatusTargets.contains(worktree.id) { refreshGitStatus(of: [worktree.id], lookingUpPullRequests: false) }
@@ -353,7 +351,7 @@ extension AppModel {
         guard let state = remoteSessions.removeValue(forKey: id) else { return }
         state.launch?.cancel()
         state.reports?.cancel()
-        state.look?.cancel()
+        remoteLooks.removeValue(forKey: id)?.cancel()
         state.relay?.stop()
     }
 }

@@ -118,6 +118,9 @@ final class AppModel {
     let gitRelay: GitRelay
     /// The sessions on other machines that have a terminal here.
     var remoteSessions: [Session.ID: RemoteSessionState] = [:]
+    /// Set while a look at what an agent there did is planned. Not part of `remoteSessions`, which every
+    /// visible pane observes: an agent reports several times a second.
+    @ObservationIgnored var remoteLooks: [Session.ID: Task<Void, Never>] = [:]
     /// What each agent's chats reported they can do.
     let chatFacts: AgentChatFacts
     /// Builds the generator behind Smart Suggestions. See AppModel+Suggestions. A variable so a preview
@@ -1860,11 +1863,11 @@ final class AppModel {
         do {
             try await documents.saveAllAndWait()
             return true
-        } catch {
-            problem = String(localized: "Not every file could be saved. \(error.localizedDescription)")
-            return false
         } catch RemoteFiles.Failure.unconfirmed {
             problem = String(localized: "The machine didn't confirm that every file was saved. Your edits are still here, and Archipel checks again once it answers.")
+            return false
+        } catch {
+            problem = String(localized: "Not every file could be saved. \(error.localizedDescription)")
             return false
         }
     }
