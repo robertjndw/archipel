@@ -9,6 +9,9 @@ running there while the connection comes and goes.
   nothing is lost or repeated.
 - `bridge`: the far end of one ssh connection. Carries every session and command
   over its stdin and stdout. Sessions go on without it.
+- `archipel-hook`: the same program under another name, a link next to it. Agents
+  run it for their hooks. It leaves what they say with its session, which holds it
+  until the app confirms it.
 
 The protocol is described in `src/frame.zig` and `src/proto.zig`.
 

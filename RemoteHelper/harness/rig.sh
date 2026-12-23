@@ -9,6 +9,8 @@ helper="$(dirname "$here")"
 # The keys in here open an sshd that runs as you, so nobody else may own it.
 mkdir -p "$root"; [[ -O "$root" && ! -L "$root" ]] || { echo "$root belongs to someone else" >&2; exit 1; }
 chmod 700 "$root"
+# For a second rig beside a running one.
+name="${RIG_NAME:-archipel-proto-helper}" port="${RIG_PORT:-22722}"
 state="$root/state"; mkdir -p "$state" "$root/r" "$root/out"; chmod 700 "$state" "$root/r"
 
 keys() {
@@ -35,7 +37,7 @@ C
 wait_ssh() { for _ in $(seq 50); do ssh -F "$state/$1.ssh" "$1" true >/dev/null 2>&1 && return; sleep 0.2; done; echo "ssh to $1 failed" >&2; ssh -v -F "$state/$1.ssh" "$1" true; exit 1; }
 
 docker_up() { # name platform port zigarch
-  local name="archipel-proto-helper-$1"
+  local name="$name-$1"
   docker build -q --platform "$2" -t "$name" "$here/docker" >/dev/null
   docker create --init --platform "$2" --name "$name" --cap-add NET_ADMIN -p "127.0.0.1:$3:22" "$name" > "$state/$1.cid"
   local cid; cid="$(cat "$state/$1.cid")"
@@ -46,11 +48,11 @@ docker_up() { # name platform port zigarch
   install_helper "$1" "$helper/zig-out/release/linux-$4/archipel-remote" '.archipel-remote'
 }
 install_helper() { # host binary folder. Over ssh only, as the app would.
-  ssh -F "$state/$1.ssh" "$1" "mkdir -p $3 && cat > $3/new && chmod 755 $3/new && mv $3/new $3/archipel-remote" < "$2" >/dev/null
+  ssh -F "$state/$1.ssh" "$1" "mkdir -p $3 && cat > $3/new && chmod 755 $3/new && mv $3/new $3/archipel-remote && ln -sf archipel-remote $3/archipel-hook" < "$2" >/dev/null
   COPYFILE_DISABLE=1 tar --no-xattrs -C "$here/remote" -cf - . | ssh -F "$state/$1.ssh" "$1" "mkdir -p $3/t && tar -C $3/t -xf -" >/dev/null
 }
 mac_up() {
-  local port=22822
+  local port=$((port + 100))
   cp "$state/id.pub" "$state/authorized_keys"; chmod 600 "$state/authorized_keys"
   cat > "$state/sshd_mac.conf" <<C
 ListenAddress 127.0.0.1
@@ -80,10 +82,10 @@ install_claude() {
 keys
 case "${1:-}-${2:-}" in
   claude-linux) install_claude ;;
-  up-linux) docker_up linux linux/arm64 22722 aarch64 ;;
-  up-amd64) docker_up amd64 linux/amd64 22723 x86_64 ;;
+  up-linux) docker_up linux linux/arm64 "$port" aarch64 ;;
+  up-amd64) docker_up amd64 linux/amd64 $((port + 1)) x86_64 ;;
   up-mac) mac_up ;;
-  down-linux|down-amd64) docker rm -f "$(cat "$state/$2.cid")" >/dev/null; rm "$state/$2.cid"; [[ "${3:-}" == images ]] && docker rmi "archipel-proto-helper-$2" >/dev/null || true ;;
+  down-linux|down-amd64) docker rm -f "$(cat "$state/$2.cid")" >/dev/null; rm "$state/$2.cid"; [[ "${3:-}" == images ]] && docker rmi "$name-$2" >/dev/null || true ;;
   down-mac) kill "$(cat "$state/sshd_mac.pid")" ;;
   push-linux) install_helper linux "$helper/zig-out/release/linux-aarch64/archipel-remote" .archipel-remote ;;
   push-amd64) install_helper amd64 "$helper/zig-out/release/linux-x86_64/archipel-remote" .archipel-remote ;;

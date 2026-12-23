@@ -5,12 +5,21 @@ const proto = @import("proto.zig");
 const Place = @import("place.zig").Place;
 const bridge = @import("bridge.zig");
 const session = @import("session.zig");
+const hook = @import("hook.zig");
 
 /// Ghostty logs every odd sequence a program sends. Nobody reads a session's
 /// stderr, and the messages could contain what is on the screen.
 pub const std_options: std.Options = .{ .logFn = noLog };
 
 fn noLog(comptime _: std.log.Level, comptime _: @EnumLiteral(), comptime _: []const u8, _: anytype) void {}
+
+pub const panic = std.debug.FullPanic(onPanic);
+
+/// Claude shows what a crashing hook prints, and takes some exit codes for a no.
+fn onPanic(message: []const u8, address: ?usize) noreturn {
+    if (hook.is_active) std.c._exit(0);
+    std.debug.defaultPanic(message, address);
+}
 
 const usage =
     \\archipel-remote keeps terminals and agents running for Archipel.
@@ -37,7 +46,11 @@ fn run(init: std.process.Init.Minimal) !u8 {
     const arena = arena_state.allocator();
 
     var args = init.args.iterate();
-    _ = args.next();
+    if (hook.isHook(args.next() orelse "")) {
+        var rest: std.ArrayList([]const u8) = .empty;
+        while (args.next()) |arg| rest.append(arena, arg) catch std.c._exit(0);
+        hook.main(rest.items);
+    }
     const verb = args.next() orelse "";
     var dir: ?[]const u8 = null;
     while (args.next()) |arg| {

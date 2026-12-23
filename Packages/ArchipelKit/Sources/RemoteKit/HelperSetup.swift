@@ -27,6 +27,10 @@ struct HelperSetup: Sendable {
     /// - `touch` and not `: >`, because a failed redirection of `:` makes the shell exit silently.
     /// - The new file gets the script's pid in its name. Two Macs can install at the same time.
     /// - An upload that breaks off reads as a short file, so its hash is wrong and it is removed.
+    /// - `archipel-hook` is the helper under another name. Agents keep that path for as long as they
+    ///   run, and Codex asks the user again when it changes, so it only names the file next to it.
+    ///   A good link is left alone, because a hook may be starting right now. Doing without it is
+    ///   better than not connecting.
     /// - The rename leaves sessions alone that run the old file.
     var script: String {
         """
@@ -53,6 +57,8 @@ struct HelperSetup: Sendable {
           if [ "$verb" != keep ]; then rm -f "${t:?}"; exit 1; fi
           mv -f "$t" "$b" || { rm -f "${t:?}"; exit 1; }
         fi
+        h=${d:?}/archipel-hook
+        [ -L "$h" ] && [ -x "$h" ] || ln -sf archipel-remote "$h" 2>/dev/null
         echo \(Self.running)
         exec "$b" bridge\(folder.map { " --dir " + Shell.quoted($0 + "/run") } ?? "")
         """
@@ -170,7 +176,7 @@ struct HelperSetup: Sendable {
     static func removal(folder: String?) -> String {
         """
         \(assignFolder(folder))
-        rm -f "${d:?}/archipel-remote" "${d:?}"/upload-* "${d:?}/run/.lock" || exit 1
+        rm -f "${d:?}/archipel-remote" "${d:?}/archipel-hook" "${d:?}"/upload-* "${d:?}/run/.lock" || exit 1
         rmdir "${d:?}/run" 2>/dev/null
         rmdir "${d:?}" 2>/dev/null
         [ ! -e "${d:?}/archipel-remote" ]

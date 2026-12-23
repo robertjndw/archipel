@@ -12,6 +12,7 @@ const vt = @import("vt.zig");
 const Queue = @import("queue.zig").Queue;
 const Place = @import("place.zig").Place;
 const replay = @import("replay.zig");
+const reports = @import("reports.zig");
 const Allocator = std.mem.Allocator;
 
 /// Flag on terminal data. From the session: this frame asks the terminal
@@ -30,6 +31,10 @@ const stderr_keep = 32 * 1024;
 /// How long a finished session waits for someone to look at the result.
 const linger_ms = 24 * 60 * 60 * 1000;
 const compress_after_ms = 10_000;
+/// More hooks than this at once wait their turn. The deadline is for one that
+/// connects and then says nothing; an honest one has given up long before.
+const max_hooks = 32;
+const hook_limit_ms = 6000;
 
 const Conn = struct {
     fd: sys.fd_t,
@@ -48,6 +53,15 @@ const Conn = struct {
     }
 };
 
+/// A hook leaving its report: u32 length, then the report. Nothing is ever sent
+/// back, and there is nothing else it could ask for.
+const Hook = struct {
+    fd: sys.fd_t,
+    deadline: i64,
+    in: std.ArrayList(u8) = .empty,
+    dead: bool = false,
+};
+
 /// The one connection that sees output and sends input.
 const Client = struct {
     conn: *Conn,
@@ -56,6 +70,11 @@ const Client = struct {
     /// Input bytes not yet counted as consumed.
     unhandled: usize = 0,
     exit_sent: bool = false,
+    /// The report on its way, a copy because the queue may drop it any time.
+    report: ?reports.Report = null,
+    report_sent: usize = 0,
+    /// Number of the last one begun.
+    reported: u64 = 0,
 };
 
 const Terminal = struct {
@@ -95,6 +114,7 @@ const Session = struct {
     place: Place,
     spec: proto.Create,
     listener: sys.fd_t,
+    hook_listener: sys.fd_t,
     signals: sys.fd_t,
     created: i64,
 
@@ -121,8 +141,10 @@ const Session = struct {
 
     conns: std.ArrayList(*Conn) = .empty,
     client: ?Client = null,
+    hooks: std.ArrayList(*Hook) = .empty,
+    reports: reports.Reports = .{},
 
-    const Source = union(enum) { listener, signals, conn: *Conn, input, output, stderr };
+    const Source = union(enum) { listener, hook_listener, signals, conn: *Conn, hook: *Hook, input, output, stderr };
 
     fn run(self: *Session) !void {
         var fds: std.ArrayList(sys.pollfd) = .empty;
@@ -144,6 +166,8 @@ const Session = struct {
             }.add;
             try add(self, &fds, &sources, self.signals, sys.POLL.IN, .signals);
             if (!self.quit) try add(self, &fds, &sources, self.listener, sys.POLL.IN, .listener);
+            if (!self.quit and self.hooks.items.len < max_hooks) try add(self, &fds, &sources, self.hook_listener, sys.POLL.IN, .hook_listener);
+            for (self.hooks.items) |hook| try add(self, &fds, &sources, hook.fd, sys.POLL.IN, .{ .hook = hook });
             for (self.conns.items) |conn| {
                 const events: i16 = (if (conn.closing) 0 else @as(i16, sys.POLL.IN)) | (if (conn.out.len() > 0) @as(i16, sys.POLL.OUT) else 0);
                 try add(self, &fds, &sources, conn.fd, events, .{ .conn = conn });
@@ -158,6 +182,8 @@ const Session = struct {
                 if (p.revents == 0) continue;
                 switch (source) {
                     .listener => self.accept(),
+                    .hook_listener => _ = self.acceptHook(),
+                    .hook => |hook| self.readHook(hook),
                     .signals => self.onSignals(),
                     .conn => |conn| self.onConn(conn, p.revents),
                     .input => self.flushInput(),
@@ -166,6 +192,7 @@ const Session = struct {
                 }
             }
             try self.onTime();
+            self.sweepHooks();
             self.pump() catch self.dropClient();
         }
     }
@@ -176,6 +203,7 @@ const Session = struct {
         const now = sys.now();
         var next: ?i64 = null;
         if (self.kill_at) |t| next = earlier(next, t);
+        for (self.hooks.items) |hook| next = earlier(next, hook.deadline);
         const ending = self.exit != null and self.ended_at == null;
         if (ending and self.unwanted) return 0;
         if (ending and self.wantsOutput()) next = earlier(next, self.ending.due());
@@ -194,10 +222,14 @@ const Session = struct {
             self.kill_at = null;
             if (self.exit == null) self.signalAll(9);
         };
+        for (self.hooks.items) |hook| if (now >= hook.deadline) {
+            hook.dead = true;
+        };
         // A background job can hold the pty open long after the shell is
         // gone. The session is over when its program is, plus a moment for
         // the last output.
         if (self.exit != null and self.ended_at == null and (self.unwanted or self.output_done or try self.isOutputOver(now))) {
+            self.gatherReports();
             self.closeOutput();
             self.ended_at = now;
             self.kill_at = null;
@@ -366,6 +398,95 @@ const Session = struct {
         };
     }
 
+    // MARK: Reports
+
+    fn acceptHook(self: *Session) bool {
+        const fd = std.c.accept(self.hook_listener, null, null);
+        if (fd < 0) return false;
+        sys.cloexec(fd);
+        sys.nonblock(fd);
+        const hook = self.gpa.create(Hook) catch {
+            sys.close(fd);
+            return true;
+        };
+        hook.* = .{ .fd = fd, .deadline = sys.now() + hook_limit_ms };
+        self.hooks.append(self.gpa, hook) catch self.destroyHook(hook);
+        return true;
+    }
+
+    /// Takes all that is there. An agent that runs one hook after the other
+    /// means the order, and the first one can be gone with its report still in
+    /// the socket when the second connects.
+    fn readHook(self: *Session, hook: *Hook) void {
+        var buf: [32 * 1024]u8 = undefined;
+        while (!hook.dead) {
+            const n = sys.read(hook.fd, &buf) catch |err| switch (err) {
+                error.WouldBlock => return,
+                error.Closed => 0,
+            };
+            if (n == 0) break;
+            hook.in.appendSlice(self.gpa, buf[0..n]) catch break;
+            const bytes = hook.in.items;
+            if (bytes.len < 4) continue;
+            const len = std.mem.readInt(u32, bytes[0..4], .little);
+            if (len > reports.max_report) break;
+            if (bytes.len - 4 < len) continue;
+            self.reports.add(self.gpa, bytes[4..][0..len]) catch {};
+            break;
+        }
+        hook.dead = true;
+    }
+
+    fn sweepHooks(self: *Session) void {
+        var i: usize = 0;
+        while (i < self.hooks.items.len) {
+            if (self.hooks.items[i].dead) self.destroyHook(self.hooks.orderedRemove(i)) else i += 1;
+        }
+    }
+
+    fn destroyHook(self: *Session, hook: *Hook) void {
+        sys.close(hook.fd);
+        hook.in.deinit(self.gpa);
+        self.gpa.destroy(hook);
+    }
+
+    /// The agent's last hook and its exit can show up in the same moment, and
+    /// after the exit a client listens no more.
+    fn gatherReports(self: *Session) void {
+        // Rounds, since only so many hooks fit at once, and not endless.
+        for (0..8) |_| {
+            while (self.hooks.items.len < max_hooks and self.acceptHook()) {}
+            if (self.hooks.items.len == 0) return;
+            for (self.hooks.items) |hook| self.readHook(hook);
+            self.sweepHooks();
+        }
+    }
+
+    /// One piece of a report. False if there is none to send.
+    fn sendReport(self: *Session, client: *Client) !bool {
+        if (client.exit_sent) return false;
+        if (client.report == null) {
+            const next = self.reports.after(client.reported) orelse return false;
+            client.report = .{ .number = next.number, .blob = try self.gpa.dupe(u8, next.blob) };
+            client.report_sent = 0;
+            client.reported = next.number;
+        }
+        const report = client.report.?;
+        const rest = report.blob[client.report_sent..];
+        const n = @min(rest.len, frame.data_chunk);
+        var number: [8]u8 = undefined;
+        std.mem.writeInt(u64, &number, report.number, .little);
+        try frame.appendParts(&client.conn.out, self.gpa, .report, if (n < rest.len) frame.report_more else 0, 0, &.{ &number, rest[0..n] });
+        client.report_sent += n;
+        if (n == rest.len) self.forgetReport(client);
+        return true;
+    }
+
+    fn forgetReport(self: *Session, client: *Client) void {
+        if (client.report) |report| self.gpa.free(report.blob);
+        client.report = null;
+    }
+
     // MARK: Connections
 
     fn accept(self: *Session) void {
@@ -398,8 +519,9 @@ const Session = struct {
     }
 
     fn dropClient(self: *Session) void {
-        const client = self.client orelse return;
+        const client = if (self.client) |*c| c else return;
         client.conn.closing = true;
+        self.forgetReport(client);
         self.client = null;
         if (self.body == .terminal) {
             const t = &self.body.terminal;
@@ -510,6 +632,7 @@ const Session = struct {
                 if (self.body != .stdio) return error.TerminalHasNoOffsets;
                 try self.body.stdio.out.ack(try int(u64, f.payload));
             },
+            .report_ack => self.reports.ack(self.gpa, try int(u64, f.payload)),
             .eof => if (self.body == .stdio) {
                 self.in_eof = true;
                 self.flushInput();
@@ -628,13 +751,15 @@ const Session = struct {
         const conn = client.conn;
         var rest: usize = 0;
         while (conn.out.len() < out_high) {
+            // Piece by piece in turn with the output, so neither holds up the other.
+            const reported = try self.sendReport(client);
             const pending = switch (self.body) {
                 .terminal => |*t| t.out.readable(),
                 .stdio => |*s| try s.out.from(s.sent),
             };
             rest = pending.len;
             const n = client.credit.take(@min(pending.len, frame.data_chunk));
-            if (n == 0) break;
+            if (n == 0) if (reported) continue else break;
             rest -= n;
             switch (self.body) {
                 .terminal => |*t| {
@@ -654,11 +779,12 @@ const Session = struct {
                 },
             }
         }
-        if (self.ended_at != null and rest == 0 and !client.exit_sent and conn.out.len() < out_high) {
+        const more_reports = !client.exit_sent and (client.report != null or self.reports.after(client.reported) != null);
+        if (self.ended_at != null and rest == 0 and !more_reports and !client.exit_sent and conn.out.len() < out_high) {
             client.exit_sent = true;
             try self.send(conn, .exit, self.exitInfo());
         }
-        return rest > 0 and client.credit.available > 0;
+        return more_reports or (rest > 0 and client.credit.available > 0);
     }
 
     fn exitInfo(self: *Session) proto.Exit {
@@ -675,6 +801,7 @@ const Session = struct {
             .pid = self.pid,
             .created = self.created,
             .meta = self.spec.meta,
+            .reports = @intCast(self.reports.items.items.len),
         };
         if (self.exit) |exit| switch (exit) {
             .code => |c| i.code = c,
@@ -744,19 +871,21 @@ fn start(gpa: Allocator, arena: Allocator, dir: []const u8) !Session {
     const place = try Place.open(arena, dir);
     // Listening comes before starting the program: whoever finds the name
     // taken must not have run anything yet.
-    const listener = try place.listen(spec.id);
+    const listeners = try place.listen(spec.id);
     errdefer {
-        sys.close(listener);
+        sys.close(listeners.session);
+        sys.close(listeners.reports);
         place.remove(spec.id);
     }
     const signals = try sys.signals();
 
-    const cmd = try proto.command(arena, spec.argv, spec.cwd, spec.env, spec.kind == .terminal);
+    const cmd = try proto.command(arena, spec.argv, spec.cwd, spec.env, spec.kind == .terminal, try place.reportsPath(arena, spec.id));
     var session: Session = .{
         .gpa = gpa,
         .place = place,
         .spec = spec,
-        .listener = listener,
+        .listener = listeners.session,
+        .hook_listener = listeners.reports,
         .signals = signals,
         .created = sys.unixTime(),
         .last_output = sys.now(),

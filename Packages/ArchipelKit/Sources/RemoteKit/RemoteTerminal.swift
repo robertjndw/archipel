@@ -31,6 +31,12 @@ public final class RemoteTerminal: Sendable, Identifiable {
         await channel.next().map { Output(bytes: $0.bytes, question: $0.question) }
     }
 
+    /// The next thing an agent's hook reported, or nil when nothing more will come or the task is
+    /// cancelled. Reports from while there was no connection come after it is back, each once and in
+    /// order, and the ones from before the end are still handed out after it. Only the newest 1000
+    /// or 4 MB are kept. For one reader at a time, independent of `next()`.
+    public func nextReport() async -> RemoteReport? { await channel.nextReport() }
+
     /// Set once nothing more will come.
     public var end: RemoteSessionEnd? { channel.end }
 

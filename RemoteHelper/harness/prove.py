@@ -209,6 +209,151 @@ def e_backpressure():
     assert got == list(range(n)); link.end(id)
     return f"agent stood still at exactly 1 MiB held, then all {n} lines arrived ({a.next >> 20} MiB)"
 
+@test
+def r_reports():
+    """Hooks reporting through random kills, from both kinds of session."""
+    n, out = 200, []
+    for kind in ("terminal", "stdio"):
+        id = sid(f"r-{kind}"); link = Link(target)
+        assert link.info["hook"].endswith("/archipel-hook"), link.info
+        link.create(id=id, kind=kind, argv=py("hooks.py", link.info["hook"], n, 0.02))
+        a = Terminal(id, emulate=False) if kind == "terminal" else Agent(id)
+        a.report_acks = lambda: rnd.random() < 0.3  # Confirmations lag, so much comes twice.
+        l = Link(target); a.attach(l); kills = offline = 0
+        while not a.exit:
+            time.sleep(rnd.uniform(0.05, 0.6))
+            if a.exit: break
+            l.kill(); kills += 1; before = a.last_report
+            time.sleep(rnd.uniform(0, 0.6)); l = Link(target)
+            now = l.list()[id]; offline += now["reports"] > 0 and not now["attached"]
+            a.attach(l)
+        assert a.exit["code"] == 3, a.exit
+        got = [r["n"] for s, r in a.reports]
+        assert got == list(range(n)), f"{kind}: {len(got)} {got}"
+        assert all(s == "test" for s, _ in a.reports) and kills > 5 and offline and a.repeated, (kills, offline, a.repeated)
+        if kind == "stdio": assert a.lines == [b"line %d" % i for i in range(n)]
+        link.end(id); out.append(f"{kind}: {n} reports over {kills} kills, {offline} times some waited for the reconnect, {a.repeated} sent twice and taken once")
+    return "\n    ".join(out)
+
+@test
+def r_away():
+    """Reports and exit while nobody is there, then a client that comes, one after it, and one that never confirms."""
+    id = sid("ra"); link = Link(target); n = 40
+    link.create(id=id, kind="terminal", argv=py("hooks.py", target.hook, n, 0)); s = time.time()
+    while link.list()[id]["running"]: assert time.time() - s < 60; time.sleep(0.1)
+    for confirms in (False, True):
+        a = Terminal(id, emulate=False); a.report_acks = lambda: confirms; a.attach(link); a.until(lambda: a.exit)
+        assert [r["n"] for _, r in a.reports] == list(range(n)), a.reports
+        a.detach()
+    assert link.list()[id]["reports"] == 0
+    a = Terminal(id, emulate=False).attach(link); a.until(lambda: a.exit); assert not a.reports
+    link.end(id); return f"{n} kept with the exit, sent again until confirmed, before the exit each time"
+
+@test
+def r_last_words():
+    """A hook right before the exit is never lost to it."""
+    link = Link(target); n = 60; go = f"{target.base}/go-{stamp}"
+    for i in range(n):
+        id = sid(f"rl{i}"); frozen = i % 10 == 0
+        wait = f"while [ ! -e {go} ]; do sleep 0.05; done" if frozen else "read x"
+        link.create(id=id, kind="terminal", argv=["sh", "-c", f"{wait}; echo '{{\"bye\":{i}}}' | {target.hook}"])
+        t = Terminal(id, emulate=False).attach(link)
+        if frozen:  # So that the session finds the hook and the exit in the same moment.
+            pid = link.list()[id]["pid"]; session = target.run(f"ps -o ppid= -p {pid}").strip()
+            target.run(f"kill -STOP {session}; touch {go}; until ps -o stat= -p {pid} | grep -q Z; do sleep 0.05; done; rm {go}; kill -CONT {session}")
+        else: t.type("go\n")
+        t.until(lambda: t.exit)
+        assert t.reports == [("claude", {"bye": i})], (i, t.reports); t.forget()
+    return f"{n} times the last report came before the exit"
+
+@test
+def r_ignored():
+    """A client that takes no notice, a full queue, and a flood of output beside it."""
+    id = sid("ri"); link = Link(target)
+    loop = f"yes & i=0; while [ $i -lt 1100 ]; do echo '{{\"n\":'$i'}}' | {target.hook} event x; i=$((i+1)); done; kill $!; echo; echo all done; read x"
+    link.create(id=id, kind="terminal", argv=["sh", "-c", loop]); t = Terminal(id, emulate=False); t.reported = lambda *_: None; t.attach(link)
+    t.until(lambda: b"all done" in t.tail, 120); held = link.list()[id]["reports"]; assert held == 1000, held
+    f = Terminal(id, emulate=False).attach(link); f.until(lambda: len(f.reports) == 1000)
+    assert [r["n"] for _, r in f.reports] == list(range(100, 1100))
+    link.end(id); return f"{t.received >> 20} MiB of output went through; the newest 1000 were kept and reach the next client"
+
+@test
+def r_hook_socket():
+    """What a program in the session can do with the way to report: that, and nothing else."""
+    id = sid("rh"); link = Link(target); script = """
+import os, socket, struct, sys, time
+path = os.environ["ARCHIPEL_REMOTE_REPORTS"]
+def dial(data):
+    s = socket.socket(socket.AF_UNIX); s.connect(path)
+    try: s.sendall(data)
+    except OSError: pass
+    return s
+frame = lambda t, p=b"": struct.pack("<BBHII", t, 0, 0, 0, len(p)) + p
+report = lambda s: struct.pack("<IB", len(s) + 2, 1) + b"x" + s
+me = b'{"id":"%s","window":1000}' % sys.argv[1].encode()
+for t in (0x16, 0x12, 0x40, 0x32):
+    s = dial(frame(t, me))
+    try: s.shutdown(socket.SHUT_WR)
+    except OSError: pass  # The session has hung up already, which macOS minds.
+    assert s.recv(100) == b"", t
+dial(b"\\xff" * 100000)
+s = dial(report(b"{}") + frame(0x16, me)); assert s.recv(100) == b""
+silent = [dial(b"\\x50\\0") for _ in range(31)]
+dial(report(b'{"beside":1}'))
+print("ready", flush=True)
+sys.stdin.readline(); print("echo", flush=True); sys.stdin.readline()
+silent += [dial(b"\\x50\\0") for _ in range(10)]
+dial(report(b'{"behind":1}')); print("waiting", flush=True); sys.stdin.read()
+"""
+    link.create(id=id, kind="stdio", argv=[target.python, "-c", script, id], env={"ARCHIPEL_REMOTE_REPORTS": "/wrong"})
+    a = Agent(id).attach(link); a.until(lambda: b"ready" in a.lines or a.exit); assert not a.exit, a.tail_of_stderr()
+    s = time.time(); a.push(b"hi\n"); a.until(lambda: b"echo" in a.lines); took = time.time() - s
+    a.until(lambda: len(a.reports) == 2); assert a.reports[1] == ("x", {"beside": 1}) and took < 1, (a.reports, took)
+    assert "ARCHIPEL" not in bytes(Command(link, ["env"]).wait().out[0]).decode()
+    # Now all places are taken, until the silent ones are thrown out.
+    a.push(b"\n"); s = time.time(); a.until(lambda: len(a.reports) == 3, 20); assert a.reports[2][1] == {"behind": 1}; late = time.time() - s
+    d = target.dir or "/home/dev/.archipel-remote/run"; perms = target.run(f"ls -l {d}/{id}.r"); assert perms.startswith("srw-------"), perms
+    link.end(id)
+    assert id not in target.run(f"ls {d}"), "a socket stayed behind"
+    return f"ending, attaching and asking there do nothing, 31 silent connections hold nothing up, 41 for {late:.0f} s, both sockets gone after"
+
+@test
+def r_programs():
+    """The user's own status line and notify program, and hooks that must not fail."""
+    d = f"{target.base}/hooks-{stamp}"; hook = target.hook; link = Link(target); id = sid("rp")
+    big = 'import json, sys; json.dump({"hook_event_name": "PermissionRequest", "tool_input": {"file_path": "/f", "content": "y" * 900_000}}, open(sys.argv[1], "w"))'
+    status = json.dumps({"cwd": f"{d}/p", "rate_limits": {"x": 1}, "junk": "z" * 100_000})
+    files = {f"{d}/claude/settings.json": json.dumps({"statusLine": {"type": "command", "command": "wc -c | tr -d ' '; pwd; echo user"}}),
+        f"{d}/codex/config.toml": f'model = "m"\nnotify = ["sh", "-c", "printf %s \\"$1\\" > {d}/noted", "x"]\n[t]\n', f"{d}/status": status}
+    script = f"""cd {d}; export CLAUDE_CONFIG_DIR={d}/claude CODEX_HOME={d}/codex
+h() {{ {hook} "$@" 2>&1; echo "[$?]"; }}
+h statusline < status; echo '{{"statusLine":{{"type":"command","command":"echo project; exit 9"}}}}' > p/.claude/settings.json; h statusline < status
+(unset ARCHIPEL_REMOTE_REPORTS; h statusline < status; h < big)
+h codex-notify '{{"type":"turn"}}'; h < big; echo nonsense | h; h event odd </dev/null
+{target.python} -c 'import subprocess, sys, time; s = time.time(); p = subprocess.Popen([sys.argv[1]], stdin=-1); print([p.wait()], "slow" if 1 < time.time() - s < 5 else "never")' {hook}; ARCHIPEL_REMOTE_REPORTS=/nowhere h < big; exit"""
+    target.run(f"mkdir -p {d}/claude {d}/codex {d}/p/.claude")
+    assert Command(link, [target.python, "-c", big, f"{d}/big"]).wait().exit["code"] == 0
+    for path, text in files.items(): Command(link, ["sh", "-c", 'cat > "$1"', "x", path], stdin=text.encode()).wait()
+    s = time.time(); link.create(id=id, kind="stdio", argv=["sh", "-c", script]); a = Agent(id).attach(link); a.until(lambda: a.exit)
+    p = target.run(f"cd {d}/p; pwd -P").strip()
+    want = f"{len(status)}|{p}|user|[0]|project|[0]|project|[0]|[0]|[0]|[0]|[0]|[0]|[0] slow|[0]"
+    got = b"|".join(a.lines).decode(); assert got == want, f"\n{got}\n{want}"
+    kinds = [s for s, _ in a.reports]; assert kinds == ["claude-statusline"] * 2 + ["codex", "claude"] or kinds == ["claude-statusline", "codex", "claude"], kinds
+    assert a.reports[0][1] == {"rate_limits": {"x": 1}}, a.reports[0]
+    assert a.reports[-1][1] == {"hook_event_name": "PermissionRequest", "tool_input": {"file_path": "/f"}}
+    noted = target.run(f"cat {d}/noted; rm -rf {d}"); assert noted == '{"type":"turn"}', noted
+    link.end(id); return "status lines run by precedence with their output passed on, notify too, a big payload cut down, every exit code 0"
+
+@test
+def r_escapes():
+    """Titles and notifications of programs come through as they were written."""
+    id = sid("re"); link = Link(target); link.create(id=id, kind="terminal", argv=["sh", "-c", "read x; printf '\\033]2;a title\\007\\033]9;done!\\033\\\\\\033]777;notify;a;b\\007'; read x"])
+    t = Terminal(id, emulate=False).attach(link); t.type("\n")
+    t.until(lambda: b"\x1b]2;a title\x07\x1b]9;done!\x1b\\\x1b]777;notify;a;b\x07" in t.tail)
+    f = Terminal(id, emulate=False).attach(link); f.until(lambda: b"\x1b]2;a title" in f.tail); time.sleep(0.3)
+    again = b"]9;" in f.tail or b"]777;" in f.tail; link.end(id); assert not again, f.tail
+    return "OSC 2, 9 and 777 byte for byte; after a reattach the title comes again and the notifications do not"
+
 def pct(v, p): return sorted(v)[min(len(v) - 1, int(len(v) * p))] * 1000
 
 marks = iter(range(10**9))  # Never reused: an old mark in the tail would look like an instant echo.

@@ -159,6 +159,17 @@ pub fn foregroundGroup(pty: fd_t) ?pid_t {
     return if (group > 1) group else null;
 }
 
+/// For a hook, where every way out is a silent success: too slow, crashed, or
+/// the other side of a pipe gone.
+pub fn exitQuietly() void {
+    for ([_]SIG{ .ALRM, .SEGV, .BUS, .ILL, .FPE, .TRAP, .ABRT }) |sig| setHandler(sig, onQuietEnd);
+    setHandler(.PIPE, SIG.IGN);
+}
+
+fn onQuietEnd(_: SIG) callconv(.c) void {
+    c._exit(0);
+}
+
 // MARK: Children
 
 pub const Exit = union(enum) { code: u8, signal: u8 };
@@ -260,6 +271,23 @@ pub fn spawnPipes(cmd: Command, failure: *Failure) !PipeChild {
     try awaitExec(pid, report, failure);
     for ([_]fd_t{ ours.stdin, ours.stdout, ours.stderr }) |fd| nonblock(fd);
     return ours;
+}
+
+/// For a hook: starts a program with our environment on the given descriptors.
+/// A folder that is gone or a program that does not exist is nobody's problem.
+pub fn spawnPlain(file: [*:0]const u8, argv: Argv, cwd: ?[*:0]const u8, stdio: [3]fd_t) !pid_t {
+    const pid = c.fork();
+    if (pid < 0) return error.ForkFailed;
+    if (pid > 0) return pid;
+    for (stdio, 0..) |fd, i| _ = c.dup2(fd, @intCast(i));
+    defaultSignals();
+    if (cwd) |dir| _ = c.chdir(dir);
+    _ = execvp(file, argv.ptr);
+    c._exit(127);
+}
+
+pub fn waitFor(pid: pid_t) void {
+    while (c.waitpid(pid, null, 0) < 0 and interrupted()) {}
 }
 
 pub fn resizePty(pty: fd_t, size: winsize) void {

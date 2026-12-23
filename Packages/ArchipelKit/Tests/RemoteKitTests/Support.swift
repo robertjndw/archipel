@@ -113,6 +113,11 @@ extension Data {
         return data + Data(rest.utf8)
     }
 
+    /// A whole report from Claude, as a frame carries it.
+    static func report(_ number: UInt64, _ payload: String) -> Data {
+        .number(number, "\u{6}claude" + payload)
+    }
+
     static func number(_ value: UInt32) -> Data {
         var data = Data()
         data.append(littleEndian: value)
@@ -120,6 +125,10 @@ extension Data {
     }
 
     var text: String { String(decoding: self, as: UTF8.self) }
+}
+
+extension RemoteReport {
+    init?(source: String, payload: String) { self.init(Data([UInt8(source.utf8.count)]) + Data((source + payload).utf8)) }
 }
 
 /// A folder with a short path, since a unix socket's has to stay below 104 bytes.

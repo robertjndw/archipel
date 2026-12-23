@@ -14,6 +14,7 @@ const flow = @import("flow.zig");
 const proto = @import("proto.zig");
 const Queue = @import("queue.zig").Queue;
 const place_mod = @import("place.zig");
+const hook = @import("hook.zig");
 const Place = place_mod.Place;
 const Allocator = std.mem.Allocator;
 
@@ -287,6 +288,7 @@ const Bridge = struct {
                 .home = std.mem.span(std.c.getenv("HOME") orelse ""),
                 .shell = std.mem.span(std.c.getenv("SHELL") orelse "/bin/sh"),
                 .max_payload = frame.max_payload,
+                .hook = self.hookPath(arena),
             });
             return;
         }
@@ -300,6 +302,14 @@ const Bridge = struct {
             // were talking at once.
             else => if (self.find(f.channel)) |ch| self.forward(ch, f) catch |err| ch.fail(self, @errorName(err)),
         }
+    }
+
+    /// Next to this program, where installing puts it.
+    fn hookPath(self: *Bridge, arena: Allocator) ?[]const u8 {
+        const dir = std.fs.path.dirname(std.mem.span(self.self_path)) orelse return null;
+        const path = std.fmt.allocPrintSentinel(arena, "{s}/{s}", .{ dir, hook.program }, 0) catch return null;
+        const executable = 1;
+        return if (path[0] == '/' and std.c.access(path, executable) == 0) path else null;
     }
 
     fn refuse(self: *Bridge, channel: u32, err: anyerror) void {
@@ -378,7 +388,7 @@ const Bridge = struct {
     fn exec(self: *Bridge, arena: Allocator, f: frame.Frame) !void {
         if (f.channel == 0 or self.find(f.channel) != null) return error.ChannelInUse;
         const req = try proto.parse(proto.Exec, arena, f.payload);
-        const cmd = try proto.command(arena, req.argv, req.cwd, req.env, false);
+        const cmd = try proto.command(arena, req.argv, req.cwd, req.env, false, null);
         var credit: flow.Credit = .{};
         try credit.grant(req.window);
         const child = try sys.spawnPipes(cmd, &failure);
