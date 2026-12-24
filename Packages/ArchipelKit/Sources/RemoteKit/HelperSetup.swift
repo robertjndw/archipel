@@ -26,7 +26,8 @@ struct HelperSetup: Sendable {
     /// - The marker is written with escapes, so a shell that echoes its commands does not print it.
     /// - `touch` and not `: >`, because a failed redirection of `:` makes the shell exit silently.
     /// - The new file gets the script's pid in its name. Two Macs can install at the same time.
-    /// - An upload that breaks off reads as a short file, so its hash is wrong and it is removed.
+    /// - An upload that breaks off reads as a short file, so its hash is wrong and it is removed. A
+    ///   script that is stopped removes it as well.
     /// - `archipel-hook` is the helper under another name. Agents keep that path for as long as they
     ///   run, and Codex asks the user again when it changes, so it only names the file next to it.
     ///   A good link is left alone, because a hook may be starting right now. Doing without it is
@@ -49,6 +50,7 @@ struct HelperSetup: Sendable {
         read -r verb size || exit 1
         if [ "$verb" = upload ]; then
           t=${d:?}/upload-$$
+          trap 'rm -f "${t:?}"; exit 1' HUP TERM
           mkdir -p "$d" && chmod 700 "$d" && touch "$t" && chmod 700 "$t" || exit 1
           echo send
           head -c "$size" > "$t"
@@ -56,6 +58,7 @@ struct HelperSetup: Sendable {
           read -r verb size || verb=
           if [ "$verb" != keep ]; then rm -f "${t:?}"; exit 1; fi
           mv -f "$t" "$b" || { rm -f "${t:?}"; exit 1; }
+          trap - HUP TERM
         fi
         h=${d:?}/archipel-hook
         [ -L "$h" ] && [ -x "$h" ] || ln -sf archipel-remote "$h" 2>/dev/null

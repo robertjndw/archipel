@@ -104,6 +104,7 @@ extension ChatSession {
                 }
             }
             settle(work, since: missed?.reportedWork ?? workBefore, active: activeSubagents, followUp: followUp, afterTurn: false, into: &effects)
+            if !isTurnRunning, followUpTask == nil { record(.reported) }
         } else {
             // Claude starts replying on its own when a background task ends between turns. During a
             // turn it may handle the end right there.
@@ -116,6 +117,7 @@ extension ChatSession {
                 hasUnseenEnd = false
             }
             settle(work, since: workBefore, active: activeSubagents, followUp: followUp, afterTurn: wasTurnRunning, into: &effects)
+            if wasTurnRunning, !isTurnRunning, followUpTask == nil { record(.reported) }
         }
         transcript = working
         if transcript.isMissingBeginning, !isHistoryUnavailable { isHistoryUnavailable = true }
@@ -128,7 +130,7 @@ extension ChatSession {
     private func holdTurnEnd(in effects: inout [Event]) {
         guard let index = effects.lastIndex(where: { if case .agent(.turnFinished) = $0 { true } else { false } }) else { return }
         effects.remove(at: index)
-        journal?.setNote(nil, for: Self.repliedKey)
+        record(.held)
         followUpWait = .pickup
         scheduleFollowUpEnd()
     }
@@ -143,10 +145,12 @@ extension ChatSession {
 
     /// The calls that `event` is about and that run in the background.
     private static func backgroundCalls(changedBy event: ACPEvent, in transcript: ChatTranscript) -> Set<String> {
-        guard case let .sessionUpdate(notification) = event, let id = notification.update.toolCallID, let call = transcript.toolCall(id: id) else { return [] }
+        guard case let .sessionUpdate(notification) = event, !transcript.isReplaying else { return [] }
+        if case .subagent = notification.update { return BackgroundWork(transcript).subagents }
+        guard let id = notification.update.toolCallID, let call = transcript.toolCall(id: id) else { return [] }
         // A subagent's last call is what ends the one that started it.
         let calls = [call, call.parentToolCallId.flatMap { transcript.toolCall(id: $0) }].compactMap(\.self)
-        return Set(calls.filter(\.isRunningInBackground).map(\.toolCallId))
+        return Set(calls.filter { $0.isRunningInBackground || $0.startsSubagent && !$0.status.isFinished }.map(\.toolCallId))
     }
 
     /// The same as `note` and `fold(_:from:)` do for what happens now, for a recording and the time
@@ -155,8 +159,20 @@ extension ChatSession {
         // A new prompt leaves nothing of what was before it.
         if wasInTurn { followUp = FollowUp() }
         switch event {
-        case .recorded(.promptSent), .recorded(.note(Self.repliedKey, _?)):
+        case .recorded(.promptSent):
             followUp = FollowUp()
+            return
+        case let .recorded(.note(Self.replyKey, data?)):
+            // What the run before made of it counts, not what can be told from the events.
+            switch ReplyState(data) {
+            case .reported?, nil:
+                followUp = FollowUp()
+            case .open? where !isTurnRunning, .held? where !isTurnRunning:
+                mayFollowUp = true
+                followUp = FollowUp(goesOn: true, isDone: followUp.isDone, isUncertain: ReplyState(data) == .held)
+            default:
+                break
+            }
             return
         default:
             break
@@ -209,7 +225,7 @@ extension ChatSession {
             return
         }
         let begins = followUp.goesOn && !isTurnRunning && followUpTask == nil
-        if begins { journal?.setNote(nil, for: Self.repliedKey) }
+        if begins { record(followUp.isUncertain ? .held : .open) }
         if begins, !afterTurn { changes.insert(.agent(.activity), at: 0) }
         // Before the other events, in case the turn ends in the same drain.
         effects = changes + effects
@@ -243,8 +259,7 @@ extension ChatSession {
                     guard !Task.isCancelled else { return }
                 } else if !self.isMidFollowUp {
                     self.endFollowUp()
-                    // Or the next run would report it again.
-                    self.journal?.setNote(Data("1".utf8), for: Self.repliedKey)
+                    self.record(.reported)
                     self.emit(.agent(.turnFinished(message: self.transcript.lastAgentText)))
                     return
                 }
