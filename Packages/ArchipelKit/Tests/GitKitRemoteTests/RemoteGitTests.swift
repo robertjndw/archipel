@@ -125,7 +125,7 @@ struct RemoteGitTests {
     @Test func onlyReviewedOperationsLeaveThisMac() async throws {
         let before = machine.commands.count
         await #expect(throws: RemoteFolderError()) { try await git.fetch(in: repository) }
-        await #expect(throws: RemoteFolderError()) { try await git.push(in: repository) }
+        await #expect(throws: RemoteFolderError()) { try await git.push(in: repository, expecting: GitPushExpectation(branch: "main", upstream: nil)) }
         await #expect(throws: RemoteFolderError()) { try await git.pull(in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.repairWorktrees(in: repository) }
         await #expect(throws: RemoteFolderError()) { try await git.snapshotCheckpoint(ref: "refs/x", message: "x", in: repository) }

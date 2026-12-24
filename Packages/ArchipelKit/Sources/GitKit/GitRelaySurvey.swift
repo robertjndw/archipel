@@ -85,14 +85,16 @@ struct GitRelaySurvey: Sendable {
         if [ "$(git rev-parse --is-shallow-repository)" = true ]; then cat "$common/shallow"; fi; z
         if [ -x "$(git rev-parse --git-path hooks/pre-push)" ]; then printf hook; fi; z
         if [ "$1" = status ]; then git status --porcelain=v2 --branch --untracked-files=no | grep '^# '; fi; z
-        git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/remotes; z
+        git for-each-ref --format='%(refname) %(objectname) %(symref)' "$2"; z
         git config -z --get-regexp '^remote\..*\.(url|pushurl|fetch|push|promisor)$|^remote\.pushdefault$|^push\.default$|^branch\..*\.(remote|pushremote|merge)$|^url\..*\.(insteadof|pushinsteadof)$'
         printf 'end\000'
         """#
 
-    static func take(in place: RemotePath, withStatus: Bool) async throws -> GitRelaySurvey {
+    /// Without `withBranches` only `defaultBranches` is known of the remotes' branches. A repository can have
+    /// tens of thousands, and looking for pull requests asks every minute.
+    static func take(in place: RemotePath, withStatus: Bool, withBranches: Bool = true) async throws -> GitRelaySurvey {
         let output = try await GitRelayMachine.run(
-            script, [withStatus ? "status" : ""], in: place, waitsForPATH: false, timeout: timeout, outputLimit: answerLimit
+            script, [withStatus ? "status" : "", withBranches ? "refs/remotes" : "refs/remotes/**/HEAD"], in: place, waitsForPATH: false, timeout: timeout, outputLimit: answerLimit
         )
         guard output.status == 0 else { throw GitError(command: "git", output: GitRelayMachine.readable(output)) }
         guard let survey = GitRelaySurvey(output.stdout, machine: place.machine) else { throw RemoteCommandError.unexpectedAnswer }

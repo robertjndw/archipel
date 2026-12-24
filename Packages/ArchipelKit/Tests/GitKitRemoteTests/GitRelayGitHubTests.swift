@@ -1,5 +1,6 @@
 import Foundation
 import RemoteFolderKit
+import Synchronization
 import Testing
 import TestSupport
 @testable import GitKit
@@ -37,11 +38,41 @@ import TestSupport
         #expect(try await gitHub.changeRequest(in: world.repository) == nil)
         #expect(self.asked(world).isEmpty)
         try await world.there("git checkout -q main; git config remote.origin.url https://github.com/o/private")
-        await #expect(throws: GitRelayError.addressNotApproved(remote: "origin", try world.approval("https://github.com/o/private"))) { try await gitHub.changeRequest(in: world.repository) }
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval("https://github.com/o/private"))) { try await gitHub.changeRequest(in: world.repository) }
         try await world.there("git config remote.origin.url https://gitlab.com/o/r")
         try world.approve("https://gitlab.com/o/r")
         await #expect(throws: GitRelayError.notOnGitHub) { try await gitHub.changeRequest(in: world.repository) }
         #expect(self.asked(world).isEmpty)
+    }
+
+    /// Its comments would be read with the login for the other host, and go to an agent on the machine.
+    @Test func aPullRequestIsOnTheServerThatNamedIt() async throws {
+        let world = try await RelayWorld()
+        try await world.there("git config remote.origin.url https://github.example.net/o/r; git checkout -q -b feat")
+        try world.approve("https://github.example.net/o/r")
+        let gitHub = try await gitHub(world, answering: "[\(entry(2))]")
+        #expect(try await gitHub.changeRequest(in: world.repository) == nil)
+        try Data("[\(entry(2).replacing("https://github.com/o/r", with: "https://github.example.net/new/name"))]".utf8).write(to: world.base.appending(path: "answer"))
+        #expect(try await gitHub.changeRequest(in: world.repository)?.number == 2)
+    }
+
+    /// A look for pull requests is made every minute for every worktree.
+    @Test func branchesOfTheRemoteAreNotAskedFor() async throws {
+        let world = try await RelayWorld()
+        try await world.there("""
+            for i in $(seq 300); do echo "create refs/remotes/origin/b$i HEAD"; done | git update-ref --stdin
+            git update-ref refs/remotes/origin/trunk HEAD; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk; git checkout -q -b trunk
+            """)
+        let answered = Mutex(0)
+        world.intercept { _, _, run in
+            let output = try await run()
+            answered.withLock { $0 += output.stdout.count }
+            return output
+        }
+        let branch = try #require(try await world.relay.gitHubBranch(in: world.repository))
+        #expect(branch.isDefault && branch.name.text == "trunk" && branch.repositories.map(\.argument) == ["github.com/o/r"])
+        _ = try await world.relay.gitHubRepository(for: world.repository)
+        #expect(answered.withLock { $0 } < 4000)
     }
 
     @Test func picksLikeGh() throws {
@@ -66,10 +97,23 @@ import TestSupport
         let gitHub = try await gitHub(world, answering: "[]")
         #expect(try await gitHub.changeRequest(in: world.repository) == nil)
         #expect(asked(world).filter { $0.hasPrefix("--repo") } == ["--repo=github.com/o/r"])
-        try world.approve("https://github.com/up/r")
+        try world.approve("https://github.com/up/r", of: "upstream")
         #expect(try await gitHub.changeRequest(in: world.repository) == nil)
         #expect(try await world.relay.gitHubRepository(for: world.repository) == "github.com/up/r")
         #expect(asked(world).filter { $0.hasPrefix("--repo") } == ["--repo=github.com/up/r", "--repo=github.com/o/r"])
+    }
+
+    /// The sheet that lists issues can only offer to approve the address when it knows that this is why.
+    @Test func issuesSayWhichAddressWaitsForAnAnswer() async throws {
+        let world = try await RelayWorld()
+        GitClient.relay(through: world.relay)
+        defer { GitClient.relay(through: nil) }
+        let source = GitHubIssueSource(executable: URL(filePath: "/usr/bin/false"), searchPATH: "/usr/bin:/bin")
+        world.relay.revoke(try world.approval(world.address))
+        let expected = IssueSourceError.addressNotApproved(try world.approval(world.address))
+        await #expect(throws: expected) { try await source.issues(in: world.repository) }
+        await #expect(throws: expected) { try await source.issue("1", in: world.repository) }
+        #expect(expected.localizedDescription.contains(world.address))
     }
 
     @Test func logsAndThreads() async throws {

@@ -35,6 +35,9 @@ public final class GitRelay: Sendable {
     private let environment: [String: String]
     private let approved: Mutex<Set<GitRelayApproval>>
     private let running = KeyedLock<Key>()
+    /// What packs up a relay in the background, or waits to.
+    private let tidying = Mutex<[Key: Task<Void, Never>]>([:])
+    private let tidy: @Sendable (GitRelayStore) async throws -> Void
     /// How many operations have ended on each machine. Which repository one is about is only known
     /// once the machine has answered.
     private let finished = Mutex<[UUID: Int]>([:])
@@ -44,11 +47,15 @@ public final class GitRelay: Sendable {
         self.init(root: root, approvals: approvals, limits: Limits(), environment: [:])
     }
 
-    /// `environment` is for tests, which stand in for ssh that way.
-    init(root: URL, approvals: [GitRelayApproval] = [], limits: Limits, environment: [String: String]) {
+    /// `environment` is for tests, which stand in for ssh that way, and so is `tidy`.
+    init(
+        root: URL, approvals: [GitRelayApproval] = [], limits: Limits, environment: [String: String],
+        tidy: @escaping @Sendable (GitRelayStore) async throws -> Void = { try await $0.tidy() }
+    ) {
         self.root = root
         self.limits = limits
         self.environment = environment
+        self.tidy = tidy
         approved = Mutex(Set(approvals))
     }
 
@@ -57,12 +64,23 @@ public final class GitRelay: Sendable {
     /// To be stored by the app and passed to `init` the next time.
     public var approvals: [GitRelayApproval] {
         approved.withLock { $0 }.sorted {
-            ($0.machine.uuidString, $0.repository, $0.address.description) < ($1.machine.uuidString, $1.repository, $1.address.description)
+            ($0.machine.uuidString, $0.repository, $0.remote, $0.address.description) < ($1.machine.uuidString, $1.repository, $1.remote, $1.address.description)
         }
     }
 
-    /// Takes the value from `GitRelayError.addressNotApproved`, once the owner has seen the address and agreed.
-    public func approve(_ approval: GitRelayApproval) { approved.withLock { _ = $0.insert(approval) } }
+    /// Takes the value from `GitRelayError.addressNotApproved`, once the owner has seen the address and
+    /// agreed. The remote's address from before is no longer approved then.
+    public func approve(_ approval: GitRelayApproval) {
+        approved.withLock { approved in
+            approved = approved.filter { !approval.replaces($0) }
+            approved.insert(approval)
+        }
+    }
+
+    /// What `approval` would replace: the address the same remote had when the owner was last asked.
+    public func earlierAddress(than approval: GitRelayApproval) -> GitRelayAddress? {
+        approved.withLock { $0.first(where: approval.replaces) }?.address
+    }
 
     public func revoke(_ approval: GitRelayApproval) { approved.withLock { _ = $0.remove(approval) } }
 
@@ -108,7 +126,10 @@ public final class GitRelay: Sendable {
 
     /// Like `GitClient.push(in:)`: one branch, never forced, and published to `GitClient.publishRemote`
     /// when it has no upstream yet. The repository's pre-push hook runs, on the machine.
-    public func push(in folder: URL, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+    ///
+    /// Throws before anything is sent when the machine has another branch out than `expected`, or would
+    /// have it go elsewhere.
+    public func push(in folder: URL, expecting expected: GitPushExpectation, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
         try await withRepository(folder, withStatus: true) { place, survey in
             guard let branch = survey.branch else {
                 throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))
@@ -117,6 +138,7 @@ public final class GitRelay: Sendable {
                 throw GitError(message: String(localized: "This branch has no commits to push yet."))
             }
             let plan = try survey.pushPlan(for: branch)
+            try Self.check(plan, of: branch, survey, is: expected)
             let address = try self.approvedAddress(of: plan.remote, forPush: true, for: survey, on: place.machine)
             let store = try await self.store(for: survey, on: place.machine, isAttended: true)
             let tracking = survey.trackingBranches(of: plan.remote)
@@ -134,11 +156,9 @@ public final class GitRelay: Sendable {
             }
 
             progress?(.toServer(nil))
-            let output = try await store.git(
-                GitClient.stallOptions + ["push", progress == nil ? "--no-progress" : "--progress", "--no-verify", "--", address.description, "\(commit):refs/heads/\(plan.destination.text)"],
-                environment: await Self.sshEnvironment(isAttended: true, store).merging(progress == nil ? [:] : ["LC_ALL": "C"]) { $1 }, lane: .network,
-                onStderr: Self.reader(.push, progress)
-            )
+            let output = try await Self.ask(address, from: store, isAttended: true, onStderr: Self.reader(.push, progress), showsProgress: progress != nil) {
+                GitClient.stallOptions + ["push", progress == nil ? "--no-progress" : "--progress", "--no-verify", "--", $0, "\(commit):refs/heads/\(plan.destination.text)"]
+            }
             guard output.status == 0 else { throw GitError(command: "git push", output: GitRelayPushProgress.withoutProgress(output)) }
             _ = try? await store.git(["update-ref", GitRelayStore.serverBranches(address) + plan.destination.text, commit])
 
@@ -148,6 +168,17 @@ public final class GitRelay: Sendable {
                 try await self.recordPush(of: commit, branch, plan, updatesTracking: updates, in: place)
             }
             self.tidyLater(store, Key(machine: place.machine, repository: survey.repository))
+        }
+    }
+
+    /// The machine can say that the branch goes to its upstream, and separately where that is.
+    private static func check(_ plan: GitRelaySurvey.PushPlan, of branch: GitRelayName, _ survey: GitRelaySurvey, is expected: GitPushExpectation) throws {
+        guard expected.branch?.utf8.elementsEqual(branch.text.utf8) == true else {
+            throw GitError(message: String(localized: "The machine is now on the branch \(branch.text), so nothing was pushed. Check it and push again."))
+        }
+        let destination = "\(plan.remote.text)/\(plan.destination.text)"
+        guard survey.status.upstream == expected.upstream, plan.destination == branch || destination.utf8.elementsEqual((expected.upstream ?? "").utf8) else {
+            throw GitError(message: String(localized: "The machine now has \(branch.text) go to \(destination), which isn't what was shown here, so nothing was pushed. Check it and push again."))
         }
     }
 
@@ -176,7 +207,7 @@ public final class GitRelay: Sendable {
         guard let place = RemotePath(repository) else { throw RemoteFolderError() }
         approved.withLock { $0 = $0.filter { $0.machine != place.machine || $0.repository != place.absolutePath } }
         let key = Key(machine: place.machine, repository: place.absolutePath)
-        try await running.acquire(key)
+        try await acquire(key)
         defer { running.release(key) }
         for isSHA256 in [false, true] {
             try Self.removeFolder(GitRelayStore.folder(root: root, machine: place.machine, repository: place.absolutePath, isSHA256: isSHA256))
@@ -200,7 +231,7 @@ public final class GitRelay: Sendable {
         let before = finished.withLock { $0[place.machine] }
         var survey = try await GitRelaySurvey.take(in: place, withStatus: withStatus)
         let key = Key(machine: place.machine, repository: survey.repository)
-        try await running.acquire(key)
+        try await acquire(key)
         defer {
             finished.withLock { $0[place.machine, default: 0] += 1 }
             running.release(key)
@@ -221,8 +252,11 @@ public final class GitRelay: Sendable {
 
     func approvedAddress(of remote: GitRelayName, forPush: Bool, for survey: GitRelaySurvey, on machine: UUID) throws -> GitRelayAddress {
         let address = try survey.address(of: remote, forPush: forPush)
-        let approval = GitRelayApproval(machine: machine, repository: survey.repository, address: address)
-        guard approved.withLock({ $0.contains(approval) }) else { throw GitRelayError.addressNotApproved(remote: remote.text, approval) }
+        let approval = GitRelayApproval(
+            machine: machine, repository: survey.repository, remote: remote.text,
+            isForPushOnly: forPush && (try? survey.address(of: remote, forPush: false)) != address, address: address
+        )
+        guard approved.withLock({ $0.contains(approval) }) else { throw GitRelayError.addressNotApproved(approval) }
         return address
     }
 
@@ -243,13 +277,22 @@ public final class GitRelay: Sendable {
         return store
     }
 
-    /// Packs up what many small fetches left. Nobody has to wait for it.
+    /// Packs up what many small fetches left. Nobody has to wait for it: whoever comes next stops it.
     private func tidyLater(_ store: GitRelayStore, _ key: Key) {
-        Task.detached(priority: .utility) { [running] in
-            guard (try? await running.acquire(key)) != nil else { return }
-            defer { running.release(key) }
-            if store.exists { try? await store.tidy() }
+        tidying.withLock { tidying in
+            tidying[key]?.cancel()
+            tidying[key] = Task.detached(priority: .utility) { [running, tidy] in
+                guard (try? await running.acquire(key)) != nil else { return }
+                defer { running.release(key) }
+                if store.exists, !Task.isCancelled { try? await tidy(store) }
+            }
         }
+    }
+
+    /// For everything but tidying.
+    private func acquire(_ key: Key) async throws {
+        tidying.withLock { $0.removeValue(forKey: key) }?.cancel()
+        try await running.acquire(key)
     }
 
     // MARK: Fetching
@@ -288,13 +331,29 @@ public final class GitRelay: Sendable {
         let refspecs = branches.map { $0.map(\.text).sorted().map { "+refs/heads/\($0):\(prefix)\($0)" } } ?? ["+refs/heads/*:\(prefix)*"]
         // As patient as `GitClient` is with each.
         let stall = branches != nil && !withTags ? ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"] : GitClient.stallOptions
-        let output = try await store.git(
-            stall + ["fetch", progress == nil ? "--quiet" : "--progress", "--prune", "--no-write-fetch-head"] + (withTags ? [] : ["--no-tags"]) + ["--", address.description] + refspecs,
-            environment: await Self.sshEnvironment(isAttended: isAttended, store).merging(progress == nil ? [:] : ["LC_ALL": "C"]) { $1 }, lane: .network,
-            onStderr: Self.reader(.fetch, progress)
-        )
+        let output = try await Self.ask(address, from: store, isAttended: isAttended, onStderr: Self.reader(.fetch, progress), showsProgress: progress != nil) {
+            stall + ["fetch", progress == nil ? "--quiet" : "--progress", "--prune", "--no-write-fetch-head"] + (withTags ? [] : ["--no-tags"]) + ["--", $0] + refspecs
+        }
         guard output.status == 0 else { throw GitError(command: "git fetch", output: GitRelayPushProgress.withoutProgress(output)) }
         progress?(.fromServer(1))
+    }
+
+    /// Runs a fetch or push with the server at `address`. No redirect is followed, see
+    /// `GitRelayStore.hardening`, but GitLab sends everyone on who leaves out the `.git`, and that is
+    /// the same place on the same server.
+    private static func ask(
+        _ address: GitRelayAddress, from store: GitRelayStore, isAttended: Bool, onStderr: (@Sendable (Data) -> Void)?, showsProgress: Bool,
+        _ arguments: (String) -> [String]
+    ) async throws -> GitProcess.Output {
+        let environment = await sshEnvironment(isAttended: isAttended, store).merging(showsProgress ? ["LC_ALL": "C"] : [:]) { $1 }
+        for spelling in [address.description, address.withSuffix].compactMap(\.self) {
+            let output = try await store.git(arguments(spelling), environment: environment, lane: .network, onStderr: onStderr)
+            guard output.status != 0 else { return output }
+            // The second one is only a guess, and that nothing is there says less than the redirect.
+            let isGuess = spelling != address.description
+            guard output.stderr.contains(#/returned error: 3\d\d/#) || (isGuess && output.stderr.contains("not found")) else { return output }
+        }
+        throw GitRelayError.moved(address)
     }
 
     private enum Transfer { case fetch, push }
@@ -644,11 +703,13 @@ public enum GitRelayProgress: Equatable, Sendable {
 
 public enum GitRelayError: Error, Equatable, Sendable, LocalizedError {
     /// The app asks the owner about the approval's address and passes it to `GitRelay.approve`.
-    case addressNotApproved(remote: String, GitRelayApproval)
+    case addressNotApproved(GitRelayApproval)
     case addressRefused(remote: String, GitRelayAddress.Refusal)
     /// Only for a fetch nobody asked for. The first one has to be the user's.
     case neverFetched
     case tooLarge(limit: Int)
+    /// The server names another address, which nobody approved.
+    case moved(GitRelayAddress)
     /// Git found something wrong with what the machine sent.
     case unusableCommits(String)
     case pushedButNotRecorded(String)
@@ -657,13 +718,15 @@ public enum GitRelayError: Error, Equatable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case let .addressNotApproved(remote, approval):
-            String(localized: "\(remote) is at \(approval.address.description). Archipel needs your approval before it signs in there.")
+        case let .addressNotApproved(approval):
+            String(localized: "\(approval.remote) is at \(approval.address.description). Archipel needs your approval before it signs in there.")
         case let .addressRefused(remote, refusal):
             String(localized: "Archipel can't connect to \(remote). \(refusal.localizedDescription)")
         case .neverFetched: String(localized: "Nothing has been fetched for this repository yet.")
         case let .tooLarge(limit):
             String(localized: "This is more than \(Int64(limit).formatted(.byteCount(style: .file))), which is the most Archipel passes on for a repository on another machine.")
+        case let .moved(address):
+            String(localized: "The server says that \(address.description) has moved. Archipel only goes to the address you approved, so change the remote's address on the machine to the new one.")
         case let .unusableCommits(reason): String(localized: "Archipel didn't take the commits from the machine because something is wrong with them: \(reason)")
         case let .pushedButNotRecorded(reason): String(localized: "The branch was pushed, but the machine couldn't be told: \(reason) Fetch to bring it up to date.")
         case .notOnGitHub: String(localized: "This repository isn't on GitHub, or its address there hasn't been approved yet.")

@@ -92,23 +92,32 @@ extension AppModel {
 
     /// The machine says where its remote is, and this Mac would sign in there. Nil when there is no
     /// window to ask in.
-    func askAboutAddress(ofRemote remote: String, _ approval: GitRelayApproval) async -> Bool? {
+    func askAboutAddress(_ approval: GitRelayApproval) async -> Bool? {
         let window = activeWindow
         // The sheet that led here, to name the branch for example, may still be closing.
         for _ in 0..<20 where !window.readyForSheet() { try? await Task.sleep(for: .milliseconds(100)) }
         guard window.nsWindow != nil, window.readyForSheet(), window.addressRequest == nil else { return nil }
-        let earlier = gitRelay.approvals.last { $0.machine == approval.machine && $0.repository == approval.repository && $0.address != approval.address }
+        return await askAboutAddress(approval) { window.addressRequest = $0 }
+    }
+
+    /// For a sheet that asks by itself, over its own content. `show` presents the request.
+    func askAboutAddress(_ approval: GitRelayApproval, show: (AddressRequest) -> Void) async -> Bool {
         let machine = remoteMachines.machine(approval.machine)?.name ?? String(localized: "the machine")
         let isApproved = await withCheckedContinuation { continuation in
-            window.addressRequest = AddressRequest(
-                remote: remote, address: approval.address, earlier: earlier?.address, machineName: machine, answer: AddressRequest.Answer(continuation)
-            )
+            show(AddressRequest(
+                approval: approval, earlier: gitRelay.earlierAddress(than: approval), machineName: machine, answer: AddressRequest.Answer(continuation)
+            ))
         }
         if isApproved {
-            // The relay gets it right after this. Kept from now on.
-            remoteMachines.setApprovedAddresses(gitRelay.approvals + [approval])
+            gitRelay.approve(approval)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
         }
         return isApproved
+    }
+
+    func forgetAddress(_ approval: GitRelayApproval) {
+        gitRelay.revoke(approval)
+        remoteMachines.setApprovedAddresses(gitRelay.approvals)
     }
 
     // MARK: Starting

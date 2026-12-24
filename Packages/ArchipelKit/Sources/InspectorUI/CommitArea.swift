@@ -353,6 +353,8 @@ struct CommitArea: View {
                     Text("Committed")
                 } else if case .pull(let behind, let ahead, _) = action, ahead > 0 {
                     DivergedCounts(behind: behind, ahead: ahead)
+                } else if let transfer = model.state.transfer, transfer.operation == action.activity {
+                    Text(verbatim: transfer.title).monospacedDigit()
                 } else if case .publish = action, asksForName {
                     Text(verbatim: model.syncState.pushTitle(asksForBranchName: true))
                 } else {
@@ -370,6 +372,7 @@ struct CommitArea: View {
         // The digits roll when a count changes ("Push 3 Commits"); a crossfade under Reduce Motion.
         .contentTransition(reduceMotion ? .interpolate : .numericText())
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: action)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.state.transfer)
         .onChange(of: model.commitCompletions) {
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { showsCommitDone = true }
         }
@@ -432,7 +435,24 @@ struct SyncMenu: View {
         let sync = model.syncState
         let isEnabled = !(sync.isDetached && !sync.canFetch)
 
-        Button { showMenu(sync) } label: {
+        HStack(spacing: 2) {
+            if let transfer = model.state.transfer {
+                Button(transfer.stopTitle, systemImage: "xmark.circle.fill", action: model.state.stopTransfer)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help(transfer.stopTitle)
+                    .accessibilityIdentifier("changes.stopSync")
+                    .transition(.opacity)
+            }
+            menuButton(sync, isEnabled: isEnabled)
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: model.state.transfer != nil)
+    }
+
+    private func menuButton(_ sync: SyncState, isEnabled: Bool) -> some View {
+        let summary = model.state.transfer?.title ?? sync.summary
+        return Button { showMenu(sync) } label: {
             label(sync)
                 // Font and inset of a native menu button. The header itself uses callout.
                 .font(.body)
@@ -443,11 +463,11 @@ struct SyncMenu: View {
         // Monochrome like Refresh beside it.
         .foregroundStyle(.secondary)
         // Opens on mouse down like a native menu. The button underneath handles keyboard and VoiceOver.
-        .overlay { MenuTrigger(anchor: anchor, tooltip: sync.summary, isEnabled: isEnabled) { showMenu(sync) } }
+        .overlay { MenuTrigger(anchor: anchor, tooltip: summary, isEnabled: isEnabled) { showMenu(sync) } }
         .fixedSize()
         .disabled(!isEnabled)
         .accessibilityLabel("Sync")
-        .accessibilityValue(Text(sync.summary))
+        .accessibilityValue(Text(summary))
     }
 
     private func showMenu(_ sync: SyncState) {
@@ -473,7 +493,14 @@ struct SyncMenu: View {
     private func label(_ sync: SyncState) -> some View {
         ZStack {
             if let activity = remoteActivity {
-                ActivitySymbol(activity: activity, completion: model.syncCompletion)
+                HStack(spacing: 4) {
+                    ActivitySymbol(activity: activity, completion: model.syncCompletion)
+                    if let percentage = model.state.transfer?.percentage {
+                        Text(verbatim: percentage)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                    }
+                }
                     // Fades out rather than vanishing. A sent-off arrow is already invisible, but the
                     // fetch symbol and the arrow of a push or pull that failed are not, and would
                     // leave the label empty until the delayed idle label comes in.
@@ -715,6 +742,7 @@ private func previewCommitArea(_ title: String, _ model: ChangesModel) -> some V
             previewCommitArea("Pushing, draft pull request", .previewSample(
                 PreviewSamples.synced(ahead: 2), activity: .push, pullRequest: PreviewSamples.pullRequest(.open, isDraft: true)
             ))
+            previewCommitArea("Pushing for a while", .previewSample(PreviewSamples.synced(ahead: 2), activity: .push, progress: .fromServer(0.4)))
             previewCommitArea("Not published", .previewSample(PreviewSamples.synced(upstream: nil)))
             previewCommitArea("Upstream deleted", .previewSample(
                 GitStatus(branch: "fix/login", staged: [], unstaged: [], goneUpstream: "origin/fix/login")
@@ -772,6 +800,8 @@ private func previewCommitArea(_ title: String, _ model: ChangesModel) -> some V
         PreviewVariant("2 ahead, 3 behind") { SyncMenu(model: .previewSample(PreviewSamples.synced(ahead: 2, behind: 3))) }
         PreviewVariant("Fetching") { SyncMenu(model: .previewSample(PreviewSamples.synced(), activity: .fetch)) }
         PreviewVariant("Pulling") { SyncMenu(model: .previewSample(PreviewSamples.synced(behind: 3), activity: .pull)) }
+        PreviewVariant("Fetching for a while") { SyncMenu(model: .previewSample(PreviewSamples.synced(), activity: .fetch, progress: .fromServer(0.4))) }
+        PreviewVariant("Pushing for a while") { SyncMenu(model: .previewSample(PreviewSamples.synced(ahead: 1), activity: .push, progress: .fromMachine(bytes: 12_000_000))) }
         PreviewVariant("Detached, no remote") { SyncMenu(model: .previewSample(PreviewSamples.synced(upstream: nil, branch: nil), hasRemote: false)) }
     }
     .padding()

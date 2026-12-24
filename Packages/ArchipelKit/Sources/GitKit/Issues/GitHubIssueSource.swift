@@ -72,6 +72,8 @@ public struct GitHubIssueSource: IssueSource {
             return try await client.run(arguments, in: folder, lane: .network)
         } catch let error as CancellationError {
             throw error
+        } catch GitRelayError.addressNotApproved(let approval) {
+            throw IssueSourceError.addressNotApproved(approval)
         } catch {
             throw IssueSourceError.failed(error.localizedDescription)
         }
