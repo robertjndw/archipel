@@ -148,13 +148,19 @@ public struct SessionActivity: Equatable, Sendable {
     /// anything else is given up on once nothing was heard of it for as long as of a quiet subagent.
     /// Showing a result early is the cheaper mistake then: the next turn shows its own.
     ///
-    /// `listedAt` is when the agent last said what is running.
-    public func tasksToGiveUp(listedAt: Date, now: Date = Date()) -> (servers: Set<String>, ended: Set<String>) {
-        // The agents of a workflow report themselves, and are gone by now if they went quiet.
-        let isLate = now.timeIntervalSince(listedAt) >= SubagentRoster.quietLimit && subagents.count == 0
-        let servers = unsettledCommands.filter { isLate || $0.command.map(BackgroundServer.isServer) == true }
-        return (Set(servers.map(\.id)), isLate ? Set(tasks.lazy.filter { $0.kind == .job }.map(\.id)) : [])
+    /// `quietSince` is when the agent last said what is running, or when it could first be heard again
+    /// after that. `ended` can name subagents too. Reads all the commands, so call it off the main actor.
+    public func tasksToGiveUp(quietSince: Date, now: Date = Date()) -> (servers: Set<String>, ended: Set<String>) {
+        let isLate = now.timeIntervalSince(quietSince) >= SubagentRoster.quietLimit
+        let quiet = isLate ? subagents.quiet(at: now) : []
+        // The agents of a workflow report themselves, so it goes on for as long as one of them does.
+        let isSilent = isLate && quiet.count == subagents.count
+        let servers = unsettledCommands.filter { isSilent || $0.command.map(BackgroundServer.isServer) == true }
+        return (Set(servers.map(\.id)), quiet.union(isSilent ? tasks.lazy.filter { $0.kind == .job }.map(\.id) : []))
     }
+
+    /// Far more than any session has. They can come from a machine that lets them pile up.
+    static let taskLimit = 200
 
     private mutating func setTasks(_ tasks: [BackgroundTask]) {
         self.tasks = tasks
@@ -230,7 +236,7 @@ public struct SessionActivity: Equatable, Sendable {
             unread = false
         case .activity, .backgroundTaskStarted:
             // Recorded right away, because a turn that fails doesn't list its running tasks.
-            if case .backgroundTaskStarted(let task) = event, tasks.count < SubagentRoster.countLimit, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
+            if case .backgroundTaskStarted(let task) = event, tasks.count < Self.taskLimit, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
             // A request the main agent described was decided without the user if it is calling tools.
             preparedRequests.removeAll { $0.requester == .main }
             completedTurn = false

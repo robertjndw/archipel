@@ -255,6 +255,7 @@ extension AppModel {
             } else if last?.isWorking == true {
                 apply(.activity, to: id)
             }
+            if let tasks = last?.tasks { apply(.backgroundTasksChanged(tasks), to: id) }
             return known
         }
         let command = try remoteCommand(for: session, system: system, at: place)
@@ -350,7 +351,14 @@ extension AppModel {
     func unseenWork(of session: Session) -> String? {
         guard remoteSessions[session.id]?.stage != .shown, let last = session.remoteID.flatMap(remoteMachines.lastSeen) else { return nil }
         if last.asks != nil { return String(localized: "it may be waiting for you") }
-        return last.isWorking ? String(localized: "it may still be working") : nil
+        if last.isWorking { return String(localized: "it may still be working") }
+        return last.tasks == nil ? nil : String(localized: "it may still be running background tasks")
+    }
+
+    /// Whether what a session on a machine reports would get here now.
+    func isHeard(_ id: Session.ID) -> Bool {
+        guard let state = remoteSessions[id], state.stage == .shown else { return false }
+        return remoteMachines.connections[state.machine]?.system != nil
     }
 
     /// Runs with every change of a session's status.
@@ -358,7 +366,9 @@ extension AppModel {
         guard let state = remoteSessions[id], state.stage == .shown, let session = workspace.session(id: id)?.remoteID else { return }
         let asks: AttentionReason? = if case .needsAttention(let reason) = activity.status { reason } else { nil }
         let isWorking = activity.status == .working
-        remoteMachines.note(asks == nil && !isWorking ? nil : .init(isWorking: isWorking, asks: asks, message: activity.lastMessage), for: session)
+        let tasks = RemoteMachineStore.LastSeen.remembered(activity.tasks)
+        let isIdle = asks == nil && !isWorking && tasks == nil
+        remoteMachines.note(isIdle ? nil : .init(isWorking: isWorking, asks: asks, message: activity.lastMessage, tasks: tasks), for: session)
     }
 
     /// The program in the terminal ended, which for a remote session has several meanings. True when

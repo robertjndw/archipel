@@ -44,6 +44,13 @@ final class RemoteMachineStore {
         var isWorking = false
         var asks: AttentionReason?
         var message: String?
+        /// What it left running when its turn ended, without the commands.
+        var tasks: [BackgroundTask]?
+
+        static func remembered(_ tasks: [BackgroundTask]) -> [BackgroundTask]? {
+            let kept = tasks.filter { $0.id.utf8.count <= 100 }.prefix(20).map { BackgroundTask(id: $0.id, kind: $0.kind) }
+            return kept.isEmpty ? nil : kept
+        }
     }
 
     @ObservationIgnored private var lastSeen: [String: LastSeen] {
