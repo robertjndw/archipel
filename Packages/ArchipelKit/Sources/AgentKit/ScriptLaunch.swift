@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 
 /// Where a session runs, exported to every process the app launches in a worktree so agents and
 /// project scripts can find the main checkout (for example to copy an untracked `.env` from it).
@@ -17,14 +18,18 @@ public struct WorktreeEnvironment: Equatable, Sendable {
     }
 
     public var variables: [String: String] {
-        var variables = [
-            // Scripts join these with relative paths ("$ARCHIPEL_ROOT_PATH/.env"), so a trailing slash
-            // would become a double slash, and percent escapes would name a different folder.
-            "ARCHIPEL_WORKTREE_PATH": Project.worktreeKey(worktreePath),
-            "ARCHIPEL_ROOT_PATH": Project.worktreeKey(rootPath),
-        ]
+        var variables: [String: String] = [:]
+        variables["ARCHIPEL_WORKTREE_PATH"] = Self.path(worktreePath)
+        variables["ARCHIPEL_ROOT_PATH"] = Self.path(rootPath)
         if let branch, !branch.isEmpty { variables["ARCHIPEL_BRANCH"] = branch }
         return variables
+    }
+
+    /// Scripts join these with relative paths ("$ARCHIPEL_ROOT_PATH/.env"), so a trailing slash would
+    /// become a double slash, and percent escapes would name a different folder. On another
+    /// machine it is that machine's path, or nothing if there is none.
+    private static func path(_ folder: URL) -> String? {
+        folder.isRemote ? RemotePath(folder)?.absolutePath : Project.worktreeKey(folder)
     }
 }
 
@@ -41,6 +46,10 @@ public enum ScriptLaunch {
     /// Scripts are written in POSIX/zsh syntax, so they never run through `$SHELL`, which may be fish.
     public static let shell = "/bin/zsh"
 
+    /// Another machine may lack zsh, and the script then runs in the closest there is. The PATH is
+    /// the login shell's by then, see `LaunchCommand.machineArguments`.
+    private static let machineShell = #"for s in zsh bash; do if command -v "$s" >/dev/null 2>&1; then exec "$s" -c "$1"; fi; done; exec /bin/sh -c "$1""#
+
     /// The script is the process itself, not text typed into an interactive shell: input sent before a
     /// shell is ready is unreliable, and the exit status of the script becomes the session's.
     ///
@@ -48,7 +57,9 @@ public enum ScriptLaunch {
     /// path_helper and ~/.zprofile, which reorder or replace that PATH (and are stale or missing for
     /// someone whose login shell is fish).
     public static func command(script: String, context: LaunchContext, worktree: WorktreeEnvironment) -> LaunchCommand {
-        LaunchCommand(executable: shell, arguments: ["-c", script], environment: hookEnvironment(context))
-            .adding(worktree)
+        let (program, arguments) = context.isOnMachine
+            ? ("/bin/sh", ["-c", machineShell, "archipel", script])
+            : (shell, ["-c", script])
+        return LaunchCommand(executable: program, arguments: arguments, environment: hookEnvironment(context)).adding(worktree)
     }
 }

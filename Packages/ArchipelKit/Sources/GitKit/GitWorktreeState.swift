@@ -285,8 +285,8 @@ public final class GitWorktreeState {
             read = try await git.status(in: root)
         } catch {
             // A folder that is not a repository, or has vanished, throws as well as a repository
-            // git could not read for a moment.
-            isRepository = await git.isRepository(root)
+            // git could not read for a moment. A machine that can't be asked says neither.
+            isRepository = (try? await git.checkIsRepository(root)) ?? true
             failure = error.localizedDescription
         }
 

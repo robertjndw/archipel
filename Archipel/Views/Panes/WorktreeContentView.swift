@@ -2,6 +2,7 @@ import AgentKit
 import ArchipelCore
 import EditorUI
 import SwiftUI
+import RemoteKit
 import TerminalKit
 import UISupport
 
@@ -410,7 +411,7 @@ private struct PaneView: View {
                     GlassEffectContainer {
                         HStack(spacing: 8) {
                             ForEach(model.enabledAgents, id: \.id) { agent in
-                                let canStart = model.canStartSession(with: agent)
+                                let canStart = model.canStartSession(with: agent, on: worktree.path.machineID)
                                 Button(agent.displayName, symbol: agent.symbolName) {
                                     // ⌥-click opens the other interface, the way ⌥ flips where a link opens.
                                     let flips = agent.acp != nil && NSEvent.modifierFlags.contains(.option)
@@ -418,7 +419,7 @@ private struct PaneView: View {
                                     model.newSession(in: worktree.id, agent: agent, pane: pane.id, interface: interface)
                                 }
                                 .disabled(!canStart)
-                                .help(canStart ? startHelp(for: agent) : agent.missingCommandHint)
+                                .help(canStart ? startHelp(for: agent) : model.missingCommandHint(for: agent, on: worktree.path.machineID))
                             }
                         }
                     }
@@ -513,6 +514,11 @@ private struct SessionContent: View {
                     // A new identity per session, so SwiftUI swaps the hosted
                     // terminal view instead of reusing one representable.
                     .id(sessionID)
+                    .overlay {
+                        if let remote = model.remoteSessions[sessionID] {
+                            RemoteSessionLayer(sessionID: sessionID, state: remote)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         TerminalSearchBar(search: terminal.search)
                     }
@@ -582,6 +588,44 @@ private struct SessionContent: View {
             .animation(reduceMotion ? nil : Motion.hover, value: signIn?.terminal.id)
             .animation(reduceMotion ? nil : Motion.hover, value: signIn?.exitCode)
         }
+    }
+}
+
+/// What lies over the terminal of a session on another machine: everything until it first shows
+/// something, and after that only what is wrong.
+private struct RemoteSessionLayer: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    let sessionID: Session.ID
+    let state: RemoteSessionState
+
+    var body: some View {
+        let background = model.terminalColors.map { Color($0.background) } ?? .black
+        if state.stage == .connecting {
+            // Says by itself how it went.
+            RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
+                .background(background)
+        } else {
+            RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: background) {
+                connect(reportsFailure: true)
+            } useHere: {
+                model.reclaimRemoteSession(sessionID)
+            }
+        }
+    }
+
+    private var name: String { model.remoteMachines.machine(state.machine)?.name ?? String(localized: "The machine") }
+
+    private var obstacle: RemoteSessionObstacle? {
+        let obstacle = model.obstacle(on: state.machine)
+        // There is no taking it back from here without the machine.
+        guard state.stage == .takenOver, obstacle != .turnedOff, obstacle != .removed else { return obstacle }
+        return .openElsewhere
+    }
+
+    private func connect(reportsFailure: Bool) {
+        guard let machine = model.remoteMachines.machine(state.machine) else { return }
+        window.connect(to: machine, reportsFailure: reportsFailure)
     }
 }
 

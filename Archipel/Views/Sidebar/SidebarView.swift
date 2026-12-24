@@ -33,6 +33,7 @@ struct SidebarView: View {
         .environment(\.sidebarDensity, model.settings.sidebarDensity)
         .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
         .background { SidebarPeekKeyMonitor(peek: peek, model: window) }
+        .background { MachinePresenceTracker(presence: window.machinePresence, store: model.remoteMachines) }
         .environment(peek)
         .onChange(of: window.selectedIsland?.id) { peek.close() }
         // The other list has other rows; a peek left on one of them would pop up there by itself.
@@ -277,6 +278,9 @@ extension View {
     fileprivate func listContextMenu(window: WindowModel, islandEditor: Binding<IslandEditor.Mode?>) -> some View {
         contextMenu {
             Button("Add Project…", systemImage: "folder.badge.plus") { window.isAddingProject = true }
+            if window.app.settings.remoteMachinesEnabled {
+                Button("Add Remote Project…", systemImage: RemoteMachinesFeaturePreview.symbolName) { window.addRemoteProject() }
+            }
             Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square") { window.cloneRepository() }
             Button("New Island…", systemImage: "plus.square.on.square") { islandEditor.wrappedValue = .create }
             Divider()
@@ -401,6 +405,9 @@ private struct SidebarHeader: View {
         // The button is disabled while the list is filtered, and an AppKit overlay ignores that.
         let enabled = !window.showsOnlyNeedsMe
         menu.addItem(actions.item(String(localized: "Add Folder…"), enabled: enabled) { [window] in window.isAddingProject = true })
+        if model.settings.remoteMachinesEnabled {
+            menu.addItem(actions.item(String(localized: "Add Remote Project…"), enabled: enabled) { [window] in window.addRemoteProject() })
+        }
         menu.addItem(actions.item(String(localized: "Clone Repository…"), enabled: enabled) { [window] in window.cloneRepository() })
         return menu
     }
@@ -424,11 +431,12 @@ enum NewSessionButtons {
     static func entries(
         model: AppModel, worktree: Worktree.ID, pane: Pane.ID? = nil, openSettings: OpenSettingsAction
     ) -> [SidebarMenuEntry] {
+        let machine = model.machineID(ofWorktree: worktree)
         var entries: [SidebarMenuEntry] = model.enabledAgents.map { agent in
-            let canStart = model.canStartSession(with: agent)
+            let canStart = model.canStartSession(with: agent, on: machine)
             let item = SidebarMenuButton(
                 title: String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName, isEnabled: canStart,
-                help: canStart ? nil : agent.missingCommandHint
+                help: canStart ? nil : model.missingCommandHint(for: agent, on: machine)
             ) {
                 model.newSession(in: worktree, agent: agent, pane: pane)
             }
@@ -448,7 +456,7 @@ enum NewSessionButtons {
             var items: [SidebarMenuEntry] = presets.map { entry in
                 .button(SidebarMenuButton(
                     title: String(localized: "\(entry.agent.displayName): \(entry.preset.title)"), symbol: entry.agent.symbolName,
-                    isEnabled: model.canStartSession(with: entry.agent)
+                    isEnabled: model.canStartSession(with: entry.agent, on: machine)
                 ) {
                     model.newSession(in: worktree, agent: entry.agent, preset: entry.preset, pane: pane)
                 })
@@ -471,13 +479,6 @@ enum NewSessionButtons {
             }))
         }
         return entries
-    }
-}
-
-extension AgentAdapter {
-    /// The tooltip on a start button that is disabled because the agent's executable is missing.
-    var missingCommandHint: String {
-        String(localized: "The \"\(executableName)\" command wasn't found on your PATH")
     }
 }
 

@@ -26,9 +26,22 @@ public enum WorktreeLocation {
             .appending(path: folderName(forBranch: branch), directoryHint: .isDirectory)
     }
 
-    /// A project with its own folder gets the worktrees directly inside it.
+    /// The default root on the machine `home` is on, which is a home folder there as
+    /// `RemoteFolderListing.resolve` gives it: git lists worktrees with symlinks resolved. The one in
+    /// the app's settings is a folder of this Mac.
+    public static func machineRoot(home: URL) -> URL {
+        home.appending(path: ".archipel/worktrees", directoryHint: .isDirectory)
+    }
+
+    /// A project with its own folder gets the worktrees directly inside it, if that is on the
+    /// machine the project is on. For one on another machine `defaultRoot` has to be its
+    /// `machineRoot`.
     public static func parentFolder(for project: Project, defaultRoot: URL, among projects: [Project] = []) -> URL {
-        project.worktreesDirectory ?? defaultParentFolder(for: project, defaultRoot: defaultRoot, among: projects)
+        ownFolder(of: project) ?? defaultParentFolder(for: project, defaultRoot: defaultRoot, among: projects)
+    }
+
+    private static func ownFolder(of project: Project) -> URL? {
+        project.worktreesDirectory.flatMap { RemotePath.areOnSameMachine($0, project.folderURL) ? $0 : nil }
     }
 
     /// The shared default root holds every project, so there the project name is a level of its own.
@@ -101,8 +114,10 @@ public enum WorktreeLocation {
     ///
     /// A worktree's `.git` file names its registration, and the registration's `gitdir` file names
     /// the `.git` file it was made for. A neighbour whose registration still points at `folder` is
-    /// the worktree under its new name. One moved somewhere else is not found.
+    /// the worktree under its new name. One moved somewhere else is not found, nor is one on
+    /// another machine.
     public static func movedWorktree(from folder: URL) -> URL? {
+        guard !folder.isRemote else { return nil }
         let folder = folder.standardizedFileURL
         let wanted = pathKey(folder.appending(path: ".git"))
         let parent = folder.deletingLastPathComponent()
@@ -119,8 +134,10 @@ public enum WorktreeLocation {
     }
 
     /// The folder git has on record for the linked worktree at `folder`, which after a move by hand
-    /// is still where it used to be. Nil for a main checkout or anything that is not a worktree.
+    /// is still where it used to be. Nil for a main checkout, anything that is not a worktree, and
+    /// a folder on another machine.
     public static func recordedFolder(ofWorktreeAt folder: URL) -> URL? {
+        guard !folder.isRemote else { return nil }
         guard let registration = pointer(in: folder.appending(path: ".git"), prefix: "gitdir: "),
               let recorded = pointer(in: registration.appending(path: "gitdir"), prefix: "")
         else { return nil }
@@ -129,8 +146,9 @@ public enum WorktreeLocation {
 
     /// The folders of the linked worktrees the main checkout at `folder` has registered. They do not
     /// move with the main checkout, which makes them the thing that tells a moved repository apart
-    /// from another clone of it.
+    /// from another clone of it. None for a repository on another machine.
     public static func registeredWorktreeFolders(ofRepositoryAt folder: URL) -> [URL] {
+        guard !folder.isRemote else { return [] }
         let registrations = folder.appending(path: ".git/worktrees", directoryHint: .isDirectory)
         let entries = (try? FileManager.default.contentsOfDirectory(at: registrations, includingPropertiesForKeys: nil)) ?? []
         return entries.prefix(500).compactMap { entry in
@@ -184,7 +202,8 @@ public enum WorktreeLocation {
         return .unverified
     }
 
-    /// Whether two paths name the same folder, symlinks resolved as far as they exist.
+    /// Whether two paths name the same folder, symlinks resolved as far as they exist. On another
+    /// machine they are taken as they are.
     public static func isSameFolder(_ first: URL, _ second: URL) -> Bool {
         pathKey(first) == pathKey(second)
     }
@@ -209,6 +228,7 @@ public enum WorktreeLocation {
     /// often of folders that are not there (yet, or any more), and Foundation leaves such a path
     /// untouched instead of resolving the part it can.
     private static func resolvingExistingPart(of url: URL) -> URL {
+        guard !url.isRemote else { return url }
         var existing = url.standardizedFileURL
         var missing: [String] = []
         while existing.pathComponents.count > 1 {
@@ -227,7 +247,7 @@ public enum WorktreeLocation {
     /// The folders a project's linked worktrees sit in, plus the one it is configured to use.
     private static func worktreeFolders(of project: Project) -> Set<String> {
         var folders = Set(project.worktrees.lazy.filter { !$0.isMain }.map { folderKey($0.path.deletingLastPathComponent()) })
-        if let custom = project.worktreesDirectory { folders.insert(folderKey(custom)) }
+        if let custom = ownFolder(of: project) { folders.insert(folderKey(custom)) }
         return folders
     }
 

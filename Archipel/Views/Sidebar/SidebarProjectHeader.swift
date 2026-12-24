@@ -1,5 +1,7 @@
 import ArchipelCore
 import GitKit
+import RemoteFolderKit
+import RemoteKit
 import SwiftUI
 import UISupport
 
@@ -40,10 +42,20 @@ struct SidebarProjectHeader: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .accessibilityIdentifier("sidebar.project")
+            if project.folderURL.isRemote {
+                MachineGlyph(isAway: isAway)
+                    .imageScale(.small)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .help(machineDescription)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(machineDescription)
+                    .accessibilityIdentifier("sidebar.project.machine")
+            }
             // Once per project rather than on every row: the boundary is set per project or
             // island, so all its worktrees share it. Beside the name, where it travels with the
             // title and stays clear of the trailing slot the add button and badges take turns in.
-            if model.settings.worktreeBoundariesEnabled, model.boundary(of: project) == .worktreeOnly {
+            if model.settings.worktreeBoundariesEnabled, !project.folderURL.isRemote, model.boundary(of: project) == .worktreeOnly {
                 Image(systemName: "lock.fill")
                     .imageScale(.small)
                     .font(.caption)
@@ -103,6 +115,30 @@ struct SidebarProjectHeader: View {
             Button("Remove Project", role: .destructive) { model.removeProject(project) }
         } message: {
             Text(removalMessage)
+        }
+    }
+
+    private var machine: Machine? {
+        guard let id = project.folderURL.machineID else { return nil }
+        return model.remoteMachines.machines.first { $0.id == id }
+    }
+
+    private var isAway: Bool { window.machinePresence.isAway(project.folderURL.machineID) }
+
+    private var machineDescription: String {
+        guard let machine else { return String(localized: "The machine of this project isn't in Archipel anymore. Add it again to open the project.") }
+        guard isAway else { return String(localized: "On \(machine.name)", comment: "The machine a project is on") }
+        let state = String(localized: "\(machine.name) isn't connected", comment: "The machine a project is on")
+        guard let error = model.remoteMachines.reach(of: machine.id).error else { return state }
+        return state + ". " + error.localizedDescription
+    }
+
+    /// Nil while there is nothing to do about the connection.
+    private var connectableMachine: Machine? {
+        guard model.settings.remoteMachinesEnabled, let machine else { return nil }
+        switch model.remoteMachines.reach(of: machine.id) {
+        case .retrying, .disconnected: return machine
+        case .connecting, .connected: return nil
         }
     }
 
@@ -215,6 +251,10 @@ struct SidebarProjectHeader: View {
 
     @ViewBuilder
     private var menu: some View {
+        if let machine = connectableMachine {
+            Button("Connect", systemImage: RemoteMachinesFeaturePreview.symbolName) { window.connect(to: machine) }
+            Divider()
+        }
         Button("New Worktree", systemImage: "plus.square.dashed") { model.startPlaceholderWorktree(in: project, window: window.id) }
             .disabled(!canAddWorktree || isCreatingWorktree)
         Button("Add Worktree…", systemImage: "plus") { window.addWorktreeProjectID = project.id }
@@ -232,7 +272,8 @@ struct SidebarProjectHeader: View {
         Button("Project Settings…", systemImage: "gearshape") { window.openProjectSettings(project.id) }
         Divider()
         let missingMain = project.worktrees.first { $0.isMain && model.missingWorktrees.contains($0.id) }
-        if let missingMain {
+        // The panel it opens shows the folders of this Mac.
+        if let missingMain, !project.folderURL.isRemote {
             // The repository itself was moved, which is fixed here rather than by re-adding it.
             Button("Locate Folder…", systemImage: "questionmark.folder") { model.locateFolder(of: missingMain.id) }
         }
@@ -371,4 +412,35 @@ private struct ProjectHeadersPreview: View {
     .previewEnvironment(model)
     .frame(width: 260, height: 240)
 }
+
+/// Orbit is on a connected machine and Blog on one that is away, with its rows dimmed.
+private struct RemoteProjectsPreview: View {
+    @State private var model = AppModel.remotePreview()
+
+    var body: some View {
+        List {
+            ForEach(model.workspace.islands[0].projects) { project in
+                Section(isExpanded: .constant(true)) {
+                    ForEach(project.worktrees) { worktree in
+                        HStack(spacing: 0) {
+                            SidebarWorktreeRow(
+                                worktree: worktree, content: model.rowContent(for: worktree), sessions: [], isSelected: false, tint: .blue,
+                                removing: .constant(nil), renaming: .constant(nil)
+                            )
+                        }
+                    }
+                } header: {
+                    SidebarProjectHeader(project: project, renaming: .constant(nil))
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .previewEnvironment(model)
+        .frame(width: 280, height: 320)
+    }
+}
+
+#Preview("Remote") { RemoteProjectsPreview() }
+
+#Preview("Remote, dark") { RemoteProjectsPreview().preferredColorScheme(.dark) }
 #endif

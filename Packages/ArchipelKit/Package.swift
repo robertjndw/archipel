@@ -21,6 +21,7 @@ let package = Package(
         .executable(name: "archipel-hook", targets: ["archipel-hook"]),
         .executable(name: "archipel-cli", targets: ["archipel-cli"]),
         .executable(name: "archipel-askpass", targets: ["archipel-askpass"]),
+        .executable(name: "archipel-relay", targets: ["archipel-relay"]),
     ],
     dependencies: [
         // highlight.js 11 grammars; EditorUI runs its script directly to get token scopes.
@@ -29,8 +30,9 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
     ],
     targets: [
-        // How a folder on another machine is written as a URL, and the error for code that needs it
-        // on this Mac. No other target, so everything that touches the disk can check.
+        // How a folder on another machine is written as a URL, the error for code that needs it on
+        // this Mac, and the way to run a command over there. No other target, so everything that
+        // touches the disk can check.
         .target(name: "RemoteFolderKit"),
         .target(name: "ArchipelCore", dependencies: ["RemoteFolderKit"]),
         .target(name: "AgentKit", dependencies: ["ArchipelCore", "RemoteFolderKit", "SandboxKit"]),
@@ -63,27 +65,30 @@ let package = Package(
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
         // The `archipel` command and the app's side of it: protocol, socket, argument parsing.
-        .target(name: "ControlKit", dependencies: ["ArchipelCore"]),
+        .target(name: "ControlKit", dependencies: ["ArchipelCore", "RemoteFolderKit"]),
         // Installed as `archipel`. Built under that name, its module would be the app's on a disk
         // that ignores case.
         .executableTarget(name: "archipel-cli", dependencies: ["ControlKit"]),
         // The connection to another machine: ssh, installing the helper there, and the sessions and
         // commands it runs. ACPKit for its child process and because a remote agent is a transport.
-        .target(name: "RemoteKit", dependencies: ["ACPKit"]),
+        .target(name: "RemoteKit", dependencies: ["ACPKit", "RemoteFolderKit"]),
         // ssh starts this to ask for a password or a host key; it passes the question on to the app.
         .executableTarget(name: "archipel-askpass"),
+        // Runs in the terminal that shows a session on another machine, as Ghostty only takes output
+        // from a program; it passes on what the app sends.
+        .executableTarget(name: "archipel-relay"),
         // Helpers shared by the test targets; see Tests/TestSupport.
         .target(name: "TestSupport", dependencies: ["RemoteFolderKit"], path: "Tests/TestSupport"),
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "RemoteFolderKit", "TestSupport"]),
         // The executable is a dependency so that it is built before the tests that run it.
-        .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
+        .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit"]),
-        // The executable is a dependency so that it is built before the tests that run it.
-        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "archipel-askpass", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit", "TestSupport"]),
+        // The executables are dependencies so that they are built before the tests that run them.
+        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),

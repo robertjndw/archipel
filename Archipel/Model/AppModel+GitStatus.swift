@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import GitKit
 import InspectorUI
+import RemoteFolderKit
 
 /// Bookkeeping for the status poll and the background fetches. Not observed.
 struct GitRefreshState {
@@ -105,7 +106,7 @@ extension AppModel {
     func fetchRemotesIfDue() {
         guard settings.fetchesAutomatically, isGitAvailable else { return }
         let islands = Set(windowModels.compactMap { $0.place?.selectedIslandID })
-        for project in workspace.islands.filter({ islands.contains($0.id) }).flatMap(\.projects) {
+        for project in workspace.islands.filter({ islands.contains($0.id) }).flatMap(\.projects) where !project.folderURL.isRemote {
             if let last = gitRefresh.fetchedAt[project.id], last.duration(to: .now) < Self.fetchInterval { continue }
             guard !gitRefresh.fetchesInFlight.contains(project.id) else { continue }
             // Without an upstream anywhere there is nothing a fetch could make "behind".

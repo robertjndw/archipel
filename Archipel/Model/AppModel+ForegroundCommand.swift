@@ -43,7 +43,8 @@ extension AppModel {
     /// every shell for busy. The foreground process group tells an idle one apart: at its prompt
     /// the shell itself holds the terminal.
     private static func shellForegroundCommand(in terminal: TerminalSession) -> String? {
-        guard let group = terminal.foregroundProcessID else { return nil }
+        // What runs in a shell on another machine is not to be seen from here.
+        guard !terminal.isRemote, let group = terminal.foregroundProcessID else { return nil }
         // A job whose first process has exited while the rest of the pipeline runs has no leader.
         guard let leader = ProcessSampler.process(group), leader.processGroupID == group else { return String(localized: "a command") }
         let (name, arguments) = ProcessSampler.name(of: group)

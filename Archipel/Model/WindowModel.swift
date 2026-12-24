@@ -3,6 +3,7 @@ import ArchipelCore
 import ChatUI
 import InspectorUI
 import Observation
+import RemoteKit
 
 /// What one window owns: where it is looking, what it presents and how it is laid out. Everything
 /// else, the workspace included, is the app's. One per `WindowPlace`,
@@ -36,6 +37,12 @@ final class WindowModel {
 
     /// The folder picker of Add Project.
     var isAddingProject = false
+    /// The Add Remote Project sheet.
+    var remoteProjectRequest: RemoteProjectRequest?
+    /// Set while ssh asks something about a machine the user connects to from this window, and until
+    /// they have read why it didn't work.
+    var machineAsking: Machine?
+    let machinePresence = MachinePresence()
     /// A run the user asked to close while it was still at work.
     var runAwaitingStopDecision: AppModel.RunStopRequest?
     /// A file tab with unsaved edits that the user asked to close.
@@ -376,6 +383,19 @@ final class WindowModel {
         if nsWindow?.attachedSheet != nil { return false }
         if nsWindow == nil || NSApp.keyWindow !== nsWindow { bringForward() }
         return true
+    }
+
+    // MARK: Machines
+
+    /// `machine` is the one to start with. Nil starts with the one used last.
+    func addRemoteProject(on machine: Machine.ID? = nil) {
+        guard app.settings.remoteMachinesEnabled, readyForSheet() else { return }
+        remoteProjectRequest = RemoteProjectRequest(machineID: machine)
+    }
+
+    /// With `reportsFailure` a sheet says why it didn't work.
+    func connect(to machine: Machine, reportsFailure: Bool = true) {
+        app.remoteMachines.connect(machine, from: .window(id, reportsFailure: reportsFailure))
     }
 
     // MARK: Palette

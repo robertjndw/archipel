@@ -169,41 +169,76 @@ private struct SecretStep: View {
     }
 }
 
-/// Answers for a machine from the list that is being connected. The list says how it went, so the
-/// sheet leaves as soon as there is an outcome.
+/// Why there is no connection.
+struct MachineFailureStep: View {
+    let name: String
+    let error: RemoteError?
+
+    var body: some View {
+        MachineStep(
+            symbolName: "exclamationmark.triangle",
+            title: String(localized: "\(name) isn't connected"),
+            message: error?.localizedDescription
+        ) { EmptyView() }
+    }
+}
+
+/// Answers for a machine from the list that is being connected.
 struct ConnectMachineSheet: View {
     let name: String
     let connection: MachineConnection
+    /// Nil where the list says how it went. The sheet then leaves as soon as there is an outcome.
+    var tryAgain: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var secret = ""
 
     var body: some View {
-        MachineConnectingSteps(connection: connection, name: name, secret: $secret)
-            .transition(.opacity)
-            .animation(reduceMotion ? nil : Motion.crossfade, value: connection.asked)
-            .frame(width: SheetLayout.width, height: SheetLayout.machineHeight)
-            .navigationTitle("Connect to \(name)")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        connection.disconnect()
-                        dismiss()
-                    }
-                    .untinted()
+        ZStack {
+            if let failure {
+                MachineFailureStep(name: name, error: failure)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("connectMachine.failure")
+            } else {
+                MachineConnectingSteps(connection: connection, name: name, secret: $secret)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : Motion.crossfade, value: connection.asked)
+        .animation(reduceMotion ? nil : Motion.crossfade, value: failure)
+        .frame(width: SheetLayout.width, height: SheetLayout.machineHeight)
+        .navigationTitle("Connect to \(name)")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(failure == nil ? "Cancel" : "Close") {
+                    // After a failure it may go on trying by itself, which does no harm.
+                    if failure == nil { connection.disconnect() } else { connection.finishAttempt() }
+                    dismiss()
                 }
-                ToolbarItem(placement: .confirmationAction) {
+                .untinted()
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                if failure != nil, let tryAgain {
+                    Button("Try Again", action: tryAgain)
+                        .accessibilityIdentifier("connectMachine.tryAgain")
+                } else {
                     MachineAnswerButton(connection: connection, secret: $secret)
                 }
             }
-            .sheetButtons()
-            .onChange(of: isOver) { if isOver { dismiss() } }
+        }
+        .sheetButtons()
+        .onChange(of: isOver) { if isOver { dismiss() } }
+        // Someone connects to it from somewhere else, and is asked there.
+        .onChange(of: connection.origin) { dismiss() }
     }
 
+    private var failure: RemoteError? { tryAgain == nil || connection.asked != nil ? nil : connection.reach.error }
+
     private var isOver: Bool {
-        switch connection.phase {
-        case .connecting, .installing: false
-        case .idle, .connected, .waiting, .failed: true
+        switch connection.reach {
+        case .connecting: false
+        case .connected: true
+        case .retrying, .disconnected: failure == nil && connection.asked == nil
         }
     }
 }
@@ -257,6 +292,17 @@ extension ChangedHostKey {
 #Preview("Security key, dark") {
     ConnectMachineSheet(name: "Studio", connection: MachineConnection(.preview("Studio", "studio"), preview: .connecting, asking: .previewSecurityKey))
         .preferredColorScheme(.dark)
+}
+
+#Preview("Failed") {
+    ConnectMachineSheet(name: "Studio", connection: MachineConnection(.preview("Studio", "studio"), preview: .failed(.hostKeyChanged(.preview)))) {}
+}
+
+#Preview("Failed, dark") {
+    ConnectMachineSheet(name: "Studio", connection: MachineConnection(
+        .preview("Studio", "studio"), preview: .waiting(until: .distantFuture, .unreachable("ssh: connect to host studio port 22: Connection refused"))
+    )) {}
+    .preferredColorScheme(.dark)
 }
 
 #Preview("Copying the helper") {

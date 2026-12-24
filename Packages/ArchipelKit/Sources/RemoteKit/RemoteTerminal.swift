@@ -15,13 +15,13 @@ public final class RemoteTerminal: Sendable, Identifiable {
 
     static let defaultWindow = 128 * 1024
     /// Room for a large paste into a program that is slow to read it, or while offline.
-    private static let inputLimit = 8 << 20
+    static let inputLimit = 8 << 20
 
     public var id: String { channel.id }
     let channel: SessionChannel
 
-    init(id: String, size: TerminalSize, theme: TerminalTheme?, window: Int) {
-        channel = SessionChannel(id: id, kind: .terminal, window: window, inputLimit: Self.inputLimit, size: size, theme: theme)
+    init(id: String, size: TerminalSize, theme: TerminalTheme?, window: Int, inputLimit: Int = RemoteTerminal.inputLimit) {
+        channel = SessionChannel(id: id, kind: .terminal, window: window, inputLimit: inputLimit, size: size, theme: theme)
     }
 
     /// The next output, or nil when nothing more will come (see `end`) or the task is cancelled.
@@ -30,6 +30,12 @@ public final class RemoteTerminal: Sendable, Identifiable {
     public func next() async -> Output? {
         await channel.next().map { Output(bytes: $0.bytes, question: $0.question) }
     }
+
+    /// The next thing an agent's hook reported, or nil when nothing more will come or the task is
+    /// cancelled. Reports from while there was no connection come after it is back, each once and in
+    /// order, and the ones from before the end are still handed out after it. Only the newest 1000
+    /// or 4 MB are kept. For one reader at a time, independent of `next()`.
+    public func nextReport() async -> RemoteReport? { await channel.nextReport() }
 
     /// Set once nothing more will come.
     public var end: RemoteSessionEnd? { channel.end }

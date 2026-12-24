@@ -1,4 +1,5 @@
 @testable import ArchipelCore
+import Foundation
 import Testing
 
 struct BackgroundServerTests {
@@ -34,5 +35,83 @@ struct BackgroundServerTests {
         #expect(processes("echo 'a b' … [+12 chars]") == [20, 21, 22])
         #expect(processes("npm test").isEmpty)
         #expect(processes(" ").isEmpty)
+    }
+
+    // MARK: On another machine
+
+    private static let start = Date(timeIntervalSince1970: 1_000_000)
+    private static let late = start + SubagentRoster.quietLimit
+
+    private func finished(subagents: [String] = [], _ tasks: BackgroundTask...) -> SessionActivity {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: nil, subagents: subagents, tasks: tasks), isBeingViewed: false, at: Self.start)
+        return activity
+    }
+
+    @Test func aMachinesServerHoldsNothingBack() {
+        var activity = finished(BackgroundTask(id: "server", command: "npm run dev"))
+        let before = activity
+        #expect(activity.isUnfinished)
+        let (servers, ended) = activity.tasksToGiveUp(quietSince: Self.start, now: Self.start)
+        #expect(servers == ["server"] && ended.isEmpty)
+        activity.apply(.backgroundTasksAreServers(servers), isBeingViewed: false, at: Self.start)
+        #expect(!activity.isUnfinished && activity.unread && activity.backgroundTasks == 1)
+        #expect(StatusPulse.kind(from: before, to: activity, siblings: []) == .finished)
+    }
+
+    @Test func aMachinesOtherTasksHoldTheResultOnlyForSoLong() {
+        var activity = finished(BackgroundTask(id: "tests", command: "npm test"), BackgroundTask(id: "flow", kind: .job))
+        let early = activity.tasksToGiveUp(quietSince: Self.start, now: Self.late - 1)
+        #expect(early.servers.isEmpty && early.ended.isEmpty)
+        let (servers, ended) = activity.tasksToGiveUp(quietSince: Self.start, now: Self.late)
+        #expect(servers == ["tests"] && ended == ["flow"])
+        activity.apply(.backgroundTasksAreServers(servers), isBeingViewed: false, at: Self.late)
+        #expect(activity.isUnfinished)
+        activity.apply(.backgroundTasksEnded(ended), isBeingViewed: false, at: Self.late)
+        #expect(!activity.isUnfinished && activity.unread)
+    }
+
+    @Test func aWorkflowWhoseAgentsStillReportIsNotGivenUp() {
+        var activity = finished(BackgroundTask(id: "flow", kind: .job))
+        activity.apply(.subagentActivity(id: "a"), isBeingViewed: false, at: Self.late - 5)
+        #expect(activity.tasksToGiveUp(quietSince: Self.start, now: Self.late).ended.isEmpty)
+    }
+
+    /// Nobody can see on a machine that the user stopped it.
+    @Test func aMachinesListedSubagentIsGivenUpWhenQuiet() {
+        var activity = finished(subagents: ["a"])
+        #expect(activity.subagents.nextExpiry == nil)
+        #expect(activity.tasksToGiveUp(quietSince: Self.start, now: Self.late - 1).ended.isEmpty)
+        // It could not be heard until just now.
+        #expect(activity.tasksToGiveUp(quietSince: Self.late - 1, now: Self.late).ended.isEmpty)
+        let before = activity
+        let (servers, ended) = activity.tasksToGiveUp(quietSince: Self.start, now: Self.late)
+        #expect(servers.isEmpty && ended == ["a"])
+        activity.apply(.backgroundTasksEnded(ended), isBeingViewed: false, at: Self.late)
+        #expect(!activity.isUnfinished && activity.unread)
+        #expect(StatusPulse.kind(from: before, to: activity, siblings: [], isOver: true) == .finished)
+    }
+
+    @Test(arguments: ["npm run dev", "yarn start", "npx next dev", "python3 -m http.server 8000", "bin/rails server", "docker compose up", "uvicorn app:main"])
+    func aServerIsKnownByName(command: String) {
+        #expect(BackgroundServer.isServerByName(command: command))
+    }
+
+    @Test(arguments: ["gh run watch 123 --exit-status", "./deploy.sh dev", "npm run test:e2e", "curl http://example.com/next", "npm install"])
+    func otherCommandsAreNotServersByName(command: String) {
+        #expect(!BackgroundServer.isServerByName(command: command))
+    }
+
+    @Test func aLongCommandIsNotReadToItsEnd() {
+        let command = String(repeating: "x ", count: 1000) + "npm run dev"
+        #expect(BackgroundServer.isServer(command: command) && !BackgroundServer.isServerByName(command: command))
+    }
+
+    @Test func aMachineCannotPileUpTasks() {
+        var activity = SessionActivity(status: .working)
+        for number in 0..<(SessionActivity.taskLimit + 10) {
+            activity.apply(.backgroundTaskStarted(BackgroundTask(id: "\(number)")), isBeingViewed: false, at: Self.start)
+        }
+        #expect(activity.backgroundTasks == SessionActivity.taskLimit)
     }
 }

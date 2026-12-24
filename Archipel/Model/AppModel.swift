@@ -37,7 +37,7 @@ final class AppModel {
     /// invalidated by every write of the workspace.
     /// Set from the loaded workspace in `init`.
     private(set) var activeWindowID = WindowPlace.ID()
-    private(set) var terminals: [Session.ID: TerminalSession] = [:]
+    var terminals: [Session.ID: TerminalSession] = [:]
     /// Sessions shown as a chat, from the moment their launch starts. A chat that failed or ended
     /// stays here, since its view is where the user reads why and tries again. See AppModel+Chat.
     var chats: [Session.ID: ChatSession] = [:]
@@ -114,6 +114,8 @@ final class AppModel {
     /// The machines set up in Settings, and the connections to them. A variable so a preview can
     /// stand in some that are connected.
     var remoteMachines: RemoteMachineStore
+    /// The sessions on other machines that have a terminal here.
+    var remoteSessions: [Session.ID: RemoteSessionState] = [:]
     /// What each agent's chats reported they can do.
     let chatFacts: AgentChatFacts
     /// Builds the generator behind Smart Suggestions. See AppModel+Suggestions. A variable so a preview
@@ -177,9 +179,9 @@ final class AppModel {
     private(set) var installedEditors: [ExternalEditor] = []
     /// The agents the app can start and the hooks it understands.
     let agentRegistry = AgentRegistry.builtIn
-    /// Ids of the agents whose executable is on the login PATH, for dimming the ones that are not.
-    /// Holds every agent until the PATH is known, so nothing is dimmed on a guess.
-    private(set) var installedAgentIDs = Set(AgentRegistry.builtIn.adapters.map(\.id))
+    /// The agents whose executable is on the login PATH, here and on each machine, for dimming the ones
+    /// that are not. Holds every agent until the PATH is known, so nothing is dimmed on a guess.
+    var agentAvailability = AgentAvailability(onThisMac: Set(AgentRegistry.builtIn.adapters.map(\.id)))
     /// Lookups overlap (timer, activation, a changed executable path); only the latest may apply.
     @ObservationIgnored private var agentAvailabilityGeneration = 0
     /// False on a Mac without Xcode or the Command Line Tools; see `DeveloperTools`. Nothing may
@@ -301,7 +303,7 @@ final class AppModel {
     /// One title request per session and conversation; see `suggestTitle(for:fromPrompt:)`.
     @ObservationIgnored var titleSuggestionRequests: [Session.ID: UUID] = [:]
     private(set) var loginPATH: Task<String, Never>
-    private var eventTasks: [Session.ID: Task<Void, Never>] = [:]
+    var eventTasks: [Session.ID: Task<Void, Never>] = [:]
     private var saveTask: Task<Void, Never>?
     /// When the oldest change not yet on disk was made.
     @ObservationIgnored private var unsavedSince: ContinuousClock.Instant?
@@ -451,6 +453,11 @@ final class AppModel {
         refreshWorktreeDiscovery()
         refreshGitStatus(lookingUpPullRequests: true)
         startGitWatching()
+        remoteMachines.isEnabled = { [settings] in settings.remoteMachinesEnabled }
+        remoteMachines.isInUse = { [weak self] in self?.projectCount(on: $0) ?? 0 > 0 }
+        remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
+        remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
+        connectMachinesInUse()
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
         watchSessionInteraction()
@@ -583,7 +590,10 @@ final class AppModel {
     /// Turns the experimental Remote Machines on or off. Off hangs up everywhere and keeps the list.
     func setRemoteMachines(enabled: Bool) {
         settings.remoteMachinesEnabled = enabled
-        if !enabled { remoteMachines.disconnectAll() }
+        guard !enabled else { return connectMachinesInUse() }
+        remoteMachines.disconnectAll()
+        // Has nothing left to connect to, and takes its own attempt with it.
+        for window in windowModels { window.remoteProjectRequest = nil }
     }
 
     /// Returns nil once the servers listen, else the sentence for the user. The bounded one only
@@ -875,6 +885,7 @@ final class AppModel {
     /// Looks for each agent's executable once the login PATH is known. A missing agent is otherwise
     /// only found out when a session fails to start.
     func refreshAgentAvailability() {
+        for machine in remoteMachines.machines where remoteMachines.connections[machine.id]?.system != nil { refreshAgentAvailability(on: machine.id) }
         agentAvailabilityGeneration += 1
         let generation = agentAvailabilityGeneration
         Task { [weak self] in
@@ -888,7 +899,7 @@ final class AppModel {
                 }.map(\.agent.id))
             }.value
             guard generation == self.agentAvailabilityGeneration else { return }
-            if installed != self.installedAgentIDs { self.installedAgentIDs = installed }
+            if installed != self.agentAvailability.onThisMac { self.agentAvailability.onThisMac = installed }
             // Until the user picks one, the default is an agent that can actually start.
             if let first = agents.first(where: {
                 $0.capabilities.acceptsPrompts && installed.contains($0.id) && self.settings.isEnabled($0.id)
@@ -898,8 +909,9 @@ final class AppModel {
         }
     }
 
-    func isInstalled(_ agent: any AgentAdapter) -> Bool {
-        installedAgentIDs.contains(agent.id)
+    /// `machine` is where the agent would run, nil for this Mac.
+    func isInstalled(_ agent: any AgentAdapter, on machine: UUID? = nil) -> Bool {
+        agentAvailability.has(agent.id, on: machine)
     }
 
     /// The tools may have been installed since the launch said they were missing.
@@ -1063,6 +1075,16 @@ final class AppModel {
     /// checkout becomes the project (and its locked primary), and the picked folder joins it as a
     /// worktree. Plain folders and main checkouts become projects as they are.
     private func addProject(folder: URL, to island: Island.ID?, in window: WindowPlace.ID) async {
+        var folder = folder
+        if let place = RemotePath(folder) {
+            // git lists worktrees with symlinks resolved, and only the machine can do that.
+            do {
+                folder = try await RemoteFolderListing.resolve(place.absolutePath, on: place.machine)
+            } catch {
+                problem = String(localized: "\(folder.lastPathComponent) couldn't be added. \(error.localizedDescription)")
+                return
+            }
+        }
         if let tracked = project(atFolder: folder), let main = tracked.worktrees.first(where: \.isMain) {
             changingSelection(in: window) { $0.selectWorktree(main.id) }
             return
@@ -1115,7 +1137,9 @@ final class AppModel {
     @discardableResult
     private func insertProject(folder: URL, to islandID: Island.ID?, in window: WindowPlace.ID) -> Project {
         let main = Worktree(path: folder, isMain: true)
-        let project = Project(name: folder.lastPathComponent, folderURL: folder, worktrees: [main])
+        // The root folder of a machine has no name of its own.
+        let machine = folder.pathOnItsMachine == "/" ? folder.machineID.flatMap(remoteMachines.machine) : nil
+        let project = Project(name: machine?.name ?? folder.lastPathComponent, folderURL: folder, worktrees: [main])
         // An island deleted while git was asked falls back to the one the window shows, and a window
         // closed meanwhile to the active one's.
         let shown = (self.window(id: window) ?? activeWindow).selectedIsland
@@ -1196,7 +1220,8 @@ final class AppModel {
     /// any folder it cannot find, which includes every worktree on a volume that is not mounted,
     /// and those must keep their registration and their branch. Touches the disk.
     static func isLeftover(_ entry: GitWorktreeEntry) -> Bool {
-        entry.isPrunable && isDeletedWorktree(entry.path)
+        // The machine a worktree is on has looked for the folder itself.
+        entry.isPrunable && (entry.path.isRemote || isDeletedWorktree(entry.path))
     }
 
     /// Whether a worktree's folder was deleted, as far as can be told: it is missing from a place
@@ -1226,7 +1251,7 @@ final class AppModel {
             if let moved = WorktreeLocation.movedWorktree(from: entry.path) {
                 throw GitError(message: String(localized: "The branch \(branch) is checked out in a worktree that was moved from \(entry.path.abbreviatedPath) to \(moved.abbreviatedPath). Run \"git worktree repair\" in that folder so git finds it again, then add it from Add Worktree."))
             }
-            guard WorktreeLocation.isProvablyGone(entry.path) else {
+            guard entry.path.isRemote || WorktreeLocation.isProvablyGone(entry.path) else {
                 throw GitError(message: String(localized: "The branch \(branch) is checked out in the worktree at \(entry.path.abbreviatedPath), which can't be reached right now. If it is on an external or network volume, connect that and try again."))
             }
             guard confirmed else { throw LeftoverWorktreeError(branch: branch, path: entry.path.abbreviatedPath) }
@@ -1370,12 +1395,13 @@ final class AppModel {
         let project = workspace.project(id: project.id) ?? project
         let path = folderName.map { worktreesFolder(for: project).appending(path: $0, directoryHint: .isDirectory) }
             ?? worktreePath(for: project, branch: branch)
-        // The folder the worktree goes in is made before git gets to refuse.
-        try project.folderURL.requireLocal()
-        try path.requireLocal()
+        if let place = RemotePath(project.folderURL), remoteMachines.homes[place.machine] == nil { throw RemoteCommandError.notConnected }
         // git creates the new branch before it notices the folder is taken, leaving the branch behind
         // after a failed add, so the folder is checked first.
-        if FileManager.default.fileExists(atPath: path.path) {
+        let isTaken = path.isRemote
+            ? try await !RemoteFolderListing.existing([path]).isEmpty
+            : FileManager.default.fileExists(atPath: path.path)
+        if isTaken {
             throw GitError(message: String(localized: "The folder \(path.abbreviatedPath) already exists. Pick another branch name, or move or delete that folder."))
         }
         // Its folder is gone, but restoring it recreates the folder right there.
@@ -1396,7 +1422,9 @@ final class AppModel {
         }
         // The fetch is the slow part, and where a user gives up. Nothing has been created yet.
         try Task.checkCancellation()
-        try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !path.isRemote {
+            try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
         switch source {
         case .existingBranch:
             try await git.addWorktree(repository: project.folderURL, path: path, branch: branch, createBranch: false)
@@ -1451,6 +1479,8 @@ final class AppModel {
     }
 
     private func fetchFailure(of tracking: (remote: String, branch: String), in project: Project, deadline: Duration? = nil) async -> String? {
+        // A machine has no login for the remote, and never gets one. It starts from what it has.
+        if project.folderURL.isRemote { return nil }
         do {
             if let deadline {
                 try await git.fetch(branch: tracking.branch, from: tracking.remote, in: project.folderURL, timeout: deadline)
@@ -1475,12 +1505,22 @@ final class AppModel {
         guard let worktree = workspace.worktree(id: id), !worktree.isMain,
               let project = workspace.project(containingWorktree: id)
         else { return .notRequested }
-        // Not found here, the folder would be taken for one that needs no deleting, and the row would
-        // go as if it had been deleted. Only taking it out of the sidebar is fine.
-        if deleteFolder { try worktree.path.requireLocal() }
-        let folderExists = FileManager.default.fileExists(atPath: worktree.path.path(percentEncoded: false))
-        // Missing is not the same as deleted: on an unmounted volume the worktree is all still there.
-        let isGone = !folderExists && Self.isDeletedWorktree(worktree.path)
+        let folderExists: Bool
+        let isGone: Bool
+        if worktree.path.isRemote {
+            // Only asked when it matters. A row can leave the sidebar without a connection, but a folder
+            // must not count as deleted because nobody could be asked.
+            let parent = worktree.path.deletingLastPathComponent()
+            let there = deleteFolder ? try await RemoteFolderListing.existing([worktree.path, parent]) : [worktree.path]
+            folderExists = there.contains(worktree.path)
+            // Without the folder that held it, it is more likely on a disk that isn't mounted there. As
+            // below, its record has to stay then.
+            isGone = !folderExists && there.contains(parent)
+        } else {
+            folderExists = FileManager.default.fileExists(atPath: worktree.path.path(percentEncoded: false))
+            // Missing is not the same as deleted: on an unmounted volume the worktree is all still there.
+            isGone = !folderExists && Self.isDeletedWorktree(worktree.path)
+        }
         if deleteFolder, folderExists { try requireGit() }
         // Found before the folder goes, while a file opened through another spelling of its path
         // (`/private/var` for `/var`, say) can still be resolved to this worktree.
@@ -1684,7 +1724,8 @@ final class AppModel {
             title: Session.numberedTitle(baseTitle, among: siblings),
             agent: AgentKind(rawValue: agent.id),
             arguments: preset?.arguments,
-            interface: .forNewSession(
+            // Chats don't reach other machines yet.
+            interface: worktree.path.isRemote ? .terminal : .forNewSession(
                 of: agent,
                 preferred: interface ?? settings.interface(for: agent.id),
                 usesPreset: preset != nil
@@ -1907,6 +1948,8 @@ final class AppModel {
             state = activity.backgroundTasks == 1 ? String(localized: "it is running a background task") : String(localized: "it is running background tasks")
         } else if let command = foregroundCommand(of: id) {
             state = String(localized: "\(command) is running")
+        } else if let unseen = unseenWork(of: session) {
+            state = unseen
         } else {
             return nil
         }
@@ -1955,6 +1998,7 @@ final class AppModel {
     /// Kills the process if there is one and starts again, resuming the
     /// agent's conversation unless `fresh` is set.
     func restartSessionNow(_ id: Session.ID, fresh: Bool = false) {
+        forgetRemoteProgram(of: id)
         tearDown(id, restarting: true)
         if fresh {
             mutate {
@@ -1980,7 +2024,7 @@ final class AppModel {
     }
 
     var hasWorkingSessions: Bool {
-        activities.values.contains(where: \.isBusy)
+        activities.needThisMacAwake(except: goesOnWithoutThisMac)
     }
 
     // MARK: Running sessions
@@ -1990,7 +2034,8 @@ final class AppModel {
         var sources: [Session.ID: ResourceMonitor.Source] = [:]
         for worktree in workspace.islands.lazy.flatMap(\.projects).flatMap(\.worktrees) {
             for session in worktree.sessions {
-                guard let terminal = terminals[session.id] else { continue }
+                // Of a remote one there is only the relay here, which says nothing about the program.
+                guard let terminal = terminals[session.id], !terminal.isRemote else { continue }
                 sources[session.id] = .init(
                     terminal: terminal,
                     worktreeID: worktree.id,
@@ -2011,13 +2056,14 @@ final class AppModel {
         guard terminals[id] == nil, chats[id] == nil, let session = workspace.session(id: id),
               let worktree = workspace.worktree(containing: id)
         else { return }
-        // Before anything is asked or started for it, and for chats and scripts as well. The check
-        // for a missing folder further down would tell the user it was deleted.
-        do {
-            try worktree.path.requireLocal()
-        } catch {
-            launchFailures[id] = error.localizedDescription
-            apply(.processExited(code: 1), to: id)
+        // Before anything is asked or started for it on this Mac, and for chats and scripts as well.
+        if worktree.path.isRemote, terminalApp != nil {
+            if session.agentSessionID != nil { initialPrompts[id] = nil }
+            if scriptSessions[id] == nil, session.agent.adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
+            launchFailures[id] = nil
+            forgetHooks(of: id)
+            launchGenerations[id, default: 0] += 1
+            launchRemotely(id, in: worktree, launch: launchGenerations[id])
             return
         }
         let isChat = session.effectiveInterface == .acp
@@ -2166,6 +2212,22 @@ final class AppModel {
 
     /// `environment` is the login shell's laid over the app's own; see `LaunchContext.environment`.
     private func agentCommand(for session: Session, adapter: any AgentAdapter, environment: [String: String]) -> LaunchCommand {
+        agentCommand(for: session, adapter: adapter) { agentSessionID in
+            LaunchContext(
+                archipelSessionID: session.id,
+                agentSessionID: agentSessionID,
+                hookExecutableURL: hookExecutableURL,
+                stableHookURL: stableHookURL,
+                socketURL: hookServer.socketURL,
+                supportDirectory: Self.supportDirectory,
+                environment: environment,
+                homeDirectory: FileManager.default.homeDirectoryForCurrentUser
+            )
+        }
+    }
+
+    /// `context` makes the one for the machine the session runs on, given the conversation id.
+    func agentCommand(for session: Session, adapter: any AgentAdapter, context makeContext: (String?) -> LaunchContext) -> LaunchCommand {
         // Some agents let us choose the conversation id up front. It is only
         // persisted once a hook confirms it, so a session that never really
         // started is not "resumed" into an error on the next launch.
@@ -2174,16 +2236,7 @@ final class AppModel {
         // become a word on the agent's command line. One that does not look like an id is not
         // resumed.
         let savedID = session.agentSessionID.flatMap { adapter.acceptsSessionID($0) ? $0 : nil }
-        let context = LaunchContext(
-            archipelSessionID: session.id,
-            agentSessionID: savedID ?? presetID,
-            hookExecutableURL: hookExecutableURL,
-            stableHookURL: stableHookURL,
-            socketURL: hookServer.socketURL,
-            supportDirectory: Self.supportDirectory,
-            environment: environment,
-            homeDirectory: FileManager.default.homeDirectoryForCurrentUser
-        )
+        let context = makeContext(savedID ?? presetID)
         var command = adapter.launchCommand(for: context)
         if savedID != nil, let resume = adapter.resumeCommand(for: context) {
             command = resume
@@ -2198,7 +2251,7 @@ final class AppModel {
         return command
     }
 
-    private func observe(_ terminal: TerminalSession, for id: Session.ID) {
+    func observe(_ terminal: TerminalSession, for id: Session.ID) {
         eventTasks[id] = Task { [weak self] in
             for await event in terminal.events {
                 guard let self else { return }
@@ -2208,6 +2261,7 @@ final class AppModel {
                 case .bell:
                     self.apply(.bell, to: id)
                 case .childExited(let exitCode):
+                    if self.remoteSurfaceEnded(id, exitCode: exitCode) { break }
                     // After `exec claude` the tab ends with the agent. That is an exit, not the shell returning.
                     self.forgetRuntimeAgent(id)
                     self.apply(.processExited(code: Int32(truncatingIfNeeded: exitCode)), to: id)
@@ -2296,7 +2350,7 @@ final class AppModel {
         notifier.clear(sessionID: id)
     }
 
-    private func receive(_ message: HookMessage) {
+    func receive(_ message: HookMessage) {
         let session = workspace.session(id: message.sessionID)
         let facts = session.map {
             HookIntake.SessionFacts(
@@ -2390,6 +2444,7 @@ final class AppModel {
         // re-render every view that reads `activities`.
         guard activity != before, let subject = attentionSubject(id) else { return }
         activities[id] = activity
+        noteRemoteStatus(activity, of: id)
         // Before `notify`, which looks for the line this starts.
         if activity.lastMessage != before.lastMessage { attentionMessageChanged(of: id, to: activity) }
         scheduleSubagentExpiry()
@@ -2444,6 +2499,13 @@ final class AppModel {
             self?.expireQuietSubagents()
         }
         subagentExpiry = (next, task)
+    }
+
+    /// For a session whose activity is no longer this Mac's to follow.
+    func setIdle(_ id: Session.ID) {
+        activities[id] = SessionActivity(status: .finished)
+        notifier.invalidate(sessionID: id)
+        scheduleSubagentExpiry()
     }
 
     private func expireQuietSubagents() {
@@ -2615,11 +2677,19 @@ final class AppModel {
     func mutate(_ change: (inout Workspace) -> Void) {
         let sessionsBefore = workspace.allSessionIDs
         let filesBefore = openFileURLs
+        let remoteBefore = workspace.allWorktrees.filter(\.path.isRemote).flatMap { worktree in
+            worktree.sessions.map { (id: $0.id, remoteID: $0.remoteID, machine: worktree.path.machineID) }
+        }
         change(&workspace)
         syncWindowModels()
         // Whichever way a session leaves the workspace (closing its tab, removing its worktree,
         // project or island), its terminal and live state must go with it.
-        for id in sessionsBefore.subtracting(workspace.allSessionIDs) { tearDown(id) }
+        let gone = sessionsBefore.subtracting(workspace.allSessionIDs)
+        // Closing the terminal of a program on another machine only looks away from it.
+        for session in remoteBefore where gone.contains(session.id) {
+            endRemoteSession(session.id, remoteID: session.remoteID, on: session.machine)
+        }
+        for id in gone { tearDown(id) }
         // Same for file buffers, which otherwise hold the whole text and undo history until quit.
         // A dirty one is kept: the quit prompt is then the last chance to save those edits.
         for url in filesBefore.subtracting(openFileURLs) where !documents.isDirty(url) { documents.close(url) }

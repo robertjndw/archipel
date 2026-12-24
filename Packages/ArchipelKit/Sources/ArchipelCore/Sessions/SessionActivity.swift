@@ -143,6 +143,25 @@ public struct SessionActivity: Equatable, Sendable {
         status == .starting || (isUnfinished && !needsUser && !(failedTurn && unread))
     }
 
+    /// What no longer holds the result of a session on another machine back. Neither its processes nor
+    /// its transcript can be looked at from here, so what looks like a server is taken for one, and
+    /// anything else is given up on once nothing was heard of it for as long as of a quiet subagent.
+    /// Showing a result early is the cheaper mistake then: the next turn shows its own.
+    ///
+    /// `quietSince` is when the agent last said what is running, or when it could first be heard again
+    /// after that. `ended` can name subagents too. Reads all the commands, so call it off the main actor.
+    public func tasksToGiveUp(quietSince: Date, now: Date = Date()) -> (servers: Set<String>, ended: Set<String>) {
+        let isLate = now.timeIntervalSince(quietSince) >= SubagentRoster.quietLimit
+        let quiet = isLate ? subagents.quiet(at: now) : []
+        // The agents of a workflow report themselves, so it goes on for as long as one of them does.
+        let isSilent = isLate && quiet.count == subagents.count
+        let servers = unsettledCommands.filter { isSilent || $0.command.map(BackgroundServer.isServerByName) == true }
+        return (Set(servers.map(\.id)), quiet.union(isSilent ? tasks.lazy.filter { $0.kind == .job }.map(\.id) : []))
+    }
+
+    /// Far more than any session has. They can come from a machine that lets them pile up.
+    static let taskLimit = 200
+
     private mutating func setTasks(_ tasks: [BackgroundTask]) {
         self.tasks = tasks
         servers.formIntersection(tasks.map(\.id))
@@ -217,7 +236,7 @@ public struct SessionActivity: Equatable, Sendable {
             unread = false
         case .activity, .backgroundTaskStarted:
             // Recorded right away, because a turn that fails doesn't list its running tasks.
-            if case .backgroundTaskStarted(let task) = event, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
+            if case .backgroundTaskStarted(let task) = event, tasks.count < Self.taskLimit, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
             // A request the main agent described was decided without the user if it is calling tools.
             preparedRequests.removeAll { $0.requester == .main }
             completedTurn = false
@@ -235,6 +254,7 @@ public struct SessionActivity: Equatable, Sendable {
         case .attentionPrepared(let reason, let message, let subagent, let isPartial):
             let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
             preparedRequests.removeAll { $0.requester == requester }
+            preparedRequests = preparedRequests.suffix(SubagentRoster.countLimit)
             preparedRequests.append(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial))
             // A request the same asker already has on screen stays: no report says it was answered.
             return
@@ -323,7 +343,7 @@ public struct SessionActivity: Equatable, Sendable {
         // An agent shows one prompt at a time, so a second request from the same one replaces
         // its first. A stand-in is for a request that has now arrived itself.
         pendingRequests.removeAll { $0.requester == request.requester || $0.requester == .unknown }
-        pendingRequests.append(request)
+        pendingRequests = pendingRequests.suffix(SubagentRoster.countLimit) + [request]
         status = .needsAttention(request.reason)
         lastMessage = request.summary ?? lastMessage
     }

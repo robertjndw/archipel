@@ -23,6 +23,9 @@ import Testing
 
     init() throws {
         folder = try ShortFolder()
+        try FileManager.default.createDirectory(at: folder.url.appending(path: "bin"), withIntermediateDirectories: false)
+        try FileManager.default.copyItem(at: LocalHelper.program!, to: folder.url.appending(path: "bin/archipel-remote"))
+        try FileManager.default.createSymbolicLink(atPath: folder.path + "/bin/archipel-hook", withDestinationPath: "archipel-remote")
         let folder = folder.path
         let slot = WireSlot()
         self.slot = slot
@@ -32,7 +35,7 @@ import Testing
             onQuestion: { _ in nil }
         ) { _, _ in
             let wire = ProcessWire(Launch(
-                executable: LocalHelper.program!.path, arguments: ["bridge", "--dir", folder + "/run"],
+                executable: folder + "/bin/archipel-remote", arguments: ["bridge", "--dir", folder + "/run"],
                 environment: ["HOME": folder, "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "MACHINE_ONLY": "yes"]
             ))
             let link = Link(wire, hasSetup: false)
@@ -150,6 +153,64 @@ struct HelperTests {
             await reader.task.value
             #expect(terminal.end == .exited(.exited(0)))
             #expect(try helper.lines(of: "keys") == (0..<typed).map { "key \($0)" })
+        }
+    }
+
+    @Test(arguments: [RemoteSession.Kind.terminal, .stdio]) func hooksReportOnceAndInOrder(_ kind: RemoteSession.Kind) async throws {
+        try await LocalHelper.run { helper in
+            guard case let .connected(system) = helper.machine.phase else { throw RemoteError.notConnected }
+            let hook = try #require(system.hookPath)
+            #expect(hook.hasSuffix("/bin/archipel-hook"))
+            let count = 300
+            let script = "i=0; while [ $i -lt \(count) ]; do echo \"{\\\"n\\\":$i}\" | \"$1\" event test; echo line; i=$((i+1)); done"
+            try await helper.machine.createSession(.init(
+                id: "h", kind: kind, argv: ["sh", "-c", script, "sh", hook], environment: ["ARCHIPEL_REMOTE_REPORTS": "/elsewhere"]
+            ))
+            let taken = Mutex<[Int]>([])
+            let next: @Sendable () async -> RemoteReport?
+            let output: Task<RemoteSessionEnd?, Never>
+            switch kind {
+            case .terminal:
+                let terminal = try await helper.machine.attachTerminal("h", size: TerminalSize(columns: 80, rows: 24))
+                next = { await terminal.nextReport() }
+                output = Task {
+                    while await terminal.next() != nil {}
+                    return terminal.end
+                }
+            case .stdio:
+                let stdio = try await helper.machine.attachStdio("h")
+                next = { await stdio.nextReport() }
+                output = Task {
+                    while await stdio.next() != nil {}
+                    return stdio.end
+                }
+            }
+            let reader = Task {
+                while let report = await next() {
+                    let payload = try? JSONSerialization.jsonObject(with: report.payload) as? [String: Any]
+                    taken.withLock { $0.append(report.source == "test" ? payload?["n"] as? Int ?? -1 : -2) }
+                }
+            }
+            for cut in 1...8 {
+                try await eventually("reports go on") { taken.withLock { $0.count } >= cut * 30 }
+                try await helper.cut()
+            }
+            #expect(await output.value == .exited(.exited(0)))
+            await reader.value
+            #expect(taken.withLock { $0 } == Array(0..<count))
+        }
+    }
+
+    /// Ghostty shows these, so they have to arrive the way the program wrote them.
+    @Test func titlesAndNotificationsArriveUntouched() async throws {
+        try await LocalHelper.run { helper in
+            let script = "read x; printf '\\033]2;Title\\007\\033]9;Done\\033\\\\'"
+            try await helper.machine.createSession(.init(id: "o", kind: .terminal, argv: ["sh", "-c", script]))
+            let terminal = try await helper.machine.attachTerminal("o", size: TerminalSize(columns: 80, rows: 24))
+            try terminal.send(Data("\n".utf8))
+            var bytes = Data()
+            while let output = await terminal.next() { bytes += output.bytes }
+            #expect(bytes.text.contains("\u{1B}]2;Title\u{7}\u{1B}]9;Done\u{1B}\\"))
         }
     }
 
@@ -303,7 +364,7 @@ struct HelperTests {
         let helper = try LocalHelper()
         try await helper.connected()
         try await helper.machine.createSession(.init(id: "u", kind: .stdio, argv: ["cat"]))
-        try helper.folder.write("x", to: "helper/archipel-remote")
+        for name in ["archipel-remote", "archipel-hook"] { try helper.folder.write("x", to: "helper/\(name)") }
         try await helper.machine.uninstall()
         #expect(helper.machine.phase == .idle)
         #expect(!FileManager.default.fileExists(atPath: helper.file("helper")))

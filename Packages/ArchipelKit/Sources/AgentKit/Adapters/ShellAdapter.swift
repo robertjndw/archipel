@@ -30,7 +30,8 @@ public struct ShellAdapter: AgentAdapter {
     }
 
     public func launchCommand(for context: LaunchContext) -> LaunchCommand {
-        LaunchCommand(executable: Self.loginShellPath, arguments: ["-l"], environment: hookEnvironment(context))
+        if context.isOnMachine { return LaunchCommand(executable: LaunchCommand.loginShell, arguments: [], environment: hookEnvironment(context)) }
+        return LaunchCommand(executable: Self.loginShellPath, arguments: ["-l"], environment: hookEnvironment(context))
     }
 
     public func resumeCommand(for context: LaunchContext, agentSessionID: String) -> LaunchCommand? { nil }

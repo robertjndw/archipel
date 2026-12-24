@@ -28,6 +28,8 @@ public struct HookMessage: Equatable, Sendable {
     /// The processes above the hook helper, its parent first, so the app can tell which agent sent
     /// it. Only hooks from the user's settings carry them, and older helpers send none.
     public var ancestorPIDs: [Int32]
+    /// It came from a session on another machine; see `init(fromMachine:source:payload:)`.
+    public internal(set) var isFromMachine = false
 
     public init(
         sessionID: UUID,

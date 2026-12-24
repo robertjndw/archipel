@@ -9,6 +9,7 @@ struct FIFO<Element: Sendable>: Sendable {
     var count: Int { storage.count - head }
     var isEmpty: Bool { count == 0 }
     var first: Element? { isEmpty ? nil : storage[head] }
+    var last: Element? { isEmpty ? nil : storage[storage.count - 1] }
 
     mutating func append(_ element: Element) {
         storage.append(element)
@@ -29,6 +30,19 @@ struct FIFO<Element: Sendable>: Sendable {
         guard head == storage.count || (head > 64 && head > storage.count / 2) else { return }
         storage.removeSubrange(..<head)
         head = 0
+    }
+
+    mutating func updateFirst(_ change: (inout Element) -> Void) {
+        if !isEmpty { change(&storage[head]) }
+    }
+
+    mutating func updateLast(_ change: (inout Element) -> Void) {
+        if !isEmpty { change(&storage[storage.count - 1]) }
+    }
+
+    /// Counted from the front.
+    func firstIndex(where matches: (Element) -> Bool) -> Int? {
+        storage[head...].firstIndex(where: matches).map { $0 - head }
     }
 
     mutating func removeAll() {

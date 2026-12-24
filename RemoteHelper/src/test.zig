@@ -8,4 +8,7 @@ test {
     _ = @import("place.zig");
     _ = @import("proto.zig");
     _ = @import("vt.zig");
+    _ = @import("reports.zig");
+    _ = @import("toml.zig");
+    _ = @import("hook.zig");
 }

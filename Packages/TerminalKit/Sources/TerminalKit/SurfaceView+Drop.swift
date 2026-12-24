@@ -35,7 +35,9 @@ extension SurfaceView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard surface != nil, droppedText(from: sender.draggingPasteboard) != nil else { return [] }
+        guard surface != nil, droppedText(from: sender.draggingPasteboard) != nil,
+              takesFiles() || sender.draggingPasteboard.fileURLs.isEmpty
+        else { return [] }
         showDropHighlight(true)
         return .copy
     }
@@ -55,12 +57,14 @@ extension SurfaceView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         showDropHighlight(false)
         guard let text = droppedText(from: sender.draggingPasteboard) else { return false }
+        let files = sender.draggingPasteboard.fileURLs
         // After the drag session unwinds: a paste that trips paste protection
         // puts up a sheet, which should not start inside the drop callback.
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.window?.makeFirstResponder(self)
+                if !files.isEmpty, self.takeRemoteFiles(files) { return }
                 self.paste(text)
             }
         }

@@ -4,6 +4,7 @@
 const std = @import("std");
 const sys = @import("sys.zig");
 const vt = @import("vt.zig");
+const hook = @import("hook.zig");
 const Allocator = std.mem.Allocator;
 
 /// Raised only for changes an older peer could not simply ignore. Sessions
@@ -35,6 +36,9 @@ pub const HelloOk = struct {
     home: []const u8,
     shell: []const u8,
     max_payload: u32,
+    /// Path of `archipel-hook`, the same for every version of the helper. Null
+    /// when it is not there.
+    hook: ?[]const u8 = null,
 };
 
 pub const Create = struct {
@@ -115,6 +119,8 @@ pub const Info = struct {
     out_held: u64 = 0,
     /// The agent is waiting because the buffer is full.
     blocked: bool = false,
+    /// Not yet confirmed.
+    reports: u32 = 0,
     meta: []const u8 = "",
 };
 
@@ -130,15 +136,17 @@ pub fn encode(arena: Allocator, value: anytype) ![]u8 {
 }
 
 /// Turns a request into what exec wants. No shell takes part, so nothing in
-/// an argument can turn into a command.
-pub fn command(arena: Allocator, argv: ?[]const []const u8, cwd: ?[]const u8, env: Env, terminal: bool) !sys.Command {
+/// an argument can turn into a command. `reports` is where its hooks can reach
+/// the session, and nothing else can set that: a helper started inside of a
+/// session would pass on the outer one's, and the reports would go there.
+pub fn command(arena: Allocator, argv: ?[]const []const u8, cwd: ?[]const u8, env: Env, terminal: bool, reports: ?[]const u8) !sys.Command {
     var vars: std.ArrayList(?[*:0]const u8) = .empty;
     var has_term = false;
     var i: usize = 0;
     while (std.c.environ[i]) |entry| : (i += 1) {
         const text = std.mem.span(entry);
         const name = text[0 .. std.mem.findScalar(u8, text, '=') orelse text.len];
-        if (env.map.contains(name)) continue;
+        if (env.map.contains(name) or std.mem.eql(u8, name, hook.variable)) continue;
         // sshd sets no TERM without a pty of its own.
         if (std.mem.eql(u8, name, "TERM")) if (terminal) continue else {
             has_term = true;
@@ -149,10 +157,12 @@ pub fn command(arena: Allocator, argv: ?[]const []const u8, cwd: ?[]const u8, en
     while (it.next()) |entry| {
         const name = entry.key_ptr.*;
         if (name.len == 0 or std.mem.findAny(u8, name, "=\x00") != null) return error.InvalidEnvironment;
+        if (std.mem.eql(u8, name, hook.variable)) continue;
         const value = entry.value_ptr.* orelse continue;
         if (std.mem.eql(u8, name, "TERM")) has_term = true;
         try vars.append(arena, try joinZ(arena, &.{ name, "=", value }));
     }
+    if (reports) |path| try vars.append(arena, try joinZ(arena, &.{ hook.variable, "=", path }));
     if (terminal and !has_term) try vars.append(arena, "TERM=xterm-256color");
 
     var result: sys.Command = .{
@@ -187,10 +197,36 @@ test "arguments pass through untouched and zeros are refused" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const cmd = try command(a, &.{ "echo", "$(rm -rf /); 'x' \"y\"" }, "/tmp", .{}, false);
+    const cmd = try command(a, &.{ "echo", "$(rm -rf /); 'x' \"y\"" }, "/tmp", .{}, false, null);
     try std.testing.expectEqualStrings("$(rm -rf /); 'x' \"y\"", std.mem.span(cmd.argv[1].?));
-    try std.testing.expectError(error.InvalidArguments, command(a, &.{"a\x00b"}, null, .{}, false));
-    try std.testing.expectError(error.InvalidArguments, command(a, &.{}, null, .{}, false));
+    try std.testing.expectError(error.InvalidArguments, command(a, &.{"a\x00b"}, null, .{}, false, null));
+    try std.testing.expectError(error.InvalidArguments, command(a, &.{}, null, .{}, false, null));
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "where to report is the session's to say" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = setenv(hook.variable, "/outer", 1);
+    defer _ = unsetenv(hook.variable);
+    var env: Env = .{};
+    for ([_]?[]const u8{ null, "/theirs" }) |asked| {
+        if (asked) |value| try env.map.put(a, hook.variable, value);
+        for ([_]?[]const u8{ null, "/ours" }) |reports| {
+            const cmd = try command(a, &.{"x"}, null, env, true, reports);
+            var found: ?[]const u8 = null;
+            for (cmd.env) |entry| {
+                const text = std.mem.span(entry.?);
+                if (!std.mem.startsWith(u8, text, hook.variable ++ "=")) continue;
+                try std.testing.expectEqual(null, found);
+                found = text[hook.variable.len + 1 ..];
+            }
+            if (reports) |path| try std.testing.expectEqualStrings(path, found.?) else try std.testing.expectEqual(null, found);
+        }
+    }
 }
 
 test "unknown fields are ignored and missing ones get defaults" {

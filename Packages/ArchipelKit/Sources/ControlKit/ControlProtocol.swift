@@ -249,7 +249,11 @@ public struct ControlResult: Codable, Equatable, Sendable {
     public struct WorktreeInfo: Codable, Equatable, Sendable {
         public var id: UUID
         public var project: String
+        /// As the machine the folder is on spells it.
         public var path: String
+        /// The name of the other machine the folder is on, nil for this Mac. There, `path` names
+        /// nothing here, and only `id` or `branch` can be passed back.
+        public var machine: String?
         /// Nil for a detached HEAD or a folder without git.
         public var branch: String?
         public var isMain: Bool
@@ -257,10 +261,11 @@ public struct ControlResult: Codable, Equatable, Sendable {
         /// Files with uncommitted changes, when the app has counted them.
         public var changes: Int?
 
-        public init(id: UUID, project: String, path: String, branch: String?, isMain: Bool, sessions: Int, changes: Int? = nil) {
+        public init(id: UUID, project: String, path: String, machine: String? = nil, branch: String?, isMain: Bool, sessions: Int, changes: Int? = nil) {
             self.id = id
             self.project = project
             self.path = path
+            self.machine = machine
             self.branch = branch
             self.isMain = isMain
             self.sessions = sessions
@@ -270,11 +275,14 @@ public struct ControlResult: Codable, Equatable, Sendable {
 
     public struct Removed: Codable, Equatable, Sendable {
         public var path: String
+        /// See `WorktreeInfo.machine`.
+        public var machine: String?
         public var branch: String?
         public var branchDeleted: Bool
 
-        public init(path: String, branch: String?, branchDeleted: Bool) {
+        public init(path: String, machine: String? = nil, branch: String?, branchDeleted: Bool) {
             self.path = path
+            self.machine = machine
             self.branch = branch
             self.branchDeleted = branchDeleted
         }
@@ -286,14 +294,17 @@ public struct ControlResult: Codable, Equatable, Sendable {
         public var agent: String
         public var worktree: UUID
         public var worktreePath: String
+        /// See `WorktreeInfo.machine`.
+        public var machine: String?
         public var state: State
 
-        public init(id: UUID, title: String, agent: String, worktree: UUID, worktreePath: String, state: State) {
+        public init(id: UUID, title: String, agent: String, worktree: UUID, worktreePath: String, machine: String? = nil, state: State) {
             self.id = id
             self.title = title
             self.agent = agent
             self.worktree = worktree
             self.worktreePath = worktreePath
+            self.machine = machine
             self.state = state
         }
 
