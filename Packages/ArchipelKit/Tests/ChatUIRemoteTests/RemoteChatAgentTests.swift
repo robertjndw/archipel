@@ -604,12 +604,12 @@ struct RemoteChatAgentTests {
         rig.helper.edit { $0.isStuck = true }
         let second = rig.launch()
         let starting = Task { await second.session.start() }
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil("the user is told") { second.session.notice != nil }
         #expect(second.session.isAttaching)
         #expect(rig.helper.edit { $0.ended.isEmpty && $0.sessions.count == 1 })
         rig.helper.edit { $0.isStuck = false }
         await starting.value
-        #expect(second.session.phase == .ready && !second.session.isAttaching)
+        #expect(second.session.phase == .ready && !second.session.isAttaching && second.session.notice == nil)
         #expect(rig.helper.edit { $0.ended.isEmpty && $0.sessions.count == 1 && $0.mostAtOnce == 1 })
         rig.tearDown()
     }
