@@ -32,6 +32,16 @@ private final class Surface: Sendable {
         return setrlimit(RLIMIT_NOFILE, &limit) == 0
     }()
 
+    /// While others open and close theirs, macOS now and then refuses one that it has a moment later.
+    private static func openTerminal() -> Int32 {
+        for _ in 0..<5 {
+            let master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+            if master >= 0 { return master }
+            usleep(10000)
+        }
+        return posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+    }
+
     let pid: pid_t
     private let master: Int32
     private let state = Shared(State())
@@ -43,7 +53,7 @@ private final class Surface: Sendable {
         self.replies = replies
         self.answersMarkers = answersMarkers
         _ = Self.hasRoomForFiles
-        master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+        master = Self.openTerminal()
         guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0, let name = ptsname(master) else {
             throw POSIXError(.init(rawValue: errno) ?? .EIO)
         }
