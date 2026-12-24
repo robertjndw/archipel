@@ -265,4 +265,34 @@ extension RemoteMachine.Phase {
         #expect(machine.phase.isConnected && helper.sent(.kill).isEmpty && helper.sent(.exec).isEmpty)
         machine.disconnect()
     }
+
+    /// Taken for gone, its agent would be started a second time beside the first.
+    @Test func aSessionThatDoesNotAnswerIsNotGone() async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts)
+        machine.connect()
+        let helper = try await attempts.accept()
+        try await reach(machine, "connected", \.isConnected)
+        let silent = RemoteError.refused(code: "SessionBusy", message: "")
+        func answer() async throws {
+            helper.send(.listOK, try await helper.next(.list).channel, json: #"{"sessions":[{"id":"a","kind":"stdio"}],"silent":["b"]}"#)
+        }
+
+        let known = Task { try await machine.session("a") }
+        try await answer()
+        #expect(try await known.value?.id == "a")
+        let stuck = Task { try await machine.session("b") }
+        try await answer()
+        await #expect(throws: silent) { try await stuck.value }
+        let gone = Task { try await machine.session("c") }
+        try await answer()
+        #expect(try await gone.value == nil)
+
+        // Nobody could end it any more without the helper.
+        let leaving = Task { try await machine.uninstall() }
+        try await answer()
+        await #expect(throws: silent) { try await leaving.value }
+        #expect(helper.sent(.kill).isEmpty && helper.sent(.exec).isEmpty)
+        machine.disconnect()
+    }
 }

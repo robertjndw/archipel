@@ -79,6 +79,8 @@ extension RemoteError: LocalizedError {
         case let .refused(code, message):
             switch (code, message) {
             case ("NoSuchSession", _), ("SessionDied", _): String(localized: "The session no longer exists on the machine.")
+            case ("SessionBusy", _): String(localized: "A session on the machine isn't responding.")
+            case ("SpawnTimeout", _): String(localized: "The program didn't start in time. Its folder may be on a disk that doesn't respond.")
             case ("SpawnFailed", _) where message.hasSuffix("NOENT"): String(localized: "The program or folder doesn't exist on the machine.")
             default: String(localized: "The machine reported an error: \(code) \(message)")
             }
