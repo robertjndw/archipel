@@ -260,7 +260,7 @@ struct OpenCodeAdapterTests {
         #expect(event("busy") == .activity)
         #expect(event("permission-replied") == .activity)
         #expect(event("idle") == .turnFinished(message: nil))
-        #expect(event("error", ["message": "boom"]) == .turnFinished(message: "boom"))
+        #expect(event("error", ["message": "boom"]) == .turnFailed(message: "boom"))
         #expect(event("permission", ["action": "bash", "resources": ["ls", "pwd"]]) == .attentionRequested(.permission, message: "ls, pwd"))
         #expect(event("permission", ["action": "edit"]) == .attentionRequested(.permission, message: "edit"))
         #expect(event("question") == .attentionRequested(.question, message: nil))

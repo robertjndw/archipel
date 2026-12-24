@@ -193,6 +193,100 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    // MARK: Replies without a prompt
+
+    /// Starts something in the background and ends the turn, as Claude does.
+    private static let leavesWork = ScriptedProgram(turns: ["Go": [
+        .update(#"{"sessionUpdate":"tool_call","toolCallId":"sh","title":"npm test","kind":"execute","status":"completed","rawInput":{"command":"npm test"},"_meta":{"claudeCode":{"toolName":"Bash","toolResponse":{"backgroundTaskId":"b1"}}}}"#),
+        .update(ScriptedProgram.text("Started.")), .finish("end_turn"),
+    ]])
+    private static let workEnds = ScriptedProgram.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"sh","_meta":{"terminal_exit":{"terminal_id":"sh","exit_code":0,"signal":null}}}"#)
+    private static let reply = ScriptedProgram.update(ScriptedProgram.text("It passed."))
+    /// Comes with every result, and is the only sign of the end of such a reply.
+    private static let cost = ScriptedProgram.update(#"{"sessionUpdate":"usage_update","used":5,"size":10,"cost":{"amount":0.01,"currency":"USD"}}"#)
+
+    private func rigWithWork() async throws -> (RemoteChatRig, RemoteChatRig.Run) {
+        let rig = RemoteChatRig(Self.leavesWork)
+        rig.timing.followUpQuiet = .seconds(1)
+        rig.timing.followUpSettle = .milliseconds(20)
+        let run = try await rig.start()
+        run.session.send(text: "Go")
+        try await waitUntil("the turn ends") { run.turnsFinished == 1 }
+        return (rig, run)
+    }
+
+    /// What the owner makes of the events, which must not look finished before the last one.
+    private func activity(after events: [AgentEvent]) -> SessionActivity {
+        var activity = SessionActivity()
+        for (index, event) in events.enumerated() {
+            activity.apply(event, isBeingViewed: false)
+            if index < events.count - 1 { #expect(!activity.unread, "after \(event)") }
+        }
+        return activity
+    }
+
+    @Test func aReplyThatCameMeanwhileIsReportedOnce() async throws {
+        let (rig, first) = try await rigWithWork()
+        first.quit()
+        rig.helper.say(Self.workEnds, Self.reply, Self.cost)
+        let second = try await rig.start()
+        try await waitUntil("it is reported") { second.turnsFinished == 1 }
+        #expect(second.agentEvents.last == .turnFinished(message: "It passed."))
+        #expect(activity(after: second.agentEvents).unread)
+        second.quit()
+        let third = try await rig.start()
+        try await waitUntil("it caught up") { third.session.catchUp == nil }
+        #expect(third.agentEvents == [.sessionStarted])
+        rig.tearDown()
+    }
+
+    /// The turn's own end is old news by the time the reply is there.
+    @Test func aTurnAndTheReplyAfterItThatBothCameMeanwhileAreOneResult() async throws {
+        var program = Self.leavesWork
+        program.turns["Go"]?.removeLast()
+        let rig = RemoteChatRig(program)
+        rig.timing.followUpSettle = .milliseconds(20)
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "Started." }
+        first.quit()
+        rig.helper.say(#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#, Self.workEnds, Self.reply, Self.cost)
+        let second = try await rig.start()
+        try await waitUntil("it is reported") { second.turnsFinished > 0 }
+        #expect(second.turnsFinished == 1 && second.agentEvents.last == .turnFinished(message: "It passed."))
+        #expect(activity(after: second.agentEvents).unread)
+        rig.tearDown()
+    }
+
+    @Test func aTurnThatFailedMeanwhileIsReported() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.quit()
+        rig.helper.say(#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Rate limit"}}"#)
+        let second = try await rig.start()
+        try await waitUntil("it is reported") { second.agentEvents.last == .turnFailed(message: second.session.turnError) }
+        #expect(second.session.turnError != nil && activity(after: second.agentEvents).failedTurn)
+        rig.tearDown()
+    }
+
+    /// The silence of a machine that is away is not the end of a reply.
+    @Test func aReplyIsNotOverBecauseTheMachineIsAway() async throws {
+        let (rig, run) = try await rigWithWork()
+        rig.helper.say(Self.workEnds, Self.reply)
+        try await waitUntil("it replies") { run.session.lastAgentText == "It passed." }
+        rig.helper.goOffline()
+        try await waitUntil("it knows") { run.session.isWaitingForMachine }
+        let finished = run.turnsFinished
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(run.turnsFinished == finished && run.session.followUpTask != nil)
+        rig.helper.say(Self.cost)
+        rig.helper.goOnline()
+        try await waitUntil("it is over") { run.turnsFinished == finished + 1 }
+        rig.tearDown()
+    }
+
     @Test func anOpenPermissionIsStillThere() async throws {
         let rig = RemoteChatRig(conversation)
         let first = try await rig.start()

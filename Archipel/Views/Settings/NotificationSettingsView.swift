@@ -35,7 +35,7 @@ struct NotificationSettingsView: View {
                     Text("An agent needs you")
                     Text("Allow, Deny or Reply right from the notification.")
                 }
-                Toggle("An agent finishes a turn", isOn: $settings.notifiesWhenFinished)
+                Toggle("An agent finishes a turn or is stopped by an error", isOn: $settings.notifiesWhenFinished)
                 Toggle("A session exits", isOn: $settings.notifiesWhenExited)
             } header: {
                 Text("Notify Me When")

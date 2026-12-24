@@ -44,6 +44,8 @@ extension ChatSession {
         var reportedWork = BackgroundWork()
         var reportedRequest: JSONRPCID?
         var reportedTurn = false
+        /// Of a reply without a prompt.
+        var followUp = FollowUp()
     }
 
     enum Continued {
@@ -134,6 +136,8 @@ extension ChatSession {
         catchUp.reportedWork = BackgroundWork(transcript)
         catchUp.reportedWork.report(since: BackgroundWork(), active: [], into: &effects)
         self.catchUp = catchUp
+        // The reply to something that ran in the background may be what the agent went on with.
+        mayFollowUp = transcript.hasStartedBackgroundWork
         emit(effects)
         if isTurnRunning {
             if isCancelling, let configuration { startCancelGrace(configuration.timing.cancelGrace) }
@@ -378,7 +382,12 @@ extension ChatSession {
             isOver = true
         }
         if !isTurnRunning {
-            last { if case .agent(.turnFinished) = $0 { true } else { false } }
+            last {
+                switch $0 {
+                case .agent(.turnFinished), .agent(.turnFailed): true
+                default: false
+                }
+            }
             last { if case .failed = $0 { true } else { false } }
             last { if case .agent(.processExited) = $0 { true } else { false } }
         }

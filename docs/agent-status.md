@@ -33,3 +33,20 @@ relaunch.
 
 Chat sessions don't use hooks. Archipel talks to the agent over ACP, and turns,
 questions and permission requests come in through that connection.
+
+## When a turn counts as finished
+
+Claude can end a turn while a workflow, background agent, shell or monitor is still
+running. It starts another turn when that work ends. Until then the session keeps
+showing progress, and the "Finished" notification comes after the last turn. If you stop
+the work yourself, the turn counts as finished shortly after.
+
+Servers are an exception, since they never end. A background command counts as a server
+when it listens on a port and looks like one, for example `npm run dev`. A file watcher
+does not, so a session with one running keeps showing progress.
+
+If a turn ends in an error such as a rate limit, the session shows a red warning and the
+notification says "Stopped by an error".
+
+Codex doesn't report either of these to Archipel, and neither does a Claude you start in a
+shell tab without "Full status in shell tabs". OpenCode only reports errors.

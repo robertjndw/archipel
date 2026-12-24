@@ -50,6 +50,11 @@ public struct InspectorView: View {
         )
     }
 
+    private struct SwitcherIdentity: Hashable {
+        let git: ObjectIdentifier?
+        let tabs: [Tab]
+    }
+
     private var tabs: InspectorTabs {
         InspectorTabs(stored: tab, hasPullRequest: git?.pullRequest != nil)
     }
@@ -60,11 +65,10 @@ public struct InspectorView: View {
         // hairline on hover, and with an inset the rows show through the header.
         VStack(spacing: 0) {
             InspectorTabSwitcher(tabs: tabs.available, shown: tabs.shown, selection: $tab)
-                // Rebuilt per worktree, like the content below. One kept across an island switch
-                // gets a new tint and often a different set of tabs at once, and SwiftUI left
-                // parts of it stale: the highlight at its old position, or the label in the
-                // previous island's color.
-                .id(git.map(ObjectIdentifier.init))
+                // Rebuilt when the worktree or the set of tabs changes (a checkout can remove the
+                // Pull Request tab). Otherwise SwiftUI can leave the label in the previous island's
+                // color, or the highlight stuck between two segments.
+                .id(SwitcherIdentity(git: git.map(ObjectIdentifier.init), tabs: tabs.available))
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 12)
                 // Lines the switcher up with the app's pane tab row, 36pt tall.
@@ -172,8 +176,6 @@ private struct InspectorTabSwitcher: View {
         .glassEffect(.regular, in: .capsule)
         // Wider with a third segment, which would otherwise never have room for its title.
         .frame(maxWidth: tabs.count > 2 ? 340 : 240)
-        // The Pull Request segment comes and goes with the pull request, outside any transaction.
-        .animation(reduceMotion ? nil : Motion.disclosure, value: tabs)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("View")
     }
@@ -205,7 +207,6 @@ private struct InspectorTabSwitcher: View {
                 .help(tab.title)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .transition(.opacity)
             }
         }
         // One highlight behind the row, placed on the selected segment's frame, as in the island
