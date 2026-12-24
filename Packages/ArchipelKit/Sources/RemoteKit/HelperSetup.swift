@@ -26,7 +26,8 @@ struct HelperSetup: Sendable {
     /// - The marker is written with escapes, so a shell that echoes its commands does not print it.
     /// - `touch` and not `: >`, because a failed redirection of `:` makes the shell exit silently.
     /// - The new file gets the script's pid in its name. Two Macs can install at the same time.
-    /// - An upload that breaks off reads as a short file, so its hash is wrong and it is removed.
+    /// - An upload that breaks off reads as a short file, so its hash is wrong and it is removed. A
+    ///   script that is stopped removes it as well.
     /// - The rename leaves sessions alone that run the old file.
     var script: String {
         """
@@ -45,6 +46,7 @@ struct HelperSetup: Sendable {
         read -r verb size || exit 1
         if [ "$verb" = upload ]; then
           t=${d:?}/upload-$$
+          trap 'rm -f "${t:?}"; exit 1' HUP TERM
           mkdir -p "$d" && chmod 700 "$d" && touch "$t" && chmod 700 "$t" || exit 1
           echo send
           head -c "$size" > "$t"
@@ -52,6 +54,7 @@ struct HelperSetup: Sendable {
           read -r verb size || verb=
           if [ "$verb" != keep ]; then rm -f "${t:?}"; exit 1; fi
           mv -f "$t" "$b" || { rm -f "${t:?}"; exit 1; }
+          trap - HUP TERM
         fi
         echo \(Self.running)
         exec "$b" bridge\(folder.map { " --dir " + Shell.quoted($0 + "/run") } ?? "")
