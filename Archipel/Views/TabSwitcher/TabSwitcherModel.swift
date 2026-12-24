@@ -3,6 +3,7 @@ import ArchipelCore
 import ChatUI
 import GitKit
 import Observation
+import RemoteFolderKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -208,12 +209,24 @@ final class TabSwitcherModel {
 
     nonisolated private static func filePreview(_ url: URL) async -> TabPreview? {
         let type = UTType(filenameExtension: url.pathExtension)
+        if url.isRemote {
+            // A picture is not worth its download for a glance.
+            guard type?.conforms(to: .image) != true, let reading = try? await RemoteFiles.read(url, limit: fileReadLimit) else { return nil }
+            return switch reading {
+            case .contents(let data, _), .tooLarge(let data, _): textPreview(data)
+            case .notAFile, .unchanged: nil
+            }
+        }
         if type?.conforms(to: .image) == true {
             return NSImage(contentsOf: url).map(TabPreview.image)
         }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: fileReadLimit), !data.contains(0) else { return nil }
+        return (try? handle.read(upToCount: fileReadLimit)).flatMap(textPreview)
+    }
+
+    nonisolated private static func textPreview(_ data: Data) -> TabPreview? {
+        guard !data.contains(0) else { return nil }
         // A read cut off inside a multi-byte character would fail strict decoding.
         let text = String(decoding: data, as: UTF8.self)
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).prefix(previewLines + 4)

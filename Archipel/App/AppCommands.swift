@@ -563,7 +563,7 @@ private struct SaveMenuItems: View {
         Button("Save", systemImage: "square.and.arrow.down") { actions.save() }
             .keyboardShortcut("s")
             .disabled(actions.unsavedFocusedFile == nil)
-        Button("Save All", systemImage: "square.and.arrow.down.on.square") { model.saveAllDocuments() }
+        Button("Save All", systemImage: "square.and.arrow.down.on.square") { Task { await model.saveAllDocumentsAndWait() } }
             .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(model.documents.dirtyURLs.isEmpty)
     }
@@ -818,6 +818,9 @@ private struct SyncMenuItems: View {
             .disabled(!model.canSync(.push, id))
         Button("Fetch", systemImage: "arrow.triangle.2.circlepath") { actions.sync(.fetch) }
             .disabled(!model.canSync(.fetch, id))
+        if let state = id.flatMap({ model.gitState(for: $0) }), let transfer = state.transfer {
+            Button(transfer.stopTitle, systemImage: "xmark") { state.stopTransfer() }
+        }
     }
 }
 

@@ -21,7 +21,8 @@ public func runProcess(
     _ executable: URL,
     _ arguments: [String],
     in directory: URL? = nil,
-    environment: [String: String]? = nil
+    environment: [String: String]? = nil,
+    stdin: Data = Data()
 ) async throws -> ProcessOutput {
     try await blocking {
         let process = Process()
@@ -32,6 +33,13 @@ public func runProcess(
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardInput = FileHandle.nullDevice
+        // A file and not a pipe, which would need a third thread to fill it.
+        let input = FileManager.default.temporaryDirectory.appending(path: "archipel-stdin-\(UUID().uuidString)")
+        defer { if !stdin.isEmpty { try? FileManager.default.removeItem(at: input) } }
+        if !stdin.isEmpty {
+            try stdin.write(to: input)
+            process.standardInput = try FileHandle(forReadingFrom: input)
+        }
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()

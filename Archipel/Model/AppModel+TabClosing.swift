@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 
 /// The tabs of Close Other Tabs or Close Tabs to the Right that are still to close, behind the
 /// tab the user is being asked about.
@@ -51,14 +52,29 @@ extension WindowModel {
 
     func resolveClose(of tab: Tab, saving: Bool) {
         guard case .file(let url) = tab.content else { return }
+        if saving, url.isRemote {
+            Task {
+                do {
+                    try await app.documents.saveAndWait(url)
+                } catch {
+                    return keepOpen(after: error)
+                }
+                // Closed some other way meanwhile, or edited again, which has to be asked about.
+                guard app.workspace.tab(id: tab.id) != nil else { return }
+                if app.documents.isDirty(url), app.isLastTab(tab, showing: url) {
+                    tabAwaitingCloseDecision = tab
+                    return
+                }
+                app.closeNow(tab)
+                continueQueuedTabCloses(after: tab.id)
+            }
+            return
+        }
         if saving {
             do {
                 try app.documents.save(url)
             } catch {
-                // The tabs queued behind this one stay open with it.
-                queuedTabCloses = nil
-                app.problem = String(localized: "The file couldn't be saved, so its tab was kept open. \(error.localizedDescription)")
-                return
+                return keepOpen(after: error)
             }
         } else if app.isLastTab(tab, showing: url) {
             // The file may have been opened in another tab while the dialog was up; "Don't Save" was
@@ -67,6 +83,16 @@ extension WindowModel {
         }
         app.closeNow(tab)
         continueQueuedTabCloses(after: tab.id)
+    }
+
+    private func keepOpen(after error: any Error) {
+        // The tabs queued behind this one stay open with it.
+        queuedTabCloses = nil
+        if case RemoteFiles.Failure.unconfirmed = error {
+            app.problem = String(localized: "The machine didn't confirm the save, so the tab was kept open. Your edits are still in it, and Archipel checks again once the machine answers.")
+        } else {
+            app.problem = String(localized: "The file couldn't be saved, so its tab was kept open. \(error.localizedDescription)")
+        }
     }
 
     func resolve(_ interruption: AppModel.SessionInterruption) {

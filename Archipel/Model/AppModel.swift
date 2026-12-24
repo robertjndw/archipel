@@ -114,8 +114,13 @@ final class AppModel {
     /// The machines set up in Settings, and the connections to them. A variable so a preview can
     /// stand in some that are connected.
     var remoteMachines: RemoteMachineStore
+    /// Pushes and pulls for projects on machines, with this Mac's login.
+    let gitRelay: GitRelay
     /// The sessions on other machines that have a terminal here.
     var remoteSessions: [Session.ID: RemoteSessionState] = [:]
+    /// Set while a look at what an agent there did is planned. Not part of `remoteSessions`, which every
+    /// visible pane observes: an agent reports several times a second.
+    @ObservationIgnored var remoteLooks: [Session.ID: Task<Void, Never>] = [:]
     /// What each agent's chats reported they can do.
     let chatFacts: AgentChatFacts
     /// Builds the generator behind Smart Suggestions. See AppModel+Suggestions. A variable so a preview
@@ -351,6 +356,9 @@ final class AppModel {
         chatFacts = AgentChatFacts(defaults: .standard)
         mcpServers = MCPServerStore(defaults: .standard, secrets: SecretStoreFactory.live(supportDirectory: support))
         remoteMachines = RemoteMachineStore(defaults: .standard)
+        gitRelay = GitRelay(
+            root: support.appending(path: "remote-git", directoryHint: .isDirectory), approvals: RemoteMachineStore.approvedAddresses(in: .standard)
+        )
         makeSuggestionGenerator = SuggestionGeneratorFactory.live(for:)
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
@@ -457,6 +465,8 @@ final class AppModel {
         remoteMachines.isInUse = { [weak self] in self?.projectCount(on: $0) ?? 0 > 0 }
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
+        remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
+        GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress($0) }
         connectMachinesInUse()
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
@@ -512,6 +522,7 @@ final class AppModel {
         chatFacts = AgentChatFacts(defaults: nil)
         mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
         remoteMachines = RemoteMachineStore(defaults: defaults)
+        gitRelay = GitRelay(root: scratch.appending(path: "remote-git"))
         makeSuggestionGenerator = { _ in FakeGenerator(reply: SuggestionGeneratorFactory.fakeReply) }
         stableHookURL = nil
         userSettingsHooks = Self.makeUserSettingsHooks(
@@ -1173,6 +1184,7 @@ final class AppModel {
 
     func removeProject(_ project: Project) {
         changingSelection { $0.removeProject(id: project.id) }
+        forgetRelay(of: project)
     }
 
     /// Switches to the destination island too, so the project doesn't just vanish from the
@@ -1479,14 +1491,15 @@ final class AppModel {
     }
 
     private func fetchFailure(of tracking: (remote: String, branch: String), in project: Project, deadline: Duration? = nil) async -> String? {
-        // A machine has no login for the remote, and never gets one. It starts from what it has.
-        if project.folderURL.isRemote { return nil }
         do {
             if let deadline {
                 try await git.fetch(branch: tracking.branch, from: tracking.remote, in: project.folderURL, timeout: deadline)
             } else {
                 try await git.fetch(branch: tracking.branch, from: tracking.remote, in: project.folderURL)
             }
+            return nil
+        } catch GitRelayError.addressNotApproved where project.folderURL.isRemote {
+            // The first push or pull asks about it. Until then a worktree starts from what is there.
             return nil
         } catch {
             return error.localizedDescription
@@ -1856,7 +1869,20 @@ final class AppModel {
     }
 
     /// Returns false, with the reason shown, when a file could not be saved.
-    @discardableResult
+    func saveAllDocumentsAndWait() async -> Bool {
+        do {
+            try await documents.saveAllAndWait()
+            return true
+        } catch RemoteFiles.Failure.unconfirmed {
+            problem = String(localized: "The machine didn't confirm that every file was saved. Your edits are still here, and Archipel checks again once it answers.")
+            return false
+        } catch {
+            problem = String(localized: "Not every file could be saved. \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// As above for files of this Mac. Counts one on another machine as not saved.
     func saveAllDocuments() -> Bool {
         do {
             try documents.saveAll()

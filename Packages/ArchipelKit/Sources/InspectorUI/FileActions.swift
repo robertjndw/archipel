@@ -43,6 +43,19 @@ enum FileActions {
         return (trashed, failures)
     }
 
+    /// `trash` returns what it left behind. When it throws, some of it can be gone all the same, which
+    /// the next listing shows.
+    static func trashRemotely(_ urls: [URL], with trash: ([URL]) async throws -> [RemoteTrash.Leftover]) async -> (trashed: [URL], failures: [String]) {
+        let items = outermost(urls)
+        do {
+            let left = try await trash(items)
+            let keys = Set(left.map(\.url.pathKey))
+            return (items.filter { !keys.contains($0.pathKey) }, left.map(\.explanation))
+        } catch {
+            return ([], [error.localizedDescription])
+        }
+    }
+
     /// Trashing a folder takes its contents with it, so trashing those afterwards would fail.
     nonisolated static func outermost(_ urls: [URL]) -> [URL] {
         let keys = urls.map(\.pathKey)

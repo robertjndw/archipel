@@ -1,4 +1,5 @@
 import AppKit
+import RemoteFolderKit
 
 /// What to do with a link clicked in a Markdown preview. The Markdown can come from a repository
 /// nobody has read, and a URL scheme can do far more than show a page: run a shortcut, mount a
@@ -33,6 +34,7 @@ public enum PreviewLinkPolicy {
     /// as outside.
     public static func action(for link: URL, root: URL?) -> Action {
         guard let scheme = link.scheme?.lowercased() else { return .ignore }
+        if link.isRemote || (root?.isRemote == true && link.isFileURL) { return remoteAction(for: link, root: root) }
         switch scheme {
         case "file":
             // A file URL with a host names a file on another machine. Opening its path here
@@ -53,6 +55,17 @@ public enum PreviewLinkPolicy {
         }
     }
 
+    /// A file link in a document from another machine means a file there. Where symlinks lead can't
+    /// be told without asking, so a link inside the worktree counts as inside; the machine follows it
+    /// when the file is opened. No document gets to name a file on a machine it isn't from.
+    private static func remoteAction(for link: URL, root: URL?) -> Action {
+        guard let root = root.flatMap({ RemotePath($0) }), [nil, "", "localhost"].contains(link.host()?.lowercased()) || !link.isFileURL,
+              let file = PreviewScheme.remotePlace(ofPath: link.path(percentEncoded: false), on: root.machine)
+        else { return .ignore }
+        let url = file.url(isDirectory: false)
+        return SafeFileLookup.isPath(file.absolutePath, inside: root.absolutePath) ? .file(url) : .fileOutsideRoot(url)
+    }
+
     // MARK: What a caller without its own handling gets
 
     public enum DefaultAction: Equatable, Sendable {
@@ -63,6 +76,7 @@ public enum PreviewLinkPolicy {
     }
 
     public static func defaultAction(for link: URL) -> DefaultAction {
+        if link.isRemote { return .ignore }
         if link.isFileURL { return .reveal(link) }
         return opensWithoutAsking(link) ? .open(link) : .ignore
     }
@@ -146,7 +160,7 @@ public enum PreviewLinkPolicy {
     public static func prompt(forFileOutsideRoot file: URL) -> Prompt {
         Prompt(
             title: String(localized: "Open a file outside this worktree?"),
-            detail: "\(shortened(file.path(percentEncoded: false)))\n\n"
+            detail: "\(shortened(RemotePath(file)?.absolutePath ?? file.path(percentEncoded: false)))\n\n"
                 + String(localized: "The link comes from the file you are previewing and leads out of the worktree it belongs to. Open it only if you trust it."),
             canOpen: true
         )

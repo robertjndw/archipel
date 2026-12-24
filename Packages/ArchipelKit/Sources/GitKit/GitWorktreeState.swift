@@ -149,7 +149,11 @@ public final class GitWorktreeState {
     public private(set) var remotes: [String]?
     public private(set) var pullRequestLookup: PullRequestLookup?
     public private(set) var operation: GitOperation?
+    /// How far `operation` is and that it can be stopped. Only set once it has taken a moment, and only
+    /// for a folder on another machine.
+    public private(set) var transfer: GitTransfer?
 
+    @ObservationIgnored private var transferTask: Task<Void, any Error>?
     @ObservationIgnored private let environment: GitStateEnvironment
     /// Told about every status read that was kept, for the host to follow the branch name.
     @ObservationIgnored var onStatusRead: ((GitStatus) -> Void)?
@@ -225,6 +229,42 @@ public final class GitWorktreeState {
         if self.operation == operation { self.operation = nil }
     }
 
+    /// Runs the push, pull or fetch that was begun. `work` is handed what to report its progress to.
+    /// Throws `CancellationError` after `stopTransfer()`.
+    public func runTransfer(
+        showingAfter delay: Duration = .milliseconds(1500), _ work: @escaping @Sendable (@escaping @Sendable (GitRelayProgress) -> Void) async throws -> Void
+    ) async throws {
+        guard root.isRemote, let operation else { return try await work { _ in } }
+        // It reports far more often than anyone can read.
+        let (updates, update) = AsyncStream.makeStream(of: GitRelayProgress.self, bufferingPolicy: .bufferingNewest(1))
+        let task = Task { try await work { update.yield($0) } }
+        let display = Task {
+            try await Task.sleep(for: delay)
+            try Task.checkCancellation()
+            transfer = GitTransfer(operation)
+            for await progress in updates {
+                try Task.checkCancellation()
+                transfer = GitTransfer(operation, progress: progress)
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        transferTask = task
+        defer {
+            display.cancel()
+            transferTask = nil
+            transfer = nil
+        }
+        do {
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        } catch {
+            // What was cut off has its own words for it.
+            throw task.isCancelled ? CancellationError() : error
+        }
+    }
+
+    /// Leaves both sides as they were, or with commits no branch points to yet.
+    public func stopTransfer() { transferTask?.cancel() }
+
     // MARK: Reading
 
     /// Returns once a read that started after this call has landed.
@@ -281,9 +321,21 @@ public final class GitWorktreeState {
         var read: GitStatus?
         var failure: String?
         var isRepository = true
+        let isFresh = diffStatCheckedAt.map { $0.duration(to: .now) < Self.diffStatInterval } ?? false
+        // On another machine every question costs a round trip, so they all go in one. The lines are
+        // counted along when they would be due anyway, going by what was there last time.
+        let countsAlong = root.isRemote && !isFresh && previous?.changedFiles != 0 && environment.countsLines()
+        var snapshot: GitClient.MachineSnapshot?
         do {
-            read = try await git.status(in: root)
+            if root.isRemote {
+                snapshot = try await git.machineSnapshot(in: root, countsLines: countsAlong)
+                read = snapshot?.status
+            } else {
+                read = try await git.status(in: root)
+            }
         } catch {
+            // The counting may be what took too long. The next read then goes without.
+            if countsAlong { diffStatCheckedAt = .now }
             // A folder that is not a repository, or has vanished, throws as well as a repository
             // git could not read for a moment. A machine that can't be asked says neither.
             isRepository = (try? await git.checkIsRepository(root)) ?? true
@@ -295,8 +347,10 @@ public final class GitWorktreeState {
         var countedLines = false
         if let read {
             if read.changedFiles > 0, environment.countsLines() {
-                let isFresh = diffStatCheckedAt.map { $0.duration(to: .now) < Self.diffStatInterval } ?? false
-                if !(isFresh && read == previous && diffStat != nil) {
+                if countsAlong {
+                    diffStat = snapshot?.diffStat
+                    countedLines = true
+                } else if !(isFresh && read == previous && (diffStat != nil || root.isRemote)) {
                     // Throws on an unborn branch, which leaves the line counts out and the file count in.
                     diffStat = try? await git.diffStat(in: root)
                     countedLines = true
@@ -310,7 +364,7 @@ public final class GitWorktreeState {
 
         var remotes: [String]?
         if let read, request.readsRemotes || read.upstream == nil || self.remotes == nil {
-            remotes = await git.remoteNames(in: root)
+            if let snapshot { remotes = snapshot.remotes } else { remotes = await git.remoteNames(in: root) }
         }
 
         guard generation == self.generation else { return }
@@ -407,7 +461,8 @@ public final class GitWorktreeState {
         diffStat: GitDiffStat? = nil,
         remotes: [String]? = ["origin"],
         pullRequest: PullRequestLookup? = nil,
-        operation: GitOperation? = nil
+        operation: GitOperation? = nil,
+        transfer: GitTransfer? = nil
     ) -> GitWorktreeState {
         let state = GitWorktreeState(root: root, environment: GitStateEnvironment(looksUpPullRequests: { true }))
         state.status = status
@@ -417,6 +472,7 @@ public final class GitWorktreeState {
         state.remotes = remotes
         state.pullRequestLookup = pullRequest
         state.operation = operation
+        state.transfer = transfer
         return state
     }
 }

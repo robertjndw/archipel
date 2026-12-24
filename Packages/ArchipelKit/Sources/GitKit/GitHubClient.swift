@@ -40,9 +40,30 @@ public struct GitHubClient: CodeHost {
         return try GitHubParser.pullRequest(Data(result.stdout.utf8))
     }
 
+    /// The pull requests from a branch of this name to `repository` (`host/owner/name`), whoever's
+    /// repository the branch is in. For when no folder here tells gh which one it is about.
+    ///
+    /// Not `gh pr view <branch>`, which takes a branch named 12 for the number of a pull request.
+    func pullRequests(ofBranch branch: String, in repository: String) async throws -> [GitHubParser.Listed] {
+        let result = try await run([
+            "pr", "list", "--repo=\(repository)", "--head=\(branch)", "--state=all", "--limit=20",
+            "--json", GitHubParser.pullRequestFields + ",headRepositoryOwner",
+        ], in: Self.anywhere)
+        guard result.status == 0 else { throw GitError(command: "gh pr list", output: result) }
+        return try GitHubParser.pullRequests(Data(result.stdout.utf8))
+    }
+
     public func failedLog(of check: CICheck, in folder: URL) async throws -> String? {
+        try await failedLog(of: check, in: folder, repository: [])
+    }
+
+    func failedLog(of check: CICheck, inRepository repository: String) async throws -> String? {
+        try await failedLog(of: check, in: Self.anywhere, repository: ["--repo=\(repository)"])
+    }
+
+    private func failedLog(of check: CICheck, in folder: URL, repository: [String]) async throws -> String? {
         guard let job = check.logReference else { return nil }
-        let result = try await run(["run", "view", "--job", job, "--log-failed"], in: folder, lane: .network)
+        let result = try await run(["run", "view", "--job", job, "--log-failed"] + repository, in: folder, lane: .network)
         guard result.status == 0 else { throw GitError(command: "gh run view --log-failed", output: result) }
         return GitHubParser.cleanedLog(result.stdout)
     }
@@ -114,7 +135,7 @@ public struct GitHubClient: CodeHost {
     }
 
     /// For commands about the account rather than a repository, which gh runs from any folder.
-    private static var anywhere: URL { FileManager.default.homeDirectoryForCurrentUser }
+    static var anywhere: URL { FileManager.default.homeDirectoryForCurrentUser }
 
     func run(_ arguments: [String], in folder: URL, lane: GitProcess.Lane = .lookup) async throws -> GitProcess.Output {
         try await GitProcess.run(executable, arguments, in: folder, environment: [
@@ -240,6 +261,40 @@ enum GitHubParser {
         } catch {
             throw GitError(message: String(localized: "Unexpected output from gh: \(error.localizedDescription)"))
         }
+        return try pullRequest(payload)
+    }
+
+    /// A pull request and the owner of the repository its branch is in, who is unknown once that
+    /// repository was deleted.
+    struct Listed {
+        var request: GitPullRequest
+        var headOwner: String?
+    }
+
+    /// Decodes `gh pr list --json` with `pullRequestFields` and `headRepositoryOwner`.
+    static func pullRequests(_ json: Data) throws -> [Listed] {
+        struct Entry: Decodable {
+            struct Owner: Decodable { var login: String? }
+            var payload: Payload
+            var headRepositoryOwner: Owner?
+
+            private enum CodingKeys: String, CodingKey { case headRepositoryOwner }
+
+            init(from decoder: any Decoder) throws {
+                payload = try Payload(from: decoder)
+                headRepositoryOwner = (try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(Owner.self, forKey: .headRepositoryOwner)) ?? nil
+            }
+        }
+        let entries: [Entry]
+        do {
+            entries = try JSONDecoder().decode([Entry].self, from: json)
+        } catch {
+            throw GitError(message: String(localized: "Unexpected output from gh: \(error.localizedDescription)"))
+        }
+        return try entries.map { Listed(request: try pullRequest($0.payload), headOwner: $0.headRepositoryOwner?.login) }
+    }
+
+    private static func pullRequest(_ payload: Payload) throws -> GitPullRequest {
         guard let state = GitPullRequest.State(rawValue: payload.state.lowercased()) else {
             throw GitError(message: String(localized: "Unknown pull request state \(payload.state)"))
         }

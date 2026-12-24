@@ -280,6 +280,9 @@ public struct GitClient: Sendable {
     /// call, including a connection that never answers and the wait for a slot behind other
     /// fetches that hang on the same dead network.
     public func fetch(branch: String, from remote: String, in repository: URL, timeout: Duration) async throws {
+        if repository.isRemote {
+            return try await Self.relayed(isAttended: false) { try await $0.fetch(branch: branch, from: remote, in: repository, timeout: timeout) }
+        }
         let (outcomes, outcome) = AsyncStream.makeStream(of: Result<Void, any Error>.self)
         let work = Task {
             do {
@@ -304,6 +307,7 @@ public struct GitClient: Sendable {
     }
 
     public func fetch(branch: String, from remote: String, in repository: URL) async throws {
+        if repository.isRemote { return try await Self.relayed(isAttended: false) { try await $0.fetch(branch: branch, from: remote, in: repository) } }
         let args = [
             "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15",
             "fetch", "--quiet", "--no-tags", "--", remote, "refs/heads/\(branch)",
@@ -429,7 +433,11 @@ public struct GitClient: Sendable {
 
     /// Commits what is staged. The message travels as its own argv element, so newlines and a leading
     /// dash are safe. stderr is surfaced on failure because a hook may reject the commit.
+    ///
+    /// On another machine the author, the hooks and the key that signs are that machine's. Throws
+    /// `GitCommitOutcomeUnknownError` when it stopped answering in between.
     public func commit(message: String, in folder: URL) async throws {
+        if folder.isRemote { return try await commitOnMachine(message: message, in: folder) }
         try await run(["commit", "-m", message], in: folder, readOnly: false)
     }
 
@@ -470,7 +478,16 @@ public struct GitClient: Sendable {
     ///
     /// No BatchMode, unlike the unattended fetches: a push is something the user asked for, so an askpass
     /// helper they set up for their key may still show its window.
-    public func push(in folder: URL) async throws {
+    ///
+    /// `expected` is what the user was shown. A folder on another machine is not pushed without. Only for
+    /// such a folder is there any `progress`, here and below.
+    public func push(in folder: URL, expecting expected: GitPushExpectation? = nil, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+        if folder.isRemote {
+            guard let expected else {
+                throw GitError(message: String(localized: "Archipel doesn't know yet which branch the machine is on. Try again in a moment."))
+            }
+            return try await Self.relayed(isAttended: true) { try await $0.push(in: folder, expecting: expected, progress: progress) }
+        }
         let summary = try await tracking(in: folder)
         guard summary.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))
@@ -502,7 +519,10 @@ public struct GitClient: Sendable {
     /// `userInitiated`: ssh gets BatchMode so an unknown host key or a locked key fails at once
     /// instead of waiting for a prompt nobody can answer. A fetch the user asked for is treated like
     /// a push, see there. An ssh command the user chose is left alone, see `sshEnvironment`.
-    public func fetch(in folder: URL, userInitiated: Bool = false) async throws {
+    public func fetch(in folder: URL, userInitiated: Bool = false, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+        if folder.isRemote {
+            return try await Self.relayed(isAttended: userInitiated) { try await $0.fetch(in: folder, userInitiated: userInitiated, progress: progress) }
+        }
         let result = try await GitProcess.run(
             Self.stallOptions + ["fetch", "--quiet", "--prune"], in: folder, readOnly: false,
             environment: await sshEnvironment(batchMode: !userInitiated, in: folder), lane: .network
@@ -543,7 +563,8 @@ public struct GitClient: Sendable {
 
     /// Fetches, then fast-forwards the branch to its upstream. Never merges or rebases. A diverged
     /// branch is refused with an explanation, since sorting that out needs someone in a terminal.
-    public func pull(in folder: URL) async throws {
+    public func pull(in folder: URL, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+        if folder.isRemote { return try await Self.relayed(isAttended: true) { try await $0.pull(in: folder, progress: progress) } }
         let before = try await tracking(in: folder)
         guard before.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pulling."))
@@ -575,8 +596,8 @@ public struct GitClient: Sendable {
     /// worktree root, where the two coincide. Tracked files plus untracked ones that are not ignored,
     /// minus tracked files already deleted from the working tree.
     public func listFiles(in folder: URL) async throws -> [String] {
-        async let listed = run(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], in: folder)
-        async let deletedListed = run(["ls-files", "-z", "--deleted"], in: folder)
+        async let listed = run(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], in: folder, reach: .anyMachine)
+        async let deletedListed = run(["ls-files", "-z", "--deleted"], in: folder, reach: .anyMachine)
         let all = GitParser.paths(try await listed)
         let deleted = Set(GitParser.paths(try await deletedListed))
         // A path can appear twice, e.g. while merge conflicts leave several index stages.
@@ -585,24 +606,20 @@ public struct GitClient: Sendable {
     }
 
     public func stage(_ paths: [String], in folder: URL) async throws {
-        for batch in Self.batches(paths) {
-            try await run(["add", "-A", "--"] + pathspecs(batch), in: folder, readOnly: false)
-        }
+        try await run(["add", "-A"], paths: paths, in: folder)
     }
 
     /// `git reset` rather than `git restore --staged` because reset also works on an unborn branch.
     public func unstage(_ paths: [String], in folder: URL) async throws {
-        for batch in Self.batches(paths) {
-            try await run(["reset", "-q", "--"] + pathspecs(batch), in: folder, readOnly: false)
-        }
+        try await run(["reset", "-q"], paths: paths, in: folder)
     }
 
     public func stageAll(in folder: URL) async throws {
-        try await run(["add", "-A"], in: folder, readOnly: false)
+        try await run(["add", "-A"], in: folder, readOnly: false, reach: .anyMachine)
     }
 
     public func unstageAll(in folder: URL) async throws {
-        try await run(["reset", "-q"], in: folder, readOnly: false)
+        try await run(["reset", "-q"], in: folder, readOnly: false, reach: .anyMachine)
     }
 
     /// Throws away the working tree edits of unstaged entries, leaving the index alone. Untracked
@@ -611,7 +628,6 @@ public struct GitClient: Sendable {
     /// folder, which is a nested repository or linked worktree and not one change to throw away.
     public func discardUnstaged(_ changes: [GitFileChange], in folder: URL) async throws {
         let changes = changes.filter { $0.kind != .conflicted && !$0.isDirectory }
-        let top = try await topLevel(of: folder)
         // An unstaged addition is an intent-to-add entry (`git add -N`). Its index entry is empty, so
         // `restore --worktree` would "restore" the file to zero bytes and report success. The only
         // copy is the one on disk, exactly as for an untracked file.
@@ -620,17 +636,19 @@ public struct GitClient: Sendable {
         // after `git add -N`, which status then pairs with a file that went missing or changed.
         let unversionedKinds: [GitChangeKind] = [.untracked, .added, .renamed, .copied]
         let unversioned = changes.filter { unversionedKinds.contains($0.kind) }
+        // Before anything changes, so that a failure leaves everything in place.
+        let top = unversioned.isEmpty ? nil : try await topLevel(of: folder)
         // Index first: if the entry outlived a trashed file it would read as a deletion, and
         // discarding that restores the empty file after all. Failing here leaves everything in place.
         var intended = unversioned.filter { $0.kind != .untracked }.map(\.path)
         // An intent-to-add file that was then deleted reads as a plain deletion. Restoring it would
         // bring back a file that never had content in git, empty. Dropping the entry is all there is to undo.
-        let abandoned = try await intentToAddEntries(among: changes.filter { $0.kind == .deleted }.map(\.path), top: top)
+        let abandoned = try await intentToAddEntries(among: changes.filter { $0.kind == .deleted }.map(\.path), in: folder)
         intended += abandoned
         if !intended.isEmpty {
             try await unstage(intended, in: folder)
         }
-        let leftovers = trash(unversioned.map(\.path), top: top)
+        let leftovers = if let top { try await trash(unversioned.map(\.path), top: top) } else { Leftovers() }
         // A rename also took the old name away, which is tracked and comes back like any deletion.
         let tracked: [String] = changes.compactMap { change in
             switch change.kind {
@@ -639,17 +657,24 @@ public struct GitClient: Sendable {
             default: return abandoned.contains(change.path) ? nil : change.path
             }
         }
-        for batch in Self.batches(tracked) {
-            try await run(["restore", "--worktree", "--"] + pathspecs(batch), in: folder, readOnly: false)
-        }
+        try await run(["restore", "--worktree"], paths: tracked, in: folder)
         if let error = leftovers.error(unstaged: false) { throw error }
     }
 
     /// Which of these paths the index holds only as an intent to add (`git add -N`). Status does
     /// not say: it reports such an entry with the mode and the empty blob of a real one. What gives
     /// it away is that HEAD has no such file and the index has no addition staged for it.
-    private func intentToAddEntries(among paths: [String], top: URL) async throws -> Set<String> {
+    private func intentToAddEntries(among paths: [String], in folder: URL) async throws -> Set<String> {
+        guard !paths.isEmpty else { return [] }
         var known = Set<String>()
+        guard !folder.isRemote else {
+            // Smaller, since the helper over there takes a command of 256 KB at most.
+            for batch in Self.batches(paths, byteLimit: 96 * 1024) {
+                known.formUnion(try await machineKnownPaths(among: batch, in: folder))
+            }
+            return Set(paths).subtracting(known)
+        }
+        let top = try await topLevel(of: folder)
         for batch in Self.batches(paths) {
             // Fails on a branch without commits, where nothing is in HEAD.
             let committed = (try? await run(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"] + batch, in: top)) ?? ""
@@ -683,15 +708,19 @@ public struct GitClient: Sendable {
         if !removed.isEmpty {
             let top = try await topLevel(of: folder)
             // Index first, so a failure leaves the files where they are.
-            for batch in Self.batches(removed) {
-                try await run(["rm", "--cached", "-f", "-q", "--"] + pathspecs(batch), in: folder, readOnly: false)
-            }
-            leftovers = trash(removed, top: top)
+            try await run(["rm", "--cached", "-f", "-q"], paths: removed, in: folder)
+            leftovers = try await trash(removed, top: top)
         }
-        for batch in Self.batches(restored) {
-            try await run(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + pathspecs(batch), in: folder, readOnly: false)
-        }
+        try await run(["restore", "--source=HEAD", "--staged", "--worktree"], paths: restored, in: folder)
         if let error = leftovers.error(unstaged: true) { throw error }
+    }
+
+    /// Runs a command that writes on all of `paths`, however many there are.
+    private func run(_ arguments: [String], paths: [String], in folder: URL) async throws {
+        guard !folder.isRemote else { return try await runOnMachine(arguments, paths: paths, in: folder) }
+        for batch in Self.batches(paths) {
+            try await run(arguments + ["--"] + pathspecs(batch), in: folder, readOnly: false)
+        }
     }
 
     /// Splits paths over as many commands as it takes to keep each one well under the kernel's
@@ -717,7 +746,7 @@ public struct GitClient: Sendable {
     }
 
     private func topLevel(of folder: URL) async throws -> URL {
-        let top = try await run(["rev-parse", "--show-toplevel"], in: folder).trimmingCharacters(in: .newlines)
+        let top = try await run(["rev-parse", "--show-toplevel"], in: folder, reach: .anyMachine).trimmingCharacters(in: .newlines)
         guard let url = RemotePath.folder(at: top, sameMachineAs: folder) else { throw RemoteFolderError() }
         return url
     }
@@ -727,8 +756,17 @@ public struct GitClient: Sendable {
     ///
     /// A file that cannot be trashed does not stop the rest. By now its index entry is gone and
     /// nothing is lost, so the discard carries on and the caller reports what stayed behind.
-    private func trash(_ paths: [String], top: URL) -> Leftovers {
+    private func trash(_ paths: [String], top: URL) async throws -> Leftovers {
         var leftovers = Leftovers()
+        if let place = RemotePath(top) {
+            leftovers.isOnMachine = true
+            let prefix = place.absolutePath == "/" ? "/" : place.absolutePath + "/"
+            // Nil for a path no worktree has, such as `../x`, which only a lying machine lists.
+            let items = paths.map { RemotePath(machine: place.machine, absolutePath: prefix + $0)?.url(isDirectory: false) }
+            let left = Set(try await RemoteTrash.trash(items.compactMap(\.self), in: top, skipsFolders: true).map(\.url))
+            leftovers.paths = zip(paths, items).compactMap { path, item in item.map(left.contains) ?? true ? path : nil }
+            return leftovers
+        }
         for path in paths {
             let url = top.appending(path: path)
             // Asked about the item itself, so a link is trashed whether or not it leads anywhere.
@@ -752,6 +790,7 @@ public struct GitClient: Sendable {
         var paths: [String] = []
         /// Why, in the system's words, unless the volume simply has no Trash.
         var otherReason: String?
+        var isOnMachine = false
 
         /// `unstaged` when the files also left the index on the way, which the user should know:
         /// they now show up as untracked.
@@ -760,6 +799,9 @@ public struct GitClient: Sendable {
             let single = paths.count == 1
             let subject = single ? (first as NSString).lastPathComponent : String(localized: "\(paths.count) files")
             let outcome = (single ? String(localized: "was ") : String(localized: "were ")) + (unstaged ? String(localized: "unstaged and left in place") : String(localized: "left in place"))
+            if isOnMachine {
+                return GitError(message: String(localized: "\(subject) \(outcome) because the machine couldn't move \(single ? String(localized: "it") : String(localized: "them")) to its trash."))
+            }
             guard let otherReason else {
                 return GitError(message: String(localized: "\(subject) \(outcome) because this volume has no Trash."))
             }
@@ -770,7 +812,13 @@ public struct GitClient: Sendable {
     public func diff(path: String, staged: Bool, in folder: URL) async throws -> String {
         let base = ["diff", "--no-color", "--no-ext-diff"]
         if staged {
-            return try await run(base + ["--cached", "--"] + pathspecs([path]), in: folder)
+            return try await run(base + ["--cached", "--"] + pathspecs([path]), in: folder, reach: .anyMachine, limits: .diff)
+        }
+        if folder.isRemote {
+            guard let diff = try await machineDiff(ofUnstaged: path, options: Array(base.dropFirst()), limits: .diff, in: folder) else {
+                throw GitError(message: String(localized: "\(path) doesn't exist on the machine."))
+            }
+            return diff
         }
         let tracked = try await run(["ls-files", "--"] + pathspecs([path]), in: folder)
         if !tracked.isEmpty {
@@ -796,6 +844,12 @@ public struct GitClient: Sendable {
     public func diffText(staged: Bool, contextLines: Int = 1, maxBytes: Int, in root: URL) async throws -> String {
         guard maxBytes > 0 else { return "" }
         var arguments = ["diff", "--no-color", "--no-ext-diff", "-U\(max(0, contextLines))"]
+        if root.isRemote {
+            // One more than fits, which tells that something was cut off.
+            let limit = min(maxBytes, GitProcess.MachineLimits.diff.bytes / 2)
+            let text = try await machineOutput(of: arguments + [staged ? "--cached" : "HEAD", "--"], needsHead: !staged, maxBytes: limit + 1, in: root)
+            return Self.truncatedAtLine(text, maxBytes: limit)
+        }
         if staged {
             arguments.append("--cached")
         } else {
@@ -808,16 +862,24 @@ public struct GitClient: Sendable {
 
     /// The subjects of the last `count` commits on HEAD, newest first. Empty on a branch without commits.
     public func recentSubjects(count: Int, in root: URL) async throws -> [String] {
-        guard count > 0, await refExists("HEAD", in: root) else { return [] }
-        let output = try await run(["log", "-n", String(count), "--format=%s"], in: root)
-        return output.split(separator: "\n").map(String.init)
+        try await subjects(["log", "-n", String(count), "--format=%s"], count: count, in: root)
     }
 
     /// The subjects of the commits on HEAD that `base` does not have, newest first, at most `count`.
     /// Throws when `base` is not a ref here.
     public func subjectsAhead(of base: String, count: Int, in root: URL) async throws -> [String] {
-        guard count > 0, await refExists("HEAD", in: root) else { return [] }
-        let output = try await run(["log", "-n", String(count), "--format=%s", "\(base)..HEAD", "--"], in: root)
+        try await subjects(["log", "-n", String(count), "--format=%s", "\(base)..HEAD", "--"], count: count, in: root)
+    }
+
+    private func subjects(_ arguments: [String], count: Int, in root: URL) async throws -> [String] {
+        guard count > 0 else { return [] }
+        let output: String
+        if root.isRemote {
+            output = try await machineOutput(of: arguments, needsHead: true, maxBytes: 1 << 20, in: root)
+        } else {
+            guard await refExists("HEAD", in: root) else { return [] }
+            output = try await run(arguments, in: root)
+        }
         return output.split(separator: "\n").map(String.init)
     }
 
@@ -837,11 +899,15 @@ public struct GitClient: Sendable {
     /// uses for "the files differ", and the link reads as having no changes.
     private func untrackedLinkDiff(_ path: String, in top: URL) -> String? {
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: top.appending(path: path).path) else { return nil }
-        return """
-            diff --git \(Self.quotedForDiffHeader("a/" + path)) \(Self.quotedForDiffHeader("b/" + path))
+        return Self.linkDiff(path, target: target)
+    }
+
+    static func linkDiff(_ path: String, target: String) -> String {
+        """
+            diff --git \(quotedForDiffHeader("a/" + path)) \(quotedForDiffHeader("b/" + path))
             new file mode 120000
             --- /dev/null
-            +++ \(Self.quotedForDiffHeader("b/" + path))
+            +++ \(quotedForDiffHeader("b/" + path))
             @@ -0,0 +1 @@
             +\(target)
             \\ No newline at end of file
@@ -876,9 +942,13 @@ public struct GitClient: Sendable {
         // lstat, so a symlink to a folder still diffs as the link it is.
         let type = try? FileManager.default.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType
         guard type == .typeDirectory else { return }
-        let name = path.hasSuffix("/") ? String(path.dropLast()) : path
         let isRepository = FileManager.default.fileExists(atPath: folder.appending(path: ".git").path)
-        throw GitError(message: isRepository
+        throw Self.folderRefusal(path, isRepository: isRepository)
+    }
+
+    static func folderRefusal(_ path: String, isRepository: Bool) -> GitError {
+        let name = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return GitError(message: isRepository
             ? String(localized: "\(name) is a nested Git repository. Open it as its own project to see its changes.")
             : String(localized: "\(name) is a folder, not a file."))
     }
@@ -918,18 +988,34 @@ public struct GitClient: Sendable {
         // Explicit prefixes and no textconv keep the output parseable whatever the user's diff config says.
         let base = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
                     "--unified=\(contextLines ?? Self.wholeFileContext)"]
+        // A preview of a few lines is not worth waiting for megabytes.
+        let limits = contextLines == nil ? GitProcess.MachineLimits.diff : GitProcess.MachineLimits(bytes: 2 << 20)
         let output: String
-        if staged {
+        if folder.isRemote, !staged {
+            guard let diff = try await machineDiff(ofUnstaged: path, options: Array(base.dropFirst()), limits: limits, in: folder) else { return nil }
+            output = diff
+        } else if staged {
             // A pathspec of just the new name would hide the rename, so its source has to be named too.
             let source: String?
+            var known: String?
             switch origin {
             case .known(let original):
                 source = original
+            case .detect where folder.isRemote:
+                let (original, diff) = try await machineStagedDiff(of: path, options: Array(base.dropFirst()), limits: limits, in: folder)
+                source = original
+                if original == nil { known = diff }
             case .detect:
                 let renames = try await run(["diff", "--cached", "--name-status", "-z", "-M", "--diff-filter=R"], in: folder)
                 source = GitParser.renameOrigin(of: path, in: renames)
             }
-            output = try await run(base + ["--cached", "-M", "--"] + pathspecs([path] + [source].compactMap(\.self)), in: folder)
+            if let known {
+                output = known
+            } else {
+                output = try await run(
+                    base + ["--cached", "-M", "--"] + pathspecs([path] + [source].compactMap(\.self)), in: folder, reach: .anyMachine, limits: limits
+                )
+            }
         } else if try await !run(["ls-files", "--"] + pathspecs([path]), in: folder).isEmpty {
             output = try await run(base + ["--"] + pathspecs([path]), in: folder)
         } else {
@@ -954,6 +1040,7 @@ public struct GitClient: Sendable {
     /// reading either. A whole-file diff holds both in full, so a viewer asks this first and turns
     /// down a file it could not show anyway, such as a log an agent keeps writing to.
     public func fileDiffSize(path: String, staged: Bool, in folder: URL) async throws -> Int64 {
+        if folder.isRemote { return try await machineFileDiffSize(path: path, staged: staged, in: folder) }
         let top = try await topLevel(of: folder)
         // `:0:path` and `HEAD:path` name paths from the top of the repository. The stage is spelled
         // out because a bare `:2:notes.txt` is not a file of that name but stage 2 of `notes.txt`.
@@ -972,7 +1059,7 @@ public struct GitClient: Sendable {
 
     /// Status paths are relative to the repository root, so pin them there with `top`, and use `literal`
     /// so names containing `*`, `?` or `[` are not treated as globs.
-    private func pathspecs(_ paths: [String]) -> [String] {
+    func pathspecs(_ paths: [String]) -> [String] {
         paths.map { ":(top,literal)" + $0 }
     }
 
@@ -983,9 +1070,10 @@ public struct GitClient: Sendable {
         readOnly: Bool = true,
         acceptedExitCodes: Set<Int32> = [0],
         lane: GitProcess.Lane = .local,
-        reach: GitProcess.Reach = .thisMac
+        reach: GitProcess.Reach = .thisMac,
+        limits: GitProcess.MachineLimits = .list
     ) async throws -> String {
-        let result = try await GitProcess.run(arguments, in: folder, readOnly: readOnly, lane: lane, reach: reach)
+        let result = try await GitProcess.run(arguments, in: folder, readOnly: readOnly, lane: lane, reach: reach, limits: limits)
         guard acceptedExitCodes.contains(result.status) else {
             throw GitError(command: "git \(arguments.first ?? "")", output: result)
         }
@@ -1108,7 +1196,8 @@ enum GitProcess {
     static let localReadTimeout: Duration = .seconds(120)
 
     /// `environment` is layered over the defaults below. For a folder on another machine `searchPATH`,
-    /// `lane` and `onStderr` mean nothing: those are about this Mac and the network it is on.
+    /// `lane` and `onStderr` mean nothing: those are about this Mac and the network it is on. `limits`
+    /// only mean something there.
     static func run(
         _ arguments: [String],
         in folder: URL,
@@ -1118,11 +1207,12 @@ enum GitProcess {
         searchPATH: SearchPATH = GitProcess.searchPATH,
         readTimeout: Duration = GitProcess.localReadTimeout,
         reach: Reach = .thisMac,
+        limits: MachineLimits = .list,
         onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
         if folder.isRemote, reach == .anyMachine {
             guard let place = RemotePath(folder) else { throw RemoteFolderError() }
-            return try await runRemotely(arguments, in: place, readOnly: readOnly, environment: extra, timeout: readOnly ? readTimeout : nil)
+            return try await runRemotely(arguments, in: place, readOnly: readOnly, environment: extra, timeout: readOnly ? readTimeout : nil, limits: limits)
         }
         var environment = ["GIT_TERMINAL_PROMPT": "0"].merging(extra) { _, new in new }
         if readOnly {

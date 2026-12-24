@@ -52,7 +52,8 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
 - `Packages/ArchipelKit` - `ArchipelCore` (model, status logic, persistence),
   `AgentKit` (agent launch commands, hook decoding, hook socket server),
   `ControlKit` (the `archipel` command's protocol, parser and socket server),
-  `GitKit` (async wrapper over git: status, staging, diffs, branches, worktrees),
+  `GitKit` (async wrapper over git: status, staging, diffs, branches, worktrees; its
+  `GitRelay` pushes and pulls from this Mac for a repository on another machine),
   `ACPKit` (the Agent Client Protocol client and the adapter registry),
   `ChatUI` (the chat view), `SuggestionKit` (the text Smart Suggestions writes),
   `InspectorUI` (the Files and Changes sidebar), `EditorUI` (the file editor

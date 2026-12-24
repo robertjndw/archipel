@@ -6,6 +6,7 @@ import EditorUI
 import Foundation
 import GitKit
 import Observation
+import RemoteFolderKit
 
 /// An action offered next to the destinations in the palette.
 struct PaletteCommand: Identifiable {
@@ -268,7 +269,7 @@ struct PaletteCommand: Identifiable {
                 symbol: "square.and.arrow.down.on.square",
                 shortcutHint: "⌥⌘S",
                 isAvailable: !model.documents.dirtyURLs.isEmpty
-            ) { model.saveAllDocuments() },
+            ) { Task { await model.saveAllDocumentsAndWait() } },
             PaletteCommand(
                 id: "rename-session",
                 title: String(localized: "Rename Session…"),
@@ -530,6 +531,8 @@ final class CommandPaletteModel {
     @ObservationIgnored private weak var window: WindowModel?
     @ObservationIgnored private var commands: [PaletteCommand] = []
     @ObservationIgnored private var destinations: [WorkspaceDestinationEntry] = []
+    /// Why the files of a worktree on another machine can't be listed.
+    private(set) var filesFailure: String?
     @ObservationIgnored private var files: [String] = []
     @ObservationIgnored private var filesRoot: URL?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -626,6 +629,7 @@ final class CommandPaletteModel {
         rows = []
         files = []
         filesRoot = nil
+        filesFailure = nil
         loadTask?.cancel()
         isLoadingFiles = false
         isPresented = true
@@ -1455,6 +1459,14 @@ final class CommandPaletteModel {
     }
 
     #if DEBUG
+    /// The file list of a worktree on a machine that can't be reached.
+    func previewFiles(app: AppModel, failure: String) {
+        self.app = app
+        mode = .openFile
+        isPresented = true
+        filesFailure = failure
+    }
+
     /// The archive list as the user sees it right after `present`, without a window to hand the
     /// keyboard back to.
     func previewArchive(app: AppModel, query: String = "", restoring: String? = nil) {
@@ -1475,21 +1487,31 @@ final class CommandPaletteModel {
         isLoadingFiles = true
         let git = app.git
         loadTask = Task { [weak self] in
-            let listed: [String]
-            do {
-                // Without git even asking would bring up the system's install dialog.
-                guard app.isGitAvailable else { throw CancellationError() }
-                listed = try await git.listFiles(in: root)
-            } catch {
-                // Not a repository (or git failed): walk the folder instead.
-                let walk = Task.detached(priority: .userInitiated) { Self.enumerateFiles(in: root, limit: Self.maxEnumeratedFiles) }
-                listed = await withTaskCancellationHandler { await walk.value } onCancel: { walk.cancel() }
+            var listed: [String] = []
+            var failure: String?
+            if root.isRemote {
+                do {
+                    listed = try await RemoteFiles.paths(below: root, limit: Self.maxEnumeratedFiles) { try await git.listFiles(in: root) }
+                } catch {
+                    failure = error.localizedDescription
+                }
+            } else {
+                listed = await Self.localFiles(in: root, git: app.isGitAvailable ? git : nil)
             }
             guard !Task.isCancelled, let self else { return }
             files = listed
+            filesFailure = failure
             isLoadingFiles = false
             refresh()
         }
+    }
+
+    /// `git` is nil when there is none. Even asking would bring up the system's install dialog.
+    private static func localFiles(in root: URL, git: GitClient?) async -> [String] {
+        if let git, let listed = try? await git.listFiles(in: root) { return listed }
+        // Not a repository (or git failed): walk the folder instead.
+        let walk = Task.detached(priority: .userInitiated) { enumerateFiles(in: root, limit: maxEnumeratedFiles) }
+        return await withTaskCancellationHandler { await walk.value } onCancel: { walk.cancel() }
     }
 
     private func rankFiles(matching text: String) {

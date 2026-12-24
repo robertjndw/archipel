@@ -21,6 +21,13 @@ final class FileTreeModel {
     private var listingErrors: [String: String] = [:]
     /// Path key to the URL to list.
     private var expanded: [String: URL] = [:]
+    /// Folders with more in them than is listed, by path key.
+    private var cutFolders: Set<String> = []
+    /// What the machine is told so that it doesn't send a folder again that is as it is shown, by path key.
+    @ObservationIgnored private var digests: [String: String] = [:]
+    /// Why the machine the folder is on doesn't answer. What was listed before stays.
+    private(set) var connectionProblem: String?
+    @ObservationIgnored private let check = RemoteCheck()
     private let listDirectory: @Sendable (URL) async throws -> [FileNode]
 
     /// `listDirectory` is only replaced by previews, which must not read the disk.
@@ -36,6 +43,10 @@ final class FileTreeModel {
 
     func listingError(in directory: URL) -> String? {
         listingErrors[directory.pathKey]
+    }
+
+    func isCut(_ directory: URL) -> Bool {
+        cutFolders.contains(directory.pathKey)
     }
 
     /// Whether a listed URL is a folder, from the listings already loaded rather than another stat.
@@ -69,7 +80,7 @@ final class FileTreeModel {
         if isExpanded {
             expanded[directory.pathKey] = directory
             // Cached children show immediately; the reload catches anything that changed while collapsed.
-            return Task { await load(directory) }
+            return Task { root.isRemote ? await look(isUrgent: true) : await load(directory) }
         } else {
             expanded[directory.pathKey] = nil
             return nil
@@ -79,9 +90,40 @@ final class FileTreeModel {
     /// Reloads only folders the user can currently see, so expansion state survives and collapsed
     /// subtrees cost nothing.
     func refresh() async {
+        if root.isRemote { return await look(isUrgent: true) }
         await load(root)
         for directory in expanded.values where isVisible(directory) {
             await load(directory)
+        }
+    }
+
+    /// The regular look while the tab shows. On another machine it is left out when the last ones failed.
+    func poll() async {
+        if root.isRemote { await look(isUrgent: false) } else { await refresh() }
+    }
+
+    private func look(isUrgent: Bool) async {
+        await check.run(isUrgent: isUrgent) { try await self.loadFromMachine() }
+    }
+
+    /// Everything the user can see in one round trip.
+    private func loadFromMachine() async throws {
+        let folders = [root] + expanded.values.filter { $0.pathKey != root.pathKey && isVisible($0) }
+        let listings: [URL: Result<RemoteFolder, any Error>]
+        do {
+            listings = try await Self.contents(of: folders, unless: digests)
+        } catch {
+            if connectionProblem != error.localizedDescription { connectionProblem = error.localizedDescription }
+            throw error
+        }
+        if connectionProblem != nil { connectionProblem = nil }
+        for (folder, listing) in listings {
+            let key = folder.pathKey
+            let found = try? listing.get()
+            digests[key] = found?.digest
+            let isCut = found?.isCut == true
+            if cutFolders.contains(key) != isCut { if isCut { cutFolders.insert(key) } else { cutFolders.remove(key) } }
+            show(listing.map(\.nodes), in: folder)
         }
     }
 
@@ -94,26 +136,36 @@ final class FileTreeModel {
         expanded = expanded.filter { !isTrashed($0.key) }
         children = children.filter { !isTrashed($0.key) }
         listingErrors = listingErrors.filter { !isTrashed($0.key) }
+        cutFolders = cutFolders.filter { !isTrashed($0) }
+        digests = digests.filter { !isTrashed($0.key) }
     }
 
     func relativePath(of url: URL) -> String {
         let base = root.standardizedFileURL.pathComponents
         let components = url.standardizedFileURL.pathComponents
-        guard components.starts(with: base) else { return url.path }
+        guard components.starts(with: base) else { return url.shownPath }
         return components.dropFirst(base.count).joined(separator: "/")
     }
 
     /// Every row reads `children`, so an assignment of an unchanged listing would re-render each
     /// expanded folder once per folder refreshed. Only real changes are written.
     func load(_ directory: URL) async {
+        do {
+            show(.success(try await listDirectory(directory)), in: directory)
+        } catch {
+            show(.failure(error), in: directory)
+        }
+    }
+
+    private func show(_ listing: Result<[FileNode], any Error>, in directory: URL) {
         let key = directory.pathKey
         let isRoot = key == root.pathKey
-        do {
-            let nodes = try await listDirectory(directory)
+        switch listing {
+        case .success(let nodes):
             if children[key] != nodes { children[key] = nodes }
             if isRoot, rootError != nil { rootError = nil }
             if listingErrors[key] != nil { listingErrors[key] = nil }
-        } catch {
+        case .failure(let error):
             let message = error.localizedDescription
             if isRoot {
                 if rootError != message { rootError = message }
@@ -140,26 +192,59 @@ final class FileTreeModel {
         try directory.requireLocal()
         let keys: [URLResourceKey] = [.isDirectoryKey]
         let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
-        return urls
+        return sorted(urls
             .filter { $0.lastPathComponent != ".git" }
             .map { url in
                 let isDirectory = (try? url.resourceValues(forKeys: Set(keys)).isDirectory) ?? false
                 return FileNode(url: url, name: url.lastPathComponent, isDirectory: isDirectory)
-            }
-            .sorted { lhs, rhs in
-                if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
+            })
+    }
+
+    private struct RemoteFolder: Sendable {
+        var nodes: [FileNode]
+        var isCut: Bool
+        var digest: String?
+    }
+
+    /// Without the folders that are still like `digests` says. Sorting thousands of names takes long
+    /// enough to drop frames.
+    @concurrent
+    private nonisolated static func contents(of folders: [URL], unless digests: [String: String]) async throws -> [URL: Result<RemoteFolder, any Error>] {
+        let known = Dictionary(folders.compactMap { folder in digests[folder.pathKey].map { (folder, $0) } }) { first, _ in first }
+        return try await RemoteFiles.list(folders, unless: known).mapValues { listing in
+            listing.map { RemoteFolder(nodes: nodes($0), isCut: $0.isCut, digest: $0.digest) }.mapError { $0 }
+        }
+    }
+
+    /// Shows the same as `contents`, a link to a folder as a leaf included.
+    private nonisolated static func nodes(_ listing: RemoteFiles.Listing) -> [FileNode] {
+        sorted(listing.entries.filter { $0.name != ".git" }.map {
+            FileNode(url: $0.url, name: $0.name, isDirectory: $0.kind == .folder && !$0.isSymlink)
+        })
+    }
+
+    private nonisolated static func sorted(_ nodes: [FileNode]) -> [FileNode] {
+        nodes.sorted { lhs, rhs in
+            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
     }
 }
 
 extension URL {
     /// The standardized path without a trailing slash, so `/a/b` and `/a/b/` compare equal.
+    ///
+    /// Escaped for another machine: Linux tells two spellings of an accent apart, and strings don't.
     var pathKey: String {
-        var path = standardizedFileURL.path(percentEncoded: false)
+        var path = isRemote ? path(percentEncoded: true) : standardizedFileURL.path(percentEncoded: false)
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         return path
     }
+}
+
+extension URL {
+    /// The path as the machine it is on spells it, for showing and copying.
+    var shownPath: String { RemotePath(self)?.absolutePath ?? path }
 }
 
 extension String {
@@ -178,14 +263,25 @@ struct FilesTab: View {
         VStack(spacing: 0) {
             InspectorHeader(refresh: refresh) {
                 Label(model.root.lastPathComponent, systemImage: FileIcon.folder)
+            } accessory: {
+                // Over a list that is still there. Without one the whole tab says it.
+                if let problem = model.connectionProblem, model.nodes(in: model.root) != nil {
+                    Label("Can't Reach the Machine", systemImage: "network.slash")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                        .help(problem)
+                }
             }
             list
         }
         // Slower than the Changes tab: this lists folders rather than asking git, and an unchanged
         // listing writes nothing, so the poll is only there to pick up files an agent creates.
         .refreshing(every: .seconds(5)) {
-            await model.refresh()
+            await model.poll()
             dropUnlistedSelection()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
+            if RemoteFiles.isAbout(change, model.root) { refresh() }
         }
     }
 
@@ -201,6 +297,15 @@ struct FilesTab: View {
             if let error = model.rootError {
                 ContentUnavailableView("Can't Read Folder", systemImage: "exclamationmark.triangle", description: Text(error))
                     .frame(maxHeight: .infinity)
+            } else if model.root.isRemote, model.nodes(in: model.root) == nil {
+                if let problem = model.connectionProblem {
+                    ContentUnavailableView(
+                        "Can't Reach the Machine", systemImage: "network.slash",
+                        description: Text("\(problem) The files show up here once the machine answers.")
+                    )
+                } else {
+                    LateOrbitIndicator()
+                }
             } else {
                 List(selection: $selection) {
                     FileTreeRows(directory: model.root, model: model)
@@ -218,7 +323,7 @@ struct FilesTab: View {
                 // U+007F, which `.delete` (U+0008) doesn't match, and Caps Lock shouldn't matter.
                 .onKeyPress(keys: [.delete, KeyEquivalent("\u{7F}")], phases: .down) { press in
                     guard press.modifiers.intersection([.command, .option, .control, .shift]) == .command,
-                          !selection.isEmpty else { return .ignored }
+                          !selection.isEmpty, canTrash else { return .ignored }
                     trash(selection)
                     return .handled
                 }
@@ -250,19 +355,34 @@ struct FilesTab: View {
             let files = urls.filter { !model.isDirectory($0) }
             Button("Open File", systemImage: "doc") { files.forEach { actions.openFile($0, false) } }
                 .disabled(files.isEmpty)
-            Button("Open in Default App", systemImage: "arrow.up.forward.app") { FileActions.open(urls) }
-            Button("Show in Finder", systemImage: "folder") { FileActions.reveal(urls) }
+            if !model.root.isRemote {
+                Button("Open in Default App", systemImage: "arrow.up.forward.app") { FileActions.open(urls) }
+                Button("Show in Finder", systemImage: "folder") { FileActions.reveal(urls) }
+            }
             Divider()
-            Button("Copy Path", systemImage: "document.on.document") { FileActions.copy(urls.map(\.path)) }
+            Button("Copy Path", systemImage: "document.on.document") { FileActions.copy(urls.map(\.shownPath)) }
             Button("Copy Relative Path", systemImage: "document.on.document") { FileActions.copy(urls.map(model.relativePath(of:))) }
-            Divider()
-            Button("Move to Trash", systemImage: "trash") { trash(Set(urls)) }
-                .keyboardShortcut(.delete, modifiers: .command)
+            if canTrash {
+                Divider()
+                Button("Move to Trash", systemImage: "trash") { trash(Set(urls)) }
+                    .keyboardShortcut(.delete, modifiers: .command)
+            }
         }
     }
 
+    private var canTrash: Bool { !model.root.isRemote || actions.trashRemotely != nil }
+
     private func trash(_ urls: Set<URL>) {
-        let result = FileActions.trash(urls.sorted { $0.path < $1.path })
+        let urls = urls.sorted { $0.path < $1.path }
+        if model.root.isRemote {
+            guard let trash = actions.trashRemotely else { return }
+            Task { finishTrashing(await FileActions.trashRemotely(urls, with: { try await trash($0, model.root) })) }
+        } else {
+            finishTrashing(FileActions.trash(urls))
+        }
+    }
+
+    private func finishTrashing(_ result: (trashed: [URL], failures: [String])) {
         if !result.trashed.isEmpty {
             model.forget(result.trashed)
             let keys = result.trashed.map(\.pathKey)
@@ -274,6 +394,8 @@ struct FilesTab: View {
             refresh()
         }
         if !result.failures.isEmpty {
+            // A machine that didn't answer may have done some of it.
+            if model.root.isRemote { refresh() }
             actions.reportProblem(String(localized: "Not everything could be moved to the Trash. ") + result.failures.joined(separator: " "))
         }
     }
@@ -299,19 +421,25 @@ private struct FileTreeRows: View {
                         FileTreeRows(directory: node.url, model: model)
                     } label: {
                         FileRow(node: node)
-                            .draggable(node.url)
+                            .modifier(FileDragModifier(url: node.url))
                     }
                     .tag(node.url)
                 } else {
                     FileRow(node: node)
-                        .draggable(node.url)
+                        .modifier(FileDragModifier(url: node.url))
                         .tag(node.url)
                 }
             }
+            if model.isCut(directory) {
+                Text("Not everything in this folder is shown")
+                    .foregroundStyle(.secondary)
+            }
         } else if directory != model.root {
-            OrbitIndicator()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if directory.isRemote { LateOrbitIndicator() } else { OrbitIndicator() }
+            }
+            .controlSize(.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -338,7 +466,7 @@ private struct FileRow: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .help(node.url.path)
+        .help(node.url.shownPath)
     }
 }
 
