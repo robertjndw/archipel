@@ -7,6 +7,8 @@ import UISupport
 struct RemoveMachineSheet: View {
     let store: RemoteMachineStore
     let machine: Machine
+    /// How many projects in the sidebar are on it.
+    var projectCount = 0
     /// The names of the sessions whose Claude runs on this Mac. The helper does not know of them.
     var claudesHere: () -> [String] = { [] }
     @Environment(\.dismiss) private var dismiss
@@ -43,7 +45,8 @@ struct RemoveMachineSheet: View {
                     .transition(.opacity)
             case .failed(let reason):
                 MachineStep(title: String(localized: "The helper is still on the machine"), message: reason) {
-                    Text("You can remove \(machine.name) from the list anyway. The helper and any sessions there stay where they are.")
+                    Text(([String(localized: "You can remove \(machine.name) from the list anyway. The helper and any sessions stay where they are.")] + projectsLeft)
+                        .joined(separator: " "))
                         .font(.callout)
                     if let claudesEnding {
                         Text(claudesEnding)
@@ -110,7 +113,16 @@ struct RemoveMachineSheet: View {
                 ? String(localized: "One session belongs to another Mac. It keeps running, but can't be opened until that Mac connects again.")
                 : String(localized: "\(others) sessions belong to other Macs. They keep running, but can't be opened until those Macs connect again."))
         }
-        return sentences.joined(separator: " ")
+        return (sentences + projectsLeft).joined(separator: " ")
+    }
+
+    /// Nothing if there are none.
+    private var projectsLeft: [String] {
+        switch projectCount {
+        case 0: []
+        case 1: [String(localized: "Its project stays in the sidebar, but can't be opened until you add \(machine.destination.text) again.")]
+        default: [String(localized: "Its \(projectCount) projects stay in the sidebar, but can't be opened until you add \(machine.destination.text) again.")]
+        }
     }
 
     private var claudesEnding: String? {
@@ -141,7 +153,7 @@ struct RemoveMachineSheet: View {
         work = Task {
             do {
                 if step == .connecting {
-                    _ = try await connection.connectAndWait()
+                    _ = try await store.connectAndWait(connection)
                     step = .removing
                 }
                 // Asked again even if it was known: only what the user has read may happen.
@@ -172,9 +184,13 @@ struct RemoveMachineSheet: View {
 
 #if DEBUG
 extension RemoveMachineSheet {
-    fileprivate init(previewing step: Step, sessions: MachineConnection.RunningSessions? = nil, claudes: [String] = []) {
+    fileprivate init(
+        previewing step: Step, sessions: MachineConnection.RunningSessions? = nil, projectCount: Int = 0, claudes: [String] = []
+    ) {
         let connection = MachineConnection(.preview("Studio", "alex@studio.local"), preview: .connecting)
-        self.init(store: RemoteMachineStore(preview: [connection]), machine: connection.machine, claudesHere: { claudes })
+        self.init(
+            store: RemoteMachineStore(preview: [connection]), machine: connection.machine, projectCount: projectCount, claudesHere: { claudes }
+        )
         _step = State(initialValue: step)
         _sessions = State(initialValue: sessions)
     }
@@ -185,7 +201,7 @@ extension RemoveMachineSheet {
 }
 
 #Preview("Remove, sessions, dark") {
-    RemoveMachineSheet(previewing: .confirming, sessions: .init(ours: 2, others: 1))
+    RemoveMachineSheet(previewing: .confirming, sessions: .init(ours: 2, others: 1), projectCount: 3)
         .preferredColorScheme(.dark)
 }
 
@@ -198,7 +214,7 @@ extension RemoveMachineSheet {
 }
 
 #Preview("Not reached") {
-    RemoveMachineSheet(previewing: .failed("The machine can't be reached. ssh: connect to host studio.local port 22: Operation timed out"))
+    RemoveMachineSheet(previewing: .failed("The machine can't be reached. ssh: connect to host studio.local port 22: Operation timed out"), projectCount: 3)
 }
 
 #Preview("Not reached, dark") {

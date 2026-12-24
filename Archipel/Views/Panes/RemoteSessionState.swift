@@ -1,3 +1,4 @@
+import RemoteKit
 import SwiftUI
 import UISupport
 
@@ -5,28 +6,91 @@ import UISupport
 enum RemoteSessionObstacle: Equatable {
     /// The connection is on its way back by itself.
     case reconnecting
+    /// It has been gone for a while. Archipel goes on trying, and the user can hurry it.
+    case unreachable(RemoteError)
     /// It only comes back once the user connects, for example because ssh asks for a password.
-    case needsConnecting
+    case needsConnecting(RemoteError?)
+    /// Remote Machines is off, and nothing connects.
+    case turnedOff
+    /// The machine isn't in the list any more.
+    case removed
     /// Another Mac shows the session now.
     case openElsewhere
+
+    init?(_ reach: MachineReach) {
+        switch reach {
+        case .connected: return nil
+        case .connecting: self = .reconnecting
+        case .retrying(let error): self = .unreachable(error)
+        case .disconnected(let error): self = .needsConnecting(error)
+        }
+    }
+
+    var error: RemoteError? {
+        switch self {
+        case .unreachable(let error): error
+        case .needsConnecting(let error): error
+        case .reconnecting, .turnedOff, .removed, .openElsewhere: nil
+        }
+    }
+
+    /// More about it, where there is room.
+    var details: String? {
+        self == .removed ? String(localized: "Add it again with the same host in Settings to go on here.") : error?.localizedDescription
+    }
+
+    func text(machineName: String) -> String {
+        switch self {
+        case .reconnecting: String(localized: "Reconnecting…")
+        case .unreachable: String(localized: "\(machineName) can't be reached")
+        case .needsConnecting: String(localized: "\(machineName) isn't connected")
+        case .turnedOff: String(localized: "Remote Machines is turned off")
+        case .removed: String(localized: "The machine was removed from Archipel")
+        case .openElsewhere: String(localized: "Open on another Mac")
+        }
+    }
+}
+
+/// What the user can do about an obstacle.
+private struct RemoteSessionButton: View {
+    let obstacle: RemoteSessionObstacle
+    let connect: () -> Void
+    var useHere: () -> Void = {}
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        switch obstacle {
+        case .reconnecting, .removed: EmptyView()
+        case .unreachable: Button("Try Now", action: connect)
+        case .needsConnecting: Button("Connect", action: connect)
+        case .turnedOff:
+            Button("Open Settings…") {
+                SettingsView.select(.features)
+                openSettings()
+            }
+        case .openElsewhere: Button("Use Here", action: useHere)
+        }
+    }
+
+    static func exists(for obstacle: RemoteSessionObstacle) -> Bool { obstacle != .reconnecting && obstacle != .removed }
 }
 
 /// Fills the pane of a remote session that has not shown anything yet.
 struct RemoteSessionPlaceholder: View {
+    /// Nil while the session is being set up over a connection.
+    let obstacle: RemoteSessionObstacle?
     let machineName: String
-    /// Nil while connecting. Otherwise why it takes the user, with a button.
-    var failure: String?
     let connect: () -> Void
 
     var body: some View {
         Group {
-            if let failure {
+            if let obstacle, obstacle != .reconnecting {
                 ContentUnavailableView {
-                    Label("\(machineName) isn't connected", systemImage: RemoteMachinesFeaturePreview.symbolName)
+                    Label(obstacle.text(machineName: machineName), systemImage: RemoteMachinesFeaturePreview.symbolName)
                 } description: {
-                    Text(failure)
+                    if let details = obstacle.details { Text(details) }
                 } actions: {
-                    Button("Connect", action: connect)
+                    RemoteSessionButton(obstacle: obstacle, connect: connect)
                         .buttonStyle(.glassProminent)
                         .controlSize(.large)
                         .accessibilityIdentifier("remoteSession.connect")
@@ -85,8 +149,10 @@ struct RemoteSessionOverlay: View {
         if obstacle == .reconnecting, shown == nil {
             guard (try? await Task.sleep(for: grace)) != nil else { return }
         }
+        let last = shown.map(text)
         shown = obstacle
-        if let shown { AccessibilityNotification.Announcement(text(for: shown)).post() }
+        // Only the reason may have changed.
+        if let shown, text(for: shown) != last { AccessibilityNotification.Announcement(text(for: shown)).post() }
     }
 
     private func line(_ obstacle: RemoteSessionObstacle) -> some View {
@@ -97,38 +163,26 @@ struct RemoteSessionOverlay: View {
                     .accessibilityHidden(true)
             }
             Text(text(for: obstacle))
+                .accessibilityValue(obstacle.details ?? "")
                 .font(.callout)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            switch obstacle {
-            case .reconnecting: EmptyView()
-            case .needsConnecting: button("Connect", action: connect)
-            case .openElsewhere: button("Use Here", action: useHere)
-            }
+            RemoteSessionButton(obstacle: obstacle, connect: connect, useHere: useHere)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .fixedSize()
         }
         .padding(.leading, 12)
-        .padding(.trailing, obstacle == .reconnecting ? 12 : 4)
+        .padding(.trailing, RemoteSessionButton.exists(for: obstacle) ? 4 : 12)
         .frame(height: Chrome.controlHeight)
         .glassEffect(.regular, in: .capsule)
+        .help(obstacle.details ?? "")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("remoteSession.state")
     }
 
-    private func button(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .fixedSize()
-    }
-
-    private func text(for obstacle: RemoteSessionObstacle) -> String {
-        switch obstacle {
-        case .reconnecting: String(localized: "Reconnecting…")
-        case .needsConnecting: String(localized: "\(machineName) isn't connected")
-        case .openElsewhere: String(localized: "Open on another Mac")
-        }
-    }
+    private func text(for obstacle: RemoteSessionObstacle) -> String { obstacle.text(machineName: machineName) }
 }
 
 #if DEBUG
@@ -155,8 +209,11 @@ private struct RemoteSessionPreview: View {
     VStack(spacing: 8) {
         RemoteSessionPreview(obstacle: nil)
         RemoteSessionPreview(obstacle: .reconnecting)
-        RemoteSessionPreview(obstacle: .needsConnecting)
-        RemoteSessionPreview(obstacle: .needsConnecting, machineName: "Entwicklungsrechner im Rechenzentrum Frankfurt am Main, Halle 4")
+        RemoteSessionPreview(obstacle: .unreachable(.timedOut))
+        RemoteSessionPreview(obstacle: .needsConnecting(nil))
+        RemoteSessionPreview(obstacle: .turnedOff)
+        RemoteSessionPreview(obstacle: .removed)
+        RemoteSessionPreview(obstacle: .needsConnecting(.hostKeyChanged(.preview)), machineName: "Entwicklungsrechner im Rechenzentrum Frankfurt am Main, Halle 4")
         RemoteSessionPreview(obstacle: .openElsewhere)
     }
 }
@@ -175,11 +232,15 @@ private struct RemoteSessionPreview: View {
 
 private func previewPlaceholders() -> some View {
     VStack(spacing: 0) {
-        RemoteSessionPlaceholder(machineName: "studio") {}
+        RemoteSessionPlaceholder(obstacle: .reconnecting, machineName: "studio") {}
         Divider()
-        RemoteSessionPlaceholder(machineName: "studio", failure: "ssh needs something from you to reconnect, such as a password.") {}
+        RemoteSessionPlaceholder(obstacle: .needsConnecting(.needsAnswer), machineName: "studio") {}
+        Divider()
+        RemoteSessionPlaceholder(obstacle: .turnedOff, machineName: "studio") {}
+        Divider()
+        RemoteSessionPlaceholder(obstacle: .removed, machineName: "studio") {}
     }
-    .frame(width: 600, height: 480)
+    .frame(width: 600, height: 800)
     .background(.background)
 }
 

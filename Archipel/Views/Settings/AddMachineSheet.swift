@@ -53,12 +53,12 @@ final class NewMachineAttempt {
             return
         }
         failure = nil
-        let machine = Machine(name: name, destination: destination, claudeRunsOn: claudeRunsOn)
+        let machine = Machine(id: store.idForNewMachine(at: destination), name: name, destination: destination, claudeRunsOn: claudeRunsOn)
         let connection = MachineConnection(machine)
         self.connection = connection
         task = Task {
             do {
-                let system = try await connection.connectAndWait()
+                let system = try await store.connectAndWait(connection)
                 guard !Task.isCancelled else { return }
                 store.add(machine, connection: connection)
                 added = Added(machine: machine, system: system)
@@ -374,7 +374,7 @@ extension AddMachineSheet {
 }
 
 #Preview("Failed, longest, dark") {
-    AddMachineSheet(previewing: "alex@studio.local", failure: .hostKeyChanged)
+    AddMachineSheet(previewing: "alex@studio.local", failure: .hostKeyChanged(.preview))
         .preferredColorScheme(.dark)
 }
 
@@ -386,6 +386,12 @@ extension AddMachineSheet {
 #Preview("Password") {
     AddMachineSheet(previewing: "alex@studio.local", connection: MachineConnection(
         .preview("studio.local", "alex@studio.local"), preview: .connecting, asking: .secret(prompt: "alex@studio.local's password:")
+    ))
+}
+
+#Preview("Security key") {
+    AddMachineSheet(previewing: "alex@studio.local", connection: MachineConnection(
+        .preview("studio.local", "alex@studio.local"), preview: .connecting, asking: .previewSecurityKey
     ))
 }
 

@@ -645,7 +645,7 @@ struct SidebarWorktreeMenu: View {
         // Disabled until the last send has arrived, so a second click can't send the same text twice.
         let isEnabled = !isMissing && !model.isSendingPullRequestFeedback(in: worktree.id)
         let targets = model.reviewTargets(in: worktree)
-        let agent = model.promptAgent
+        let agent = model.promptAgent(on: worktree.path.machineID)
 
         if targets.count == 1, let target = targets.first {
             return [.button(SidebarMenuButton(title: title, symbol: symbol, isEnabled: isEnabled) {

@@ -431,11 +431,12 @@ enum NewSessionButtons {
     static func entries(
         model: AppModel, worktree: Worktree.ID, pane: Pane.ID? = nil, openSettings: OpenSettingsAction
     ) -> [SidebarMenuEntry] {
+        let machine = model.machineID(ofWorktree: worktree)
         var entries: [SidebarMenuEntry] = model.enabledAgents.map { agent in
-            let canStart = model.canStartSession(with: agent)
+            let canStart = model.canStartSession(with: agent, on: machine)
             let item = SidebarMenuButton(
                 title: String(localized: "New \(agent.displayName) Session"), symbol: agent.symbolName, isEnabled: canStart,
-                help: canStart ? nil : agent.missingCommandHint
+                help: canStart ? nil : model.missingCommandHint(for: agent, on: machine)
             ) {
                 model.newSession(in: worktree, agent: agent, pane: pane)
             }
@@ -455,7 +456,7 @@ enum NewSessionButtons {
             var items: [SidebarMenuEntry] = presets.map { entry in
                 .button(SidebarMenuButton(
                     title: String(localized: "\(entry.agent.displayName): \(entry.preset.title)"), symbol: entry.agent.symbolName,
-                    isEnabled: model.canStartSession(with: entry.agent)
+                    isEnabled: model.canStartSession(with: entry.agent, on: machine)
                 ) {
                     model.newSession(in: worktree, agent: entry.agent, preset: entry.preset, pane: pane)
                 })
@@ -478,13 +479,6 @@ enum NewSessionButtons {
             }))
         }
         return entries
-    }
-}
-
-extension AgentAdapter {
-    /// The tooltip on a start button that is disabled because the agent's executable is missing.
-    var missingCommandHint: String {
-        String(localized: "The \"\(executableName)\" command wasn't found on your PATH")
     }
 }
 

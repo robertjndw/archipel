@@ -20,6 +20,7 @@ public final class TerminalSession: Identifiable {
         /// The command only passes on what a program on another machine shows. `workingDirectory` is
         /// then no more than where the command starts, no path in the output is looked up on this
         /// Mac, and the program can't read the clipboard, whatever the user's Ghostty config allows.
+        /// It can only write to it while the user is in this terminal.
         public var isRemote: Bool
 
         public init(

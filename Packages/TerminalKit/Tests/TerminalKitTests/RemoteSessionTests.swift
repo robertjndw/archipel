@@ -87,6 +87,66 @@ extension TerminalAppTests {
             #expect(try await output { !$0.isEmpty } == "\u{1B}]52;c;c2VjcmV0\u{1B}\\")
         }
 
+        /// Copies the way vim and tmux do, each time a byte arrives, and says so in the title.
+        private static let write52 = #"n=0; while dd bs=1 count=1 2>/dev/null | grep -q .; do n=$((n+1)); printf '\033]52;c;%s\033\\\033]2;%s\007' "$(printf "copy $n" | base64)" "$n"; done"#
+
+        /// Lets the program copy once, and returns what is on the clipboard then.
+        private func clipboard(after count: Int, in session: TerminalSession) async throws -> String? {
+            copy("the user's")
+            session.sendText("x")
+            try await until { session.title == "\(count)" }
+            return TerminalApp.clipboard.string(forType: .string)
+        }
+
+        @Test func aProgramOverThereCopiesOnlyWhileTheUserIsInIt() async throws {
+            let session = try start(Self.write52)
+            let window = Window()
+            var isActive = true
+            TerminalApp.isActive = { isActive }
+            defer {
+                TerminalApp.isActive = { NSApp.isActive }
+                window.contentView = nil
+                finish(session)
+            }
+            #expect(try await clipboard(after: 1, in: session) == "the user's")
+
+            window.contentView = session.view
+            session.focus()
+            #expect(try await clipboard(after: 2, in: session) == "copy 2")
+
+            isActive = false
+            #expect(try await clipboard(after: 3, in: session) == "the user's")
+            isActive = true
+
+            session.setOccluded(true)
+            #expect(try await clipboard(after: 4, in: session) == "the user's")
+            session.setOccluded(false)
+
+            // In the next pane, for example.
+            window.makeFirstResponder(nil)
+            #expect(try await clipboard(after: 5, in: session) == "the user's")
+
+            session.focus()
+            #expect(try await clipboard(after: 6, in: session) == "copy 6")
+        }
+
+        @Test func aLocalOneAlwaysCopies() async throws {
+            let session = try start(Self.write52, isRemote: false)
+            defer { finish(session) }
+            #expect(try await clipboard(after: 1, in: session) == "copy 1")
+        }
+
+        /// Whoever chooses Copy in a menu need not have the keyboard in the terminal.
+        @Test func theUserCanAlwaysCopy() async throws {
+            let session = try start(#"printf 'some text\033]2;ready\007'; cat"#)
+            defer { finish(session) }
+            try await until { session.title == "ready" }
+            copy("before")
+            session.surfaceView.performBinding("select_all")
+            session.surfaceView.performBinding("copy_to_clipboard")
+            #expect(TerminalApp.clipboard.string(forType: .string)?.hasPrefix("some text") == true)
+        }
+
         @Test func theUserCanStillPaste() async throws {
             copy("pasted")
             // The second time the program wants paste events, which would need it to read the clipboard.
@@ -161,6 +221,17 @@ extension TerminalAppTests {
             }
         }
     }
+}
+
+/// In front and visible, as far as the terminal can tell, without ever being on screen.
+private final class Window: NSWindow {
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+        isReleasedWhenClosed = false
+    }
+
+    override var isKeyWindow: Bool { true }
+    override var occlusionState: NSWindow.OcclusionState { .visible }
 }
 
 /// Only its pasteboard matters.

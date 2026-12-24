@@ -38,11 +38,23 @@ extension AppModel {
         for machine in remoteMachines.machines where used.contains(machine.id) { remoteMachines.connect(machine, asking: false) }
     }
 
+    func projectCount(on machine: Machine.ID) -> Int {
+        workspace.islands.flatMap(\.projects).count { $0.folderURL.machineID == machine }
+    }
+
+    /// What keeps this Mac from the machine. Nil while they are connected.
+    func obstacle(on machine: Machine.ID) -> RemoteSessionObstacle? {
+        guard settings.remoteMachinesEnabled else { return .turnedOff }
+        guard remoteMachines.machine(machine) != nil else { return .removed }
+        return RemoteSessionObstacle(remoteMachines.reach(of: machine))
+    }
+
     /// Catches up with a machine that is there again.
     func machineConnected(_ id: Machine.ID) {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
         refreshGitStatus(of: worktrees.map(\.id), lookingUpPullRequests: false)
         refreshWorktreeDiscovery()
+        refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
             // Not only those on screen. The others went on working too, and their rows should say how
@@ -54,9 +66,19 @@ extension AppModel {
         }
     }
 
-    /// The machine is reached at another address from now on, over a new connection. What was attached
-    /// to the old one would wait for it forever.
+    /// Asks the machine which agents it has. Without an answer the last one stays.
+    func refreshAgentAvailability(on id: Machine.ID) {
+        Task {
+            guard let programs = try? await agentRegistry.programs(on: id), agentAvailability.onMachines[id] != programs else { return }
+            agentAvailability.onMachines[id] = programs
+        }
+    }
+
+    /// The machine is reached at another address from now on, or was added again. Either way over a
+    /// new connection. What was attached to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
+        // It may be another one altogether.
+        agentAvailability.onMachines[id] = nil
         // A Claude on this Mac goes on. Its tools use whatever connection there is.
         let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver && $0.value.claude == nil }.keys
         guard settings.remoteMachinesEnabled, remoteSessions.values.contains(where: { $0.machine == id }), let machine = remoteMachines.machine(id) else { return }
@@ -120,6 +142,7 @@ extension AppModel {
         } catch {
             return failRemotely(id, error.localizedDescription)
         }
+        refuseFiles(for: terminal, on: machine)
         terminals[id] = terminal
         terminal.setOccluded(!sessionIDsOnScreen.contains(id))
         observe(terminal, for: id)
@@ -173,7 +196,7 @@ extension AppModel {
     /// running or has ended: an end nobody has seen yet is worth showing.
     private func runningSession(of id: Session.ID, on remote: RemoteMachine, system: RemoteSystem, at place: RemotePath) async throws -> String {
         guard let session = workspace.session(id: id) else { throw CancellationError() }
-        if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.sessions().contains(where: { $0.id == known && $0.isOurs }) {
+        if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.session(known)?.isOurs == true {
             let last = remoteMachines.lastSeen(known)
             apply(.launched, to: id)
             apply(.sessionStarted, to: id)
@@ -211,6 +234,13 @@ extension AppModel {
             apply(.sessionStarted, to: id)
         }
         return started
+    }
+
+    private func refuseFiles(for terminal: TerminalSession, on machine: Machine) {
+        terminal.onFilesForRemote = { [weak self] _ in
+            let name = self?.remoteMachines.machine(machine.id)?.name ?? machine.name
+            self?.problem = String(localized: "Files on this Mac can't be used in a session on \(name). Copy them to \(name) first.")
+        }
     }
 
     private func remoteCommand(for session: Session, system: RemoteSystem, at place: RemotePath) throws -> LaunchCommand {
@@ -263,6 +293,13 @@ extension AppModel {
     var claudeOptionsIgnoredHere: [String] {
         let presets = settings.launchPresets.filter { $0.agentID == AgentKind.claude.adapter.id }
         return RemoteClaudeLaunch.ignoredOptions(in: presets.map { ArgumentSplitter.split($0.arguments) })
+    }
+
+    /// Where a new session of `agent` looks for its program: a Claude that works on a machine may run
+    /// on this Mac, which is nil.
+    func home(of agent: any AgentAdapter, workingOn machine: Machine.ID?) -> Machine.ID? {
+        guard agent.id == AgentKind.claude.adapter.id, let machine, remoteMachines.machine(machine)?.claudeRunsOn == .thisMac else { return machine }
+        return nil
     }
 
     private func runsClaudeHere(_ session: Session, on machine: Machine) -> Bool {
@@ -323,6 +360,7 @@ extension AppModel {
                 command: LaunchCommand(executable: started.executable, arguments: started.arguments, environment: [:]).shellCommandLine,
                 isRemote: true
             ))
+            refuseFiles(for: terminal, on: machine)
             terminals[id] = terminal
             terminalStartTimes[id] = .now
             initialPrompts[id] = nil
@@ -344,11 +382,28 @@ extension AppModel {
     private func receiveReports(of terminal: RemoteTerminal, for id: Session.ID) async {
         while let report = await terminal.nextReport() {
             guard !Task.isCancelled else { return }
-            if let message = HookMessage(fromMachine: id, source: report.source, payload: report.payload) { receive(message) }
+            var cost = Duration.zero
+            if let message = await HookMessage.read(fromMachine: id, source: report.source, payload: report.payload) {
+                guard !Task.isCancelled else { return }
+                cost = ContinuousClock().measure { receive(message) }
+            }
             // An agent sends a few a second at most. A machine that floods us must not take the main
-            // thread with it.
-            try? await Task.sleep(for: .milliseconds(5))
+            // thread with it, whatever its reports cost.
+            try? await Task.sleep(for: max(.milliseconds(5), cost * 4))
         }
+    }
+
+    /// Whether what a session or a run does carries on while this Mac is asleep or off.
+    func goesOnWithoutThisMac(_ id: UUID) -> Bool {
+        workspace.worktree(containing: id)?.path.isRemote == true && workspace.session(id: id)?.runsOnThisMac != true
+    }
+
+    /// What the program of a session that isn't shown was last seen doing. Nobody knows whether it
+    /// still is, so ending it should ask.
+    func unseenWork(of session: Session) -> String? {
+        guard remoteSessions[session.id]?.stage != .shown, let last = session.remoteID.flatMap(remoteMachines.lastSeen) else { return nil }
+        if last.asks != nil { return String(localized: "it may be waiting for you") }
+        return last.isWorking ? String(localized: "it may still be working") : nil
     }
 
     /// Runs with every change of a session's status.
@@ -371,6 +426,7 @@ extension AppModel {
             // Both the script's and the agent's launch end like this without the program.
             if exitCode == 127, let session = workspace.session(id: id), scriptSessions[id] == nil, session.agent != .shell {
                 let name = remoteMachines.machine(state.machine)?.name ?? String(localized: "the machine")
+                refreshAgentAvailability(on: state.machine)
                 forgetRemoteID(of: id)
                 eventTasks.removeValue(forKey: id)?.cancel()
                 terminals.removeValue(forKey: id)?.close()
@@ -396,6 +452,16 @@ extension AppModel {
         guard remoteSessions[id]?.stage == .takenOver else { return }
         letGoOfRemoteSession(id)
         ensureRunning(id)
+    }
+
+    /// Looks for the program of a session that couldn't be shown, and starts one only if it is gone.
+    /// False when there is nothing to look for, or the user wants to start over.
+    func showAgain(_ id: Session.ID, fresh: Bool) -> Bool {
+        let hasProgram = workspace.session(id: id)?.remoteID != nil
+        guard RemoteRetry(hasProgram: hasProgram, failed: launchFailures[id] != nil, fresh: fresh) == .showAgain else { return false }
+        tearDown(id, restarting: true)
+        ensureRunning(id)
+        return true
     }
 
     // MARK: Ending
