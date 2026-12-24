@@ -52,6 +52,7 @@ extension AppModel {
     private static func liveActivityPhase(of kind: MenuBarEntry.Kind) -> WorkspaceActivityState.Phase {
         switch kind {
         case .needsYou: .needsYou
+        case .failed: .failed
         case .working: .working
         case .unread: .unread
         }

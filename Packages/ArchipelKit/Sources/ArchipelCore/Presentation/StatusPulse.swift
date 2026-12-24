@@ -31,14 +31,21 @@ public enum StatusPulse: Comparable, Sendable {
     /// A background subagent finishing doesn't glow by itself. Claude hands its result back to the
     /// main agent, which usually keeps going, and that turn glows when it ends.
     ///
+    /// A held result also glows when the last task it waited for turns out to be a server or was
+    /// stopped, because no later turn will announce it. `isOver` marks a stop, which also counts
+    /// for subagents.
+    ///
     /// `siblings` are the worktree's other sessions, which this change did not touch.
     public static func kind(
         from before: SessionActivity,
         to after: SessionActivity,
-        siblings: some Sequence<SessionActivity>
+        siblings: some Sequence<SessionActivity>,
+        isOver: Bool = false
     ) -> StatusPulse? {
-        guard let kind = kind(from: before.status, to: after.status) else { return nil }
+        if after.failedTurn { return before.failedTurn ? nil : .failed }
+        let releasesResult = (before.awaitsTasks || (isOver && before.isUnfinished && before.completedTurn)) && after.status == .finished && after.completedTurn
+        guard let kind = kind(from: before.status, to: after.status) ?? (releasesResult ? .finished : nil) else { return nil }
         guard kind == .finished else { return kind }
-        return after.isBusy || siblings.contains(where: \.isBusy) ? nil : .finished
+        return after.isUnfinished || siblings.contains(where: \.isBusy) ? nil : .finished
     }
 }

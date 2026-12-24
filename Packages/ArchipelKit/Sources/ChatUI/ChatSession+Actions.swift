@@ -115,6 +115,9 @@ extension ChatSession {
         transcript.dropPromptSuggestions()
         turnError = nil
         notice = nil
+        endFollowUp()
+        hasUnseenEnd = false
+        mayFollowUp = !transcript.backgroundWork.isEmpty
         isTurnRunning = true
         isCancelling = false
         turnCount += 1
@@ -143,7 +146,7 @@ extension ChatSession {
                 transcript.endTurn(nil)
                 endTurnState()
                 turnError = Self.readableTurnError((error as? ACPError) ?? .encodingFailed(error.localizedDescription))
-                emit(.agent(.turnFinished(message: nil)))
+                emit(.agent(.turnFailed(message: turnError)))
             }
         }
         return true
