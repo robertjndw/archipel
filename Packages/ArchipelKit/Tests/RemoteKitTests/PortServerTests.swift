@@ -272,7 +272,8 @@ struct PortServerTests {
             }
             times.sort()
             print("typing with 6 uploads: median \(times[4]), slowest \(times[8])")
-            #expect(times[4] < .milliseconds(600))
+            // 1.7 s without the shared window, 0.25 with it, and more on a busy machine.
+            #expect(times[4] < .seconds(1))
             uploads.forEach { $0.visitor.stop() }
             for upload in uploads { _ = await upload.work.result }
         }
