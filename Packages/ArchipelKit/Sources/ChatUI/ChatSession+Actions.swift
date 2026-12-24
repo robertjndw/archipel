@@ -395,7 +395,7 @@ extension ChatSession {
                 }
                 guard let self, self.isTurnRunning, self.isCancelling, self.turnCount == turn else { return }
                 // An agent that couldn't hear the cancel hasn't ignored it.
-                guard self.hadOutage(since: outages) else {
+                guard self.hadOutage(since: outages), !self.isAgentSilent else {
                     self.isCancelIgnored = true
                     return
                 }
@@ -409,7 +409,16 @@ extension ChatSession {
         let client = self.client
         let connection = self.connection
         agentProcesses.markEnding(connection)
+        if isAttaching {
+            // It may still answer, and must not come back then.
+            generation += 1
+            startTask?.cancel()
+            startTask = nil
+            catchUp = nil
+            notice = nil
+        }
         endContinuation()
+        endPast()
         // Nothing more from this agent is wanted, not even its exit.
         inbox = nil
         self.client = nil

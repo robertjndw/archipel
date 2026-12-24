@@ -611,6 +611,46 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    @Test func anAgentThatDoesNotAnswerCanBeStopped() async throws {
+        let retry = RemoteChatAgent.busyRetry
+        RemoteChatAgent.busyRetry = .milliseconds(20)
+        defer { RemoteChatAgent.busyRetry = retry }
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        rig.timing.cancelGrace = .milliseconds(50)
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.quit()
+        rig.helper.edit { $0.isStuck = true }
+        let second = rig.launch()
+        let starting = Task { await second.session.start() }
+        try await waitUntil("the user is told") { second.session.notice != nil }
+        await second.session.cancel()
+        try await waitUntil("Stop can end it") { second.session.isCancelIgnored }
+        await second.session.cancel()
+        await starting.value
+        #expect(!second.session.isTurnRunning && !second.session.isAttaching && second.session.notice == nil)
+        #expect(!second.session.phase.isReady)
+        // Not started again, and gone once it answers.
+        rig.helper.edit { $0.isStuck = false }
+        try await waitUntil("it is ended") { rig.helper.edit { $0.sessions.isEmpty && $0.mostAtOnce == 1 } }
+        #expect(!second.session.phase.isReady)
+        rig.tearDown()
+    }
+
+    @Test func aPromptThatWasStoppedWhileItWasPutTogetherIsHandedBack() async throws {
+        let rig = RemoteChatRig()
+        let first = try await rig.start()
+        first.session.draft = "Delete it all"
+        #expect(first.session.send())
+        await first.session.cancel()
+        first.quit()
+        let second = try await rig.start()
+        try await second.settled()
+        #expect(rig.helper.heardPrompts == [] && second.session.draft == "Delete it all")
+        rig.tearDown()
+    }
+
     @Test func aRecordingIsOnlyUsableWithItsSessionOpen() {
         var past = ChatSession.Past()
         func isUsable(_ unanswered: String...) -> Bool {

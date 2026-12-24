@@ -42,6 +42,8 @@ public final class RemoteMachine {
         var probe: Duration = .seconds(3)
         /// How long a lost connection counts as on its way back.
         var patience: Duration = .seconds(15)
+        /// How long to leave a session alone that doesn't answer.
+        var busy: Duration = .seconds(5)
     }
 
     typealias Connect = @Sendable (SSHQuestionHandler?, @escaping @Sendable () async -> Void) async throws -> (Link, RemoteSystem)
@@ -67,6 +69,7 @@ public final class RemoteMachine {
     @ObservationIgnored private var channels: [SessionChannel] = []
     /// Sessions that were to be ended while there was no connection.
     @ObservationIgnored private var doomed: Set<String> = []
+    @ObservationIgnored private var endingLater: Task<Void, Never>?
 
     /// `helpers` holds the helper for each system as `<os>-<arch>/archipel-remote`, and `askpass` is
     /// the `archipel-askpass` program. `onQuestion` is only used while connecting on the user's
@@ -264,7 +267,7 @@ public final class RemoteMachine {
         hasConnected = true
         shouldHurry = false
         channels.removeAll { $0.end != nil }
-        channels.forEach { $0.attach(to: link) }
+        channels.forEach { $0.attach(to: link, busyRetry: timing.busy) }
         for id in doomed {
             Task { try? await self.endSession(id) }
         }
@@ -322,12 +325,17 @@ public final class RemoteMachine {
         try await listing().items.map { $0.session(owner: owner) }
     }
 
+    /// The same, for deciding whether to start `id`: throws when that one is there and doesn't answer.
+    public func sessions(with id: String) async throws -> [RemoteSession] {
+        let listing = try await listing()
+        if listing.silent.contains(id) { throw RemoteError.refused(code: "SessionBusy", message: "") }
+        return listing.items.map { $0.session(owner: owner) }
+    }
+
     /// Nil only if the machine no longer has the session. Throws when it has it and it doesn't
     /// answer, because its program would otherwise be started a second time.
     public func session(_ id: String) async throws -> RemoteSession? {
-        let listing = try await listing()
-        if listing.silent.contains(id) { throw RemoteError.refused(code: "SessionBusy", message: "") }
-        return listing.items.lazy.map { $0.session(owner: self.owner) }.first { $0.id == id }
+        try await sessions(with: id).first { $0.id == id }
     }
 
     private func listing() async throws -> SessionList {
@@ -391,7 +399,7 @@ public final class RemoteMachine {
         // The ones held are for `endSession` to let go of.
         channels.removeAll { $0.end != nil && !$0.isHeldAfterExit }
         channels.append(channel)
-        channel.attach(to: link)
+        channel.attach(to: link, busyRetry: timing.busy)
         do {
             try await channel.attached()
         } catch {
@@ -414,8 +422,10 @@ public final class RemoteMachine {
             attached.forEach { $0.finish(.exited(exit)) }
             forget(attached)
         } catch let error as RemoteError {
-            // Tried again on the next connection only if the machine never answered.
-            guard case let .refused(code, _) = error else { throw error }
+            // Tried again on the next connection if the machine never answered, and on this one if
+            // the session didn't.
+            if error.isBusySession { endDoomedLater() }
+            guard case let .refused(code, _) = error, !error.isBusySession else { throw error }
             doomed.remove(id)
             attached.forEach { $0.finish(.lost(error)) }
             forget(attached)
@@ -426,6 +436,18 @@ public final class RemoteMachine {
     private func forget(_ ended: [SessionChannel]) {
         ended.forEach { $0.release() }
         channels.removeAll { channel in ended.contains { $0 === channel } }
+    }
+
+    private func endDoomedLater() {
+        guard endingLater == nil else { return }
+        endingLater = Task { [weak self, timing] in
+            try? await Task.sleep(for: timing.busy)
+            guard let self else { return }
+            endingLater = nil
+            // The next connection ends them otherwise.
+            guard link != nil else { return }
+            for id in doomed { Task { try? await self.endSession(id) } }
+        }
     }
 
     // MARK: Leaving

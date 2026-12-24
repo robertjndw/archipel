@@ -50,7 +50,7 @@ private final class Attempts: Sendable {
 @MainActor private func machine(_ attempts: Attempts, delay: Duration = .milliseconds(1), patience: Duration = .seconds(3600)) -> RemoteMachine {
     RemoteMachine(
         Machine(name: "m", destination: SSHDestination("m")!),
-        timing: .init(delays: [delay], probe: .milliseconds(100), patience: patience),
+        timing: .init(delays: [delay], probe: .milliseconds(100), patience: patience, busy: .milliseconds(20)),
         onQuestion: { _ in nil },
         connect: { try await attempts.connect($0, $1) }
     )
@@ -371,6 +371,38 @@ extension RemoteMachine.Phase {
         try await answer()
         await #expect(throws: silent) { try await leaving.value }
         #expect(helper.sent(.kill).isEmpty && helper.sent(.exec).isEmpty)
+        machine.disconnect()
+    }
+
+    /// Its process can be suspended while the network drops. The answer is neither the end of the
+    /// session nor an outcome for the one who wants it ended.
+    @Test func aSessionThatIsBusyIsAttachedAndEndedLater() async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts)
+        machine.connect()
+        let first = try await attempts.accept()
+        try await reach(machine, "connected", \.isConnected)
+        let busy = #"{"code":"SessionBusy","message":""}"#
+        let attached = #"{"kind":"terminal","window":100,"in_next":0}"#
+        let attaching = Task { try await machine.attachTerminal("a", size: TerminalSize(columns: 80, rows: 24)) }
+        first.send(.attachOK, try await first.next(.attach).channel, json: attached)
+        let terminal = try await attaching.value
+
+        first.end()
+        let second = try await attempts.accept()
+        second.send(.err, try await second.next(.attach).channel, json: busy)
+        let again = try await second.next(.attach).channel
+        #expect(terminal.channel.end == nil)
+        second.send(.attachOK, again, json: attached)
+
+        let ending = Task { try await machine.endSession("a") }
+        second.send(.err, try await second.next(.kill).channel, json: busy)
+        await #expect(throws: RemoteError.refused(code: "SessionBusy", message: "")) { try await ending.value }
+        second.send(.exit, try await second.next(.kill).channel, json: #"{"code":0,"out_end":0}"#)
+        try await eventually("it ended") { terminal.channel.end != nil }
+        try await Task.sleep(for: .milliseconds(60))
+        // And nobody asks a third time.
+        #expect(second.sent(.kill).isEmpty)
         machine.disconnect()
     }
 }
