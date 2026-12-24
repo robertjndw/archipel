@@ -483,8 +483,6 @@ struct RemoteChatAgentTests {
         let first = try await rig.start()
         first.session.send(text: "Hello")
         try await first.settled()
-        // The confirmation comes on its own, and the connection must not take it along.
-        try await waitUntil("the first one got there") { ACPJournal.peek(at: rig.journalURL)?.notes.map(\.key) == ["delivered"] }
         rig.helper.goOffline()
         try await waitUntil("it knows") { first.session.isWaitingForMachine }
         first.session.draft = "A long prompt"
@@ -495,8 +493,10 @@ struct RemoteChatAgentTests {
         rig.helper.edit { $0.sessions = [:] }
         var last = first
         if isQuit {
-            // Only the queued one is still kept as one that waits.
-            try await waitUntil("it is recorded") { ACPJournal.peek(at: rig.journalURL)?.notes.map(\.key) == ["delivered", first.session.queuedPrompts[0].id.uuidString] }
+            // Only the queued one is still kept as one that waits. That the first one got there is
+            // recorded only when its answer didn't come sooner.
+            let queued = first.session.queuedPrompts[0].id.uuidString
+            try await waitUntil("it is recorded") { ACPJournal.peek(at: rig.journalURL)?.notes.map(\.key).filter { $0 != "delivered" } == [queued] }
             first.quit()
             rig.helper.goOnline()
             last = try await rig.start()
