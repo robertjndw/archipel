@@ -87,6 +87,20 @@ struct MachineHookTests {
         #expect(text?.unicodeScalars.count == 4096 && subagents?.count == 200)
     }
 
+    @Test func objectsWithEndlessFieldsAreCut() async throws {
+        let many = Dictionary(uniqueKeysWithValues: (0..<100_000).map { ("k\($0)", 1) })
+        let nested = ["hook_event_name": "Stop", "last_assistant_message": "done", "tool_response": many, "background_tasks": [many]] as [String: Any]
+        let payload = try JSONSerialization.data(withJSONObject: nested)
+        let read = await HookMessage.read(fromMachine: id, source: "claude", payload: payload)
+        guard case .turnFinished("done", _, _, _) = read?.event else { throw CocoaError(.coderInvalidValue) }
+        let object = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        let bounded = HookMessage.bounded(object)
+        #expect((bounded["tool_response"] as? [String: Any])?.count == HookMessage.entryLimit)
+        #expect(((bounded["background_tasks"] as? [Any])?.first as? [String: Any])?.count == HookMessage.entryLimit)
+        // No agent's.
+        #expect(try message("claude", ["hook_event_name": "Stop"].merging(many.mapValues { "\($0)" }) { $1 }) == nil)
+    }
+
     @Test func subagentsDoNotPileUp() {
         var activity = SessionActivity()
         activity.apply(.launched, isBeingViewed: false)

@@ -131,6 +131,11 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
         syncOcclusion()
     }
 
+    /// Whether the user is looking at this terminal and typing into it. A program on another machine
+    /// can only put something on the clipboard then: vim and tmux copy when a key is pressed, and one
+    /// in the background would replace what the user is about to paste somewhere else.
+    var isInUse: Bool { focused && reportedVisible == true && TerminalApp.isActive() }
+
     @objc private func windowStateChanged() {
         syncFocus()
         syncOcclusion()

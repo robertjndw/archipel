@@ -468,7 +468,7 @@ private struct FileMenuItems: View {
                 if let worktree { actions.inMainWindow { model.newSession(in: worktree.id, agent: agent) } }
             }
             .keyboardShortcut(index < Self.newSessionModifiers.count ? KeyboardShortcut("t", modifiers: Self.newSessionModifiers[index]) : nil)
-            .disabled(worktree == nil || !model.canStartSession(with: agent))
+            .disabled(worktree == nil || !model.canStartSession(with: agent, on: worktree?.path.machineID))
         }
         PresetMenu(model: model, actions: actions, worktree: worktree?.id)
         NewSessionInMenu(model: model, actions: actions, worktree: worktree?.id)
@@ -517,7 +517,7 @@ private struct NewSessionInMenu: View {
                     Button(String(localized: "\(agent.displayName) in \(other.title)"), symbol: agent.symbolName) {
                         if let worktree { actions.inMainWindow { model.newSession(in: worktree, agent: agent, interface: other) } }
                     }
-                    .disabled(worktree == nil || !model.canStartSession(with: agent))
+                    .disabled(worktree == nil || !model.canStartSession(with: agent, on: model.machineID(ofWorktree: worktree)))
                 }
             }
         }
@@ -537,7 +537,7 @@ private struct PresetMenu: View {
                 let button = Button("\(entry.agent.displayName): \(entry.preset.title)", symbol: entry.agent.symbolName) {
                     if let worktree { actions.inMainWindow { model.newSession(in: worktree, agent: entry.agent, preset: entry.preset) } }
                 }
-                .disabled(worktree == nil || !model.canStartSession(with: entry.agent))
+                .disabled(worktree == nil || !model.canStartSession(with: entry.agent, on: model.machineID(ofWorktree: worktree)))
                 // Only nine digit keys exist; the rest are reachable from the menu and the palette.
                 if index < 9 {
                     button.keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .control])
