@@ -61,7 +61,7 @@ final class FakeHelper: Wire {
             while let frame = try? state.decoder.next() {
                 state.onFrame?(frame)
                 switch frame.type {
-                case .hello: sendRaw(try! Frame(type: .helloOK, channel: 0, payload: Data(#"{"proto":1,"version":"9","os":"linux","arch":"aarch64","home":"/home/me","shell":"/bin/sh","max_payload":262144}"#.utf8)).encoded())
+                case .hello: sendRaw(try! Frame(type: .helloOK, channel: 0, payload: Data(#"{"proto":1,"version":"9","os":"linux","arch":"aarch64","home":"/home/me","shell":"/bin/sh","max_payload":262144,"ports":true}"#.utf8)).encoded())
                 case .ping: if state.answersPings { sendRaw(try! Frame(type: .pong, channel: 0, payload: frame.payload).encoded()) }
                 default: state.frames.append(frame)
                 }

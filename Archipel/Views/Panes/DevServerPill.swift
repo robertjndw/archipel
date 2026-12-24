@@ -9,11 +9,13 @@ struct DevServerPill: View {
     @Environment(AppModel.self) private var model
     /// Oldest first, never empty.
     let links: [DevServerLink]
+    /// The one whose server it is.
+    let sessionID: Session.ID
 
     var body: some View {
         if let link = links.last {
             Button {
-                model.openWebLink(link.openURL, alternate: NSEvent.modifierFlags.contains(.option))
+                open(link, alternate: NSEvent.modifierFlags.contains(.option))
             } label: {
                 HStack(spacing: 2) {
                     Image(systemName: "globe")
@@ -35,7 +37,7 @@ struct DevServerPill: View {
             .contextMenu {
                 ForEach(links.reversed(), id: \.port) { link in
                     Button("Open \(link.openURL.absoluteString)", systemImage: "globe") {
-                        model.openWebLink(link.openURL)
+                        open(link)
                     }
                 }
                 Divider()
@@ -43,13 +45,19 @@ struct DevServerPill: View {
                     model.settings.webLinkDestination == .archipel ? "Open in Browser" : "Open in Archipel",
                     systemImage: model.settings.webLinkDestination == .archipel ? "safari" : "macwindow"
                 ) {
-                    model.openWebLink(link.openURL, alternate: true)
+                    open(link, alternate: true)
                 }
                 Button("Copy URL", systemImage: "document.on.document") {
-                    model.copyToPasteboard(link.openURL.absoluteString)
+                    model.copyWebAddress(link.openURL, in: worktreeID, for: sessionID)
                 }
             }
         }
+    }
+
+    private var worktreeID: Worktree.ID? { model.workspace.worktree(containing: sessionID)?.id }
+
+    private func open(_ link: DevServerLink, alternate: Bool = false) {
+        model.openWebLink(link.openURL, alternate: alternate, in: worktreeID, from: sessionID)
     }
 }
 
@@ -58,9 +66,9 @@ private func previewPills() -> some View {
     let vite = DevServerLink(url: URL(string: "http://localhost:5173/")!)!
     let api = DevServerLink(url: URL(string: "http://0.0.0.0:8080")!)!
     return HStack(spacing: 12) {
-        DevServerPill(links: [vite])
+        DevServerPill(links: [vite], sessionID: Session.ID())
         // Several servers: the newest is shown, the rest are in the context menu.
-        DevServerPill(links: [vite, api])
+        DevServerPill(links: [vite, api], sessionID: Session.ID())
     }
     .padding()
     .environment(AppModel.preview())

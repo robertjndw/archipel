@@ -30,6 +30,10 @@ public enum RemoteError: Error, Equatable, Sendable {
     case timedOut
 
     case notConnected
+    /// The helper is from an older Archipel and can't do this. Connecting again replaces it.
+    case helperOutdated
+    /// This Mac has no port left for a page of the machine.
+    case noFreePort
     /// The machine refused one request, with the helper's error code.
     case refused(code: String, message: String)
     case tooLarge
@@ -76,6 +80,8 @@ extension RemoteError: LocalizedError {
         case let .disconnected(detail): String(localized: "The connection to the machine was lost. \(detail)")
         case .timedOut: String(localized: "The machine didn't answer in time.")
         case .notConnected: String(localized: "The machine isn't connected.")
+        case .helperOutdated: String(localized: "The helper on the machine is from an older version of Archipel. Connect again to update it.")
+        case .noFreePort: String(localized: "This Mac has no free port to show the page on.")
         case let .refused(code, message):
             switch (code, message) {
             case ("NoSuchSession", _), ("SessionDied", _): String(localized: "The session no longer exists on the machine.")

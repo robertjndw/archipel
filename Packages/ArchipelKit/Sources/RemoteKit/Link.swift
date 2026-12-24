@@ -40,6 +40,8 @@ final class Link: Sendable {
     private static let unsentLimit = 32 << 20
     private static let setupLineLimit = 4096
 
+    /// What forwarded connections may send. The helper grants it with its greeting.
+    let forwarding = ForwardingCredit()
     private let wire: any Wire
     private let idle: Duration
     private let state: Mutex<State>
@@ -310,6 +312,9 @@ final class Link: Sendable {
         case .pong:
             guard let number = frame.payload.littleEndian(UInt64.self) else { return }
             state.withLock { $0.pongs.removeValue(forKey: number) }?.settle()
+        case .window:
+            guard let bytes = frame.payload.littleEndian(UInt32.self) else { return }
+            forwarding.grant(Int(bytes), on: self)
         default:
             break
         }

@@ -39,6 +39,8 @@ pub const HelloOk = struct {
     /// Path of `archipel-hook`, the same for every version of the helper. Null
     /// when it is not there.
     hook: ?[]const u8 = null,
+    /// Knows `dial` and `ports`. An older helper skips them without an answer.
+    ports: bool = true,
 };
 
 pub const Create = struct {
@@ -86,6 +88,19 @@ pub const Exec = struct {
 };
 
 pub const Kill = struct { id: []const u8 };
+
+pub const Dial = struct {
+    port: u16,
+    /// `127.0.0.1` or `::1`, tried first. The other one comes second.
+    host: []const u8 = "127.0.0.1",
+    window: u32,
+};
+
+pub const Ports = struct {
+    ports: []const u16,
+    /// Costs a look at every process, so only asked while it matters.
+    owners: bool = false,
+};
 
 pub const Exit = struct {
     code: ?u8 = null,
