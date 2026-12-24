@@ -85,6 +85,8 @@ extension AppModel {
         guard !removed.isEmpty else { return }
         webPages.close(Set(webTabs { removed.contains($0) }.map(\.id)))
         Task {
+            // WebKit crashes on the removal if nothing has started it yet, and any store does.
+            _ = WKWebsiteDataStore.nonPersistent()
             for id in removed {
                 for _ in 0..<20 where remoteMachines.machinesWithWebsitesToRemove.contains(id) {
                     if (try? await WKWebsiteDataStore.remove(forIdentifier: id)) != nil {
