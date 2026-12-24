@@ -43,8 +43,8 @@ struct ClaudeHookDecodingTests {
         (Fixtures.notification("elicitation_dialog"), .attentionRequested(.question, message: "Claude needs your permission")),
         (Fixtures.notification("elicitation_url_dialog"), .attentionRequested(.question, message: "Claude needs your permission")),
         (Fixtures.notification("agent_needs_input"), .attentionRequested(.question, message: "Claude needs your permission")),
-        (Fixtures.stop, .turnFinished(message: "I've completed the refactoring.", backgroundTasks: 0, subagents: [], tasks: [])),
-        (Fixtures.stopFailure, .turnFinished(message: "API Error: Rate limit reached")),
+        (Fixtures.stop, .turnFinished(message: "I've completed the refactoring.", subagents: [], tasks: [])),
+        (Fixtures.stopFailure, .turnFailed(message: "API Error: Rate limit reached")),
     ])
     func claudeEvents(json: String, expected: AgentEvent) throws {
         let result = try claude(json)
@@ -88,7 +88,41 @@ struct ClaudeHookDecodingTests {
             {"id": "a1", "type": "subagent", "status": "running", "description": "explore", "agent_type": "Explore"}
         ]}
         """#)
-        #expect(result.event == .turnFinished(message: nil, backgroundTasks: 2, subagents: ["a1"], tasks: ["b1", "m1"]))
+        #expect(result.event == .turnFinished(message: nil, subagents: ["a1"], tasks: [BackgroundTask(id: "b1", command: "make"), BackgroundTask(id: "m1")]))
+    }
+
+    @Test(arguments: [
+        ("shell", BackgroundTask.Kind.command), ("monitor", .command), ("workflow", .job), ("cloud session", .job),
+        ("MCP task", .job), ("something new", .job), ("teammate", .standing),
+    ])
+    func theTypeSaysHowATaskEnds(type: String, kind: BackgroundTask.Kind) throws {
+        let result = try claude(#"{"session_id": "abc", "hook_event_name": "Stop", "background_tasks": [{"id": "t", "type": "\#(type)"}]}"#)
+        #expect(result.event == .turnFinished(message: nil, subagents: [], tasks: [BackgroundTask(id: "t", kind: kind)]))
+    }
+
+    /// A failed turn doesn't list its running tasks, so they are read from the tool calls.
+    @Test(arguments: [
+        (#""tool_name": "Bash", "tool_input": {"command": "make"}, "tool_response": {"backgroundTaskId": "t"}"#,
+         AgentEvent.backgroundTaskStarted(BackgroundTask(id: "t", command: "make"))),
+        (#""tool_name": "Monitor", "tool_input": {"command": "tail -f x"}, "tool_response": {"taskId": "t", "persistent": false}"#,
+         .backgroundTaskStarted(BackgroundTask(id: "t", command: "tail -f x"))),
+        (#""tool_name": "Workflow", "tool_response": {"status": "async_launched", "taskId": "t"}"#,
+         .backgroundTaskStarted(BackgroundTask(id: "t", kind: .job))),
+        (#""tool_name": "TaskUpdate", "tool_response": {"taskId": "1"}"#, .activity),
+        (#""tool_name": "Bash", "tool_response": {"stdout": "ok"}"#, .activity),
+    ])
+    func aToolCallSaysWhatItLeftRunning(fields: String, event: AgentEvent) throws {
+        #expect(try claude(#"{"session_id": "abc", "hook_event_name": "PostToolUse", \#(fields)}"#).event == event)
+    }
+
+    /// Captured from Claude 2.1.357. The next hook is the prompt with the subagent's result.
+    @Test func aBackgroundSubagentStillListedAtItsOwnStopReportsBack() throws {
+        let result = try claude(#"""
+        {"session_id": "abc", "hook_event_name": "SubagentStop", "agent_id": "a1", "agent_type": "general-purpose", "background_tasks": [
+            {"id": "a1", "type": "subagent", "status": "running", "description": "explore", "agent_type": "general-purpose"}
+        ]}
+        """#)
+        #expect(result.event == .subagentFinished(id: "a1", runningTasks: [], reportsBack: true))
     }
 
     @Test func aSubagentsBackgroundCommandIsToldFromItsOtherToolCalls() throws {

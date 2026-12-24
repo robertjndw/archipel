@@ -8,7 +8,9 @@ extension SessionActivity {
     public enum Attention: Comparable, Sendable {
         /// Blocked on an answer.
         case needsUser
-        /// Starting up, in the middle of a turn, or waiting on background subagents.
+        /// The last turn failed and the user hasn't looked yet.
+        case failed
+        /// Starting up, in the middle of a turn, or waiting on what it left running in the background.
         case working
         /// Something the user has not looked at: a finished turn, an exit, a bell. Only once the
         /// session is no longer working, the way a result's glow waits for the worktree to settle.
@@ -17,28 +19,31 @@ extension SessionActivity {
 
     public var attention: Attention? {
         if needsUser { return .needsUser }
+        if failedTurn, unread { return .failed }
         if showsProgress { return .working }
         if unread { return .unread }
         return nil
     }
 
     /// What the jump to the next session lands on and the "Needs Me" filter lists. Only the jump
-    /// ranks the two.
+    /// ranks them.
     public var needsMe: Bool {
-        attention == .needsUser || attention == .unread
+        attention == .needsUser || attention == .failed || attention == .unread
     }
 }
 
 /// How many sessions are in each state of `SessionActivity.Attention`. A session is counted once.
 public struct AttentionSummary: Equatable, Sendable {
     public var needsAttention: Int
+    public var failed: Int
     public var unread: Int
     /// Not attention as such, but what tells the user that something is still going on in a place
     /// they are not looking at.
     public var working: Int
 
-    public init(needsAttention: Int = 0, unread: Int = 0, working: Int = 0) {
+    public init(needsAttention: Int = 0, failed: Int = 0, unread: Int = 0, working: Int = 0) {
         self.needsAttention = needsAttention
+        self.failed = failed
         self.unread = unread
         self.working = working
     }
@@ -48,6 +53,7 @@ public struct AttentionSummary: Equatable, Sendable {
     public static func + (lhs: Self, rhs: Self) -> Self {
         Self(
             needsAttention: lhs.needsAttention + rhs.needsAttention,
+            failed: lhs.failed + rhs.failed,
             unread: lhs.unread + rhs.unread,
             working: lhs.working + rhs.working
         )
@@ -57,6 +63,7 @@ public struct AttentionSummary: Equatable, Sendable {
     /// `SessionActivity.Attention`, so a group shows what its most pressing session shows.
     public var dominant: Signal? {
         if needsAttention > 0 { return .needsAttention(needsAttention) }
+        if failed > 0 { return .failed }
         if working > 0 { return .working }
         if unread > 0 { return .unread }
         return nil
@@ -64,6 +71,7 @@ public struct AttentionSummary: Equatable, Sendable {
 
     public enum Signal: Equatable, Sendable {
         case needsAttention(Int)
+        case failed
         case unread
         case working
     }
@@ -72,6 +80,7 @@ public struct AttentionSummary: Equatable, Sendable {
     public var accessibilityDescription: String {
         var parts: [String] = []
         if needsAttention > 0 { parts.append(String(localized: "\(needsAttention) waiting for you")) }
+        if failed > 0 { parts.append(String(localized: "\(failed) stopped by an error")) }
         if unread > 0 { parts.append(String(localized: "\(unread) unread")) }
         if working > 0 { parts.append(working == 1 ? String(localized: "1 agent working") : String(localized: "\(working) agents working")) }
         return parts.joined(separator: ", ")
@@ -88,6 +97,7 @@ public func attentionSummary(of ids: [UUID], activities: [Session.ID: SessionAct
     ids.reduce(.zero) { total, id in
         switch activities[id]?.attention {
         case .needsUser: total + AttentionSummary(needsAttention: 1)
+        case .failed: total + AttentionSummary(failed: 1)
         case .working: total + AttentionSummary(working: 1)
         case .unread: total + AttentionSummary(unread: 1)
         case nil: total
@@ -129,8 +139,8 @@ public func mostPressing(of ids: [UUID], activities: [Session.ID: SessionActivit
 }
 
 /// Walks sessions and runs in sidebar order starting after `current`, wrapping around (and ending
-/// on `current` itself). Those waiting on the user win over unread ones. The id may name a run:
-/// resolve it with `Workspace.session(id:)` first and `tab(showingRun:)` second.
+/// on `current` itself). Sessions waiting on the user come first, then failed ones, then unread
+/// ones. The id may name a run: resolve it with `Workspace.session(id:)` first and `tab(showingRun:)` second.
 public func nextSessionNeedingAttention(
     after current: Session.ID?,
     in workspace: Workspace,
@@ -141,6 +151,7 @@ public func nextSessionNeedingAttention(
     let ordered = ids[start...] + ids[..<start]
 
     if let hit = ordered.first(where: { activities[$0]?.attention == .needsUser }) { return hit }
+    if let hit = ordered.first(where: { activities[$0]?.attention == .failed }) { return hit }
     return ordered.first { activities[$0]?.attention == .unread }
 }
 

@@ -60,6 +60,7 @@ extension AppModel {
             worktree: current.flatMap { worktreeInfo($0) },
             workingSessions: states.count { $0 == .working },
             waitingSessions: states.count { $0 == .needsInput },
+            failedSessions: states.count { $0 == .failed },
             agents: agents
         )))
     }

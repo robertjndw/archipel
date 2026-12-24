@@ -17,6 +17,15 @@ extension SessionStatus {
     }
 }
 
+extension SessionActivity {
+    /// Like `status.label`, but a finished turn can also have failed or still have work running.
+    var label: String {
+        guard status == .finished else { return status.label }
+        if failedTurn, !showsProgress { return String(localized: "Stopped by an error") }
+        return showsProgress ? SessionStatus.working.label : status.label
+    }
+}
+
 /// The trailing indicator on a session row.
 struct StatusGlyph: View {
     let activity: SessionActivity
@@ -31,9 +40,15 @@ struct StatusGlyph: View {
         Group {
             if Self.showsSpinner(activity) {
                 // Past `.starting` and `.working` this is a main turn that ended with background
-                // subagents still running. The result isn't final until they stop, and a checkmark
-                // would look done too early.
-                let label = activity.status == .starting || activity.status == .working ? String(localized: "Working") : String(localized: "Subagents running")
+                // subagents or tasks still running. The result isn't final until they stop, and a
+                // checkmark would look done too early.
+                let label = if activity.status == .starting || activity.status == .working {
+                    String(localized: "Working")
+                } else if activity.subagents.count > 0 {
+                    String(localized: "Subagents running")
+                } else {
+                    BackgroundTaskBadge.description(activity.backgroundTasks)
+                }
                 OrbitIndicator()
                     .controlSize(.small)
                     .accessibilityLabel(label)
@@ -54,6 +69,11 @@ struct StatusGlyph: View {
             attention("hand.raised.fill", label: activity.status.label)
         case .needsAttention:
             attention("questionmark.bubble.fill", label: activity.status.label)
+        case .finished where activity.failedTurn:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .accessibilityLabel(activity.label)
+                .help(activity.lastMessage ?? activity.label)
         case .finished:
             // The dot is for a result you have not seen yet. Once seen, a quiet check stays until
             // the next prompt, so a done session does not look like one that never ran.
@@ -104,6 +124,11 @@ private struct StatusGlyphGallery: View {
         ("Question", SessionActivity(status: .needsAttention(.question))),
         ("Finished, unread", SessionActivity(status: .finished, unread: true, completedTurn: true)),
         ("Finished, read", SessionActivity(status: .finished, completedTurn: true)),
+        ("Stopped by an error", {
+            var activity = SessionActivity(status: .working)
+            activity.apply(.turnFailed(message: "API Error: Rate limit reached"), isBeingViewed: false)
+            return activity
+        }()),
         ("At first prompt", SessionActivity(status: .finished)),
         ("Ended", SessionActivity(status: .exited(code: 0))),
         ("Exited with error", SessionActivity(status: .exited(code: 1))),

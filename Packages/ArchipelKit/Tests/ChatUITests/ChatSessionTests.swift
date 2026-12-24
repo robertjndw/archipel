@@ -112,7 +112,7 @@ struct ChatSessionTests {
             .activity,
             .attentionRequested(.permission, message: "Edit a.swift"),
             .activity,
-            .turnFinished(message: "Done.", backgroundTasks: nil),
+            .turnFinished(message: "Done."),
         ])
         #expect(harness.events.contains(.agentSessionIDConfirmed("s-new")))
         #expect(harness.session.transcript.readableItems == [
@@ -149,7 +149,7 @@ struct ChatSessionTests {
         #expect(harness.session.transcript.backgroundWork.map(\.toolCallId) == ["sh", "sub"])
         #expect(harness.session.transcript.toolCall(id: "sh")?.terminalOutput == "Command running in background with ID: b1.")
         #expect(harness.agentEvents.contains(.subagentStarted(id: "sub")))
-        #expect(harness.agentEvents.contains(.backgroundTasksChanged(1)))
+        #expect(harness.agentEvents.contains(.backgroundTasksChanged([BackgroundTask(id: "b1")])))
 
         // The subagent works on after the turn, then hands its report back.
         harness.clearEvents()
@@ -162,7 +162,7 @@ struct ChatSessionTests {
 
         // The shell's exit comes as an update of its own, without a code.
         try update(#"{"sessionUpdate":"tool_call_update","toolCallId":"sh","_meta":{"terminal_exit":{"terminal_id":"sh","exit_code":null,"signal":null}}}"#)
-        try await waitUntil("the shell ends") { harness.agentEvents.contains(.backgroundTasksChanged(0)) }
+        try await waitUntil("the shell ends") { harness.agentEvents.contains(.backgroundTasksChanged([])) }
         #expect(harness.session.transcript.backgroundWork.isEmpty)
 
         // What the subagent did is with its call, not in the conversation.
@@ -174,6 +174,146 @@ struct ChatSessionTests {
         #expect(calls.map(\.toolCallId) == ["sh", "sub"])
         #expect(steps["sub"]?.map(\.toolCallId) == ["read", "back"])
         await harness.session.shutDown()
+    }
+
+    /// Starts a chat and runs a first turn that leaves `launch` running in the background.
+    private func chatWithWorkLeft(_ launch: [String]) async throws -> (ChatHarness, ScriptedAgent) {
+        let timing = ChatSession.Timing(
+            request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5), followUpQuiet: .seconds(30), followUpPickup: .milliseconds(400), followUpSettle: .milliseconds(50)
+        )
+        let harness = ChatHarness(timing: timing)
+        try await harness.start()
+        let agent = try harness.agent()
+        let promptID = try await harness.send("Go")
+        for update in launch { try agent.update("s-new", update) }
+        try agent.agentText("s-new", "Started.")
+        try agent.finishPrompt(promptID)
+        try await waitUntil("the turn ends") { harness.agentEvents.contains(.turnFinished(message: "Started.")) }
+        return (harness, agent)
+    }
+
+    /// Applies `events` and checks that nothing looks finished before the last one.
+    private func activity(after events: [AgentEvent], from start: SessionActivity = SessionActivity()) -> SessionActivity {
+        var activity = start
+        for (index, event) in events.enumerated() {
+            activity.apply(event, isBeingViewed: false)
+            if index < events.count - 1 { #expect(!activity.unread, "after \(event)") }
+        }
+        return activity
+    }
+
+    // Recorded from claude-agent-acp 0.113. The call completes right away and the end of the
+    // workflow is never reported.
+    private static let workflow = [
+        #"{"sessionUpdate":"tool_call","toolCallId":"wf","title":"Workflow","kind":"other","status":"pending","_meta":{"claudeCode":{"toolName":"Workflow"}}}"#,
+        #"{"sessionUpdate":"tool_call_update","toolCallId":"wf","_meta":{"claudeCode":{"toolResponse":{"status":"async_launched","taskId":"w1"},"toolName":"Workflow"}}}"#,
+        #"{"sessionUpdate":"tool_call_update","toolCallId":"wf","status":"completed","_meta":{"claudeCode":{"toolName":"Workflow"}}}"#,
+    ]
+    private static let shell = [
+        #"{"sessionUpdate":"tool_call","toolCallId":"sh","title":"npm run dev","kind":"execute","status":"pending","_meta":{"claudeCode":{"toolName":"Bash"}}}"#,
+        #"{"sessionUpdate":"tool_call_update","toolCallId":"sh","status":"completed","_meta":{"claudeCode":{"toolResponse":{"backgroundTaskId":"b1"},"toolName":"Bash"}}}"#,
+    ]
+    private static let turnCost = #"{"sessionUpdate":"usage_update","used":50254,"size":1000000,"cost":{"amount":0.015,"currency":"USD"},"_meta":{"_claude/origin":{"kind":"task-notification"}}}"#
+
+    @Test func aWorkflowHoldsTheResultUntilTheReplyAfterIt() async throws {
+        let (harness, agent) = try await chatWithWorkLeft(Self.workflow)
+        let held = activity(after: harness.agentEvents)
+        #expect(held.showsProgress)
+        #expect(!held.unread)
+
+        harness.clearEvents()
+        harness.session.backgroundTasksEnded([TaskEnd(id: "w1", date: Date(), wasStopped: false)])
+        #expect(harness.agentEvents.first == .activity)
+        try agent.agentText("s-new", "All good.")
+        try agent.update("s-new", Self.turnCost)
+        try await waitUntil("the reply counts as done") { harness.agentEvents.last == .turnFinished(message: "All good.") }
+        let done = activity(after: harness.agentEvents, from: held)
+        #expect(done.unread)
+        #expect(!done.showsProgress)
+        await harness.session.shutDown()
+    }
+
+    /// The app only checks every few seconds, so a short reply can already be over.
+    @Test func aReplyThatIsOverBeforeTheEndIsFoundIsNotWaitedForAgain() async throws {
+        let (harness, agent) = try await chatWithWorkLeft(Self.workflow)
+        let ended = Date()
+        try agent.agentText("s-new", "All good.")
+        try agent.update("s-new", Self.turnCost)
+        try await waitUntil("the reply is over") { harness.agentEvents.last == .turnFinished(message: "All good.") }
+        let held = activity(after: harness.agentEvents)
+        #expect(!held.unread)
+
+        harness.clearEvents()
+        harness.session.backgroundTasksEnded([TaskEnd(id: "w1", date: ended, wasStopped: false)])
+        #expect(harness.agentEvents == [.backgroundTasksChanged([])])
+        #expect(activity(after: harness.agentEvents, from: held).unread)
+        await harness.session.shutDown()
+    }
+
+    @Test func aStoppedWorkflowReleasesTheResultAtOnce() async throws {
+        let (harness, _) = try await chatWithWorkLeft(Self.workflow)
+        harness.clearEvents()
+        harness.session.backgroundTasksEnded([TaskEnd(id: "w1", date: Date(), wasStopped: true)])
+        #expect(harness.agentEvents == [.backgroundTasksChanged([])])
+        await harness.session.shutDown()
+    }
+
+    /// A known server doesn't hold the result, so the reply itself has to.
+    @Test func theReplyAfterATaskIsFollowedWhileAServerRuns() async throws {
+        let (harness, agent) = try await chatWithWorkLeft(Self.shell + Self.workflow)
+        harness.clearEvents()
+        harness.session.backgroundTasksEnded([TaskEnd(id: "w1", date: Date(), wasStopped: false)])
+        #expect(harness.agentEvents.first == .activity)
+        try agent.agentText("s-new", "All good.")
+        try agent.update("s-new", Self.turnCost)
+        try await waitUntil("the reply counts as done") { harness.agentEvents.last == .turnFinished(message: "All good.") }
+        await harness.session.shutDown()
+    }
+
+    /// Without another tool call Claude can't see the end in this turn, so it starts a new one.
+    @Test func aTaskThatEndsDuringTheLastWordsHoldsTheTurnEnd() async throws {
+        let (harness, agent) = try await chatWithWorkLeft(Self.shell)
+        harness.clearEvents()
+        let promptID = try await harness.send("Status?")
+        try agent.update("s-new", #"{"sessionUpdate":"tool_call_update","toolCallId":"sh","_meta":{"terminal_exit":{"terminal_id":"sh","exit_code":null,"signal":null}}}"#)
+        try await waitUntil("the shell ends") { harness.agentEvents.contains(.backgroundTasksChanged([])) }
+        try agent.agentText("s-new", "Still running.")
+        try agent.finishPrompt(promptID)
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(!harness.agentEvents.contains(.turnFinished(message: "Still running.")))
+        try agent.agentText("s-new", "Now it ended.")
+        try agent.update("s-new", Self.turnCost)
+        try await waitUntil("the reply counts as done") { harness.agentEvents.last == .turnFinished(message: "Now it ended.") }
+        #expect(harness.agentEvents.count { if case .turnFinished = $0 { true } else { false } } == 1)
+        await harness.session.shutDown()
+    }
+
+    /// Claude probably handled it in that turn already, so only a short wait follows.
+    @Test func aWorkflowThatEndedDuringATurnIsNotWaitedForLong() async throws {
+        let (harness, agent) = try await chatWithWorkLeft(Self.workflow)
+        let promptID = try await harness.send("Status?")
+        let ended = Date()
+        try agent.agentText("s-new", "It is done.")
+        try agent.finishPrompt(promptID)
+        try await waitUntil("the turn ends") { harness.agentEvents.last == .turnFinished(message: "It is done.") }
+        harness.clearEvents()
+        harness.session.backgroundTasksEnded([TaskEnd(id: "w1", date: ended, wasStopped: false)])
+        #expect(harness.agentEvents.first == .activity)
+        try await waitUntil("the wait is over") { harness.agentEvents.last == .turnFinished(message: "It is done.") }
+        await harness.session.shutDown()
+    }
+
+    @Test func anAgentThatDiesWithWorkLeftHasNoResult() async throws {
+        let (harness, agent) = try await chatWithWorkLeft(Self.workflow)
+        let held = activity(after: harness.agentEvents)
+        harness.clearEvents()
+        agent.close()
+        try await waitUntil("the agent is gone") { !harness.agentEvents.isEmpty }
+        guard case .processExited = harness.agentEvents.first else {
+            Issue.record("the exit has to come first, not \(harness.agentEvents)")
+            return
+        }
+        #expect(StatusPulse.kind(from: held, to: activity(after: [harness.agentEvents[0]], from: held), siblings: []) != .finished)
     }
 
     @Test func nothingRunsInTheBackgroundOnceTheAgentIsGone() async throws {
@@ -458,7 +598,7 @@ struct ChatSessionTests {
         try agent.finishPrompt(promptID)
         try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
         #expect(harness.session.transcript.readableItems == ["user: Count", "agent: \(expected)"])
-        #expect(harness.agentEvents.last == .turnFinished(message: expected, backgroundTasks: nil))
+        #expect(harness.agentEvents.last == .turnFinished(message: expected))
         // Throttled, so far fewer than one per chunk.
         #expect(harness.events.filter { $0 == .agent(.activity) }.count < 100)
         await harness.session.shutDown()
@@ -722,7 +862,7 @@ struct ChatSessionTests {
         try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
         #expect(harness.session.transcript.toolCall(id: "edit-1")?.status == .cancelled)
         #expect(harness.session.transcript.lastStopReason == .cancelled)
-        #expect(harness.agentEvents.last == .turnFinished(message: nil, backgroundTasks: nil))
+        #expect(harness.agentEvents.last == .turnFinished(message: nil))
         await harness.session.shutDown()
     }
 
@@ -739,7 +879,7 @@ struct ChatSessionTests {
         #expect(harness.session.turnError == "The response couldn't be completed: Model overloaded")
         #expect(harness.session.phase == .ready)
         #expect(harness.session.transcript.toolCall(id: "t1")?.status == .cancelled)
-        #expect(harness.agentEvents.last == .turnFinished(message: nil, backgroundTasks: nil))
+        #expect(harness.agentEvents.last == .turnFailed(message: "The response couldn't be completed: Model overloaded"))
         try await harness.send("Again")
         #expect(harness.session.turnError == nil)
         await harness.session.shutDown()

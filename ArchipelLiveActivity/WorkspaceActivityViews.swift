@@ -9,6 +9,7 @@ extension WorkspaceActivityState.Phase {
     var tint: Color {
         switch self {
         case .needsYou: .orange
+        case .failed: .red
         case .working: .blue
         case .unread: .green
         }
@@ -17,6 +18,7 @@ extension WorkspaceActivityState.Phase {
     var symbolName: String {
         switch self {
         case .needsYou: "exclamationmark.circle.fill"
+        case .failed: "exclamationmark.triangle.fill"
         case .working: "ellipsis.circle.fill"
         case .unread: "checkmark.circle.fill"
         }
@@ -27,6 +29,7 @@ extension WorkspaceActivityState {
     var headline: String {
         switch phase {
         case .needsYou: needsYou == 1 ? String(localized: "Waiting for you") : String(localized: "\(needsYou) waiting for you")
+        case .failed: failed == 1 ? String(localized: "Stopped by an error") : String(localized: "\(failed) stopped by errors")
         case .working: working == 1 ? String(localized: "Agent working") : String(localized: "\(working) agents working")
         case .unread: unread == 1 ? String(localized: "Finished") : String(localized: "\(unread) finished")
         }
@@ -36,6 +39,7 @@ extension WorkspaceActivityState {
     var subline: String? {
         var parts: [String] = []
         if phase != .needsYou, needsYou > 0 { parts.append(String(localized: "\(needsYou) waiting")) }
+        if phase != .failed, failed > 0 { parts.append(String(localized: "\(failed) stopped by an error")) }
         if phase != .working, working > 0 { parts.append(String(localized: "\(working) working")) }
         if phase != .unread, unread > 0 { parts.append(String(localized: "\(unread) finished")) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -43,7 +47,7 @@ extension WorkspaceActivityState {
 
     /// Sessions the counts include but the list has no room for.
     var hiddenEntryCount: Int {
-        entries.isEmpty ? 0 : max(0, needsYou + working + unread - entries.count)
+        entries.isEmpty ? 0 : max(0, needsYou + failed + working + unread - entries.count)
     }
 }
 
@@ -156,7 +160,7 @@ struct ActivityCompactTrailing: View {
                 } else {
                     ActivityStatusSymbol(phase: state.phase)
                 }
-            case .unread:
+            case .failed, .unread:
                 ActivityStatusSymbol(phase: state.phase)
             }
         }

@@ -399,6 +399,7 @@ struct StatusDot: View {
     /// unmarked because something else is still running.
     private var color: Color? {
         if isWaiting { return StatusPulse.needsInput.color }
+        if summary.failed > 0 { return StatusPulse.failed.color }
         return summary.unread > 0 ? StatusPulse.finished.color : nil
     }
 }

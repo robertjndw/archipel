@@ -248,8 +248,8 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         try sendHook(["hook_event_name": "SessionStart", "session_id": conversation], hook: hook, launch: started)
         try endTurn(leaving: [shell])
         waitUntil("the tab says a background task is running") { session.value as? String == "1 background task running" }
-        // The shell may be a server that never exits, so the turn is announced all the same.
-        XCTAssertEqual(agentsStatus, "1 unread")
+        // The shell is still running, so the turn must not be announced yet.
+        XCTAssertEqual(agentsStatus, "1 agent working")
 
         chooseMenu("File", "Close Tab")
         let question = sheet.staticTexts
@@ -261,6 +261,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
 
         try endTurn(leaving: [])
         waitUntil("the tab no longer says so") { session.value as? String != "1 background task running" }
+        waitUntil("the turn is announced") { self.agentsStatus == "1 unread" }
     }
 
     func testMarkAsReadKeepsARequestNobodyAnswered() throws {
