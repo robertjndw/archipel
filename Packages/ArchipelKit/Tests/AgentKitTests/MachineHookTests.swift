@@ -83,7 +83,7 @@ struct MachineHookTests {
             "hook_event_name": "Stop", "last_assistant_message": String(repeating: "é", count: 1 << 20),
             "background_tasks": (0..<5000).map { ["type": "subagent", "id": "a\($0)"] },
         ]))
-        guard case let .turnFinished(text, _, subagents, _) = message.event else { throw CocoaError(.coderInvalidValue) }
+        guard case let .turnFinished(text, subagents, _) = message.event else { throw CocoaError(.coderInvalidValue) }
         #expect(text?.unicodeScalars.count == 4096 && subagents?.count == 200)
     }
 
@@ -92,7 +92,7 @@ struct MachineHookTests {
         let nested = ["hook_event_name": "Stop", "last_assistant_message": "done", "tool_response": many, "background_tasks": [many]] as [String: Any]
         let payload = try JSONSerialization.data(withJSONObject: nested)
         let read = await HookMessage.read(fromMachine: id, source: "claude", payload: payload)
-        guard case .turnFinished("done", _, _, _) = read?.event else { throw CocoaError(.coderInvalidValue) }
+        guard case .turnFinished("done", _, _) = read?.event else { throw CocoaError(.coderInvalidValue) }
         let object = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
         let bounded = HookMessage.bounded(object)
         #expect((bounded["tool_response"] as? [String: Any])?.count == HookMessage.entryLimit)

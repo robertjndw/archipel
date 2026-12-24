@@ -3,7 +3,8 @@ import SwiftUI
 import UISupport
 
 /// The strongest signal of a group of sessions, in the space of a small glyph: an orange count while
-/// something waits for the user, a green dot for unread results, a small spinner while agents work.
+/// something waits for the user, a red dot for a turn that failed,
+/// a green one for unread results, a small spinner while agents work.
 /// The colors are the status colors used everywhere else (sidebar glow, menu bar), not the island's.
 /// Collapsed project headers use it; the island switcher has a dot of the same colors, without the count.
 struct SidebarAttentionBadge: View {
@@ -21,6 +22,10 @@ struct SidebarAttentionBadge: View {
                     .frame(minWidth: 14, minHeight: 14)
                     .background(.orange, in: .capsule)
                     .contentTransition(.numericText(value: Double(count)))
+            case .failed:
+                Circle()
+                    .fill(StatusPulse.failed.color)
+                    .frame(width: 7, height: 7)
             case .unread:
                 Circle()
                     .fill(StatusPulse.finished.color)
@@ -42,6 +47,7 @@ private struct SidebarAttentionBadgeGallery: View {
         ("1 waiting", .needsAttention(1)),
         ("12 waiting", .needsAttention(12)),
         ("128 waiting", .needsAttention(128)),
+        ("Failed", .failed),
         ("Unread", .unread),
         ("Working", .working),
     ]

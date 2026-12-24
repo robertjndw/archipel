@@ -13,12 +13,16 @@ public struct SessionActivity: Equatable, Sendable {
     /// The last turn ran to its end. `.finished` alone also covers an agent that has only just
     /// started and sits at its first prompt, which has nothing to show as done.
     public var completedTurn: Bool
+    /// The last turn ended in an error. The status is still `.finished`, since the agent is back at
+    /// its prompt, but this must not be shown as a result.
+    public private(set) var failedTurn = false
     /// Subagents the agent has running, for the "+3" next to its status.
     public var subagents = SubagentRoster()
-    /// Shells and other tasks the agent left running when its last turn ended, so only as fresh
-    /// as that turn end. Left out of `isBusy` on purpose: a dev server never exits, and a session
-    /// running one would never get to show a finished turn.
-    public var backgroundTasks = 0
+    /// Shells, workflows and other tasks running in the background. A terminal session only gets a
+    /// new list when a turn ends.
+    public private(set) var tasks: [BackgroundTask] = []
+    /// Ids of the tasks that are servers.
+    private var servers: Set<String> = []
     /// What the agent is waiting for an answer to, oldest first. Usually one, but subagents ask
     /// independently of each other and of the main agent. A status of `needsAttention` set from
     /// outside comes without one and is treated as a request nobody claimed.
@@ -97,19 +101,51 @@ public struct SessionActivity: Equatable, Sendable {
     /// Stopping the session now would throw something away: a turn, a pending answer, or work
     /// the agent left running.
     public var hasWorkInFlight: Bool {
-        isBusy || needsUser || backgroundTasks > 0
+        isBusy || needsUser || !tasks.isEmpty
     }
 
-    /// A finished turn with background subagents still running is not done yet. `.starting` is
-    /// left out on purpose: a tab that is only booting shouldn't hold back another tab's result.
+    /// How many tasks run in the background, servers included.
+    public var backgroundTasks: Int { tasks.count }
+
+    /// A finished turn with background subagents or jobs still running is not done yet. `.starting`
+    /// is left out on purpose: a tab that is only booting shouldn't hold back another tab's result.
+    /// Commands are left out too, because one that never ends would silence the whole worktree and
+    /// keep the Mac awake. They only hold back their own session, see `awaitsCommands`.
     public var isBusy: Bool {
-        status == .working || subagents.count > 0
+        status == .working || subagents.count > 0 || hasRunningJobs
     }
 
-    /// Drives the spinner. Unlike `isBusy` it includes `.starting`. A pending request wins over
-    /// running subagents, so that session shows and counts as waiting, not working.
+    private var hasRunningJobs: Bool { tasks.contains { $0.kind == .job } }
+
+    /// Commands that aren't known to be servers.
+    public var unsettledCommands: [BackgroundTask] {
+        tasks.filter { $0.kind == .command && !servers.contains($0.id) }
+    }
+
+    /// The last turn completed but left commands running. Doesn't apply to an interrupted or failed
+    /// turn, which has no result to hold back.
+    private var awaitsCommands: Bool {
+        status == .finished && completedTurn && !unsettledCommands.isEmpty
+    }
+
+    /// Work is still running, so the last turn must not be shown as finished yet.
+    public var isUnfinished: Bool { isBusy || awaitsCommands }
+
+    /// The last turn completed, but its result is held back by running tasks.
+    public var awaitsTasks: Bool {
+        awaitsCommands || (status == .finished && completedTurn && hasRunningJobs)
+    }
+
+    /// Drives the spinner. Unlike `isUnfinished` it includes `.starting`. A pending request wins
+    /// over running subagents, so that session shows and counts as waiting, not working. An unseen
+    /// error wins as well.
     public var showsProgress: Bool {
-        status == .starting || (isBusy && !needsUser)
+        status == .starting || (isUnfinished && !needsUser && !(failedTurn && unread))
+    }
+
+    private mutating func setTasks(_ tasks: [BackgroundTask]) {
+        self.tasks = tasks
+        servers.formIntersection(tasks.map(\.id))
     }
 
     public mutating func markViewed() {
@@ -135,8 +171,9 @@ public struct SessionActivity: Equatable, Sendable {
         if event == .turnInterrupted, !status.isMidTurn { return }
         let previous = status
         let previousRequest = pendingRequest
-        let wasBusy = isBusy
-        subagents.apply(event, at: now)
+        let wasUnfinished = isUnfinished
+        // A subagent's request can come after the turn ended, and doesn't start a new one.
+        subagents.apply(event, isMidTurn: status.isMidTurn && !completedTurn && !failedTurn, at: now)
 
         switch event {
         case .launched:
@@ -144,7 +181,8 @@ public struct SessionActivity: Equatable, Sendable {
             unread = false
             lastMessage = nil
             completedTurn = false
-            backgroundTasks = 0
+            failedTurn = false
+            setTasks([])
             awaitsTurnEnd = false
             preparedRequests = []
         case .sessionStarted:
@@ -155,7 +193,7 @@ public struct SessionActivity: Equatable, Sendable {
         case .subagentStarted:
             // Only the roster changes.
             break
-        case .subagentFinished(let id, _):
+        case .subagentFinished(let id, _, _):
             // The last subagent of an ended turn leaving is when that turn's result is finally
             // ready, which the check below picks up. A subagent that leaves also takes its
             // request with it.
@@ -173,13 +211,17 @@ public struct SessionActivity: Equatable, Sendable {
         case .promptSubmitted:
             preparedRequests = []
             completedTurn = false
+            failedTurn = false
             status = .working
             // Typing the next prompt is the clearest sign the last result was seen.
             unread = false
-        case .activity:
+        case .activity, .backgroundTaskStarted:
+            // Recorded right away, because a turn that fails doesn't list its running tasks.
+            if case .backgroundTaskStarted(let task) = event, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
             // A request the main agent described was decided without the user if it is calling tools.
             preparedRequests.removeAll { $0.requester == .main }
             completedTurn = false
+            failedTurn = false
             // The main agent can go on calling tools while one of its subagents waits for an
             // answer, and the session is still blocked on that.
             if status.needsUser {
@@ -215,21 +257,39 @@ public struct SessionActivity: Equatable, Sendable {
                 status = .needsAttention(reason)
                 lastMessage = message ?? lastMessage
             }
-        case .turnFinished(let message, let backgroundTasks, _, _):
+        case .turnFinished(let message, _, let tasks):
             preparedRequests = []
             status = .finished
             completedTurn = true
+            failedTurn = false
             awaitsTurnEnd = false
             lastMessage = Self.displayed(message) ?? lastMessage
-            if let backgroundTasks { self.backgroundTasks = backgroundTasks }
-        case .backgroundTasksChanged(let count):
-            // Says nothing about the turn, so neither the status nor the unread mark moves.
-            backgroundTasks = count
+            if let tasks { setTasks(tasks) }
+        case .turnFailed(let message):
+            preparedRequests = []
+            pendingRequests = []
+            status = .finished
+            completedTurn = false
+            failedTurn = true
+            awaitsTurnEnd = false
+            lastMessage = Self.displayed(message) ?? lastMessage
+            // Shown even while other work is running, which may well fail the same way.
+            unread = true
             return
+        case .backgroundTasksChanged(let tasks):
+            // The status stays, but a finished turn may have been waiting for the last task. The
+            // check below handles that.
+            setTasks(tasks)
+        case .backgroundTasksEnded(let ids):
+            if tasks.contains(where: { $0.kind == .job && ids.contains($0.id) }) { subagents.dropUnlisted() }
+            setTasks(tasks.filter { !ids.contains($0.id) })
+        case .backgroundTasksAreServers(let ids):
+            servers.formUnion(ids.intersection(tasks.map(\.id)))
         case .turnInterrupted:
             preparedRequests = []
             status = .finished
             completedTurn = false
+            failedTurn = false
             // The user did this at the terminal, so there is no result to point them to.
             return
         case .terminalNotification(_, let body):
@@ -242,19 +302,20 @@ public struct SessionActivity: Equatable, Sendable {
         case .processExited(let code):
             status = .exited(code: code)
             preparedRequests = []
-            backgroundTasks = 0
+            setTasks([])
             awaitsTurnEnd = false
         case .agentLeft:
             // Idle, but with no completed turn to show. What the agent did is in the scrollback,
             // not in a result the sidebar could link to.
             status = .finished
             completedTurn = false
-            backgroundTasks = 0
+            failedTurn = false
+            setTasks([])
             awaitsTurnEnd = false
             preparedRequests = []
         }
 
-        markUnreadIfSettled(from: previous, wasBusy: wasBusy)
+        markUnreadIfSettled(from: previous, wasUnfinished: wasUnfinished)
         // A request that takes another's place is as much news as the first one was.
         if needsUser, pendingRequest != previousRequest { unread = true }
     }
@@ -280,7 +341,7 @@ public struct SessionActivity: Equatable, Sendable {
         }
         // Back to where the session was before the request: a subagent can ask after the main
         // turn has ended.
-        showNextRequest(orSettleTo: completedTurn ? .finished : .working)
+        showNextRequest(orSettleTo: completedTurn || failedTurn ? .finished : .working)
     }
 
     private mutating func showNextRequest(orSettleTo settled: SessionStatus) {
@@ -305,15 +366,15 @@ public struct SessionActivity: Equatable, Sendable {
     /// Drops subagents that went quiet for too long. Nothing else may arrive to do it, so the app
     /// calls this on a timer when `subagents.nextExpiry` passes.
     public mutating func expireSubagents(at now: Date = Date()) {
-        let wasBusy = isBusy
+        let wasUnfinished = isUnfinished
         subagents.expire(at: now)
-        markUnreadIfSettled(from: status, wasBusy: wasBusy)
+        markUnreadIfSettled(from: status, wasUnfinished: wasUnfinished)
     }
 
-    private mutating func markUnreadIfSettled(from previous: SessionStatus, wasBusy: Bool) {
-        let becameIdle = wasBusy && !isBusy
+    private mutating func markUnreadIfSettled(from previous: SessionStatus, wasUnfinished: Bool) {
+        let becameIdle = wasUnfinished && !isUnfinished && completedTurn
         let settled = status != previous || (status == .finished && becameIdle)
-        if settled, Self.isNotable(status), !(status == .finished && isBusy) { unread = true }
+        if settled, Self.isNotable(status), !(status == .finished && isUnfinished) { unread = true }
     }
 
     private static func isNotable(_ status: SessionStatus) -> Bool {
