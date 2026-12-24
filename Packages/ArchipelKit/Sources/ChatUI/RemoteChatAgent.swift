@@ -42,7 +42,7 @@ public final class RemoteChatAgent {
         { launch, folder in
             let request = try await request(launch, in: folder, note: errandPrefix + run, on: machine)
             return try await started(request.id, on: machine) {
-                let sessions = try await machine.sessions()
+                let sessions = try await machine.sessions(with: request.id)
                 // The app can have ended without a chance to end these. One of them may still be at work
                 // on the conversation and the files the new one is for.
                 try await endStrays(among: sessions, on: machine, keeping: nil)
