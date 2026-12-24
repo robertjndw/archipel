@@ -2543,6 +2543,13 @@ final class AppModel {
         subagentExpiry = (next, task)
     }
 
+    /// For a session whose activity is no longer this Mac's to follow.
+    func setIdle(_ id: Session.ID) {
+        activities[id] = SessionActivity(status: .finished)
+        notifier.invalidate(sessionID: id)
+        scheduleSubagentExpiry()
+    }
+
     private func expireQuietSubagents() {
         subagentExpiry = nil
         let now = Date()

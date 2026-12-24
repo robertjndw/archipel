@@ -344,6 +344,61 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    /// A subagent the turn waited for ended with it, so the end of the turn is kept back for a while. The
+    /// app is closed just then.
+    @Test func aTurnsEndThatWasKeptBackIsReportedNextTime() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [
+            .update(#"{"sessionUpdate":"tool_call","toolCallId":"sub","title":"Look","kind":"think","status":"in_progress","_meta":{"claudeCode":{"toolName":"Agent"}}}"#),
+        ]]))
+        rig.timing.followUpPickup = .seconds(30)
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("the subagent runs") { first.agentEvents.contains(.subagentStarted(id: "sub")) }
+        rig.helper.say(ScriptedProgram.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"sub","status":"completed"}"#))
+        try await waitUntil("the subagent ends") { first.agentEvents.contains(.subagentFinished(id: "sub")) }
+        rig.helper.say(ScriptedProgram.update(ScriptedProgram.text("Done.")), #"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#)
+        try await waitUntil("it is kept back") { first.session.followUpWait == .pickup }
+        #expect(first.turnsFinished == 0)
+        first.quit()
+        rig.timing.followUpPickup = .milliseconds(20)
+        let second = try await rig.start()
+        try await waitUntil("it is reported") { second.turnsFinished == 1 }
+        #expect(second.agentEvents.last == .turnFinished(message: "Done."))
+        second.quit()
+        let third = try await rig.start()
+        try await waitUntil("it caught up") { third.session.catchUp == nil }
+        #expect(third.agentEvents == [.sessionStarted])
+        rig.tearDown()
+    }
+
+    /// Whether the app noticed the short command or not.
+    @Test func aTurnWithAShortCommandIsNotReportedAgain() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": []]))
+        rig.timing.followUpPickup = .milliseconds(20)
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it is there") { rig.helper.heardPrompts == ["Go"] }
+        guard case let .update(starts) = Self.leavesWork.turns["Go"]?.first else { return }
+        rig.helper.say(ScriptedProgram.update(starts), Self.workEnds, Self.reply, #"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#)
+        try await waitUntil("it is reported") { first.turnsFinished == 1 }
+        first.quit()
+        let second = try await rig.start()
+        try await waitUntil("it caught up") { second.session.catchUp == nil }
+        #expect(second.agentEvents == [.sessionStarted])
+        rig.tearDown()
+    }
+
+    /// The call that started the work is no longer in a journal that was trimmed.
+    @Test func aReplyGoesOnWithoutTheStartOfItsWork() async throws {
+        let (rig, first) = try await rigWithWork(quiet: .seconds(30))
+        rig.helper.say(Self.workEnds, Self.reply)
+        try await waitUntil("it replies") { first.session.lastAgentText == "It passed." && first.session.followUpTask != nil }
+        first.quit()
+        let recording = try rig.recording()
+        #expect(recording.trimmed(to: 1).notes.contains { $0.key == ChatSession.replyKey && $0.data == Data("open".utf8) })
+        rig.tearDown()
+    }
+
     @Test func aReplyAfterATurnThatFailedMeanwhileShowsAsWork() async throws {
         let (rig, first) = try await rigWithWork(quiet: .seconds(30))
         first.session.send(text: "Wait")
@@ -684,10 +739,9 @@ struct RemoteChatAgentTests {
         rig.helper.edit { $0.sessions = [:] }
         var last = first
         if isQuit {
-            // Only the queued one is still kept as one that waits. That the first one got there is
-            // recorded only when its answer didn't come sooner.
+            // Only the queued one is still kept as one that waits. The prompts have their ids for keys.
             let queued = first.session.queuedPrompts[0].id.uuidString
-            try await waitUntil("it is recorded") { ACPJournal.peek(at: rig.journalURL)?.notes.map(\.key).filter { $0 != "delivered" } == [queued] }
+            try await waitUntil("it is recorded") { ACPJournal.peek(at: rig.journalURL)?.notes.map(\.key).filter { UUID(uuidString: $0) != nil } == [queued] }
             first.quit()
             rig.helper.goOnline()
             last = try await rig.start()

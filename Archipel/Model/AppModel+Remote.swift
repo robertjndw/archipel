@@ -262,7 +262,13 @@ extension AppModel {
             } else if last?.isWorking == true {
                 apply(.activity, to: id)
             }
-            if let tasks = last?.tasks { apply(.backgroundTasksChanged(tasks), to: id) }
+            if let background = last?.background {
+                if background.holdsResult, last?.asks == nil {
+                    apply(.turnFinished(message: last?.message, subagents: background.subagents, tasks: background.tasks), to: id)
+                } else {
+                    apply(.backgroundTasksChanged(background.tasks), to: id)
+                }
+            }
             return known
         }
         let command = try remoteCommand(for: session, system: system, at: place)
@@ -360,7 +366,18 @@ extension AppModel {
         guard remoteSessions[session.id]?.stage != .shown, let last = session.remoteID.flatMap(remoteMachines.lastSeen) else { return nil }
         if last.asks != nil { return String(localized: "it may be waiting for you") }
         if last.isWorking { return String(localized: "it may still be working") }
-        return last.tasks == nil ? nil : String(localized: "it may still be running background tasks")
+        return last.background == nil ? nil : String(localized: "it may still be running background tasks")
+    }
+
+    /// Another Mac hears what the session does from here on. What it was doing must not hold this
+    /// worktree's other results back until it returns, nor count as still running then.
+    private func forgetActivityElsewhere(_ id: Session.ID) {
+        if let known = workspace.session(id: id)?.remoteID, var last = remoteMachines.lastSeen(known), last.background != nil {
+            last.background = nil
+            remoteMachines.note(last.isWorking || last.asks != nil ? last : nil, for: known)
+        }
+        // Not through `commit`: nothing has finished that anyone should hear of.
+        if activities[id]?.isUnfinished == true { setIdle(id) }
     }
 
     /// Whether what a session on a machine reports would get here now.
@@ -375,9 +392,9 @@ extension AppModel {
         guard let state = remoteSessions[id], state.stage == .shown, let session = workspace.session(id: id)?.remoteID else { return }
         let asks: AttentionReason? = if case .needsAttention(let reason) = activity.status { reason } else { nil }
         let isWorking = activity.status == .working
-        let tasks = RemoteMachineStore.LastSeen.remembered(activity.tasks)
-        let isIdle = asks == nil && !isWorking && tasks == nil
-        remoteMachines.note(isIdle ? nil : .init(isWorking: isWorking, asks: asks, message: activity.lastMessage, tasks: tasks), for: session)
+        let background = RemoteMachineStore.Background(activity)
+        let isIdle = asks == nil && !isWorking && background == nil
+        remoteMachines.note(isIdle ? nil : .init(isWorking: isWorking, asks: asks, message: activity.lastMessage, background: background), for: session)
     }
 
     /// The program in the terminal ended, which for a remote session has several meanings. True when
@@ -387,6 +404,7 @@ extension AppModel {
         switch state.terminal?.end {
         case .takenOver?:
             remoteSessions[id]?.stage = .takenOver
+            forgetActivityElsewhere(id)
             return true
         case .exited?:
             // Both the script's and the agent's launch end like this without the program.

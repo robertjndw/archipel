@@ -155,7 +155,7 @@ public struct SessionActivity: Equatable, Sendable {
         let quiet = isLate ? subagents.quiet(at: now) : []
         // The agents of a workflow report themselves, so it goes on for as long as one of them does.
         let isSilent = isLate && quiet.count == subagents.count
-        let servers = unsettledCommands.filter { isSilent || $0.command.map(BackgroundServer.isServer) == true }
+        let servers = unsettledCommands.filter { isSilent || $0.command.map(BackgroundServer.isServerByName) == true }
         return (Set(servers.map(\.id)), quiet.union(isSilent ? tasks.lazy.filter { $0.kind == .job }.map(\.id) : []))
     }
 
