@@ -27,11 +27,16 @@ public struct HeldNotifications: Equatable, Sendable {
         for id in sessionIDs.reversed() {
             // Read means the user opened the session in the app while still sharing.
             guard let activity = activities[id], activity.unread else { continue }
+            // Still has work running. It gets its own notification when that's done.
+            if activity.status == .finished, activity.isUnfinished, !activity.failedTurn { continue }
             let counted = summary.total
             switch activity.status {
             case .needsAttention:
                 summary.needYou += 1
                 if summary.needYouTarget == nil { summary.needYouTarget = id }
+            case .finished where activity.failedTurn:
+                summary.failed += 1
+                if summary.otherTarget == nil { summary.otherTarget = id }
             case .finished:
                 summary.finished += 1
                 if summary.otherTarget == nil { summary.otherTarget = id }
@@ -49,12 +54,13 @@ public struct HeldNotifications: Equatable, Sendable {
     public struct Summary: Equatable, Sendable {
         public var finished = 0
         public var needYou = 0
+        public var failed = 0
         public var ended = 0
         /// Every session the counts stand for.
         public fileprivate(set) var covered: Set<Session.ID> = []
         fileprivate var needYouTarget: Session.ID?
         fileprivate var otherTarget: Session.ID?
-        fileprivate var total: Int { finished + needYou + ended }
+        fileprivate var total: Int { finished + needYou + failed + ended }
 
         /// The session the notification opens: one that waits for the user wins over one that is done.
         public var sessionID: Session.ID? { needYouTarget ?? otherTarget }
@@ -64,6 +70,7 @@ public struct HeldNotifications: Equatable, Sendable {
             var parts: [String] = []
             if finished > 0 { parts.append(finished == 1 ? String(localized: "1 agent finished") : String(localized: "\(finished) agents finished")) }
             if needYou > 0 { parts.append(needYou == 1 ? String(localized: "1 needs you") : String(localized: "\(needYou) need you")) }
+            if failed > 0 { parts.append(failed == 1 ? String(localized: "1 stopped by an error") : String(localized: "\(failed) stopped by errors")) }
             if ended > 0 { parts.append(ended == 1 ? String(localized: "1 session ended") : String(localized: "\(ended) sessions ended")) }
             return parts.joined(separator: ", ")
         }

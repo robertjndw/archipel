@@ -1,3 +1,4 @@
+import ArchipelCore
 import Foundation
 
 /// Reads cache activity and interruptions out of a Claude Code transcript (JSONL).
@@ -80,6 +81,99 @@ struct ClaudeTranscript: TranscriptReader {
         return blocks.contains { block in
             block["type"] as? String == "text" && (block["text"] as? String).map(interruptionMarkers.contains) == true
         }
+    }
+
+    /// Claude queues a notification for itself whenever a task ends. When the user stops a task no
+    /// hook runs, so this is the only trace of it.
+    static func endedTasks(inTail data: Data, since date: Date) -> [TaskEnd] {
+        data.split(separator: UInt8(ascii: "\n")).compactMap { line in
+            // Cheap check first: some lines are huge.
+            let isNotice = line.range(of: Data("<task-notification>".utf8)) != nil
+            guard isNotice || (line.range(of: Data("\"toolUseResult\"".utf8)) != nil && line.range(of: Data("\"task_id\"".utf8)) != nil),
+                  let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let end = object["type"] as? String == "queue-operation"
+                      ? (object["operation"] as? String == "enqueue" ? noticedEnd(object) : nil)
+                      : stoppedByClaude(object),
+                  end.date >= date
+            else { return nil }
+            return end
+        }
+    }
+
+    /// Only looks at queue entries, since the same text can be quoted in any message.
+    private static func noticedEnd(_ object: [String: Any]) -> TaskEnd? {
+        guard let text = object["content"] as? String, text.hasPrefix("<task-notification>"),
+              let id = element("task-id", in: text), let date = timestamp(object)
+        else { return nil }
+        if let status = element("status", in: text) {
+            return TaskEnd(id: id, date: date, wasStopped: status == "killed" || status == "stopped")
+        }
+        // Monitor events have no status. That includes the last one, sent when it expires.
+        guard let event = element("event", in: text), event.contains("[Monitor expired after") || event.contains("[Monitor timed out") else { return nil }
+        return TaskEnd(id: id, date: date, wasStopped: false)
+    }
+
+    /// A task Claude stops with its TaskStop tool gets no notification, only the tool's result.
+    private static func stoppedByClaude(_ object: [String: Any]) -> TaskEnd? {
+        guard object["type"] as? String == "user", let result = object["toolUseResult"] as? [String: Any],
+              result["task_type"] != nil, let id = result["task_id"] as? String, let date = timestamp(object)
+        else { return nil }
+        return TaskEnd(id: id, date: date, wasStopped: true)
+    }
+
+    /// Notifications still waiting in Claude's queue. Claude starts another turn for them once the
+    /// current one ends.
+    ///
+    /// The queue isn't first in, first out, because it also holds notifications for subagents. An
+    /// entry is gone once it was removed or showed up as a prompt.
+    static func unhandledTaskEnds(inTail data: Data) -> [TaskEnd] {
+        var queue: [(content: String, end: TaskEnd)] = []
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            guard line.range(of: Data("<task-notification>".utf8)) != nil,
+                  let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any]
+            else { continue }
+            switch (object["type"] as? String, object["operation"] as? String) {
+            case ("queue-operation", "enqueue"):
+                if let content = object["content"] as? String, let end = noticedEnd(object) { queue.append((content, end)) }
+            case ("queue-operation", "remove"):
+                if let index = queue.firstIndex(where: { $0.content == object["content"] as? String }) { queue.remove(at: index) }
+            case ("user", _):
+                guard let text = promptText(object), text.hasPrefix("<task-notification>"), let id = element("task-id", in: text),
+                      let index = queue.firstIndex(where: { $0.end.id == id })
+                else { continue }
+                queue.remove(at: index)
+            default:
+                continue
+            }
+        }
+        // No turn follows for a task the user stopped.
+        return queue.map(\.end).filter { !$0.wasStopped }
+    }
+
+    private static func promptText(_ object: [String: Any]) -> String? {
+        let content = (object["message"] as? [String: Any])?["content"]
+        return content as? String ?? (content as? [[String: Any]])?.lazy.compactMap { $0["text"] as? String }.first
+    }
+
+    func unhandledTaskEnds(at url: URL) -> [TaskEnd] {
+        FileTail.read(of: url, maxBytes: 256 << 10).map { Self.unhandledTaskEnds(inTail: $0) } ?? []
+    }
+
+    private static func timestamp(_ object: [String: Any]) -> Date? {
+        (object["timestamp"] as? String).flatMap { try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) }
+    }
+
+    /// The first `name` element. Claude's own come before anything the task printed.
+    private static func element(_ name: String, in text: String) -> String? {
+        guard let open = text.range(of: "<\(name)>"),
+              let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex)
+        else { return nil }
+        return String(text[open.upperBound..<close.lowerBound])
+    }
+
+    /// Little is written between turns, so the end of the file is enough.
+    func endedTasks(at url: URL, since date: Date) -> [TaskEnd] {
+        FileTail.read(of: url, maxBytes: 1 << 20).map { Self.endedTasks(inTail: $0, since: date) } ?? []
     }
 
     private struct Request {

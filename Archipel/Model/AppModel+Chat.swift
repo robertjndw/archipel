@@ -183,7 +183,10 @@ extension AppModel {
                 apply(event, to: id)
             }
             // The chat's agent writes the same logs as the CLI.
-            if case .turnFinished = event { refreshUsage(of: session.agent.adapter) }
+            switch event {
+            case .turnFinished, .turnFailed: refreshUsage(of: session.agent.adapter)
+            default: break
+            }
             if event == .sessionStarted, let chat = chats[id], let prompt = initialPrompts.removeValue(forKey: id) {
                 // Taken first, so no later start can send it again. A chat that cannot take it now,
                 // such as one a review comment just began a turn in, gets it as its draft instead.

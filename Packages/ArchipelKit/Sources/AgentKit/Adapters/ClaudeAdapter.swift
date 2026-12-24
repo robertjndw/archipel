@@ -281,7 +281,14 @@ public struct ClaudeAdapter: AgentAdapter {
             switch payload["hook_event_name"] as? String {
             case "SubagentStart": return .subagentStarted(id: agentID)
             case "SubagentStop", "StopFailure", "Stop":
-                return .subagentFinished(id: agentID, runningTasks: runningTasks(payload)?.tasks)
+                let running = runningTasks(payload)
+                return .subagentFinished(
+                    id: agentID,
+                    runningTasks: running?.tasks.map(\.id),
+                    // Only a background subagent is still listed at its own stop. Claude starts a
+                    // turn with its result right after.
+                    reportsBack: running?.subagents.contains(agentID) == true
+                )
             case "PreToolUse":
                 return .subagentActivity(id: agentID)
             case "PostToolUse":
@@ -298,7 +305,9 @@ public struct ClaudeAdapter: AgentAdapter {
             return payload["source"] as? String == "compact" ? nil : .sessionStarted
         case "UserPromptSubmit":
             return .promptSubmitted
-        case "PreToolUse", "PostToolUse":
+        case "PostToolUse":
+            return startedTask(payload).map { .backgroundTaskStarted($0) } ?? .activity
+        case "PreToolUse":
             return .activity
         case "PermissionRequest":
             let summary = ToolRequestSummary(toolName: Self.shownName(ofTool: payload["tool_name"]), toolInput: payload["tool_input"])
@@ -326,13 +335,15 @@ public struct ClaudeAdapter: AgentAdapter {
             default:
                 return nil
             }
-        case "Stop", "StopFailure":
-            // StopFailure and older versions of Claude send no list. Both values are nil then,
-            // and what an earlier Stop reported is kept.
+        case "StopFailure":
+            // Sent instead of Stop when an API error ends the turn. The message is the error text.
+            return .turnFailed(message: HookDecoder.nonEmptyString(payload["last_assistant_message"]))
+        case "Stop":
+            // Older versions of Claude send no list. Both values are nil then, and the known tasks
+            // are kept.
             let running = runningTasks(payload)
             return .turnFinished(
                 message: HookDecoder.nonEmptyString(payload["last_assistant_message"]),
-                backgroundTasks: running?.tasks.count,
                 subagents: running?.subagents,
                 tasks: running?.tasks
             )
@@ -361,14 +372,40 @@ public struct ClaudeAdapter: AgentAdapter {
         task["type"] as? String == "subagent"
     }
 
-    /// The ids in `background_tasks`, which Claude sends with Stop and SubagentStop alike and
+    /// The background task a tool call of the main agent started, if any.
+    private static func startedTask(_ payload: [String: Any]) -> BackgroundTask? {
+        guard let response = payload["tool_response"] as? [String: Any] else { return nil }
+        let command = HookDecoder.nonEmptyString((payload["tool_input"] as? [String: Any])?["command"])
+        if let id = HookDecoder.nonEmptyString(response["backgroundTaskId"]) { return BackgroundTask(id: id, command: command) }
+        guard let id = HookDecoder.nonEmptyString(response["taskId"]) else { return nil }
+        // The to-do tools also return a `taskId`.
+        switch payload["tool_name"] as? String {
+        case "Monitor": return BackgroundTask(id: id, command: command)
+        case "Workflow": return BackgroundTask(id: id, kind: .job)
+        default: return nil
+        }
+    }
+
+    private static func kind(_ task: [String: Any]) -> BackgroundTask.Kind {
+        switch task["type"] as? String {
+        case "shell", "monitor": .command
+        // Listed as long as the team exists, even when idle. A working teammate is tracked as a
+        // subagent through its hooks.
+        case "teammate": .standing
+        default: .job
+        }
+    }
+
+    /// What `background_tasks` lists, which Claude sends with Stop and SubagentStop alike and
     /// which covers the whole session either way. Nil when the payload has no list.
-    private static func runningTasks(_ payload: [String: Any]) -> (subagents: [String], tasks: [String])? {
+    private static func runningTasks(_ payload: [String: Any]) -> (subagents: [String], tasks: [BackgroundTask])? {
         guard let listed = payload["background_tasks"] as? [[String: Any]] else { return nil }
         // A task without an id still counts as one left running.
         return (
             listed.filter(isSubagent).compactMap { HookDecoder.nonEmptyString($0["id"]) },
-            listed.filter { !isSubagent($0) }.map { HookDecoder.nonEmptyString($0["id"]) ?? "" }
+            listed.filter { !isSubagent($0) }.map {
+                BackgroundTask(id: HookDecoder.nonEmptyString($0["id"]) ?? "", kind: kind($0), command: HookDecoder.nonEmptyString($0["command"]))
+            }
         )
     }
 
