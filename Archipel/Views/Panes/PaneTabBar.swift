@@ -1072,11 +1072,12 @@ private struct NewSessionMenu: View {
         }
         if model.settings.orchestratorEnabled {
             menu.addItem(.separator())
-            let run = actions.item(String(localized: "New Orchestrator Run"), enabled: model.canStartOrchestrator) {
+            let canStart = model.canStartOrchestrator(on: model.machineID(ofWorktree: worktree))
+            let run = actions.item(String(localized: "New Orchestrator Run"), enabled: canStart) {
                 model.newOrchestratorRun(in: worktree)
             }
             run.identifier = NSUserInterfaceItemIdentifier("pane.newSession.orchestrator")
-            if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
+            if !canStart { run.toolTip = OrchestratorTab.unavailableHint }
             menu.addItem(run)
         }
         if !model.historyAgents(on: model.machineID(ofWorktree: worktree)).isEmpty {

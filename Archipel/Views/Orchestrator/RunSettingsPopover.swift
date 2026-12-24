@@ -84,7 +84,7 @@ struct RunSettingsPopover: View {
     }
 
     private func agentPicker(for role: RunRole) -> some View {
-        let agents = model.orchestratorAgents
+        let agents = model.orchestratorAgents(on: engine.run.workspaceRoot?.machineID)
         let current = settings.roles[role]?.agent
         return Picker("\(role.title) Agent", selection: Binding(
             get: { current?.rawValue ?? "" },

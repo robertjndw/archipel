@@ -106,12 +106,16 @@ public final class RunEngine {
         return ModelPreference(model: assignment.model, thoughtLevel: assignment.thoughtLevel)
     }
 
+    /// Stands still while the Mac sleeps. Agents here stand still with it, and what those on a machine
+    /// did in the meantime is only heard after waking up, when every limit would have passed already.
+    public static let defaultClock: any Clock<Duration> = SuspendingClock()
+
     public init(
         run: OrchestratorRun,
         runtime: any RunRuntime,
         workspace: any RunWorkspace,
         store: RunStore,
-        clock: any Clock<Duration> = ContinuousClock(),
+        clock: any Clock<Duration> = RunEngine.defaultClock,
         modelPreference: @escaping @Sendable (RunRole, AgentKind, RunSettings) -> ModelPreference? = RunEngine.defaultModelPreference,
         isReadOnly: Bool = false,
         date: @escaping @Sendable () -> Date = { Date() }

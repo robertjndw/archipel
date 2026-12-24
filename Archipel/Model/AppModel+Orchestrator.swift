@@ -28,19 +28,19 @@ extension AppModel {
     // MARK: Agents
 
     /// The agents a run's roles can be given to: enabled, installed, and able to run as a chat,
-    /// which is what a run drives.
-    var orchestratorAgents: [any AgentAdapter] {
-        enabledAgents.filter { $0.acp != nil && isInstalled($0) }
+    /// which is what a run drives. `machine` is where the run's worktree is, nil for this Mac.
+    func orchestratorAgents(on machine: UUID?) -> [any AgentAdapter] {
+        enabledAgents.filter { $0.acp != nil && agentAvailability.has($0.id, on: machine) }
     }
 
-    var canStartOrchestrator: Bool {
-        !orchestratorAgents.isEmpty
+    func canStartOrchestrator(on machine: UUID?) -> Bool {
+        !orchestratorAgents(on: machine).isEmpty
     }
 
     /// What a new run starts with. Every role gets the default agent when it can chat, otherwise
     /// the first that can.
-    func defaultRunSettings() -> RunSettings {
-        let agents = orchestratorAgents
+    func defaultRunSettings(on machine: UUID?) -> RunSettings {
+        let agents = orchestratorAgents(on: machine)
         let fallback = agents.first { $0.id == defaultAgent.id } ?? agents.first
         var roles: [RunRole: RoleAssignment] = [:]
         for role in [RunRole.planner, .worker, .reviewer] {
@@ -62,7 +62,7 @@ extension AppModel {
     /// once the user says what it is for.
     func newOrchestratorRun(in worktreeID: Worktree.ID? = nil) {
         guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? activeWindow.openWorktree else { return }
-        let run = OrchestratorRun(goal: "", settings: defaultRunSettings(), workspaceRoot: worktree.path)
+        let run = OrchestratorRun(goal: "", settings: defaultRunSettings(on: worktree.path.machineID), workspaceRoot: worktree.path)
         do {
             try runStore.save(run)
         } catch {
@@ -317,11 +317,14 @@ extension AppModel {
             for await _ in changes {
                 guard let self, let entry, !Task.isCancelled else { return }
                 let state = withObservationTracking {
-                    self.attention(of: entry)
+                    // Read here as well, since a run that waits for its machine doesn't keep this Mac awake.
+                    _ = entry.engine.isWaitingForMachine
+                    return self.attention(of: entry)
                 } onChange: {
                     signal.yield()
                 }
                 if state != entry.attention { self.report(state, of: id, entry: entry) }
+                self.stayAwake.agentsWorking = self.hasWorkingSessions
             }
         }
     }

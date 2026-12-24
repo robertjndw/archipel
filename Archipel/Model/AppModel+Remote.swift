@@ -116,6 +116,7 @@ extension AppModel {
         try? gitRelay.remove(machine: id)
         remoteMachines.setApprovedAddresses(gitRelay.approvals)
         removeWebsitesOfRemovedMachines()
+        reopenRuns(on: id)
     }
 
     /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.
@@ -341,7 +342,8 @@ extension AppModel {
 
     /// Whether what a session or a run does carries on while this Mac is asleep or off.
     func goesOnWithoutThisMac(_ id: UUID) -> Bool {
-        workspace.worktree(containing: id)?.path.isRemote == true
+        if let engine = orchestrator.engine(for: id) { return engine.isWaitingForMachine }
+        return workspace.worktree(containing: id)?.path.isRemote == true
     }
 
     /// What the program of a session that isn't shown was last seen doing. Nobody knows whether it

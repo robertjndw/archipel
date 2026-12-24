@@ -215,4 +215,9 @@ struct OrchestratorMachineTests {
         let remote = RemotePath(machine: UUID(), absolutePath: decoy.path)!.url(isDirectory: true)
         #expect(!PermissionPolicy.isInside(decoy.appending(path: "x").path, worktree: remote))
     }
+
+    /// With a clock that goes on, closing the lid during a task would use up one of its attempts.
+    @Test func limitsStandStillWhileTheMacSleeps() {
+        #expect(RunEngine.defaultClock is SuspendingClock)
+    }
 }

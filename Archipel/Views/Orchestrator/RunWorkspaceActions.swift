@@ -46,8 +46,8 @@ enum RunWorkspaceActions {
     static func openLink(_ url: URL, model: AppModel, worktreeID: Worktree.ID) {
         if let root = model.workspace.worktree(id: worktreeID)?.path, root.isRemote,
            let file = ChatLinkPolicy.remoteFile(for: url, in: ChatFolder(root.path(percentEncoded: false))) {
-            if let position = file.position { EditorReveal.request(file.url, line: position.line, column: position.column) }
-            return model.openFile(file.url, in: worktreeID, preview: true)
+            model.openRemoteFile(file.url, at: file.position, in: worktreeID)
+            return
         }
         if url.isFileURL, !model.canReachFiles(ofWorktree: worktreeID) { return }
         let alternate = NSEvent.modifierFlags.contains(.option)
