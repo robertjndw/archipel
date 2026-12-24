@@ -5,6 +5,7 @@ import Foundation
 import RemoteFolderKit
 @testable import RemoteKit
 import Testing
+import TestSupport
 
 /// A conversation with everything that can be open in it.
 private let conversation = ScriptedProgram(turns: [
@@ -1029,6 +1030,13 @@ struct RemoteChatAgentTests {
         let run = rig.launch()
         try await waitUntil("it is connected") { run.machine.phase.isUp }
         try await run.machine.createSession(.init(id: "shell", kind: .stdio, note: "something else"))
+        rig.helper.edit { state in
+            var errand = PretendHelper.Session(program: ScriptedProgram())
+            errand.meta = #"{"owner":"\#(RemoteChatRig.machineID.uuidString.lowercased())","note":"errand of-another-run"}"#
+            state.sessions["errand"] = errand
+        }
+        try await RemoteChatAgent.endStrays(on: run.machine, keeping: nil)
+        #expect(rig.helper.edit { $0.sessions["errand"] == nil && $0.sessions.count == 2 })
         try await RemoteChatAgent.endStrays(on: run.machine, keeping: [rig.chat])
         #expect(rig.helper.edit { $0.sessions.count } == 2)
         try await RemoteChatAgent.endStrays(on: run.machine, keeping: [])
@@ -1047,6 +1055,27 @@ struct RemoteChatAgentTests {
         let connection = try await connect(RemoteChatRig.launch, run.session.configuration!.workingDirectory)
         #expect(connection.letGo == nil && connection.journal == nil && rig.helper.session != nil)
         connection.terminateNow()
+        try await waitUntil("it is gone") { rig.helper.edit { $0.sessions.isEmpty } }
+        rig.tearDown()
+    }
+
+    /// The machine got another address, and with it another connection.
+    @Test func anErrandLeftOnAnOldConnectionIsEnded() async throws {
+        let rig = RemoteChatRig()
+        let folder = rig.launch().session.configuration!.workingDirectory
+        let old = rig.runs[0].machine
+        let first = try await RemoteChatAgent.errand(on: old)(RemoteChatRig.launch, folder)
+        let left = try #require(rig.helper.edit { $0.sessions.keys.first })
+        // Another agent of the same run of the app is none of its business.
+        let second = try await RemoteChatAgent.errand(on: old)(RemoteChatRig.launch, folder)
+        #expect(rig.helper.edit { $0.sessions.count } == 2)
+        old.disconnect()
+
+        let new = rig.launch().machine
+        let third = try await RemoteChatAgent.errand(on: new)(RemoteChatRig.launch, folder)
+        #expect(rig.helper.edit { $0.sessions.count == 1 && $0.sessions[left] == nil })
+        withExtendedLifetime((first, second)) {}
+        third.terminateNow()
         try await waitUntil("it is gone") { rig.helper.edit { $0.sessions.isEmpty } }
         rig.tearDown()
     }

@@ -22,6 +22,9 @@ struct RunDetail: View {
         let select = select
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if run.isActive, run.hasStarted, let machine = worktreeRoot.machineID { RunMachineState(machineID: machine) }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 RunBars(
                     engine: engine,
@@ -134,6 +137,25 @@ struct RunDetail: View {
                 startingMessage: isReplanning ? String(localized: "Starting the planner to revise the plan") : String(localized: "Starting the planner")
             )
         }
+    }
+}
+
+/// Says that the run's machine is away, the way it is said over a chat there. A view of its own, so
+/// that a connection that keeps trying redraws nothing else.
+private struct RunMachineState: View {
+    /// Optional, so the previews can go without one.
+    @Environment(WindowModel.self) private var window: WindowModel?
+    @Environment(AppModel.self) private var model
+    let machineID: UUID
+
+    var body: some View {
+        let machine = model.remoteMachines.machine(machineID)
+        RemoteSessionOverlay(
+            obstacle: model.obstacle(on: machineID), machineName: machine?.name ?? String(localized: "The machine"),
+            background: nil, connect: { if let machine { window?.connect(to: machine) } }, useHere: {}
+        )
+        // Below `RunDetailHeader`, whose picker still works while the machine is away.
+        .padding(.top, 52)
     }
 }
 

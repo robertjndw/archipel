@@ -74,7 +74,7 @@ extension AppModel {
     /// Brings the catalogs of the agents a run can use up to date. Fine to call whenever a view
     /// that picks from them appears: an agent that answered is not asked again for a day.
     func loadModelCatalogs() {
-        for adapter in orchestratorAgents {
+        for adapter in orchestratorAgents(on: nil) {
             Task { await loadModelCatalog(for: adapter) }
         }
     }

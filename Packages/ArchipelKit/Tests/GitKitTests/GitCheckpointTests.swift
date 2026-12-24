@@ -131,17 +131,17 @@ final class GitCheckpointTests {
 
 extension GitCheckpointTests {
     @Test func aCleanTreeAtRestIsNoObstacleToCommitting() async throws {
-        #expect(await client.obstacleToCommitting(in: repo) == nil)
+        #expect(try await client.obstacleToCommitting(in: repo) == nil)
     }
 
     @Test func uncommittedWorkIsAnObstacleToCommitting() async throws {
         try "mine\n".write(to: repo.appending(path: "notes.txt"), atomically: true, encoding: .utf8)
-        #expect(await client.obstacleToCommitting(in: repo)?.contains("aren't committed") == true)
+        #expect(try await client.obstacleToCommitting(in: repo)?.contains("aren't committed") == true)
     }
 
     @Test func aMergeInProgressIsAnObstacleToCommitting() async throws {
         let head = try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path, "rev-parse", "HEAD"]).text
         try head.write(to: repo.appending(path: ".git/MERGE_HEAD"), atomically: true, encoding: .utf8)
-        #expect(await client.obstacleToCommitting(in: repo)?.contains("merge") == true)
+        #expect(try await client.obstacleToCommitting(in: repo)?.contains("merge") == true)
     }
 }

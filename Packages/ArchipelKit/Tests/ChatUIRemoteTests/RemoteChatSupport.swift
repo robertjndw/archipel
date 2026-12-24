@@ -6,6 +6,7 @@ import RemoteFolderKit
 @testable import RemoteKit
 import Synchronization
 import Testing
+import TestSupport
 
 /// A scripted agent that says the same to the same input every time.
 struct ScriptedProgram: Sendable {
@@ -509,5 +510,15 @@ final class RemoteChatRig {
                 session.isAwaitingUser || (!session.isTurnRunning && session.queuedPrompts.isEmpty) || !session.phase.isReady
             }
         }
+    }
+}
+
+extension ChatSession.Phase {
+    var failure: ChatFailure? {
+        if case let .failed(failure) = self { failure } else { nil }
+    }
+
+    var ending: ChatEnding? {
+        if case let .ended(ending) = self { ending } else { nil }
     }
 }

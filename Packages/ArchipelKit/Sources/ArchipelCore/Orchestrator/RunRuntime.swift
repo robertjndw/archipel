@@ -134,6 +134,17 @@ public enum RunRuntimeError: Error, Equatable, Sendable {
 public protocol RunWorkspace: Sendable {
     var root: URL { get }
     func branch() async -> String?
-    /// A SHA naming the working tree's current state, recorded per the run's checkpoint mode.
+    /// A SHA naming the working tree's current state, recorded per the run's checkpoint mode. When the
+    /// calling task is cancelled nobody wants it any more, and nothing should be started for it.
     func checkpoint(mode: CheckpointMode, runID: UUID, index: Int, message: String) async throws -> String
+    /// Whether the machine the worktree is on can be reached, now and with every change. Nil for this Mac.
+    func reachability() -> AsyncStream<Bool>?
+    /// For a worktree on another machine, where the root and then each of `paths` lead there, as
+    /// `PermissionPolicy.decide(_:role:taskKind:autonomy:places:)` takes it. Empty when that can't be told.
+    func places(of paths: [String]) async -> [[String]?]
+}
+
+extension RunWorkspace {
+    public func reachability() -> AsyncStream<Bool>? { nil }
+    public func places(of paths: [String]) async -> [[String]?] { [] }
 }

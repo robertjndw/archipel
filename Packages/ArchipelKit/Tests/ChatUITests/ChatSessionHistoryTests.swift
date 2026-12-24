@@ -107,7 +107,8 @@ struct ChatSessionHistoryTests {
         var script = ScriptedAgent.Script()
         script.initialize = .result(ScriptedAgent.initializeResult(list: true))
         script.list = [.silent]
-        let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .milliseconds(100), loadSession: .seconds(5)))
+        // The start has to answer in this time as well, also on a busy machine.
+        let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .seconds(2), loadSession: .seconds(5)))
         try await harness.start()
         await #expect(throws: ChatSessionRequestError.timedOut) { _ = try await harness.session.listSessions() }
         #expect(harness.session.phase == .ready)

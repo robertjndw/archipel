@@ -74,6 +74,7 @@ private struct RunTabContent: View {
     let worktreeRoot: URL
     let isFocused: Bool
 
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isCompact = false
     @State private var hasMeasuredWidth = false
@@ -97,7 +98,7 @@ private struct RunTabContent: View {
         VStack(spacing: 0) {
             OrchestratorHeader(
                 engine: engine,
-                summary: Self.summary(of: run, waiting: !waiting.isEmpty || plannerAsks, picker: picker),
+                summary: Self.summary(of: run, waiting: !waiting.isEmpty || plannerAsks, awaitedMachine: model.machineAwaited(byRun: run.id), picker: picker),
                 select: select
             )
             .equatable()
@@ -229,9 +230,9 @@ private struct RunTabContent: View {
         return run.hasStarted && run.hold == nil ? .drafting : .empty
     }
 
-    private static func summary(of run: OrchestratorRun, waiting: Bool, picker: OrchestratorHeader.ItemPicker?) -> OrchestratorHeader.Summary {
+    private static func summary(of run: OrchestratorRun, waiting: Bool, awaitedMachine: String?, picker: OrchestratorHeader.ItemPicker?) -> OrchestratorHeader.Summary {
         let progress = run.progress
-        let (status, symbol, label) = headerStatus(of: run, waiting: waiting)
+        let (status, symbol, label) = headerStatus(of: run, waiting: waiting, awaitedMachine: awaitedMachine)
         return OrchestratorHeader.Summary(
             title: run.displayTitle,
             isActive: run.isActive,
@@ -253,7 +254,7 @@ private struct RunTabContent: View {
         )
     }
 
-    private static func headerStatus(of run: OrchestratorRun, waiting: Bool) -> (RunItemStatus?, String?, String) {
+    private static func headerStatus(of run: OrchestratorRun, waiting: Bool, awaitedMachine: String?) -> (RunItemStatus?, String?, String) {
         switch run.phase {
         case .completed: return (.done, nil, String(localized: "Finished"))
         case .stopped: return (nil, "stop.circle", String(localized: "Stopped"))
@@ -266,6 +267,7 @@ private struct RunTabContent: View {
         }
         if waiting || run.isEditingPlan { return (.needsUser, nil, String(localized: "Needs you")) }
         if !run.hasStarted { return (nil, "circle.dashed", String(localized: "Not started")) }
+        if let awaitedMachine { return (nil, "hourglass", String(localized: "Waiting for \(awaitedMachine)")) }
         if run.phase == .planning {
             let thinking = run.agentSessions.last { $0.role == .planner }.map(RunAttention.isWorking) ?? true
             return thinking ? (.working, nil, String(localized: "Planning")) : (nil, "text.bubble", String(localized: "Your turn"))

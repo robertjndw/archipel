@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import RemoteFolderKit
 
 /// A permission request waiting for the user, with what the UI needs to place it.
 public struct PendingPermission: Identifiable, Equatable, Sendable {
@@ -56,6 +57,10 @@ public final class RunEngine {
     public let isReadOnly: Bool
     /// The last save failed. No new work starts until `retryPersistence()` succeeds.
     public private(set) var persistenceError: String?
+    /// The run's machine is out of reach. Nothing is given up or timed out until it is back: a turn
+    /// goes on over there, and what is started or recorded now waits. Not part of `run`, which is what
+    /// the run has come to and not how things stand at the moment.
+    public private(set) var isWaitingForMachine = false
     /// Called with the run before and after every change.
     @ObservationIgnored public var onChange: (@MainActor (OrchestratorRun, OrchestratorRun) -> Void)?
 
@@ -70,20 +75,28 @@ public final class RunEngine {
     @ObservationIgnored private let elapsed: @Sendable () -> Duration
 
     @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var machineListener: Task<Void, Never>?
     /// Sessions whose start is still in flight; ending one waits for the start to come back.
     @ObservationIgnored private var starting: Set<UUID> = []
     /// Starts that timed out; the session is ended as soon as the late start returns.
     @ObservationIgnored private var abandonedStarts: Set<UUID> = []
     @ObservationIgnored private var turns: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var stallTimers: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var hardTimers: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var stallTimers: [UUID: Countdown] = [:]
+    @ObservationIgnored private var hardTimers: [UUID: Countdown] = [:]
+    /// Every timer there is, to stop them while the machine is out of reach.
+    @ObservationIgnored private var countdowns: [Countdown] = []
     /// What is left of each worker session's time budget, and when its timer was last armed.
     /// The budget does not run while the session waits on the user for a permission.
     @ObservationIgnored private var hardBudgets: [UUID: (remaining: Duration, armedAt: Duration?)] = [:]
+    /// Sessions whose budget goes on running once the machine is back.
+    @ObservationIgnored private var hardTimersOwed: Set<UUID> = []
     @ObservationIgnored private var stalled: Set<UUID> = []
     /// Identifies the checkpoint request whose answer is still wanted; anything else is dropped.
     @ObservationIgnored private var checkpointToken: UUID?
-    @ObservationIgnored private var checkpointTimer: Task<Void, Never>?
+    @ObservationIgnored private var checkpointTimer: Countdown?
+    @ObservationIgnored private var checkpointTask: Task<Void, Never>?
+    /// Permission requests the machine is being asked about, as `PendingPermission.id`.
+    @ObservationIgnored private var asksInQuestion: Set<String> = []
     /// After `terminate()`, results still arriving from the old runtime must not touch the run file,
     /// which the next launch owns.
     @ObservationIgnored private var terminated = false
@@ -93,12 +106,16 @@ public final class RunEngine {
         return ModelPreference(model: assignment.model, thoughtLevel: assignment.thoughtLevel)
     }
 
+    /// Stands still while the Mac sleeps. Agents here stand still with it, and what those on a machine
+    /// did in the meantime is only heard after waking up, when every limit would have passed already.
+    public static let defaultClock: any Clock<Duration> = SuspendingClock()
+
     public init(
         run: OrchestratorRun,
         runtime: any RunRuntime,
         workspace: any RunWorkspace,
         store: RunStore,
-        clock: any Clock<Duration> = ContinuousClock(),
+        clock: any Clock<Duration> = RunEngine.defaultClock,
         modelPreference: @escaping @Sendable (RunRole, AgentKind, RunSettings) -> ModelPreference? = RunEngine.defaultModelPreference,
         isReadOnly: Bool = false,
         date: @escaping @Sendable () -> Date = { Date() }
@@ -120,6 +137,18 @@ public final class RunEngine {
                 self.handle(event)
             }
         }
+        guard let states = workspace.reachability() else { return }
+        machineListener = Task { [weak self] in
+            for await isReachable in states {
+                guard let self else { return }
+                self.machineChanged(isReachable: isReachable)
+            }
+        }
+    }
+
+    deinit {
+        listener?.cancel()
+        machineListener?.cancel()
     }
 
     // MARK: Intents
@@ -165,14 +194,17 @@ public final class RunEngine {
         terminated = true
         listener?.cancel()
         listener = nil
+        machineListener?.cancel()
+        machineListener = nil
         cancelAllWork()
         guard !isReadOnly else { return }
         // Saved before the sessions are ended, which takes a while. A run tab that is closed and
         // reopened in that time is loaded by another engine, and a save after it would put this
         // one's older state back over the file.
         save(run)
-        // A session still starting is ended when its start returns.
-        for session in run.agentSessions where session.endedAt == nil && !starting.contains(session.id) {
+        // A session still starting is ended when its start returns, unless that takes until its
+        // machine is back.
+        for session in run.agentSessions where session.endedAt == nil && canEnd(session.id) {
             await runtime.endSession(session.id)
         }
     }
@@ -195,12 +227,15 @@ public final class RunEngine {
     /// Drops every timer, turn and checkpoint the engine is waiting on. Their late results find the
     /// run moved on and are ignored or discarded.
     private func cancelAllWork() {
-        for task in Array(turns.values) + Array(stallTimers.values) + Array(hardTimers.values) { task.cancel() }
+        for task in turns.values { task.cancel() }
+        for timer in Array(stallTimers.values) + Array(hardTimers.values) { timer.cancel() }
         turns = [:]
         stallTimers = [:]
         hardTimers = [:]
         hardBudgets = [:]
+        hardTimersOwed = []
         stalled = []
+        asksInQuestion = []
         pendingPermissions = []
         pendingQuestions = []
         dropCheckpointRequest()
@@ -273,7 +308,7 @@ public final class RunEngine {
             case .endSession(let id):
                 forget(id)
                 // The reducer ends it again once the start comes back and finds it ended.
-                guard !starting.contains(id) else { continue }
+                guard canEnd(id) else { continue }
                 let runtime = runtime
                 Task { await runtime.endSession(id) }
             case .recordCheckpoint(let taskID, let index, let message):
@@ -286,11 +321,16 @@ public final class RunEngine {
         }
     }
 
+    /// A start runs to its end before the session is ended. One that waits for its machine could
+    /// take days, and would then start an agent only to stop it.
+    private func canEnd(_ id: UUID) -> Bool { !starting.contains(id) || isWaitingForMachine }
+
     private func forget(_ id: UUID) {
         stopTimers(id)
         turns.removeValue(forKey: id)?.cancel()
         pendingPermissions.removeAll { $0.ask.sessionID == id }
         pendingQuestions.removeAll { $0.sessionID == id }
+        asksInQuestion = asksInQuestion.filter { !$0.hasPrefix(id.uuidString) }
     }
 
     private func startSession(_ launch: SessionLaunch) {
@@ -344,10 +384,10 @@ public final class RunEngine {
         checkpointToken = token
         checkpointTimer = timer(.seconds(run.settings.limits.checkpointSeconds)) { engine in
             guard engine.checkpointToken == token else { return }
-            engine.checkpointToken = nil
+            engine.dropCheckpointRequest()
             engine.send(.checkpointFailed(taskID: taskID, message: String(localized: "Recording the checkpoint took too long.")))
         }
-        Task { [weak self] in
+        checkpointTask = Task { [weak self] in
             let event: RunEvent
             do {
                 let sha = try await workspace.checkpoint(mode: mode, runID: runID, index: index, message: message)
@@ -365,6 +405,9 @@ public final class RunEngine {
         checkpointToken = nil
         checkpointTimer?.cancel()
         checkpointTimer = nil
+        // One that still waits for its machine must not commit anything when that is back.
+        checkpointTask?.cancel()
+        checkpointTask = nil
     }
 
     // MARK: Turns
@@ -405,7 +448,8 @@ public final class RunEngine {
     }
 
     private func render(_ request: PromptRequest, for session: RunAgentSession) async -> (text: String, display: String?) {
-        let path = workspace.root.path
+        // The agent's name for the folder, which for one on another machine isn't the app's.
+        let path = RemotePath(workspace.root)?.absolutePath ?? workspace.root.path
         switch request {
         case .planner:
             let branch = await workspace.branch()
@@ -495,18 +539,16 @@ public final class RunEngine {
         case .permissionAsked(let ask):
             guard let session = run.agentSession(ask.sessionID), session.endedAt == nil else { return }
             let kind = session.taskID.flatMap { run.plan.task(id: $0)?.kind }
-            let decision = PermissionPolicy.decide(ask, role: session.role, taskKind: kind, autonomy: run.settings.autonomy, worktree: workspace.root)
-            switch decision {
-            case .answer(let optionID):
-                let runtime = runtime
-                Task { await runtime.respond(to: ask.id, in: ask.sessionID, optionID: optionID) }
-            case .askUser:
-                pendingPermissions.append(PendingPermission(ask: ask, role: session.role, taskID: session.taskID))
-                // Waiting on the user is neither a stall nor time the task spends working.
-                stallTimers.removeValue(forKey: ask.sessionID)?.cancel()
-                pauseHardTimer(ask.sessionID)
+            if workspace.root.isRemote, PermissionPolicy.dependsOnPlaces(ask, autonomy: run.settings.autonomy) {
+                decideOnMachine(PendingPermission(ask: ask, role: session.role, taskID: session.taskID), taskKind: kind)
+                return
             }
+            let decision = workspace.root.isRemote
+                ? PermissionPolicy.decide(ask, role: session.role, taskKind: kind, autonomy: run.settings.autonomy, places: [])
+                : PermissionPolicy.decide(ask, role: session.role, taskKind: kind, autonomy: run.settings.autonomy, worktree: workspace.root)
+            carryOut(decision, on: PendingPermission(ask: ask, role: session.role, taskID: session.taskID))
         case .permissionWithdrawn(let askID, let sessionID):
+            asksInQuestion.remove("\(sessionID.uuidString)/\(askID)")
             pendingPermissions.removeAll { $0.ask.id == askID && $0.ask.sessionID == sessionID }
             userStoppedWaiting(on: sessionID)
         case .questionAsked(let sessionID, let message):
@@ -535,6 +577,34 @@ public final class RunEngine {
         }
     }
 
+    private func carryOut(_ decision: PermissionDecision, on pending: PendingPermission) {
+        let ask = pending.ask
+        switch decision {
+        case .answer(let optionID):
+            let runtime = runtime
+            Task { await runtime.respond(to: ask.id, in: ask.sessionID, optionID: optionID) }
+        case .askUser:
+            pendingPermissions.append(pending)
+            // Waiting on the user is neither a stall nor time the task spends working.
+            stallTimers.removeValue(forKey: ask.sessionID)?.cancel()
+            pauseHardTimer(ask.sessionID)
+        }
+    }
+
+    /// Where the paths lead has to be asked over there first. By the time the answer is here the
+    /// request can be gone, or the run another.
+    private func decideOnMachine(_ pending: PendingPermission, taskKind: TaskKind?) {
+        asksInQuestion.insert(pending.id)
+        let workspace = workspace
+        Task { [weak self] in
+            let places = await workspace.places(of: pending.ask.paths)
+            guard let self, self.asksInQuestion.remove(pending.id) != nil, !self.terminated else { return }
+            self.carryOut(
+                PermissionPolicy.decide(pending.ask, role: pending.role, taskKind: taskKind, autonomy: self.run.settings.autonomy, places: places), on: pending
+            )
+        }
+    }
+
     private func userTurnFinished(_ id: UUID, _ result: TurnResult) {
         guard let session = run.agentSession(id) else { return }
         let reply = reply(to: result, in: id)
@@ -546,7 +616,53 @@ public final class RunEngine {
         }
     }
 
+    // MARK: The machine
+
+    private func machineChanged(isReachable: Bool) {
+        guard !terminated, isWaitingForMachine == isReachable else { return }
+        isWaitingForMachine = !isReachable
+        countdowns.removeAll { $0.isOver }
+        if isReachable {
+            // From the start: how much of the time before was already the machine's fault, nobody knows.
+            for countdown in countdowns { countdown.start() }
+            let owed = hardTimersOwed
+            hardTimersOwed = []
+            for id in owed { armHardTimer(id) }
+        } else {
+            for id in Array(hardTimers.keys) {
+                pauseHardTimer(id)
+                hardTimersOwed.insert(id)
+            }
+            for countdown in countdowns { countdown.stop() }
+        }
+    }
+
     // MARK: Timers
+
+    /// Fires once, a while after it was last started.
+    @MainActor private final class Countdown {
+        private let run: (Countdown) -> Task<Void, Never>
+        private var task: Task<Void, Never>?
+        private(set) var isOver = false
+
+        init(run: @escaping (Countdown) -> Task<Void, Never>) { self.run = run }
+
+        func start() {
+            guard !isOver else { return }
+            task?.cancel()
+            task = run(self)
+        }
+
+        func stop() {
+            task?.cancel()
+            task = nil
+        }
+
+        func cancel() {
+            isOver = true
+            stop()
+        }
+    }
 
     private func armStallTimer(_ id: UUID, seconds: Int) {
         stallTimers.removeValue(forKey: id)?.cancel()
@@ -577,6 +693,10 @@ public final class RunEngine {
 
     private func armHardTimer(_ id: UUID) {
         guard hardTimers[id] == nil, let budget = hardBudgets[id], !isWaitingOnUser(id) else { return }
+        guard !isWaitingForMachine else {
+            hardTimersOwed.insert(id)
+            return
+        }
         hardBudgets[id] = (budget.remaining, elapsed())
         hardTimers[id] = timer(budget.remaining) { engine in
             engine.hardTimers[id] = nil
@@ -585,6 +705,7 @@ public final class RunEngine {
     }
 
     private func pauseHardTimer(_ id: UUID) {
+        hardTimersOwed.remove(id)
         guard let timer = hardTimers.removeValue(forKey: id), let budget = hardBudgets[id], let armedAt = budget.armedAt else { return }
         timer.cancel()
         hardBudgets[id] = (max(budget.remaining - (elapsed() - armedAt), .zero), nil)
@@ -594,20 +715,28 @@ public final class RunEngine {
         stallTimers.removeValue(forKey: id)?.cancel()
         hardTimers.removeValue(forKey: id)?.cancel()
         hardBudgets[id] = nil
+        hardTimersOwed.remove(id)
         stalled.remove(id)
     }
 
-    private func timer(_ duration: Duration, fire: @escaping @MainActor (RunEngine) -> Void) -> Task<Void, Never> {
+    private func timer(_ duration: Duration, fire: @escaping @MainActor (RunEngine) -> Void) -> Countdown {
         let clock = clock
-        return Task { [weak self] in
-            do {
-                try await clock.sleep(for: duration)
-            } catch {
-                return
+        let countdown = Countdown { [weak self] countdown in
+            Task { [weak self, weak countdown] in
+                do {
+                    try await clock.sleep(for: duration)
+                } catch {
+                    return
+                }
+                guard let self, let countdown, !Task.isCancelled else { return }
+                countdown.cancel()
+                fire(self)
             }
-            guard let self, !Task.isCancelled else { return }
-            fire(self)
         }
+        countdowns.removeAll { $0.isOver }
+        countdowns.append(countdown)
+        if !isWaitingForMachine { countdown.start() }
+        return countdown
     }
 
     private static func stopwatch<C: Clock>(_ clock: C) -> @Sendable () -> Duration where C.Duration == Duration {

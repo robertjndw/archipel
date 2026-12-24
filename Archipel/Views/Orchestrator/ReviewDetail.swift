@@ -109,8 +109,7 @@ struct ReviewDetail: View {
     }
 
     private func open(_ path: String, line: Int?) {
-        let relative = RunWorkspaceActions.relativePath(path, in: worktreeRoot)
-        let url = worktreeRoot.appending(path: relative)
+        guard let url = RunWorkspaceActions.file(path, in: worktreeRoot) else { return }
         if let line { EditorReveal.request(url, line: line, column: nil) }
         model.openFile(url, in: worktreeID, preview: true)
     }

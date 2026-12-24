@@ -17,8 +17,8 @@ import Observation
 @MainActor @Observable
 public final class ChatRunRuntime: RunRuntime {
     /// Builds the chat for an agent in a folder, restoring an earlier conversation when given its
-    /// id. Nil when the agent has no chat or is not installed.
-    public typealias MakeChat = @MainActor (_ agent: AgentKind, _ folder: URL, _ resuming: String?) async -> ChatSession?
+    /// id. Nil when the agent has no chat or is not installed. Throws for any other reason.
+    public typealias MakeChat = @MainActor (_ agent: AgentKind, _ folder: URL, _ resuming: String?) async throws -> ChatSession?
 
     /// The run's chats by session id. Ended ones stay, so a finished task's conversation can
     /// still be read for as long as the run is open.
@@ -61,7 +61,7 @@ public final class ChatRunRuntime: RunRuntime {
     // MARK: RunRuntime
 
     public func startSession(_ request: AgentSessionRequest) async throws -> AgentSessionInfo {
-        guard let chat = await makeChat(request.agent, request.workingDirectory, request.resumeAgentSessionID) else {
+        guard let chat = try await makeChat(request.agent, request.workingDirectory, request.resumeAgentSessionID) else {
             throw StartError(message: String(localized: "\(request.agent.rawValue) has no chat to run this in, or isn't installed."))
         }
         let id = request.sessionID
@@ -424,9 +424,11 @@ public final class ChatRunRuntime: RunRuntime {
         AgentModelCatalog.match(wanted, among: choices)
     }
 
-    struct StartError: LocalizedError {
+    public struct StartError: LocalizedError {
         var message: String
-        var errorDescription: String? { message }
+        public var errorDescription: String? { message }
+
+        public init(message: String) { self.message = message }
     }
 }
 

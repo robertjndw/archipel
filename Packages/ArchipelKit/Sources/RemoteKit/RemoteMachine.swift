@@ -450,6 +450,25 @@ public final class RemoteMachine {
         }
     }
 
+    /// Ends sessions when the app quits, where nothing asynchronous gets to run any more. Blocks until
+    /// the machine has confirmed it, for up to `limit`. Without a connection nothing happens.
+    public func endSessionsBlocking(_ ids: [String], limit: Duration) {
+        guard let link, !link.isClosed, !ids.isEmpty else { return }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await withTaskGroup { group in
+                for id in ids {
+                    group.addTask {
+                        guard let request = try? Wording.encode(SessionName(id: id)) else { return }
+                        _ = try? await link.ask(.kill, request, expecting: .exit, limit: limit)
+                    }
+                }
+            }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + limit / .seconds(1))
+    }
+
     // MARK: Leaving
 
     /// Ends the sessions started through this `Machine`, removes the helper and hangs up. When
