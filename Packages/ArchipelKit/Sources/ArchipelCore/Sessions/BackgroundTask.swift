@@ -2,8 +2,8 @@ import Foundation
 
 /// Something an agent left running when its turn ended, other than a subagent: those report
 /// themselves and are in `SubagentRoster`.
-public struct BackgroundTask: Equatable, Sendable, Identifiable {
-    public enum Kind: Equatable, Sendable {
+public struct BackgroundTask: Equatable, Sendable, Identifiable, Codable {
+    public enum Kind: String, Equatable, Sendable, Codable {
         /// A shell or a monitor. May never end, so it only holds back its own session's result, not
         /// another tab's, and doesn't keep the Mac awake.
         case command
@@ -15,13 +15,16 @@ public struct BackgroundTask: Equatable, Sendable, Identifiable {
 
     public var id: String
     public var kind: Kind
-    /// The command line, used to find its processes.
+    /// The command line, used to find its processes. Only the start of a long one, which is enough for
+    /// that: it is read again and again.
     public var command: String?
+
+    static let commandLimit = 2000
 
     public init(id: String, kind: Kind = .command, command: String? = nil) {
         self.id = id
         self.kind = kind
-        self.command = command
+        self.command = command.map { String($0.prefix(Self.commandLimit)) }
     }
 }
 

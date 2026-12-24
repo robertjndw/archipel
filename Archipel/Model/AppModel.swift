@@ -2433,7 +2433,6 @@ final class AppModel {
         let viewed = isBeingViewed(id)
         let event = addingUnhandledEnds(to: event, of: id)
         activity.apply(event, isBeingViewed: viewed)
-        if case .turnFinished = event, goesOnWithoutThisMac(id) { activity.subagents.letListedExpire() }
         noteTasks(event, for: id, before: before)
         let isOver = if case .backgroundTasksEnded = event { true } else { false }
         commit(activity, replacing: before, of: id, viewed: viewed, isOver: isOver)
