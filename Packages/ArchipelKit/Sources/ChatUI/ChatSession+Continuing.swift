@@ -23,6 +23,8 @@ extension ChatSession {
         /// The queue a stopped or failed turn gave back to the composer. Where that text went after
         /// that is not recorded, but the next prompt most likely has it.
         var returned: [QueuedPrompt] = []
+        /// Of a reply without a prompt that the owner may not have heard the end of.
+        var followUp = FollowUp()
 
         mutating func returnQueue(_ queue: inout [QueuedPrompt]) {
             returned += queue
@@ -128,6 +130,9 @@ extension ChatSession {
         } else if isTurnRunning {
             catchUp.reportedTurn = true
             effects.append(.agent(.activity))
+        } else if past.followUp.goesOn {
+            catchUp.followUp = past.followUp
+            effects.append(.agent(.activity))
         }
         if let request = nextRequestToAnnounce {
             catchUp.reportedRequest = request.id
@@ -136,8 +141,6 @@ extension ChatSession {
         catchUp.reportedWork = BackgroundWork(transcript)
         catchUp.reportedWork.report(since: BackgroundWork(), active: [], into: &effects)
         self.catchUp = catchUp
-        // The reply to something that ran in the background may be what the agent went on with.
-        mayFollowUp = transcript.hasStartedBackgroundWork
         emit(effects)
         if isTurnRunning {
             if isCancelling, let configuration { startCancelGrace(configuration.timing.cancelGrace) }
@@ -167,7 +170,7 @@ extension ChatSession {
             transcript.removeLastPrompt()
             queuedPrompts.insert(source, at: 0)
         }
-        let wasWorking = isTurnRunning || isAwaitingUser
+        let wasWorking = isTurnRunning || isAwaitingUser || catchUp?.followUp.goesOn == true
         discardClient()
         transcript.endBackgroundWork()
         pendingRetry = nil
@@ -284,6 +287,8 @@ extension ChatSession {
             turnError = nil
             isTurnRunning = true
             isCancelling = false
+            hasUnseenEnd = false
+            mayFollowUp = !transcript.backgroundWork.isEmpty
             turnCount += 1
             past?.hasUnsentStop = false
             runningPrompt = RunningPrompt(source: shown?.prompt.map(Self.prompt), blocks: request.prompt, isSent: true)
@@ -351,6 +356,9 @@ extension ChatSession {
 
         case .note(Self.deliveredKey, let data):
             if let id = runningPrompt?.source?.id, data == Data(id.uuidString.utf8) { runningPrompt?.isDelivered = true }
+
+        case .note(Self.repliedKey, _):
+            break
 
         case let .note(key, data):
             guard let data else {
@@ -430,6 +438,8 @@ extension ChatSession {
     static let stopKey = "stop"
     /// The key of the note with the id of the last prompt that got where the agent runs.
     private static let deliveredKey = "delivered"
+    /// The key of the note that the owner heard the end of the last reply without a prompt.
+    static let repliedKey = "replied"
 
     func keep(_ prompt: QueuedPrompt) {
         guard let journal else { return }

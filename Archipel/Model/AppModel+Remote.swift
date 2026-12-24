@@ -357,6 +357,7 @@ extension AppModel {
 
     /// Whether what a session on a machine reports would get here now.
     func isHeard(_ id: Session.ID) -> Bool {
+        if let chat = chats[id] { return !chat.isWaitingForMachine }
         guard let state = remoteSessions[id], state.stage == .shown else { return false }
         return remoteMachines.connections[state.machine]?.system != nil
     }
