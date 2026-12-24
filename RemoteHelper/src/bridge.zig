@@ -347,7 +347,7 @@ const Bridge = struct {
         }
         switch (f.type) {
             .ping => try frame.append(&self.wire, self.gpa, .pong, 0, 0, f.payload),
-            .list => self.append(&self.wire, .list_ok, f.channel, .{ .sessions = try list(self.gpa, arena, self.place) }),
+            .list => self.append(&self.wire, .list_ok, f.channel, try list(self.gpa, arena, self.place)),
             .create => self.create(arena, f) catch |err| self.refuse(f.channel, err),
             .attach, .kill => self.link(arena, f) catch |err| self.refuse(f.channel, err),
             .exec => self.exec(arena, f) catch |err| self.refuse(f.channel, err),
@@ -466,7 +466,9 @@ const Bridge = struct {
         const e = &ch.body.exec;
         var failure: sys.Failure = .{};
         const started = sys.hasStarted(e.child.report, &failure) catch |err| {
-            self.append(&ch.outbox, .err, ch.id, proto.Failure{ .code = @errorName(err), .message = @tagName(failure.errno) });
+            var buf: [64]u8 = undefined;
+            const message = std.fmt.bufPrint(&buf, "{s}: {s}", .{ @tagName(failure.stage), @tagName(failure.errno) }) catch "";
+            self.append(&ch.outbox, .err, ch.id, proto.Failure{ .code = @errorName(err), .message = message });
             return ch.finish(self);
         };
         if (!started) return;
@@ -658,22 +660,31 @@ const Bridge = struct {
 
 /// Asks every session about itself. One that does not answer in time is left
 /// out instead of holding up the rest.
-pub fn list(gpa: Allocator, arena: Allocator, place: Place) ![]const std.json.Value {
-    const Asked = struct { fd: sys.fd_t, decoder: frame.Decoder = .{} };
+/// `silent` names the sessions that are there and did not answer. Without it the Mac would take one
+/// that is only stuck for gone, and start its agent a second time.
+pub const Sessions = struct { sessions: []const std.json.Value, silent: []const []const u8 };
+
+pub fn list(gpa: Allocator, arena: Allocator, place: Place) !Sessions {
+    const Asked = struct { id: []const u8, fd: sys.fd_t, decoder: frame.Decoder = .{} };
     var asked: std.ArrayList(Asked) = .empty;
     defer for (asked.items) |*a| {
         sys.close(a.fd);
         a.decoder.deinit(gpa);
     };
+    var silent: std.ArrayList([]const u8) = .empty;
     for (try place.ids(arena)) |id| {
         const fd = place.connect(id) catch |err| {
-            if (err == error.StaleSession) place.removeIfStale(id);
+            switch (err) {
+                error.StaleSession => place.removeIfStale(id),
+                error.SessionBusy => try silent.append(arena, id),
+                else => {},
+            }
             continue;
         };
         var header: [frame.header_len]u8 = undefined;
         frame.writeHeader(&header, .info, 0, 0, 0);
         _ = sys.write(fd, &header) catch {};
-        try asked.append(arena, .{ .fd = fd });
+        try asked.append(arena, .{ .id = id, .fd = fd });
     }
     var found: std.ArrayList(std.json.Value) = .empty;
     const deadline = sys.now() + 1000;
@@ -684,7 +695,10 @@ pub fn list(gpa: Allocator, arena: Allocator, place: Place) ![]const std.json.Va
                 error.Closed => break :answer null,
                 error.WouldBlock => {
                     const left = deadline - sys.now();
-                    if (left <= 0) break :answer null;
+                    if (left <= 0) {
+                        try silent.append(arena, a.id);
+                        break :answer null;
+                    }
                     var fds = [_]sys.pollfd{.{ .fd = a.fd, .events = sys.POLL.IN, .revents = 0 }};
                     sys.poll(&fds, left);
                     continue;
@@ -698,7 +712,7 @@ pub fn list(gpa: Allocator, arena: Allocator, place: Place) ![]const std.json.Va
         // older bridge.
         if (info) |text| try found.append(arena, std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch continue);
     }
-    return found.items;
+    return .{ .sessions = found.items, .silent = silent.items };
 }
 
 pub fn main(gpa: Allocator, place: Place) !void {
@@ -834,6 +848,27 @@ fn expectGone(pid: sys.pid_t) !void {
     }
 }
 
+test "a session that does not answer is named and not left out" {
+    var t: @import("place.zig").TestPlace = undefined;
+    try t.open();
+    defer t.close();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // One takes the connection and says nothing, the other does not even take it.
+    const quiet = try t.place.listen("quiet");
+    defer sys.close(quiet.session);
+    defer sys.close(quiet.life);
+    const full = try t.place.listen("full");
+    defer sys.close(full.session);
+    defer sys.close(full.life);
+    try t.crowd("full");
+    const found = try list(testing.allocator, arena.allocator(), t.place);
+    try testing.expectEqual(0, found.sessions.len);
+    try testing.expectEqual(2, found.silent.len);
+    try testing.expectEqualStrings("full", found.silent[0]);
+    try testing.expectEqualStrings("quiet", found.silent[1]);
+}
+
 test "a command that hangs as it starts holds up nothing and loses no input" {
     var t: TestBridge = undefined;
     try t.open();
@@ -880,7 +915,7 @@ test "a command that cannot start says why and leaves nothing behind" {
     );
     try t.send(.data, 1, "too early");
     const text = try t.expect(.err, 1);
-    try testing.expect(std.mem.find(u8, text, "SpawnFailed") != null and std.mem.find(u8, text, "NOENT") != null);
+    try testing.expect(std.mem.find(u8, text, "SpawnFailed") != null and std.mem.find(u8, text, "chdir: NOENT") != null);
     const deadline = sys.now() + 10_000;
     while (true) {
         try t.send(.ping, 0, "");
