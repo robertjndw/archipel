@@ -348,15 +348,14 @@ extension AppModel {
         return last.background == nil ? nil : String(localized: "it may still be running background tasks")
     }
 
-    /// Another Mac hears what the session does from here on. What it was doing must not hold this
-    /// worktree's other results back until it returns, nor count as still running then.
+    /// Another Mac hears what the session does from here on, and how that ends. Kept, it would hold this
+    /// worktree's other results back, and count as still going on when the session returns. If it is,
+    /// the next report says so, while nothing would ever correct the opposite.
     private func forgetActivityElsewhere(_ id: Session.ID) {
-        if let known = workspace.session(id: id)?.remoteID, var last = remoteMachines.lastSeen(known), last.background != nil {
-            last.background = nil
-            remoteMachines.note(last.isWorking || last.asks != nil ? last : nil, for: known)
-        }
+        if let known = workspace.session(id: id)?.remoteID { remoteMachines.note(nil, for: known) }
+        guard let activity = activities[id], activity.isUnfinished || activity.needsUser else { return }
         // Not through `commit`: nothing has finished that anyone should hear of.
-        if activities[id]?.isUnfinished == true { setIdle(id) }
+        setIdle(id)
     }
 
     /// Whether what a session on a machine reports would get here now.
