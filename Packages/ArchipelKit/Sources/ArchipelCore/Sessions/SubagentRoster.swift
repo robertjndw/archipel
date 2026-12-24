@@ -39,6 +39,7 @@ public struct SubagentRoster: Equatable, Sendable {
     public init() {}
 
     public var count: Int { lastSeen.count }
+    public var ids: some Collection<String> { lastSeen.keys }
 
     /// When the quietest entry runs out, or nil when nothing is running.
     public var nextExpiry: Date? {

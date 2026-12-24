@@ -92,8 +92,19 @@ struct BackgroundServerTests {
         #expect(StatusPulse.kind(from: before, to: activity, siblings: [], isOver: true) == .finished)
     }
 
-    @Test func aLongCommandIsCut() {
-        #expect(BackgroundTask(id: "a", command: String(repeating: "x ", count: 100_000)).command?.count == BackgroundTask.commandLimit)
+    @Test(arguments: ["npm run dev", "yarn start", "npx next dev", "python3 -m http.server 8000", "bin/rails server", "docker compose up", "uvicorn app:main"])
+    func aServerIsKnownByName(command: String) {
+        #expect(BackgroundServer.isServerByName(command: command))
+    }
+
+    @Test(arguments: ["gh run watch 123 --exit-status", "./deploy.sh dev", "npm run test:e2e", "curl http://example.com/next", "npm install"])
+    func otherCommandsAreNotServersByName(command: String) {
+        #expect(!BackgroundServer.isServerByName(command: command))
+    }
+
+    @Test func aLongCommandIsNotReadToItsEnd() {
+        let command = String(repeating: "x ", count: 1000) + "npm run dev"
+        #expect(BackgroundServer.isServer(command: command) && !BackgroundServer.isServerByName(command: command))
     }
 
     @Test func aMachineCannotPileUpTasks() {
