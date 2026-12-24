@@ -482,6 +482,8 @@ struct RemoteChatAgentTests {
         let first = try await rig.start()
         first.session.send(text: "Hello")
         try await first.settled()
+        // The confirmation comes on its own, and the connection must not take it along.
+        try await waitUntil("the first one got there") { ACPJournal.peek(at: rig.journalURL)?.notes.map(\.key) == ["delivered"] }
         rig.helper.goOffline()
         try await waitUntil("it knows") { first.session.isWaitingForMachine }
         first.session.draft = "A long prompt"
