@@ -519,11 +519,6 @@ public struct ChatTranscript: Sendable, Equatable {
         return backgroundWorkWithSubagents()
     }
 
-    /// Whether anything was ever started that goes on after its call.
-    public var hasStartedBackgroundWork: Bool {
-        items.contains { $0.toolCallValue.map { $0.backgroundTaskId != nil || $0.startedTaskID != nil || $0.startedBackgroundSubagent } == true }
-    }
-
     static func runsInBackground(_ item: ChatItem) -> ToolCall? {
         guard case let .toolCall(call) = item else { return nil }
         return call.isRunningInBackground || (call.startsSubagent && !call.status.isFinished) ? call : nil

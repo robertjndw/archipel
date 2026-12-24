@@ -206,10 +206,12 @@ struct RemoteChatAgentTests {
     /// Comes with every result, and is the only sign of the end of such a reply.
     private static let cost = ScriptedProgram.update(#"{"sessionUpdate":"usage_update","used":5,"size":10,"cost":{"amount":0.01,"currency":"USD"}}"#)
 
-    private func rigWithWork() async throws -> (RemoteChatRig, RemoteChatRig.Run) {
-        let rig = RemoteChatRig(Self.leavesWork)
-        rig.timing.followUpQuiet = .seconds(1)
-        rig.timing.followUpSettle = .milliseconds(20)
+    private func rigWithWork(quiet: Duration = .seconds(1), settle: Duration = .milliseconds(20)) async throws -> (RemoteChatRig, RemoteChatRig.Run) {
+        var program = Self.leavesWork
+        program.turns["Wait"] = []
+        let rig = RemoteChatRig(program)
+        rig.timing.followUpQuiet = quiet
+        rig.timing.followUpSettle = settle
         let run = try await rig.start()
         run.session.send(text: "Go")
         try await waitUntil("the turn ends") { run.turnsFinished == 1 }
@@ -256,6 +258,101 @@ struct RemoteChatAgentTests {
         try await waitUntil("it is reported") { second.turnsFinished > 0 }
         #expect(second.turnsFinished == 1 && second.agentEvents.last == .turnFinished(message: "It passed."))
         #expect(activity(after: second.agentEvents).unread)
+        rig.tearDown()
+    }
+
+    /// Nothing of it was there when the app was closed, and it all comes at once.
+    @Test(arguments: [false, true]) func workThatStartedAndEndedMeanwhileIsFollowed(isOver: Bool) async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        rig.timing.followUpSettle = .milliseconds(20)
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.quit()
+        guard case let .update(starts) = Self.leavesWork.turns["Go"]?.first else { return }
+        rig.helper.say(ScriptedProgram.update(starts), #"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#, Self.workEnds, Self.reply)
+        if isOver { rig.helper.say(Self.cost) }
+        let second = try await rig.start()
+        try await waitUntil("it caught up") { second.session.catchUp == nil && second.session.lastAgentText == "It passed." }
+        if !isOver {
+            #expect(second.turnsFinished == 0 && activity(after: second.agentEvents).showsProgress)
+            rig.helper.say(Self.cost)
+        }
+        try await waitUntil("it is reported") { second.turnsFinished > 0 }
+        #expect(second.turnsFinished == 1 && second.agentEvents.last == .turnFinished(message: "It passed."))
+        rig.tearDown()
+    }
+
+    /// The app is closed in the middle of the reply, or before its end was reported.
+    @Test(arguments: [false, true]) func aReplyThatWasUnderWayGoesOn(isOver: Bool) async throws {
+        let (rig, first) = try await rigWithWork(quiet: .seconds(30), settle: .seconds(30))
+        rig.helper.say(Self.workEnds, Self.reply)
+        try await waitUntil("it replies") { first.session.lastAgentText == "It passed." }
+        if isOver {
+            rig.helper.say(Self.cost)
+            try await waitUntil("it is over") { first.session.followUpWait == .settle }
+        }
+        #expect(first.turnsFinished == 1)
+        first.quit()
+        rig.timing.followUpSettle = .milliseconds(20)
+        let second = try await rig.start()
+        #expect(second.agentEvents.contains(.activity))
+        if !isOver { rig.helper.say(Self.cost) }
+        try await waitUntil("it is reported") { second.turnsFinished == 1 }
+        #expect(second.agentEvents.last == .turnFinished(message: "It passed."))
+        second.quit()
+        let third = try await rig.start()
+        try await waitUntil("it caught up") { third.session.catchUp == nil }
+        #expect(third.agentEvents == [.sessionStarted])
+        rig.tearDown()
+    }
+
+    @Test func anAnswerInAReplyThatWasUnderWayPutsItBackToWork() async throws {
+        let (rig, first) = try await rigWithWork(quiet: .seconds(30))
+        guard case let .ask(_, permission) = ScriptedProgram.permission(9, tool: "x") else { return }
+        rig.helper.say(Self.workEnds, Self.reply, permission)
+        try await waitUntil("it asks") { first.session.isAwaitingUser }
+        first.quit()
+        let second = try await rig.start()
+        try await waitUntil("it caught up") { second.session.catchUp == nil }
+        let request = try #require(second.session.permissionRequests.first)
+        await second.session.respond(to: request, optionId: "allow")
+        try await waitUntil("it is back to work") { second.agentEvents.last == .activity }
+        rig.tearDown()
+    }
+
+    /// Claude hasn't seen the end in this turn, so it starts another one right after.
+    @Test func workThatEndedUnseenHoldsTheTurnsEndAlsoNextTime() async throws {
+        var program = Self.leavesWork
+        program.turns["Go"]?.removeLast()
+        let rig = RemoteChatRig(program)
+        rig.timing.followUpSettle = .milliseconds(20)
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "Started." }
+        rig.helper.say(Self.workEnds)
+        try await waitUntil("the work ends") { first.agentEvents.contains(.backgroundTasksChanged([])) }
+        first.quit()
+        let second = try await rig.start()
+        try await waitUntil("it caught up") { second.session.catchUp == nil }
+        rig.helper.say(#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#)
+        try await second.settled()
+        #expect(second.turnsFinished == 0)
+        rig.helper.say(Self.reply, Self.cost)
+        try await waitUntil("it is reported") { second.turnsFinished > 0 }
+        #expect(second.turnsFinished == 1 && second.agentEvents.last == .turnFinished(message: "It passed."))
+        rig.tearDown()
+    }
+
+    @Test func aReplyAfterATurnThatFailedMeanwhileShowsAsWork() async throws {
+        let (rig, first) = try await rigWithWork(quiet: .seconds(30))
+        first.session.send(text: "Wait")
+        try await waitUntil("it is there") { rig.helper.heardPrompts == ["Go", "Wait"] }
+        first.quit()
+        rig.helper.say(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Rate limit"}}"#, Self.workEnds, Self.reply)
+        let second = try await rig.start()
+        try await waitUntil("it caught up") { second.session.catchUp == nil && second.session.lastAgentText == "It passed." }
+        #expect(activity(after: second.agentEvents).showsProgress)
         rig.tearDown()
     }
 
