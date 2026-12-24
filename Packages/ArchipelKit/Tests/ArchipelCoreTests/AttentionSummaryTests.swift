@@ -73,6 +73,8 @@ struct AttentionTests {
         #expect(AttentionSummary.zero.dominant == nil)
         #expect(AttentionSummary.zero.accessibilityDescription.isEmpty)
         #expect(AttentionSummary(working: 2).dominant == .working)
+        #expect(AttentionSummary(failed: 1, unread: 2, working: 2).dominant == .failed)
+        #expect(AttentionSummary(failed: 1, unread: 2).accessibilityDescription == "1 stopped by an error, 2 unread")
         #expect(AttentionSummary(unread: 1).dominant == .unread)
         #expect(AttentionSummary(unread: 1, working: 2).dominant == .working)
         let all = AttentionSummary(needsAttention: 3, unread: 1, working: 1)
@@ -149,7 +151,7 @@ struct AttentionTests {
     @Test func finishedTurnWithSubagentsRunningCountsAsWorking() {
         var activity = SessionActivity(status: .working)
         activity.apply(.subagentStarted(id: "x"), isBeingViewed: false)
-        activity.apply(.turnFinished(message: nil, backgroundTasks: nil), isBeingViewed: false)
+        activity.apply(.turnFinished(message: nil), isBeingViewed: false)
         let summary = attentionSummary(of: [a], activities: [a.id: activity])
         #expect(summary == .init(working: 1))
         #expect(summary.dominant == .working)

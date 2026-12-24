@@ -122,7 +122,7 @@ extension ChatSession {
         switch nextRequestToAnnounce {
         case let .permission(request)?: emit(Self.attentionEvent(for: request))
         case let .elicitation(elicitation)?: emit(Self.attentionEvent(for: elicitation))
-        case nil: if isTurnRunning { emit(.agent(.activity)) }
+        case nil: if isTurnRunning || followUpTask != nil { emit(.agent(.activity)) }
         }
     }
 

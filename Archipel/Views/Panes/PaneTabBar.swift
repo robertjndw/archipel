@@ -613,9 +613,9 @@ private struct TabButtonContent: View, Equatable {
             .foregroundStyle(isSelected && isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             .symbolEffect(.bounce, options: .nonRepeating, value: finishBounce)
             .frame(width: Self.iconSlot)
-            // Only on the switch to finished. Bouncing on every status change gets noisy with a
-            // few agents running.
-            .onChange(of: label.activity?.status == .finished) { _, finished in
+            // Only on the switch to finished, once nothing is left running. Bouncing on every status
+            // change gets noisy with a few agents running.
+            .onChange(of: label.activity.map { $0.status == .finished && !$0.isUnfinished } == true) { _, finished in
                 if finished, !reduceMotion { finishBounce += 1 }
             }
     }

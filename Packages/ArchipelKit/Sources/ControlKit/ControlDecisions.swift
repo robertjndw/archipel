@@ -3,12 +3,15 @@ import Foundation
 
 extension ControlResult.SessionInfo.State {
     /// What a session is doing in the words the command uses. A pending question wins over
-    /// running subagents, as it does in the sidebar, and a session whose own turn is over while a
-    /// subagent still works counts as working.
+    /// running subagents, as it does in the sidebar, and a session whose own turn is over while
+    /// something it left in the background still works counts as working. A failed turn is
+    /// reported until the next prompt, like the warning in the sidebar.
     public init(_ activity: SessionActivity) {
         if activity.needsUser {
             self = .needsInput
-        } else if activity.isBusy {
+        } else if activity.failedTurn, !activity.showsProgress {
+            self = .failed
+        } else if activity.isUnfinished {
             self = .working
         } else {
             switch activity.status {

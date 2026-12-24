@@ -54,15 +54,22 @@ public enum AgentEvent: Equatable, Sendable {
     /// The agent put a prompt in front of the user. It does not say what is asked or by whom; the
     /// latest `attentionPrepared` did. `message` is only shown when no such request is known.
     case attentionConfirmed(AttentionReason, message: String?)
-    /// `backgroundTasks` is how many shells, monitors and the like the agent left running, or nil
-    /// when the agent does not say. Subagents are not among them: they report themselves.
-    /// `subagents` are the ids of those still running when the turn ends, or nil when the agent
-    /// does not say. `tasks` are the ids of the shells and the like that `backgroundTasks` counts,
-    /// or nil when the agent does not name them.
-    case turnFinished(message: String?, backgroundTasks: Int? = nil, subagents: [String]? = nil, tasks: [String]? = nil)
-    /// How many shells and the like the agent has running in the background changed, between
-    /// turns as well. From an agent that reports each one as it starts and ends.
-    case backgroundTasksChanged(Int)
+    /// `subagents` are the ids of those still running when the turn ends, and `tasks` the shells,
+    /// workflows and the like the agent left running. Either is nil when the agent does not say.
+    case turnFinished(message: String?, subagents: [String]? = nil, tasks: [BackgroundTask]? = nil)
+    /// The main agent started a background task. Also counts as `activity`.
+    case backgroundTaskStarted(BackgroundTask)
+    /// The turn ended in an error, such as a rate limit, and the agent is back at its prompt.
+    /// `message` is the error text.
+    case turnFailed(message: String?)
+    /// The full list of background tasks changed. Only from agents that report each task as it
+    /// starts and ends, also between turns.
+    case backgroundTasksChanged([BackgroundTask])
+    /// These tasks or subagents ended and no turn followed, for example because the user stopped
+    /// them.
+    case backgroundTasksEnded(Set<String>)
+    /// These tasks turned out to be servers.
+    case backgroundTasksAreServers(Set<String>)
     /// The user stopped the turn, or dismissed its request, at the terminal. The agent is back at
     /// its prompt without a result.
     case turnInterrupted
@@ -81,6 +88,7 @@ public enum AgentEvent: Equatable, Sendable {
     /// The subagent stopped responding. That is not always its end: one that stops while a task
     /// it started is still running is only waiting for it, and Claude resumes it under the same
     /// id when the task ends. `runningTasks` are the ids of the shells and the like the session
-    /// still has running, or nil when the agent does not say.
-    case subagentFinished(id: String, runningTasks: [String]? = nil)
+    /// still has running, or nil when the agent does not say. `reportsBack` means the main
+    /// agent will pick up the result, starting a new turn if none is running.
+    case subagentFinished(id: String, runningTasks: [String]? = nil, reportsBack: Bool = false)
 }

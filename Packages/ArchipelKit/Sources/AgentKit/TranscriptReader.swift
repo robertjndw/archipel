@@ -1,3 +1,4 @@
+import ArchipelCore
 import Foundation
 
 /// Reads what an agent writes to its conversation file that its hooks never report. The file only
@@ -8,6 +9,10 @@ public protocol TranscriptReader: Sendable {
     /// The interruption the conversation ends on, or nil when its newest message is anything else:
     /// then the turn was not interrupted, or the conversation has moved on since.
     func interruption(at url: URL) -> TranscriptInterruption?
+    /// The background tasks and subagents that ended or were stopped after `date`.
+    func endedTasks(at url: URL, since date: Date) -> [TaskEnd]
+    /// Tasks that ended but that the agent, or the subagent that started them, hasn't handled yet.
+    func unhandledTaskEnds(at url: URL) -> [TaskEnd]
 }
 
 extension TranscriptReader {

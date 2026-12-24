@@ -215,7 +215,7 @@ public final class ChatRunRuntime: RunRuntime {
             continuation.yield(.activity(sessionID: id))
         case .agent(.attentionRequested):
             break
-        case .agent(.turnFinished):
+        case .agent(.turnFinished), .agent(.turnFailed):
             finishTurn(result(of: chat), in: id)
         case .agent(.processExited):
             ended.insert(id)
