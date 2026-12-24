@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// Where a new worktree's folder goes.
 public enum WorktreeLocation {
@@ -71,8 +72,10 @@ public enum WorktreeLocation {
     /// registration).
     ///
     /// Only a folder whose surroundings are there counts as gone: the folder that held it still
-    /// exists, and so does the volume for a path under `/Volumes`. Anything else is left alone.
+    /// exists, and so does the volume for a path under `/Volumes`. Anything else is left alone, a
+    /// folder on another machine included, about which this disk says nothing.
     public static func isProvablyGone(_ folder: URL, fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> Bool {
+        guard !folder.isRemote else { return false }
         let folder = folder.standardizedFileURL
         let components = folder.pathComponents
         guard components.count > 1, !fileExists(Project.worktreeKey(folder)) else { return false }
@@ -82,6 +85,13 @@ public enum WorktreeLocation {
             guard components.count > 3, fileExists("/Volumes/" + components[2]) else { return false }
         }
         return fileExists(Project.worktreeKey(folder.deletingLastPathComponent()))
+    }
+
+    /// Whether `folder` is on this Mac. Throws for one on another machine instead of answering no:
+    /// callers forget what they keep about a folder that is gone, and that one is not.
+    public static func folderExists(_ folder: URL) throws(RemoteFolderError) -> Bool {
+        try folder.requireLocal()
+        return FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
     }
 
     /// Where a linked worktree went when its folder was renamed or moved within the folder that

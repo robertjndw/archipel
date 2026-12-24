@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// Calls back when a file changes on disk.
 ///
@@ -18,7 +19,7 @@ final class FileWatcher {
     }
 
     func rearm() {
-        guard source == nil else { return }
+        guard source == nil, !url.isRemote else { return }
         let descriptor = open(url.path, O_EVTONLY)
         guard descriptor >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(

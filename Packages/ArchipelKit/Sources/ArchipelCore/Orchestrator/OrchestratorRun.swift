@@ -5,7 +5,12 @@ import Foundation
 /// Plain values only. The reducer that moves a run between phases lives elsewhere, so this type
 /// stays something a view can read and a test can build without any setup.
 public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
-    public static let currentFormatVersion = 1
+    /// The newest version this build reads.
+    public static let currentFormatVersion = 2
+    /// Written for a run on another machine, whose folder builds before it would look for on this Mac.
+    public static let remoteFormatVersion = 2
+    /// What every other run is written as, so that older builds can still read it.
+    public static let baseFormatVersion = 1
 
     public var formatVersion: Int
     public var id: UUID
@@ -44,7 +49,7 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
     public var workspaceRoot: URL?
 
     public init(
-        formatVersion: Int = OrchestratorRun.currentFormatVersion,
+        formatVersion: Int = OrchestratorRun.baseFormatVersion,
         id: UUID = UUID(),
         title: String? = nil,
         goal: String,
@@ -97,7 +102,7 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        formatVersion = try c.decodeIfPresent(Int.self, forKey: .formatVersion) ?? Self.currentFormatVersion
+        formatVersion = try c.decodeIfPresent(Int.self, forKey: .formatVersion) ?? Self.baseFormatVersion
         id = try c.decode(UUID.self, forKey: .id)
         title = try c.decodeIfPresent(String.self, forKey: .title)
         goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""

@@ -1,4 +1,5 @@
 import AppKit
+import RemoteFolderKit
 import UISupport
 
 /// The one piece of `FileActions` the app target reaches, so `UISupport` need not be linked there.
@@ -18,7 +19,7 @@ enum FileActions {
     }
 
     static func reveal(_ urls: [URL]) {
-        NSWorkspace.shared.activateFileViewerSelecting(urls)
+        ExternalFileOpen.reveal(urls)
     }
 
     static func copy(_ strings: [String]) {
@@ -32,6 +33,7 @@ enum FileActions {
         var failures: [String] = []
         for url in outermost(urls) {
             do {
+                try url.requireLocal()
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
                 trashed.append(url)
             } catch {

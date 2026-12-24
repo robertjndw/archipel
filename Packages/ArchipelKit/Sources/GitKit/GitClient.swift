@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 import Synchronization
 
 public struct GitClient: Sendable {
@@ -54,7 +55,7 @@ public struct GitClient: Sendable {
     public func commonDirectory(of folder: URL) async -> URL? {
         guard let output = try? await run(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: folder) else { return nil }
         let path = output.trimmingCharacters(in: .newlines)
-        return path.isEmpty ? nil : URL(filePath: path, directoryHint: .isDirectory)
+        return path.isEmpty ? nil : RemotePath.folder(at: path, sameMachineAs: folder)
     }
 
     /// Whether both refs exist and point at the same commit. Full ref names (`refs/heads/x`), so a
@@ -76,7 +77,7 @@ public struct GitClient: Sendable {
     }
 
     public func worktrees(of repository: URL) async throws -> [GitWorktreeEntry] {
-        GitParser.worktrees(try await run(["worktree", "list", "--porcelain", "-z"], in: repository))
+        GitParser.worktrees(try await run(["worktree", "list", "--porcelain", "-z"], in: repository), of: repository)
     }
 
     /// `lstrip=2` rather than `short` here and below: `short` disambiguates against every kind of
@@ -663,7 +664,8 @@ public struct GitClient: Sendable {
 
     private func topLevel(of folder: URL) async throws -> URL {
         let top = try await run(["rev-parse", "--show-toplevel"], in: folder).trimmingCharacters(in: .newlines)
-        return URL(filePath: top, directoryHint: .isDirectory)
+        guard let url = RemotePath.folder(at: top, sameMachineAs: folder) else { throw RemoteFolderError() }
+        return url
     }
 
     /// Files and links only. A folder that gets here is a repository of its own (a staged
@@ -1108,6 +1110,11 @@ enum GitProcess {
         timeout: Duration? = nil,
         onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
+        // Here because every git and gh call comes through, whoever made the client. `Process` raises
+        // an exception nothing can catch for a working folder that is not a file URL, and paths
+        // among the arguments have lost their URL already.
+        try folder.requireLocal()
+        for argument in arguments { try RemotePath.requireLocal(path: argument) }
         let limiter = lane.limiter
         await limiter.acquire()
         let child = Child()

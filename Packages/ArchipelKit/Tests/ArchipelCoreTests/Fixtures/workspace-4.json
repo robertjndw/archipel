@@ -1,0 +1,160 @@
+{
+  "activeWindowID" : "48C3A3C2-5360-4D86-981A-0AEAEB171D48",
+  "islands" : [
+    {
+      "boundary" : "fullAccess",
+      "cloneDirectory" : "file:///tmp/code/",
+      "id" : "B8B37493-96A8-48C1-9D3A-6F73F38D28C0",
+      "name" : "Work",
+      "projects" : [
+        {
+          "archivedWorktrees" : [
+
+          ],
+          "dismissedWorktreePaths" : [
+            "/tmp/elsewhere"
+          ],
+          "folderURL" : "file:///tmp/code/api/",
+          "icon" : {
+            "automatic" : {
+
+            }
+          },
+          "id" : "9E68DBD2-85F3-4674-9277-0A7FDB6A4DB5",
+          "isExpanded" : true,
+          "name" : "api",
+          "rootCommits" : [
+            "0123abcd"
+          ],
+          "scripts" : {
+            "run" : "",
+            "setup" : ""
+          },
+          "worktrees" : [
+            {
+              "branch" : "main",
+              "focusedPaneID" : "6CA83532-50BC-4A70-8A82-D7B0EBE05E52",
+              "id" : "177DF031-6CAB-42A3-B108-9EA65C9B9C7A",
+              "isMain" : true,
+              "panes" : [
+                {
+                  "id" : "6CA83532-50BC-4A70-8A82-D7B0EBE05E52",
+                  "selectedTabID" : "31394A91-077F-41A7-9184-5146D2F2ABAE",
+                  "tabs" : [
+                    {
+                      "content" : {
+                        "session" : {
+                          "_0" : "5680C584-45FD-400F-BC21-97DF280CBBA9"
+                        }
+                      },
+                      "id" : "E794A22A-1564-4A81-AD7E-92379AEABD89",
+                      "isPreview" : false
+                    },
+                    {
+                      "content" : {
+                        "file" : {
+                          "_0" : "file:///tmp/code/api/a%20b.swift"
+                        }
+                      },
+                      "id" : "31394A91-077F-41A7-9184-5146D2F2ABAE",
+                      "isPreview" : false
+                    }
+                  ]
+                }
+              ],
+              "path" : "file:///tmp/code/api/",
+              "sessions" : [
+                {
+                  "agent" : "claude",
+                  "createdAt" : "2023-11-14T22:13:20Z",
+                  "hasCustomTitle" : false,
+                  "id" : "5680C584-45FD-400F-BC21-97DF280CBBA9",
+                  "interface" : "terminal",
+                  "title" : "Claude Code"
+                }
+              ]
+            },
+            {
+              "branch" : "feat/ü",
+              "focusedPaneID" : "13B5A10B-4AF3-4BDA-9FAB-D05B94A6041C",
+              "id" : "6A609760-C94E-4715-90A8-6039B4A45C5C",
+              "isMain" : false,
+              "panes" : [
+                {
+                  "id" : "13B5A10B-4AF3-4BDA-9FAB-D05B94A6041C",
+                  "selectedTabID" : "14AB5FE9-F638-4145-91AF-C96B504946A3",
+                  "tabs" : [
+                    {
+                      "content" : {
+                        "session" : {
+                          "_0" : "4755663F-4D6D-49BB-AE9E-BB51EFB3A4C3"
+                        }
+                      },
+                      "id" : "FA968954-FE34-4A1C-B878-4A2B0AF0383A",
+                      "isPreview" : false
+                    },
+                    {
+                      "content" : {
+                        "orchestrator" : {
+                          "runID" : "1592E39C-0B1B-40E2-89E1-8CB83D6B1E7F"
+                        }
+                      },
+                      "id" : "14AB5FE9-F638-4145-91AF-C96B504946A3",
+                      "isPreview" : false
+                    }
+                  ]
+                }
+              ],
+              "path" : "file:///tmp/worktrees/api/feat%20u%CC%88/",
+              "sessions" : [
+                {
+                  "agent" : "claude",
+                  "createdAt" : "2023-11-14T22:13:20Z",
+                  "hasCustomTitle" : false,
+                  "id" : "4755663F-4D6D-49BB-AE9E-BB51EFB3A4C3",
+                  "interface" : "terminal",
+                  "title" : "Shell"
+                }
+              ]
+            },
+            {
+              "branch" : "old",
+              "focusedPaneID" : "383232E1-7101-48A1-87CC-6AF818DCD18F",
+              "id" : "85EC835D-21C9-4A9D-8A03-CD9BEC2AAAC6",
+              "isMain" : false,
+              "panes" : [
+                {
+                  "id" : "383232E1-7101-48A1-87CC-6AF818DCD18F",
+                  "tabs" : [
+
+                  ]
+                }
+              ],
+              "path" : "file:///tmp/worktrees/api/old/",
+              "sessions" : [
+
+              ]
+            }
+          ],
+          "worktreesDirectory" : "file:///tmp/worktrees/api/"
+        }
+      ],
+      "symbol" : "square.stack.3d.up",
+      "tint" : "blue"
+    }
+  ],
+  "schemaVersion" : 4,
+  "selectedIslandID" : "B8B37493-96A8-48C1-9D3A-6F73F38D28C0",
+  "selectedWorktreeIDByIsland" : [
+
+  ],
+  "windows" : [
+    {
+      "id" : "48C3A3C2-5360-4D86-981A-0AEAEB171D48",
+      "selectedIslandID" : "B8B37493-96A8-48C1-9D3A-6F73F38D28C0",
+      "selectedWorktreeIDByIsland" : [
+
+      ]
+    }
+  ]
+}

@@ -123,6 +123,7 @@ struct ToolImageThumbnailView: View {
     nonisolated static let maximumSide: CGFloat = 240
 
     @Environment(\.chatImageCache) private var cache
+    @Environment(\.chatWorkingDirectory) private var workingDirectory
     @Environment(\.contentZoom) private var zoom
     @Environment(\.displayScale) private var displayScale
 
@@ -138,7 +139,7 @@ struct ToolImageThumbnailView: View {
         case let .ready(thumbnail):
             let size = Self.displaySize(for: thumbnail.pixelSize, zoom: zoom)
             Button {
-                ToolImageCache.open(image)
+                ToolImageCache.open(image, workingDirectory: workingDirectory)
             } label: {
                 Image(decorative: thumbnail.image, scale: 1)
                     .resizable()

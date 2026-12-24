@@ -70,7 +70,7 @@ extension AppModel {
 
     /// Opens a worktree folder or a single file in the preferred editor.
     func openInEditor(_ url: URL) {
-        guard let editor = preferredEditor else { return }
+        guard isOnThisMac(url), let editor = preferredEditor else { return }
         NSWorkspace.shared.open([url], withApplicationAt: editor.url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
             guard let error else { return }
             Task { @MainActor in

@@ -196,4 +196,13 @@ public enum TerminalError: Error, Sendable {
     case configurationFailed
     case appCreationFailed
     case surfaceCreationFailed
+    case folderOnAnotherMachine
+}
+
+extension TerminalError: LocalizedError {
+    /// Nil gives the system's generic text, which is all there is to say about the others.
+    public var errorDescription: String? {
+        guard case .folderOnAnotherMachine = self else { return nil }
+        return String(localized: "This folder is on another machine, and Archipel can't work with it from this Mac yet.")
+    }
 }

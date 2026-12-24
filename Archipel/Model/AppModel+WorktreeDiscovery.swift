@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import Foundation
 import GitKit
+import RemoteFolderKit
 
 /// Finds worktrees that exist on disk but are not in the sidebar, the way VS Code lists a
 /// repository's worktrees. They are only ever suggested, never added on their own: a repository
@@ -57,6 +58,8 @@ extension AppModel {
     /// asking happens on a serial queue of its own rather than the Swift concurrency pool, which a
     /// few hung checks would use up for every other task in the app, and a request made while a
     /// check runs is folded into one more check afterwards instead of queueing behind it.
+    ///
+    /// Worktrees on another machine are left out: not being on this disk does not make them missing.
     func refreshMissingWorktrees() {
         guard !missingFolderCheckInFlight else {
             missingFolderCheckRequested = true
@@ -64,7 +67,7 @@ extension AppModel {
         }
         missingFolderCheckInFlight = true
         missingFolderCheckRequested = false
-        let worktrees = workspace.allWorktrees.map { (id: $0.id, path: $0.path.path(percentEncoded: false)) }
+        let worktrees = workspace.allWorktrees.filter { !$0.path.isRemote }.map { (id: $0.id, path: $0.path.path(percentEncoded: false)) }
         Task { [weak self] in
             let missing = await withCheckedContinuation { continuation in
                 Self.missingFolderQueue.async {
@@ -90,7 +93,7 @@ extension AppModel {
     /// check: a stat on a dead network volume can hang for minutes and must not hold the main thread.
     /// Worktrees already known missing are not asked again.
     func worktreesWithFolders(_ worktrees: [Worktree]) async -> Set<Worktree.ID> {
-        let candidates = worktrees.filter { !missingWorktrees.contains($0.id) }.map { (id: $0.id, path: $0.path.path(percentEncoded: false)) }
+        let candidates = worktrees.filter { !missingWorktrees.contains($0.id) && !$0.path.isRemote }.map { (id: $0.id, path: $0.path.path(percentEncoded: false)) }
         return await withCheckedContinuation { continuation in
             Self.missingFolderQueue.async {
                 continuation.resume(returning: Set(candidates.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.id)))
@@ -199,6 +202,7 @@ extension AppModel {
 
     func relocate(_ id: Worktree.ID, to folder: URL) async {
         guard let worktree = workspace.worktree(id: id), let project = workspace.project(containingWorktree: id) else { return }
+        guard isOnThisMac(worktree.path) else { return }
         switch await relocationCheck(of: worktree, in: project, to: folder) {
         case .fine:
             break

@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 import SandboxKit
 import Testing
 import TestSupport
@@ -47,10 +48,10 @@ private func context(_ environment: [String: String] = [:]) -> SandboxContext {
 struct BoundedLaunchTests {
     private let profile = URL(filePath: "/support/profiles/session.sb")
 
-    @Test func rulesStartWithTheWorktreeRulesThenTheAdaptersThenExtra() {
+    @Test func rulesStartWithTheWorktreeRulesThenTheAdaptersThenExtra() throws {
         let git = URL(filePath: "/repo/.git")
         let extra = SandboxRules(writable: [.literal("/extra/file")])
-        let rules = BoundedLaunch.rules(
+        let rules = try BoundedLaunch.rules(
             adapter: StubAdapter(),
             context: context(["X_CONFIG_DIR": "/cfg/stub"]),
             gitDirectory: git,
@@ -62,15 +63,15 @@ struct BoundedLaunchTests {
         #expect(Array(rules.writable.dropFirst(base.count)) == [.subpath("/stub/fixed"), .subpath("/cfg/stub"), .literal("/extra/file")])
     }
 
-    @Test func deniedSocketsAreResolvedLikeTheWritableRules() {
-        let rules = BoundedLaunch.rules(
+    @Test func deniedSocketsAreResolvedLikeTheWritableRules() throws {
+        let rules = try BoundedLaunch.rules(
             adapter: StubAdapter(),
             context: context(),
             gitDirectory: nil,
             deniedSockets: [URL(filePath: "/tmp/archipel-tests/control.sock")]
         )
         #expect(rules.deniedSockets == [.literal("/private/tmp/archipel-tests/control.sock")])
-        #expect(BoundedLaunch.rules(adapter: StubAdapter(), context: context(), gitDirectory: nil).deniedSockets.isEmpty)
+        #expect(try BoundedLaunch.rules(adapter: StubAdapter(), context: context(), gitDirectory: nil).deniedSockets.isEmpty)
     }
 
     @Test func theAdapterReceivesTheSessionContext() {
@@ -79,9 +80,17 @@ struct BoundedLaunchTests {
         #expect(!StubAdapter().sandboxRules(for: context()).writable.contains(.subpath("/elsewhere")))
     }
 
-    @Test func duplicatesAcrossTheThreeSourcesAreDropped() {
+    @Test func aRemoteWorktreeGetsNoRules() throws {
+        let decoy = try RemoteDecoy()
+        let context = SandboxContext(worktree: decoy.remote, homeDirectory: URL(filePath: "/home/me"), environment: [:], userID: 501)
+        let error = BoundedLaunchError.remoteWorktree(RemoteFolderError())
+        #expect(throws: error) { try BoundedLaunch.rules(adapter: StubAdapter(), context: context, gitDirectory: nil) }
+        #expect(error.localizedDescription == RemoteFolderError().localizedDescription)
+    }
+
+    @Test func duplicatesAcrossTheThreeSourcesAreDropped() throws {
         let worktreeRule = SandboxPath.subpath(resolving: URL(filePath: "/work/tree"))
-        let rules = BoundedLaunch.rules(
+        let rules = try BoundedLaunch.rules(
             adapter: StubAdapter(),
             context: context(),
             gitDirectory: nil,
@@ -91,12 +100,12 @@ struct BoundedLaunchTests {
         #expect(rules.writable.filter { $0 == .subpath("/stub/fixed") }.count == 1)
     }
 
-    @Test func builtInAdaptersAddTheirRulesAfterTheWorktreeRules() {
+    @Test func builtInAdaptersAddTheirRulesAfterTheWorktreeRules() throws {
         let adapters: [any AgentAdapter] = [ClaudeAdapter(), CodexAdapter(), OpenCodeAdapter(), ShellAdapter()]
         let base = SandboxProfile.worktreeRules(worktree: URL(filePath: "/work/tree"), gitDirectory: nil)
         for adapter in adapters {
             #expect(
-                BoundedLaunch.rules(adapter: adapter, context: context(), gitDirectory: nil)
+                try BoundedLaunch.rules(adapter: adapter, context: context(), gitDirectory: nil)
                     == base.merging(adapter.sandboxRules(for: context())),
                 "\(adapter.id)"
             )

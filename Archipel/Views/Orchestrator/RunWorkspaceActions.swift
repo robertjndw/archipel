@@ -38,6 +38,7 @@ enum RunWorkspaceActions {
 
     /// A link clicked in one of the run's chats, sent where links from a session's chat go.
     static func openLink(_ url: URL, model: AppModel, worktreeID: Worktree.ID) {
+        if url.isFileURL, !model.canReachFiles(ofWorktree: worktreeID) { return }
         let alternate = NSEvent.modifierFlags.contains(.option)
         switch ChatLinkPolicy.destination(for: url) {
         case .web(let url):
