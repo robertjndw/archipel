@@ -265,10 +265,22 @@ public final class RemoteMachine {
 
     // MARK: Sessions
 
-    /// All sessions of the helper there, including those of other Macs.
+    /// All sessions of the helper there that answer, including those of other Macs. One that is
+    /// missing may still be running: to find out whether a certain one is gone, use `session(_:)`.
     public func sessions() async throws -> [RemoteSession] {
-        let answer = try await liveLink().ask(.list, expecting: .listOK)
-        return try Wording.decode(SessionList.self, from: answer).items.map { $0.session(owner: owner) }
+        try await listing().items.map { $0.session(owner: owner) }
+    }
+
+    /// Nil only if the machine no longer has the session. Throws when it has it and it doesn't
+    /// answer, because its program would otherwise be started a second time.
+    public func session(_ id: String) async throws -> RemoteSession? {
+        let listing = try await listing()
+        if listing.silent.contains(id) { throw RemoteError.refused(code: "SessionBusy", message: "") }
+        return listing.items.lazy.map { $0.session(owner: self.owner) }.first { $0.id == id }
+    }
+
+    private func listing() async throws -> SessionList {
+        try Wording.decode(SessionList.self, from: try await liveLink().ask(.list, expecting: .listOK))
     }
 
     /// Starts a session. It runs until its program ends or `endSession` is called, even if this Mac goes offline.
@@ -287,7 +299,7 @@ public final class RemoteMachine {
 
     /// Opens a stdio session, starting with the oldest output that was not read yet.
     public func attachStdio(_ id: String, window: Int = 128 * 1024) async throws -> RemoteStdio {
-        guard let session = try await sessions().first(where: { $0.id == id }) else {
+        guard let session = try await session(id) else {
             throw RemoteError.refused(code: "NoSuchSession", message: "")
         }
         let stdio = RemoteStdio(id: id, from: session.oldestOutput, window: window)
@@ -341,7 +353,10 @@ public final class RemoteMachine {
     /// other Macs have sessions there it throws `usedByOthers` and changes nothing, unless `force`
     /// is set. Those sessions then go on, out of reach until a helper is installed again.
     public func uninstall(force: Bool = false) async throws {
-        let all = try await sessions()
+        let listing = try await listing()
+        // Whose it is can't be told, and without the helper nobody could end it.
+        guard force || listing.silent.isEmpty else { throw RemoteError.refused(code: "SessionBusy", message: "") }
+        let all = listing.items.map { $0.session(owner: owner) }
         let others = all.count { !$0.isOurs }
         guard force || others == 0 else { throw RemoteError.usedByOthers(others) }
         for session in all where session.isOurs { try await endSession(session.id) }
