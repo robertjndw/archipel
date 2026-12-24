@@ -22,6 +22,28 @@ import Testing
         #expect(State(activity) == .working)
     }
 
+    @Test func aFailedTurnIsNotIdle() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.backgroundTaskStarted(BackgroundTask(id: "a", kind: .job)), isBeingViewed: false)
+        activity.apply(.turnFailed(message: "API Error"), isBeingViewed: false)
+        #expect(State(activity) == .failed)
+        // Same as in the sidebar: once seen, the work that is still running shows again.
+        activity.markViewed()
+        #expect(State(activity) == .working)
+        activity.apply(.backgroundTasksEnded(["a"]), isBeingViewed: false)
+        #expect(State(activity) == .failed)
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        #expect(State(activity) == .working)
+    }
+
+    @Test func aHeldResultIsStillWorking() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a")]), isBeingViewed: false)
+        #expect(State(activity) == .working)
+        activity.apply(.backgroundTasksEnded(["a"]), isBeingViewed: false)
+        #expect(State(activity) == .idle)
+    }
+
     @Test func nothingFoundIsNoRefusal() {
         #expect(WorktreeRemovalCheck().refusal(path: "/w") == nil)
         #expect(WorktreeRemovalCheck(changes: .changed(files: 0)).refusal(path: "/w") == nil)

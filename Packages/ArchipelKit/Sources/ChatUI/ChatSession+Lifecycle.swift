@@ -514,6 +514,7 @@ extension ChatSession {
     }
 
     private func endLocally() {
+        endFollowUp()
         inbox = nil
         reachabilityTask?.cancel()
         endPast()
@@ -534,6 +535,7 @@ extension ChatSession {
 
     /// Lets go of the current client without hearing from it again, and stops its process.
     func discardClient() {
+        endFollowUp()
         let client = self.client
         agentProcesses.markEnding(connection)
         endContinuation()

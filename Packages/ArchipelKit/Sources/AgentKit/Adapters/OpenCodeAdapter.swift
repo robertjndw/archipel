@@ -210,7 +210,7 @@ public struct OpenCodeAdapter: AgentAdapter {
         case "idle":
             return .turnFinished(message: nil)
         case "error":
-            return .turnFinished(message: HookDecoder.nonEmptyString(payload["message"]))
+            return .turnFailed(message: HookDecoder.nonEmptyString(payload["message"]))
         case "permission":
             let resources = (payload["resources"] as? [String])?.joined(separator: ", ")
             let message = HookDecoder.nonEmptyString(resources) ?? HookDecoder.nonEmptyString(payload["action"])

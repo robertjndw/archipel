@@ -236,6 +236,9 @@ final class AppModel {
     @ObservationIgnored var progressChecks: [Session.ID: Task<Void, Never>] = [:]
     /// See AppModel+Interruptions.
     @ObservationIgnored var interruptionWatches: [Session.ID: InterruptionWatch] = [:]
+    /// See AppModel+BackgroundTasks.
+    @ObservationIgnored var taskWatches: [Session.ID: BackgroundTaskWatch] = [:]
+    @ObservationIgnored var taskWatchLoop: Task<Void, Never>?
     @ObservationIgnored var foregroundChecks: [Session.ID: Task<Void, Never>] = [:]
 
     /// What git says about each worktree, and the push, pull, fetch or commit running in it. The one
@@ -2366,6 +2369,7 @@ final class AppModel {
         }
         terminalStartTimes[id] = nil
         forgetInterruptions(of: id)
+        taskWatches[id] = nil
         activities[id] = nil
         forgetAttentionLine(of: id)
         launchFailures[id] = nil
@@ -2419,6 +2423,7 @@ final class AppModel {
                 forgetContext(of: id)
             case .transcriptPath(let path):
                 interruptionWatches[id, default: InterruptionWatch()].transcriptPath = path
+                noteTranscript(path, for: id)
             case .checkConversation:
                 checkForInterruptionSoon(id)
             case .saveAgentSessionID(let agentSessionID):
@@ -2466,11 +2471,16 @@ final class AppModel {
         var activity = activities[id] ?? SessionActivity()
         let before = activity
         let viewed = isBeingViewed(id)
+        let event = addingUnhandledEnds(to: event, of: id)
         activity.apply(event, isBeingViewed: viewed)
-        commit(activity, replacing: before, of: id, viewed: viewed)
+        if case .turnFinished = event, goesOnWithoutThisMac(id) { activity.subagents.letListedExpire() }
+        noteTasks(event, for: id, before: before)
+        let isOver = if case .backgroundTasksEnded = event { true } else { false }
+        commit(activity, replacing: before, of: id, viewed: viewed, isOver: isOver)
     }
 
-    func commit(_ activity: SessionActivity, replacing before: SessionActivity, of id: Session.ID, viewed: Bool) {
+    /// `isOver` is true when a background task was stopped and no further turn will follow.
+    func commit(_ activity: SessionActivity, replacing before: SessionActivity, of id: Session.ID, viewed: Bool, isOver: Bool = false) {
         // Most hook events (a tool call while already working) change nothing, and writing anyway would
         // re-render every view that reads `activities`.
         guard activity != before, let subject = attentionSubject(id) else { return }
@@ -2479,10 +2489,15 @@ final class AppModel {
         // Before `notify`, which looks for the line this starts.
         if activity.lastMessage != before.lastMessage { attentionMessageChanged(of: id, to: activity) }
         scheduleSubagentExpiry()
+        watchHeldResults()
         let statusChanged = activity.status != before.status
         let worktree = worktree(of: subject)
         let siblings = (worktree?.attentionIDs ?? []).lazy.filter { $0 != id }.compactMap { self.activities[$0] }
-        let pulse = StatusPulse.kind(from: before, to: activity, siblings: siblings)
+        let pulse = StatusPulse.kind(from: before, to: activity, siblings: siblings, isOver: isOver)
+        if let worktreeID = worktree?.id, activity.isUnfinished, !before.isUnfinished, pulsesAwaitingActivation[worktreeID] == .finished {
+            // Working again before anyone saw the glow. The next result plays its own.
+            pulsesAwaitingActivation[worktreeID] = nil
+        }
         if let pulse, let worktreeID = worktree?.id {
             if NSApp.isActive {
                 for target in pulseTargets(for: worktreeID) { play(pulse, on: target) }
@@ -2497,7 +2512,7 @@ final class AppModel {
         if statusChanged || asksSomethingNew { notifier.invalidate(sessionID: id) }
 
         // Finished banners follow the glow, so they wait until the whole worktree is done.
-        let worthABanner = activity.status == .finished ? pulse == .finished : statusChanged || asksSomethingNew
+        let worthABanner = activity.status == .finished ? pulse != nil : statusChanged || asksSomethingNew
         // The session stays unread while on screen, but a banner about the thing you are looking at
         // is noise.
         if activity.unread, !viewed, worthABanner {
@@ -2556,7 +2571,7 @@ final class AppModel {
         deliverNotification(
             subject: subject,
             activity: activity,
-            title: "\(subject.title): \(activity.status.label)",
+            title: "\(subject.title): \(activity.label)",
             subtitle: location.compactMap(\.self).joined(separator: " / ")
         )
     }

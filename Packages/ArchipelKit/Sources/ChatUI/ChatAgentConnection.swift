@@ -28,6 +28,8 @@ public struct ChatAgentConnection: Sendable {
     /// Whether the process is known to have exited, after which `terminateNow` has nothing left
     /// to stop.
     public var hasExited: @Sendable () -> Bool
+    /// Used to find the commands the agent has running.
+    public var processID: Int32?
 
     public init(
         transport: any ACPTransport,
@@ -37,7 +39,8 @@ public struct ChatAgentConnection: Sendable {
         letGo: (@Sendable () -> Void)? = nil,
         journal: ACPJournal? = nil,
         waitForExit: @escaping @Sendable (Duration) async -> Bool = { _ in true },
-        hasExited: @escaping @Sendable () -> Bool = { false }
+        hasExited: @escaping @Sendable () -> Bool = { false },
+        processID: Int32? = nil
     ) {
         self.transport = transport
         self.stderrText = stderrText
@@ -47,6 +50,7 @@ public struct ChatAgentConnection: Sendable {
         self.journal = journal
         self.waitForExit = waitForExit
         self.hasExited = hasExited
+        self.processID = processID
     }
 
     /// Starts `launch` as a child process in `workingDirectory`, with the app's environment plus
@@ -67,7 +71,8 @@ public struct ChatAgentConnection: Sendable {
             stderrText: { process.stderrText },
             terminateNow: { process.terminateNow() },
             waitForExit: { await process.waitForExit(timeout: $0) != nil },
-            hasExited: { process.termination != nil }
+            hasExited: { process.termination != nil },
+            processID: process.pid
         )
     }
 
