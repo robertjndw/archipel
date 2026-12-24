@@ -595,6 +595,24 @@ public struct ChatTranscript: Sendable, Equatable {
         items[parentIndex].modifyToolCall { $0.backgroundWorkEnded = true }
     }
 
+    /// Marks background tasks as ended. `ids` are Claude's task ids, not tool call ids.
+    public mutating func endBackgroundTasks(_ ids: Set<String>) {
+        for index in toolCallIndices.values {
+            items[index].modifyToolCall { call in
+                guard let task = call.backgroundTaskId ?? call.startedTaskID, ids.contains(task) else { return }
+                call.backgroundWorkEnded = true
+            }
+        }
+    }
+
+    /// Whether a tool call of the main agent is still running.
+    public var hasUnfinishedToolCall: Bool {
+        toolCallIndices.values.contains { index in
+            guard let call = items[index].toolCallValue else { return false }
+            return !call.status.isFinished && !call.isRunningInBackground && call.parentToolCallId == nil && !call.startsSubagent
+        }
+    }
+
     /// After a cancel, calls that never finished will not finish; show them as cancelled.
     public mutating func markUnfinishedToolCallsCancelled() {
         markUnfinishedToolCallsCancelled(sparing: [])

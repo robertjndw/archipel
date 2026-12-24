@@ -25,6 +25,27 @@ struct HeldNotificationsTests {
         #expect(summary.sessionID == b.id)
     }
 
+    @Test func aFailedTurnIsNotCountedAsFinished() throws {
+        var held = HeldNotifications()
+        held.hold(a.id)
+        held.hold(b.id)
+        var failed = SessionActivity(status: .working)
+        failed.apply(.turnFailed(message: "API Error"), isBeingViewed: false)
+        let summary = try #require(held.summary(activities: [
+            a.id: failed, b.id: SessionActivity(status: .finished, unread: true, completedTurn: true),
+        ]))
+        #expect(summary.text == "1 agent finished, 1 stopped by an error")
+    }
+
+    @Test func aSessionWithWorkLeftRunningIsNotCountedAsFinished() {
+        var held = HeldNotifications()
+        held.hold(a.id)
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "x")]), isBeingViewed: false)
+        activity.unread = true
+        #expect(held.summary(activities: [a.id: activity]) == nil)
+    }
+
     @Test func opensMostRecentWhenNothingNeedsYou() throws {
         var held = HeldNotifications()
         held.hold(a.id)

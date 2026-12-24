@@ -122,6 +122,18 @@ public final class ChatSession {
     @ObservationIgnored var runningPrompt: [ContentBlock]?
     /// Counts turns, so work for one turn can tell when a later one replaced it.
     @ObservationIgnored var turnCount = 0
+    /// Set while the agent replies to a background task that ended. Reports a finished turn once the
+    /// reply is over.
+    @ObservationIgnored var followUpTask: Task<Void, Never>?
+    /// What `followUpTask` waits for.
+    @ObservationIgnored var followUpWait = FollowUpWait.reply
+    /// A task ended during this turn and there was no tool call since, so the agent hasn't seen it.
+    @ObservationIgnored var hasUnseenEnd = false
+    @ObservationIgnored var lastTurnEnd: Date?
+    /// When the last reply without a prompt ended.
+    @ObservationIgnored var lastFollowUpEnd: Date?
+    /// Whether there was background work that output between turns could be a reply to.
+    @ObservationIgnored var mayFollowUp = false
     /// Waits out `Timing.cancelGrace` after a cancel.
     @ObservationIgnored var cancelGraceTask: Task<Void, Never>?
     /// The running `launch`, which `cancelStart()` cancels.
@@ -149,6 +161,15 @@ public final class ChatSession {
     /// Features left out of what `configuration.features` advertises, for an owner that cannot
     /// show them, such as an orchestrator run that nobody watches.
     @ObservationIgnored var withheldFeatures: ClientFeatures = []
+
+    enum FollowUpWait {
+        /// The rest of the reply.
+        case reply
+        /// A reply that may not come.
+        case pickup
+        /// A short pause after the reply ended.
+        case settle
+    }
 
     /// What to do once a sign-in succeeds.
     enum PendingRetry {
@@ -224,6 +245,10 @@ public final class ChatSession {
 
     /// The agent's text from the newest agent message, for notifications and previews.
     public var lastAgentText: String? { transcript.lastAgentText }
+
+    public var agentProcessID: Int32? {
+        connection.flatMap { $0.hasExited() ? nil : $0.processID }
+    }
 
     // MARK: Events
 

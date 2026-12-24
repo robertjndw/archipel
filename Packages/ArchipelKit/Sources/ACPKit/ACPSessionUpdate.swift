@@ -348,6 +348,10 @@ public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
     public var backgroundTaskId: String?
     /// The call started a subagent that works on after the call has finished.
     public var startedBackgroundSubagent = false
+    /// Set when the call started a workflow or a monitor. Both keep running after the call and the
+    /// turn finish, and the agent doesn't report when they end. From Claude's
+    /// `_meta.claudeCode.toolResponse.taskId`.
+    public var startedTaskID: String?
     /// What this call left running in the background is over, or is taken to be.
     public var backgroundWorkEnded = false
     /// The agent named a place this call touches that could not be read, so `locations` is not
@@ -364,11 +368,16 @@ public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
         toolName == "Agent" || toolName == "Task"
     }
 
-    /// The call has finished, but a command or a subagent it started has not.
+    /// Claude's tools that leave a task running after the call returns.
+    private var startsTask: Bool {
+        toolName == "Workflow" || toolName == "Monitor"
+    }
+
+    /// The call has finished, but a command, a workflow or a subagent it started has not.
     public var isRunningInBackground: Bool {
         guard !backgroundWorkEnded else { return false }
         if backgroundTaskId != nil { return !terminalExited }
-        return startedBackgroundSubagent
+        return startedTaskID != nil || startedBackgroundSubagent
     }
 
     public init(
@@ -445,6 +454,7 @@ public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
         parentToolCallId = parentToolCallId ?? existing.parentToolCallId
         backgroundTaskId = backgroundTaskId ?? existing.backgroundTaskId
         startedBackgroundSubagent = startedBackgroundSubagent || existing.startedBackgroundSubagent
+        startedTaskID = startedTaskID ?? existing.startedTaskID
         backgroundWorkEnded = backgroundWorkEnded || existing.backgroundWorkEnded
     }
 
@@ -469,6 +479,7 @@ public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
         if let response = claude["toolResponse"] {
             if let task = response["backgroundTaskId"]?.stringValue { backgroundTaskId = task }
             if response["isAsync"]?.boolValue == true { startedBackgroundSubagent = true }
+            if startsTask, let task = response["taskId"]?.stringValue { startedTaskID = task }
         }
     }
 }

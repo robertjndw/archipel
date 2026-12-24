@@ -133,7 +133,7 @@ struct HookServerTests {
 
         let messages = await collect(ids.count, from: server)
         #expect(Set(messages.map(\.sessionID)) == Set(ids))
-        #expect(messages.allSatisfy { $0.event == .turnFinished(message: "I've completed the refactoring.", backgroundTasks: 0, subagents: [], tasks: []) })
+        #expect(messages.allSatisfy { $0.event == .turnFinished(message: "I've completed the refactoring.", subagents: [], tasks: []) })
     }
 
     @Test func garbageIsIgnoredAndServerKeepsWorking() async throws {
@@ -343,13 +343,13 @@ struct HookServerTests {
             stdin: String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         )
         let message = try #require(await collect(1, from: server).first)
-        guard case .turnFinished(let text?, let backgroundTasks, _, _) = message.event else {
+        guard case .turnFinished(let text?, _, let tasks) = message.event else {
             Issue.record("expected a finished turn with its message, got \(String(describing: message.event))")
             return
         }
         #expect(text.hasPrefix("Done. \u{e9}"))
         #expect(text.utf8.count < 64 << 10)
-        #expect(backgroundTasks == 1)
+        #expect(tasks?.count == 1)
     }
 
     @Test func oversizedPromptKeepsItsStartForATitle() async throws {
