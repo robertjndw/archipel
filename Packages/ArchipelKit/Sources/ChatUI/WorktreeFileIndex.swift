@@ -79,7 +79,7 @@ actor WorktreeFileIndex {
                 await Self.markSubmodules(in: &paths, root: root)
             } catch {
                 // Not a repository, or git is not there: walk the folder instead.
-                paths = root.isRemote ? await Self.walkRemotely(root, limit: Self.maximumWalkedFiles) : Self.walk(root, limit: Self.maximumWalkedFiles)
+                paths = root.isRemote ? (try? await RemoteFiles.walk(root, limit: Self.maximumWalkedFiles)) ?? [] : Self.walk(root, limit: Self.maximumWalkedFiles)
             }
             return FileMentions.candidates(fromFiles: paths)
         }
@@ -120,28 +120,6 @@ actor WorktreeFileIndex {
     static let maximumWalkedFiles = 20_000
 
     private static let skippedFolders: Set<String> = ["node_modules", ".build", "DerivedData"]
-
-    /// `walk` on another machine, in one round trip. `find` goes through one folder after the other,
-    /// so what is cut off is cut anywhere, and only what arrived can be cut by depth.
-    private static func walkRemotely(_ root: URL, limit: Int) async -> [String] {
-        guard let place = RemotePath(root) else { return [] }
-        let skipped = skippedFolders.sorted().flatMap { ["-o", "-name", $0] }
-        let script = #"cd "$1" || exit 1; n=$2; shift 2; find . ! -name . -type d \( -name '.*' "$@" \) -prune -o ! -type d -print0 2>/dev/null | head -c "$n""#
-        let bytes = 4 << 20
-        let output = try? await RemoteCommandRunners.run(
-            RemoteCommand(
-                ["/bin/sh", "-c", script, "archipel", place.absolutePath, String(bytes)] + skipped, environment: ["LC_ALL": "C", "CDPATH": nil],
-                timeout: .seconds(20), outputLimit: bytes + (64 << 10)
-            ),
-            on: place.machine
-        ).stdout
-        // Behind the last zero is a name that was cut in two, or nothing.
-        let files = (output ?? Data()).split(separator: 0, omittingEmptySubsequences: false).dropLast()
-            .compactMap { String(validating: $0.dropFirst(2), as: UTF8.self) }
-        guard files.count > limit else { return files.sorted() }
-        func depth(_ path: String) -> Int { path.utf8.count { $0 == UInt8(ascii: "/") } }
-        return files.map { (depth($0), $0) }.sorted { $0 < $1 }.prefix(limit).map(\.1).sorted()
-    }
 
     /// The files under `root` as relative paths, without hidden folders and build output.
     ///

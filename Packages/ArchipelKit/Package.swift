@@ -28,6 +28,8 @@ let package = Package(
         .package(url: "https://github.com/smittytone/HighlighterSwift.git", exact: "4.0.0"),
         // CommonMark plus GitHub's extensions (tables, task lists, strikethrough) for the Markdown preview.
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
+        // What swift-markdown parses with, to look at a document before it does.
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.9.0"),
     ],
     targets: [
         // How a folder on another machine is written as a URL, the error for code that needs it on
@@ -57,6 +59,8 @@ let package = Package(
                 "UISupport",
                 .product(name: "Highlighter", package: "HighlighterSwift"),
                 .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
             ]
         ),
         // The native chat: one conversation with an agent over ACP, and how its process is launched, here
@@ -66,7 +70,7 @@ let package = Package(
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
         // The `archipel` command and the app's side of it: protocol, socket, argument parsing.
-        .target(name: "ControlKit", dependencies: ["ArchipelCore"]),
+        .target(name: "ControlKit", dependencies: ["ArchipelCore", "RemoteFolderKit"]),
         // Installed as `archipel`. Built under that name, its module would be the app's on a disk
         // that ignores case.
         .executableTarget(name: "archipel-cli", dependencies: ["ControlKit"]),
@@ -83,7 +87,7 @@ let package = Package(
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "RemoteFolderKit", "TestSupport"]),
         // The executable is a dependency so that it is built before the tests that run it.
-        .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "TestSupport"]),
+        .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
         // Apart from the others, which have time limits: these start hundreds of processes, and SwiftPM
         // runs one target after the other.

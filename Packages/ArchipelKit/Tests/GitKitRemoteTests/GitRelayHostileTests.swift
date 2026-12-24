@@ -42,15 +42,15 @@ import TestSupport
         try await world.there("echo x > x; git add .; git commit -q -m x")
         let connections = world.connections
         let evil = "git@github.com:o/evil.git"
-        for change in ["git config remote.origin.url \(evil)", "git config remote.origin.pushurl \(evil)"] {
-            try await world.there(change)
-            await #expect(throws: GitRelayError.addressNotApproved(remote: "origin", try world.approval(evil))) { try await world.relay.push(in: world.repository) }
+        for (key, isForPushOnly) in [("url", false), ("pushurl", true)] {
+            try await world.there("git config remote.origin.\(key) \(evil)")
+            await #expect(throws: GitRelayError.addressNotApproved(try world.approval(evil, isForPushOnly: isForPushOnly))) { try await world.relay.push(in: world.repository) }
             try await world.there("git config remote.origin.url \(world.address); git config --unset remote.origin.pushurl || :")
         }
         try await world.there("git config --add remote.origin.url \(evil)")
         await #expect(throws: GitError.self) { try await world.relay.push(in: world.repository) }
         try await world.there("git config --unset-all remote.origin.url; git config remote.origin.url \(evil)")
-        await #expect(throws: GitRelayError.addressNotApproved(remote: "origin", try world.approval(evil))) { try await world.relay.pull(in: world.repository) }
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval(evil))) { try await world.relay.pull(in: world.repository) }
         await #expect(throws: (any Error).self) { try await world.relay.fetch(branch: "main", from: "origin", in: world.repository) }
         #expect(world.connections == connections)
 
@@ -62,6 +62,67 @@ import TestSupport
         world.relay.revoke(try world.approval(world.address))
         await #expect(throws: (any Error).self) { try await world.relay.fetch(in: world.repository, userInitiated: true) }
         #expect(world.connections == connections)
+    }
+
+    /// The machine is on another branch by the time it is asked, or says so.
+    @Test func onlyTheBranchThatWasShownIsPushed() async throws {
+        let world = try await RelayWorld()
+        try await world.there("git checkout -q -b feature; echo x > x; git add .; git commit -q -m x")
+        let shown = GitPushExpectation(branch: "feature", upstream: nil)
+        try await world.there("git checkout -q main; git merge -q --ff-only feature")
+        let before = try await world.server("for-each-ref"), connections = world.connections
+        await #expect { try await world.relay.push(in: world.repository, expecting: shown) } throws: { $0.localizedDescription.contains("now on the branch main") }
+
+        // The same branch, which would go to another one.
+        try await world.there("git checkout -q feature; git config push.default upstream; git branch -q -u origin/main")
+        await #expect { try await world.relay.push(in: world.repository, expecting: shown) } throws: { $0.localizedDescription.contains("go to origin/main") }
+        try await world.there("git update-ref refs/remotes/origin/feature HEAD~; git branch -q -u origin/feature")
+        let published = GitPushExpectation(try await GitClient().status(in: world.repository))
+        #expect(published == GitPushExpectation(branch: "feature", upstream: "origin/feature"))
+        world.intercept { command, _, run in
+            var output = try await run()
+            if command.relayStep == .survey {
+                // Only the config says otherwise.
+                let text = String(decoding: output.stdout, as: UTF8.self)
+                output.stdout = Data(text.replacing("branch.feature.merge\nrefs/heads/feature", with: "branch.feature.merge\nrefs/heads/main").utf8)
+            }
+            return output
+        }
+        await #expect { try await world.relay.push(in: world.repository, expecting: published) } throws: { $0.localizedDescription.contains("go to origin/main") }
+        world.stopIntercepting()
+        #expect(try await world.server("for-each-ref") == before)
+        #expect(world.connections == connections)
+
+        try await world.relay.push(in: world.repository, expecting: published)
+        #expect(try await world.server("log -1 --format=%s feature") == "x")
+        #expect(try await world.server("log -1 --format=%s main") == "one")
+        await #expect(throws: GitError.self) { try await GitClient().push(in: world.repository) }
+    }
+
+    /// Approved for another remote, or for this one before it changed.
+    @Test func anApprovalIsForOneRemoteAndItsAddressOfNow() async throws {
+        let world = try await RelayWorld()
+        let upstream = "git@github.com:up/r.git", moved = "git@github.com:o/moved.git"
+        try await world.mac("mkdir server/up; git clone -q --bare server/o/r.git server/up/r.git; git clone -q --bare server/o/r.git server/o/moved.git")
+        try await world.there("git remote add upstream \(upstream); echo x > x; git add .; git commit -q -m x")
+        // The first question about a second remote is no change of the first one's address.
+        #expect(world.relay.earlierAddress(than: try world.approval(upstream, of: "upstream")) == nil)
+        #expect(world.relay.earlierAddress(than: try world.approval(upstream, isForPushOnly: true)) == nil)
+        try world.approve(upstream, of: "upstream")
+        try await world.there("git config remote.origin.url \(upstream)")
+        let connections = world.connections
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval(upstream))) { try await world.relay.push(in: world.repository) }
+
+        try await world.there("git config remote.origin.url \(moved)")
+        #expect(world.relay.earlierAddress(than: try world.approval(moved))?.description == world.address)
+        #expect(world.connections == connections)
+        try world.approve(moved)
+        #expect(world.relay.earlierAddress(than: try world.approval(moved)) == nil)
+        try await world.relay.fetch(in: world.repository, userInitiated: true)
+        try await world.there("git config remote.origin.url \(world.address)")
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval(world.address))) { try await world.relay.fetch(in: world.repository, userInitiated: true) }
+        #expect(world.relay.approvals.map(\.address.description) == [moved, upstream])
+        #expect(try JSONDecoder().decode([GitRelayApproval].self, from: JSONEncoder().encode(world.relay.approvals)) == world.relay.approvals)
     }
 
     /// The machine's `insteadOf` can make a plain address of an abbreviation, never replace one.

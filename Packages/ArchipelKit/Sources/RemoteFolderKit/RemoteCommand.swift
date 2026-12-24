@@ -16,6 +16,13 @@ public struct RemoteCommand: Sendable {
     public var timeout: Duration?
     /// For stdout and stderr together, in bytes.
     public var outputLimit: Int
+    /// How much output may be on its way at once, 4 MB at most. A long distance makes this the speed
+    /// limit: one window per round trip. On a slow line it is what a key pressed in a terminal has to
+    /// wait behind, so only a large download asks for more.
+    public var outputWindow = Self.usualWindow
+
+    public static let usualWindow = 256 << 10
+    public static let downloadWindow = 1 << 20
 
     public init(
         _ argv: [String], in folder: String? = nil, environment: [String: String?] = [:], stdin: Data = Data(), timeout: Duration?,

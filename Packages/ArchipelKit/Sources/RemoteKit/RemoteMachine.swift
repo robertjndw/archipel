@@ -21,8 +21,14 @@ public final class RemoteMachine {
     }
 
     public private(set) var phase = Phase.idle {
-        didSet { tellPorts() }
+        didSet {
+            follow(from: oldValue)
+            tellPorts()
+        }
     }
+    /// The phase as the user should see it.
+    public var reach: MachineReach { MachineReach(phase, after: history) }
+    private var history = MachineReach.History()
     public nonisolated let machine: Machine
     /// Servers on the machine, made reachable here. Closed by `disconnect()`.
     public nonisolated let ports = PortForwarder()
@@ -34,6 +40,8 @@ public final class RemoteMachine {
         var settled: Duration = .seconds(10)
         /// How long a connection has to prove itself after a change of network.
         var probe: Duration = .seconds(3)
+        /// How long a lost connection counts as on its way back.
+        var patience: Duration = .seconds(15)
     }
 
     typealias Connect = @Sendable (SSHQuestionHandler?, @escaping @Sendable () async -> Void) async throws -> (Link, RemoteSystem)
@@ -44,17 +52,31 @@ public final class RemoteMachine {
     @ObservationIgnored private let helperFolder: String?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
+    @ObservationIgnored private var patience: Task<Void, Never>?
+    /// Whether the user is there to answer what ssh asks during this try.
+    @ObservationIgnored private var isAttended = false
     @ObservationIgnored private var link: Link?
+    /// The try under way, if it is one the user is not there for.
+    @ObservationIgnored private var unattended: Task<(Link, RemoteSystem), any Error>?
+    @ObservationIgnored private var restart: Task<Void, Never>?
+    /// The network changed or the Mac woke up since the last connection or the last try.
     @ObservationIgnored private var shouldHurry = false
+    @ObservationIgnored private var hasConnected = false
+    /// Failed in a way that may only mean the user was away, such as a key agent that was locked.
+    @ObservationIgnored private var canResume = false
     @ObservationIgnored private var channels: [SessionChannel] = []
     /// Sessions that were to be ended while there was no connection.
     @ObservationIgnored private var doomed: Set<String> = []
 
     /// `helpers` holds the helper for each system as `<os>-<arch>/archipel-remote`, and `askpass` is
     /// the `archipel-askpass` program. `onQuestion` is only used while connecting on the user's
-    /// request, never when reconnecting.
-    public convenience init(_ machine: Machine, helpers: URL, askpass: URL, onQuestion: @escaping SSHQuestionHandler) {
-        let connector = Connector(destination: machine.destination, setup: HelperSetup(helpers: helpers), askpass: askpass)
+    /// request, never when reconnecting. `environment` is what a program started from the user's shell
+    /// would see, for the key agent and proxy commands ssh finds through it.
+    public convenience init(
+        _ machine: Machine, helpers: URL, askpass: URL,
+        environment: @escaping @Sendable () async -> [String: String], onQuestion: @escaping SSHQuestionHandler
+    ) {
+        let connector = Connector(destination: machine.destination, setup: HelperSetup(helpers: helpers), askpass: askpass, environment: environment)
         self.init(machine, onQuestion: onQuestion) { try await connector.connect(asking: $0, onInstall: $1) }
     }
 
@@ -69,16 +91,26 @@ public final class RemoteMachine {
     // MARK: Connecting
 
     /// Starts connecting because the user wants to, which means they are there to answer questions.
-    /// Does nothing while connected or on the way there.
+    /// Does nothing while connected or on the way there. A try nobody could answer questions for is
+    /// replaced.
     ///
     /// With `asking` false nobody asked for it, as when the app starts. It then fails where ssh would
     /// have had a question.
     public func connect(asking: Bool = true) {
         switch phase {
+        case .connecting where asking && !isAttended: break
         case .connecting, .installing, .connected: return
         case .idle, .waiting, .failed: break
         }
+        start(asking: asking)
+    }
+
+    private func start(asking: Bool) {
         work?.cancel()
+        if asking { history.startOver() }
+        isAttended = asking
+        forgetAttempt()
+        canResume = false
         phase = .connecting
         work = Task { [weak self] in await self?.stayConnected(asking: asking) }
     }
@@ -90,6 +122,7 @@ public final class RemoteMachine {
         pause?.cancel()
         link?.close(.disconnected(""))
         link = nil
+        forgetAttempt()
         phase = .idle
     }
 
@@ -99,16 +132,45 @@ public final class RemoteMachine {
     /// Call when the Mac woke up.
     public func wake() { hurry() }
 
+    /// Call when the user unlocked the screen. Key agents often refuse everything until then.
+    public func screenUnlocked() { hurry() }
+
     private func hurry() {
         if let link {
             Task { [timing] in
-                guard await !link.isAnswering(within: timing.probe), !link.isClosed else { return }
+                guard await !link.isAnswering(within: timing.probe) else { return }
+                // It may have ended by itself in the meantime, and then the next try is what has to hurry.
+                guard self.link === link else { return self.hurry() }
                 self.shouldHurry = true
                 link.close(.disconnected(""))
             }
-        } else if case .waiting = phase {
+            return
+        }
+        switch phase {
+        case .waiting:
             shouldHurry = true
             pause?.cancel()
+        case .connecting:
+            shouldHurry = true
+            restartSoon()
+        case .installing:
+            // Bytes are flowing, or it fails by itself.
+            shouldHurry = true
+        case .failed where canResume:
+            start(asking: false)
+        case .idle, .connected, .failed:
+            break
+        }
+    }
+
+    /// A try over the route that is gone would only end with ssh's own timeout. One over a good route
+    /// is through by the end of the probe. One the user answers questions for is left alone.
+    private func restartSoon() {
+        guard let unattended, restart == nil else { return }
+        restart = Task { [timing] in
+            try? await Task.sleep(for: timing.probe)
+            guard !Task.isCancelled, self.phase == .connecting else { return }
+            unattended.cancel()
         }
     }
 
@@ -119,10 +181,14 @@ public final class RemoteMachine {
         var tries = 0
         while !Task.isCancelled {
             phase = .connecting
+            shouldHurry = false
+            isAttended = handler != nil
             let reason: RemoteError
             do {
-                let (link, system) = try await connectLink(handler) { [weak self] in await self?.installing() }
+                let (link, system) = try await attempt(handler)
                 guard !Task.isCancelled else { return link.close(.disconnected("")) }
+                // Don't ask for a password again while the user is away.
+                handler = nil
                 let start = ContinuousClock.now
                 begin(link, system)
                 reason = try await link.ended()
@@ -132,10 +198,14 @@ public final class RemoteMachine {
             } catch {
                 guard !Task.isCancelled else { return }
                 reason = (error as? RemoteError) ?? .unreachable(error.localizedDescription)
+                // Unless the network changed under the try the user is waiting for.
+                if !shouldHurry { handler = nil }
             }
-            // Don't keep asking for a password while the user is away.
-            handler = nil
             guard reason.isWorthRetrying else {
+                if !isAttended, hasConnected, reason.canPass {
+                    if shouldHurry { continue }
+                    canResume = true
+                }
                 phase = .failed(reason)
                 return
             }
@@ -152,8 +222,37 @@ public final class RemoteMachine {
                 guard !Task.isCancelled else { return }
                 if shouldHurry { tries = 0 }
             }
-            shouldHurry = false
         }
+    }
+
+    private func follow(from last: Phase) {
+        history.follow(phase)
+        switch phase {
+        case .waiting, .connecting, .installing:
+            guard case .connected = last else { return }
+            patience = Task { [weak self, timing] in
+                guard (try? await Task.sleep(for: timing.patience)) != nil else { return }
+                self?.history.runOutOfPatience()
+            }
+        case .idle, .connected, .failed:
+            patience?.cancel()
+        }
+    }
+
+    /// In a task of its own, so that it can be given up without giving up on the machine.
+    private func attempt(_ handler: SSHQuestionHandler?) async throws -> (Link, RemoteSystem) {
+        let attempt = Task { [weak self, connectLink] in
+            try await connectLink(handler) { [weak self] in await self?.installing() }
+        }
+        if handler == nil { unattended = attempt }
+        defer { if !Task.isCancelled { forgetAttempt() } }
+        return try await withTaskCancellationHandler { try await attempt.value } onCancel: { attempt.cancel() }
+    }
+
+    private func forgetAttempt() {
+        unattended = nil
+        restart?.cancel()
+        restart = nil
     }
 
     private func installing() {
@@ -162,6 +261,8 @@ public final class RemoteMachine {
 
     private func begin(_ link: Link, _ system: RemoteSystem) {
         self.link = link
+        hasConnected = true
+        shouldHurry = false
         channels.removeAll { $0.end != nil }
         channels.forEach { $0.attach(to: link) }
         for id in doomed {
@@ -194,7 +295,8 @@ public final class RemoteMachine {
     ///
     /// With `onOutput` the output goes there piece by piece, and the program waits while one is
     /// handled. Otherwise it is collected, and the command is stopped if there is more than
-    /// `outputLimit`. Cancelling the task stops the command and everything it started.
+    /// `outputLimit`. `window` is how much of it may be on its way at once: more is faster over a long
+    /// distance, and on a slow line everything else waits behind it. Cancelling the task stops the command and everything it started.
     ///
     /// A command does not survive a lost connection. It fails, and may or may not have done its work.
     public func run(
@@ -202,20 +304,34 @@ public final class RemoteMachine {
         in folder: String? = nil,
         environment: [String: String?] = [:],
         stdin: Data = Data(),
+        window: Int = 256 << 10,
         outputLimit: Int = 64 << 20,
         onOutput: (@Sendable (RemoteOutputStream, Data) async -> Void)? = nil
     ) async throws -> RemoteOutput {
         try await CommandChannel.run(
-            argv, on: try liveLink(), folder: folder, environment: environment, stdin: stdin, outputLimit: outputLimit, onOutput: onOutput
+            argv, on: try liveLink(), folder: folder, environment: environment, stdin: stdin, window: window, outputLimit: outputLimit,
+            onOutput: onOutput
         )
     }
 
     // MARK: Sessions
 
-    /// All sessions of the helper there, including those of other Macs.
+    /// All sessions of the helper there that answer, including those of other Macs. One that is
+    /// missing may still be running: to find out whether a certain one is gone, use `session(_:)`.
     public func sessions() async throws -> [RemoteSession] {
-        let answer = try await liveLink().ask(.list, expecting: .listOK)
-        return try Wording.decode(SessionList.self, from: answer).items.map { $0.session(owner: owner) }
+        try await listing().items.map { $0.session(owner: owner) }
+    }
+
+    /// Nil only if the machine no longer has the session. Throws when it has it and it doesn't
+    /// answer, because its program would otherwise be started a second time.
+    public func session(_ id: String) async throws -> RemoteSession? {
+        let listing = try await listing()
+        if listing.silent.contains(id) { throw RemoteError.refused(code: "SessionBusy", message: "") }
+        return listing.items.lazy.map { $0.session(owner: self.owner) }.first { $0.id == id }
+    }
+
+    private func listing() async throws -> SessionList {
+        try Wording.decode(SessionList.self, from: try await liveLink().ask(.list, expecting: .listOK))
     }
 
     /// Starts a session. It runs until its program ends or `endSession` is called, even if this Mac goes offline.
@@ -234,7 +350,7 @@ public final class RemoteMachine {
 
     /// Opens a stdio session, starting with the oldest output that was not read yet.
     public func attachStdio(_ id: String, window: Int = 128 * 1024) async throws -> RemoteStdio {
-        guard let session = try await sessions().first(where: { $0.id == id }) else {
+        guard let session = try await session(id) else {
             throw RemoteError.refused(code: "NoSuchSession", message: "")
         }
         let stdio = RemoteStdio(id: id, from: session.oldestOutput, window: window)
@@ -243,7 +359,10 @@ public final class RemoteMachine {
     }
 
     /// The same as a transport for `ACPKit`. Closing it ends the agent.
-    public func attachAgent(_ id: String, window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
+    ///
+    /// The larger `window` is for loading a long conversation from a machine that is far away, which
+    /// gets no further than one window in each round trip. A terminal's is small so that Ctrl-C is quick.
+    public func attachAgent(_ id: String, window: Int = 1 << 20) async throws -> RemoteStdioTransport {
         let stdio = try await attachStdio(id, window: window)
         return RemoteStdioTransport(stdio) { [weak self] in _ = try? await self?.endSession(id) }
     }
@@ -253,10 +372,10 @@ public final class RemoteMachine {
     ///
     /// Throws `refused` when that isn't possible because the agent is gone or has said or heard
     /// something the journal doesn't have. Trying again won't help then.
-    public func attachAgent(recordedIn journal: ACPJournal, after recording: ACPRecording = ACPRecording(), window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
+    public func attachAgent(recordedIn journal: ACPJournal, after recording: ACPRecording = ACPRecording(), window: Int = 1 << 20) async throws -> RemoteStdioTransport {
         let id = journal.agent
         let start = recording.receivedEnd
-        guard let session = try await sessions().first(where: { $0.id == id && $0.kind == .stdio }) else {
+        guard let session = try await session(id), session.kind == .stdio else {
             throw RemoteError.refused(code: "NoSuchSession", message: "")
         }
         guard session.oldestOutput <= start, start <= session.outputEnd else { throw RemoteError.refused(code: "OutOfStep", message: "") }
@@ -269,7 +388,8 @@ public final class RemoteMachine {
 
     private func attach(_ channel: SessionChannel) async throws {
         let link = try liveLink()
-        channels.removeAll { $0.end != nil }
+        // The ones held are for `endSession` to let go of.
+        channels.removeAll { $0.end != nil && !$0.isHeldAfterExit }
         channels.append(channel)
         channel.attach(to: link)
         do {
@@ -292,13 +412,20 @@ public final class RemoteMachine {
             doomed.remove(id)
             let exit = try Wording.decode(ExitMessage.self, from: answer).exit
             attached.forEach { $0.finish(.exited(exit)) }
+            forget(attached)
         } catch let error as RemoteError {
             // Tried again on the next connection only if the machine never answered.
             guard case let .refused(code, _) = error else { throw error }
             doomed.remove(id)
             attached.forEach { $0.finish(.lost(error)) }
+            forget(attached)
             guard ["NoSuchSession", "SessionDied"].contains(code) else { throw error }
         }
+    }
+
+    private func forget(_ ended: [SessionChannel]) {
+        ended.forEach { $0.release() }
+        channels.removeAll { channel in ended.contains { $0 === channel } }
     }
 
     // MARK: Leaving
@@ -307,7 +434,10 @@ public final class RemoteMachine {
     /// other Macs have sessions there it throws `usedByOthers` and changes nothing, unless `force`
     /// is set. Those sessions then go on, out of reach until a helper is installed again.
     public func uninstall(force: Bool = false) async throws {
-        let all = try await sessions()
+        let listing = try await listing()
+        // Whose it is can't be told, and without the helper nobody could end it.
+        guard force || listing.silent.isEmpty else { throw RemoteError.refused(code: "SessionBusy", message: "") }
+        let all = listing.items.map { $0.session(owner: owner) }
         let others = all.count { !$0.isOurs }
         guard force || others == 0 else { throw RemoteError.usedByOthers(others) }
         for session in all where session.isOurs { try await endSession(session.id) }
@@ -317,4 +447,14 @@ public final class RemoteMachine {
     }
 
     private nonisolated var owner: String { machine.id.uuidString.lowercased() }
+}
+
+extension RemoteError {
+    /// Whether a sign-in that worked before may work again once the user is back at the Mac.
+    fileprivate var canPass: Bool {
+        switch self {
+        case .authenticationFailed, .needsAnswer: true
+        default: false
+        }
+    }
 }

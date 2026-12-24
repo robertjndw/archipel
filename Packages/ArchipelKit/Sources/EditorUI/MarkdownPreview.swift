@@ -1,6 +1,7 @@
 import AppKit
 import RemoteFolderKit
 import SwiftUI
+import Synchronization
 import UniformTypeIdentifiers
 import WebKit
 
@@ -393,6 +394,7 @@ enum PreviewScheme {
         /// The file being previewed.
         let document: URL
         var maximumSize = PreviewScheme.maximumServedSize
+        var remoteImages = RemoteImageAllowance()
 
         struct Resource {
             var data: Data
@@ -401,8 +403,9 @@ enum PreviewScheme {
 
         func reply(for request: URLRequest) -> AsyncThrowingStream<URLSchemeTaskResult, any Error> {
             AsyncThrowingStream { continuation in
-                Task.detached {
+                let load = Task.detached {
                     do {
+                        try Task.checkCancellation()
                         guard let url = request.url else { throw URLError(.badURL) }
                         let resource = try await document.isRemote ? remoteResource(for: url) : resource(for: url)
                         let response = URLResponse(url: url, mimeType: resource.mimeType, expectedContentLength: resource.data.count, textEncodingName: nil)
@@ -413,6 +416,8 @@ enum PreviewScheme {
                         continuation.finish(throwing: error)
                     }
                 }
+                // WebKit drops the request when the image goes or the preview closes.
+                continuation.onTermination = { _ in load.cancel() }
             }
         }
 
@@ -443,11 +448,14 @@ enum PreviewScheme {
             else { throw URLError(.noPermissionsToReadFile) }
             let type = Self.mimeType(for: file)
             guard type.hasPrefix("image/") else { throw URLError(.noPermissionsToReadFile) }
-            switch try await RemoteFiles.read(file, limit: maximumSize, inside: root) {
-            case .contents(let data, _): return Resource(data: data, mimeType: type)
-            case .tooLarge: throw URLError(.dataLengthExceedsMaximum)
-            case .notAFile, .unchanged: throw URLError(.fileDoesNotExist)
+            let data = try await remoteImages.load(atMost: maximumSize) { limit in
+                switch try await RemoteFiles.read(file, limit: limit, inside: root) {
+                case .contents(let data, _): return data
+                case .tooLarge: throw URLError(.dataLengthExceedsMaximum)
+                case .notAFile, .unchanged: throw URLError(.fileDoesNotExist)
+                }
             }
+            return Resource(data: data, mimeType: type)
         }
 
         /// Only images get a type of their own, since images are all the page may load. Anything
@@ -470,6 +478,76 @@ enum PreviewScheme {
             else { return false }
             return firstInfo.st_dev == secondInfo.st_dev && firstInfo.st_ino == secondInfo.st_ino
         }
+    }
+}
+
+/// What the images of one preview may take of a machine's connection and of this Mac's memory. WebKit
+/// asks for all of them at once, and a document can name the same large file a thousand times.
+final class RemoteImageAllowance: Sendable {
+    static let atOnce = 4
+    static let total = 100 << 20
+
+    private struct State {
+        var running = 0
+        /// In bytes.
+        var left: Int
+        /// Resumed with whether it is their turn, in the order they came.
+        var waiting: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+    }
+
+    private let state: Mutex<State>
+
+    init(total: Int = RemoteImageAllowance.total) {
+        state = Mutex(State(left: total))
+    }
+
+    /// `read` gets how many bytes it may return, and stops once the task is cancelled.
+    func load(atMost size: Int, _ read: @Sendable (_ limit: Int) async throws -> Data) async throws -> Data {
+        try await enter()
+        defer { leave() }
+        let limit = min(size, state.withLock { $0.left })
+        guard limit > 0 else { throw URLError(.dataLengthExceedsMaximum) }
+        let data = try await read(limit)
+        // The others that were read at the same time count too.
+        guard state.withLock({ state in
+            guard data.count <= state.left else { return false }
+            state.left -= data.count
+            return true
+        }) else { throw URLError(.dataLengthExceedsMaximum) }
+        return data
+    }
+
+    private func enter() async throws {
+        let id = UUID()
+        let isTurn = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let answer: Bool? = state.withLock { state in
+                    if Task.isCancelled { return false }
+                    guard state.running == Self.atOnce else {
+                        state.running += 1
+                        return true
+                    }
+                    state.waiting.append((id, continuation))
+                    return nil
+                }
+                if let answer { continuation.resume(returning: answer) }
+            }
+        } onCancel: {
+            let waiting = state.withLock { state in
+                state.waiting.firstIndex { $0.id == id }.map { state.waiting.remove(at: $0).continuation }
+            }
+            waiting?.resume(returning: false)
+        }
+        guard isTurn else { throw CancellationError() }
+    }
+
+    private func leave() {
+        let next = state.withLock { state in
+            guard state.waiting.isEmpty else { return state.waiting.removeFirst().continuation as CheckedContinuation<Bool, Never>? }
+            state.running -= 1
+            return nil
+        }
+        next?.resume(returning: true)
     }
 }
 

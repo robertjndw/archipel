@@ -37,53 +37,36 @@ private struct WebTabContent: View {
     let page: WebPage
     let tabID: ArchipelCore.Tab.ID
     let url: URL
-    /// Why there is no connection. Stays while the next try runs, or the tab would switch back and
-    /// forth with every one.
-    @State private var reason: String?
 
     var body: some View {
         let awaited = model.webPages.machineAwaited(by: tabID)
-        let phase = awaited.map(model.remoteMachines.phase(of:))
-        Group {
-            if let obstacle = obstacle(awaited: awaited) {
-                WebTabNotice(obstacle: obstacle) { model.webPages.reload(tabID) }
-            } else if let awaited, !isConnected(awaited) {
-                RemoteSessionPlaceholder(machineName: name(of: awaited), failure: reason) {
-                    guard let machine = model.remoteMachines.machine(awaited) else { return }
-                    reason = nil
-                    window.connect(to: machine)
-                }
-                .background(.background)
-            } else {
-                WebView(page)
-                    .webViewBackForwardNavigationGestures(.enabled)
+        if let awaited, !isConnected(awaited), !leadsElsewhere {
+            RemoteSessionPlaceholder(obstacle: model.obstacle(on: awaited), machineName: name(of: awaited)) {
+                guard let machine = model.remoteMachines.machine(awaited) else { return }
+                // The tab says by itself how it went.
+                window.connect(to: machine, reportsFailure: false)
             }
+            .background(.background)
+        } else if let obstacle = obstacle(awaited: awaited) {
+            WebTabNotice(obstacle: obstacle) { model.webPages.reload(tabID) }
+        } else {
+            WebView(page)
+                .webViewBackForwardNavigationGestures(.enabled)
         }
-        .onChange(of: phase, initial: true) {
-            switch phase {
-            case .waiting(_, let error), .failed(let error): reason = error.localizedDescription
-            case .idle: reason = String(localized: "Connect to load the page.")
-            case .connected, nil: reason = nil
-            case .connecting, .installing: break
-            }
-        }
+    }
+
+    private var leadsElsewhere: Bool {
+        if case .leadsTo? = model.webPages.failure(of: tabID) { true } else { false }
     }
 
     /// Everything but a missing connection, which has a button of its own.
     private func obstacle(awaited: Machine.ID?) -> WebTabObstacle? {
-        let failure = model.webPages.failure(of: tabID)
-        if case .leadsTo(let machine, let port)? = failure { return .leadsElsewhere(port: port, machine: name(of: machine)) }
+        switch model.webPages.failure(of: tabID) {
+        case .leadsTo(let machine, let port)?: .leadsElsewhere(port: port, machine: name(of: machine))
         // A page of this Mac fails as it always did.
-        guard let awaited else { return nil }
-        guard model.settings.remoteMachinesEnabled else { return .failed(String(localized: "Remote Machines is turned off in Settings.")) }
-        guard model.remoteMachines.machine(awaited) != nil else {
-            return .failed(String(localized: "The machine of this project is no longer in Settings."))
-        }
-        guard isConnected(awaited) else { return nil }
-        return switch failure {
-        case .noAnswer?: .noAnswer(port: LoopbackAddress(url)?.port ?? 0, machine: name(of: awaited))
-        case .other(let message)?: .failed(message)
-        case .leadsTo?, nil: nil
+        case .noAnswer?: awaited.map { .noAnswer(port: LoopbackAddress(url)?.port ?? 0, machine: name(of: $0)) }
+        case .other(let message)?: awaited.map { _ in .failed(message) }
+        case nil: nil
         }
     }
 
@@ -160,9 +143,9 @@ private func previewNotices() -> some View {
 
 #Preview("Not connected") {
     VStack(spacing: 0) {
-        RemoteSessionPlaceholder(machineName: "studio") {}
+        RemoteSessionPlaceholder(obstacle: nil, machineName: "studio") {}
         Divider()
-        RemoteSessionPlaceholder(machineName: "studio", failure: String(localized: "Connect to load the page.")) {}
+        RemoteSessionPlaceholder(obstacle: .needsConnecting(nil), machineName: "studio") {}
     }
     .frame(width: 600, height: 480)
     .background(.background)

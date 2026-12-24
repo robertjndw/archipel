@@ -36,6 +36,9 @@ public final class RemoteStdio: Sendable, Identifiable {
     /// Queues input and returns, connected or not. Waits only while too much is queued already.
     public func send(_ bytes: Data) async throws { try await channel.sendWhenPossible(bytes) }
 
+    /// Waits until the session has all that was sent so far. False when it ends before that.
+    public func delivered() async -> Bool { await channel.delivered() }
+
     /// Ends the program's standard input after what is queued.
     public func closeInput() { channel.closeInput() }
 
@@ -91,6 +94,8 @@ public final class RemoteStdioTransport: ACPTransport {
         guard journal?.sent(framed, note: note) != false else { throw ACPTransportClosed() }
         try await stdio.send(framed)
     }
+
+    public func delivered() async -> Bool { await stdio.delivered() }
 
     public func closeReason() async -> ACPCloseReason {
         switch stdio.end {

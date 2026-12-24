@@ -337,12 +337,15 @@ public struct RemoteSession: Sendable, Identifiable, Equatable {
 
 struct SessionList: Decodable {
     let items: [Item]
+    /// Sessions that are there and didn't answer, so nothing more is known about them.
+    let silent: Set<String>
 
-    private enum CodingKeys: String, CodingKey { case sessions }
+    private enum CodingKeys: String, CodingKey { case sessions, silent }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         items = try container.decode([Skippable].self, forKey: .sessions).compactMap(\.item)
+        silent = try container.decodeIfPresent(Set<String>.self, forKey: .silent) ?? []
     }
 
     /// One unreadable session must not hide the others.

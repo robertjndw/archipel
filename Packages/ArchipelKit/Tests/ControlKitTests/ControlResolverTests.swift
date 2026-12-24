@@ -1,6 +1,7 @@
 import ArchipelCore
 import ControlKit
 import Foundation
+import RemoteFolderKit
 import Testing
 
 @Suite struct ControlResolverTests {
@@ -25,6 +26,20 @@ import Testing
     private func failure<T>(_ body: () throws(ControlError) -> T) -> ControlError? {
         do { _ = try body() } catch { return error }
         return nil
+    }
+
+    // MARK: Other machines
+
+    @Test func whatIsOnAnotherMachineIsNamedByItsID() throws {
+        let folder = try #require(RemotePath(machine: UUID(), absolutePath: "/home/me/repo")).url(isDirectory: true)
+        let main = Worktree(path: folder, branch: "main", isMain: true)
+        let remote = Project(name: "repo", folderURL: folder, worktrees: [main])
+        let ws = workspace([remote, project("repo", at: "/work/repo", worktrees: [worktree("/work/repo", branch: "main", isMain: true)])])
+        #expect(failure { () throws(ControlError) in try resolver(ws).worktree("main") }?.candidates == [main.id.uuidString, "/work/repo"].sorted())
+        #expect(failure { () throws(ControlError) in try resolver(ws).project("repo") }?.candidates == [remote.id.uuidString, "/work/repo"].sorted())
+        // The same path here would be another folder, which may be about to be removed.
+        #expect(failure { () throws(ControlError) in try resolver(ws).worktree("/home/me/repo") }?.candidates.contains(main.id.uuidString) == true)
+        #expect(try resolver(ws).worktree(main.id.uuidString).id == main.id)
     }
 
     // MARK: Current worktree

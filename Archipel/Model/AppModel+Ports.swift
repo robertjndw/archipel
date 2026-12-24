@@ -86,7 +86,7 @@ extension AppModel {
         webPages.close(Set(webTabs { removed.contains($0) }.map(\.id)))
         Task {
             for id in removed {
-                for _ in 0..<20 {
+                for _ in 0..<20 where remoteMachines.machinesWithWebsitesToRemove.contains(id) {
                     if (try? await WKWebsiteDataStore.remove(forIdentifier: id)) != nil {
                         remoteMachines.removedWebsites(of: id)
                         break

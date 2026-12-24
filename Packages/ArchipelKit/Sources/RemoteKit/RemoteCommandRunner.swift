@@ -17,7 +17,8 @@ private struct MachineCommandRunner: RemoteCommandRunner {
             return try await limited(to: command.timeout) {
                 guard let onStdout else {
                     let output = try await remote.run(
-                        command.argv, in: command.folder, environment: command.environment, stdin: command.stdin, outputLimit: command.outputLimit
+                        command.argv, in: command.folder, environment: command.environment, stdin: command.stdin, window: command.outputWindow,
+                        outputLimit: command.outputLimit
                     )
                     return RemoteCommandOutput(status: output.status, stdout: output.stdout, stderr: output.stderr)
                 }
@@ -31,7 +32,9 @@ private struct MachineCommandRunner: RemoteCommandRunner {
     private func stream(_ command: RemoteCommand, to onStdout: @escaping @Sendable (Data) async throws -> Void) async throws -> RemoteCommandOutput {
         let progress = Mutex<(count: Int, stderr: Data, failure: (any Error)?)>((0, Data(), nil))
         let work = Task {
-            try await remote.run(command.argv, in: command.folder, environment: command.environment, stdin: command.stdin) { stream, data in
+            try await remote.run(
+                command.argv, in: command.folder, environment: command.environment, stdin: command.stdin, window: command.outputWindow
+            ) { stream, data in
                 let isFine = progress.withLock { progress in
                     guard progress.failure == nil else { return false }
                     progress.count += data.count

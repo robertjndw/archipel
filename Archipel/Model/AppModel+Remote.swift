@@ -25,8 +25,6 @@ struct RemoteSessionState {
     var terminal: RemoteTerminal?
     var launch: Task<Void, Never>?
     var reports: Task<Void, Never>?
-    /// Set while a look at what the agent did is planned.
-    var look: Task<Void, Never>?
 }
 
 extension AppModel {
@@ -40,6 +38,17 @@ extension AppModel {
         for machine in remoteMachines.machines where used.contains(machine.id) { remoteMachines.connect(machine, asking: false) }
     }
 
+    func projectCount(on machine: Machine.ID) -> Int {
+        workspace.islands.flatMap(\.projects).count { $0.folderURL.machineID == machine }
+    }
+
+    /// What keeps this Mac from the machine. Nil while they are connected.
+    func obstacle(on machine: Machine.ID) -> RemoteSessionObstacle? {
+        guard settings.remoteMachinesEnabled else { return .turnedOff }
+        guard remoteMachines.machine(machine) != nil else { return .removed }
+        return RemoteSessionObstacle(remoteMachines.reach(of: machine))
+    }
+
     /// Catches up with a machine that is there again.
     func machineConnected(_ id: Machine.ID) {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
@@ -48,6 +57,7 @@ extension AppModel {
         RemoteFiles.changed(on: id)
         machineHasChats(id)
         reopenPorts(of: id)
+        refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
             // Not only those on screen. The others went on working too, and their rows should say how
@@ -59,9 +69,19 @@ extension AppModel {
         }
     }
 
-    /// The machine is reached at another address from now on, over a new connection. What was attached
-    /// to the old one would wait for it forever.
+    /// Asks the machine which agents it has. Without an answer the last one stays.
+    func refreshAgentAvailability(on id: Machine.ID) {
+        Task {
+            guard let programs = try? await agentRegistry.programs(on: id), agentAvailability.onMachines[id] != programs else { return }
+            agentAvailability.onMachines[id] = programs
+        }
+    }
+
+    /// The machine is reached at another address from now on, or was added again. Either way over a
+    /// new connection. What was attached to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
+        // It may be another one altogether.
+        agentAvailability.onMachines[id] = nil
         let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver }.keys
         guard settings.remoteMachinesEnabled, !sessions.isEmpty, let machine = remoteMachines.machine(id) else { return }
         // The user is right there, in Settings, and can answer.
@@ -105,23 +125,32 @@ extension AppModel {
 
     /// The machine says where its remote is, and this Mac would sign in there. Nil when there is no
     /// window to ask in.
-    func askAboutAddress(ofRemote remote: String, _ approval: GitRelayApproval) async -> Bool? {
+    func askAboutAddress(_ approval: GitRelayApproval) async -> Bool? {
         let window = activeWindow
         // The sheet that led here, to name the branch for example, may still be closing.
         for _ in 0..<20 where !window.readyForSheet() { try? await Task.sleep(for: .milliseconds(100)) }
         guard window.nsWindow != nil, window.readyForSheet(), window.addressRequest == nil else { return nil }
-        let earlier = gitRelay.approvals.last { $0.machine == approval.machine && $0.repository == approval.repository && $0.address != approval.address }
+        return await askAboutAddress(approval) { window.addressRequest = $0 }
+    }
+
+    /// For a sheet that asks by itself, over its own content. `show` presents the request.
+    func askAboutAddress(_ approval: GitRelayApproval, show: (AddressRequest) -> Void) async -> Bool {
         let machine = remoteMachines.machine(approval.machine)?.name ?? String(localized: "the machine")
         let isApproved = await withCheckedContinuation { continuation in
-            window.addressRequest = AddressRequest(
-                remote: remote, address: approval.address, earlier: earlier?.address, machineName: machine, answer: AddressRequest.Answer(continuation)
-            )
+            show(AddressRequest(
+                approval: approval, earlier: gitRelay.earlierAddress(than: approval), machineName: machine, answer: AddressRequest.Answer(continuation)
+            ))
         }
         if isApproved {
-            // The relay gets it right after this. Kept from now on.
-            remoteMachines.setApprovedAddresses(gitRelay.approvals + [approval])
+            gitRelay.approve(approval)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
         }
         return isApproved
+    }
+
+    func forgetAddress(_ approval: GitRelayApproval) {
+        gitRelay.revoke(approval)
+        remoteMachines.setApprovedAddresses(gitRelay.approvals)
     }
 
     // MARK: Starting
@@ -150,6 +179,10 @@ extension AppModel {
             ))
         } catch {
             return failRemotely(id, error.localizedDescription)
+        }
+        terminal.onFilesForRemote = { [weak self] _ in
+            let name = self?.remoteMachines.machine(machine.id)?.name ?? machine.name
+            self?.problem = String(localized: "Files on this Mac can't be used in a session on \(name). Copy them to \(name) first.")
         }
         terminals[id] = terminal
         terminal.setOccluded(!sessionIDsOnScreen.contains(id))
@@ -207,7 +240,7 @@ extension AppModel {
     /// running or has ended: an end nobody has seen yet is worth showing.
     private func runningSession(of id: Session.ID, on remote: RemoteMachine, system: RemoteSystem, at place: RemotePath) async throws -> String {
         guard let session = workspace.session(id: id) else { throw CancellationError() }
-        if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.sessions().contains(where: { $0.id == known && $0.isOurs }) {
+        if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.session(known)?.isOurs == true {
             let last = remoteMachines.lastSeen(known)
             apply(.launched, to: id)
             apply(.sessionStarted, to: id)
@@ -276,28 +309,43 @@ extension AppModel {
     private func receiveReports(of terminal: RemoteTerminal, for id: Session.ID) async {
         while let report = await terminal.nextReport() {
             guard !Task.isCancelled else { return }
-            if let message = HookMessage(fromMachine: id, source: report.source, payload: report.payload) {
-                receive(message)
+            var cost = Duration.zero
+            if let message = await HookMessage.read(fromMachine: id, source: report.source, payload: report.payload) {
+                guard !Task.isCancelled else { return }
+                cost = ContinuousClock().measure { receive(message) }
                 if message.decoded.event != nil { lookSoon(afterReportOf: id) }
             }
             // An agent sends a few a second at most. A machine that floods us must not take the main
-            // thread with it.
-            try? await Task.sleep(for: .milliseconds(5))
+            // thread with it, whatever its reports cost.
+            try? await Task.sleep(for: max(.milliseconds(5), cost * 4))
         }
     }
 
     /// No file events come from another machine, but an agent that reports has probably just done
     /// something. Several reports in a row lead to one look.
     func lookSoon(afterReportOf id: Session.ID) {
-        guard remoteSessions[id]?.look == nil else { return }
-        remoteSessions[id]?.look = Task { [weak self] in
+        guard remoteLooks[id] == nil else { return }
+        remoteLooks[id] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
-            remoteSessions[id]?.look = nil
+            remoteLooks[id] = nil
             guard let worktree = workspace.worktree(containing: id), let machine = worktree.path.machineID else { return }
             RemoteFiles.changed(on: machine)
             if gitStatusTargets.contains(worktree.id) { refreshGitStatus(of: [worktree.id], lookingUpPullRequests: false) }
         }
+    }
+
+    /// Whether what a session or a run does carries on while this Mac is asleep or off.
+    func goesOnWithoutThisMac(_ id: UUID) -> Bool {
+        workspace.worktree(containing: id)?.path.isRemote == true
+    }
+
+    /// What the program of a session that isn't shown was last seen doing. Nobody knows whether it
+    /// still is, so ending it should ask.
+    func unseenWork(of session: Session) -> String? {
+        guard remoteSessions[session.id]?.stage != .shown, let last = session.remoteID.flatMap(remoteMachines.lastSeen) else { return nil }
+        if last.asks != nil { return String(localized: "it may be waiting for you") }
+        return last.isWorking ? String(localized: "it may still be working") : nil
     }
 
     /// Runs with every change of a session's status.
@@ -320,6 +368,7 @@ extension AppModel {
             // Both the script's and the agent's launch end like this without the program.
             if exitCode == 127, let session = workspace.session(id: id), scriptSessions[id] == nil, session.agent != .shell {
                 let name = remoteMachines.machine(state.machine)?.name ?? String(localized: "the machine")
+                refreshAgentAvailability(on: state.machine)
                 forgetRemoteID(of: id)
                 eventTasks.removeValue(forKey: id)?.cancel()
                 terminals.removeValue(forKey: id)?.close()
@@ -345,6 +394,16 @@ extension AppModel {
         ensureRunning(id)
     }
 
+    /// Looks for the program of a session that couldn't be shown, and starts one only if it is gone.
+    /// False when there is nothing to look for, or the user wants to start over.
+    func showAgain(_ id: Session.ID, fresh: Bool) -> Bool {
+        let hasProgram = workspace.session(id: id)?.remoteID != nil
+        guard RemoteRetry(hasProgram: hasProgram, failed: launchFailures[id] != nil, fresh: fresh) == .showAgain else { return false }
+        tearDown(id, restarting: true)
+        ensureRunning(id)
+        return true
+    }
+
     // MARK: Ending
 
     /// Ends the session's program, now or once the machine can be reached again.
@@ -368,7 +427,7 @@ extension AppModel {
         guard let state = remoteSessions.removeValue(forKey: id) else { return }
         state.launch?.cancel()
         state.reports?.cancel()
-        state.look?.cancel()
+        remoteLooks.removeValue(forKey: id)?.cancel()
         state.relay?.stop()
     }
 }

@@ -42,6 +42,11 @@ struct ACPJournalTests {
 
     private func contents() throws -> ACPRecording { try #require(ACPJournal.open(at: url)).recording }
 
+    /// Waits for a trim that some append started.
+    private func trimmed(_ journal: ACPJournal) async throws {
+        while journal.isTrimming { try await Task.sleep(for: .milliseconds(1)) }
+    }
+
     private func write(_ entries: [ACPRecording.Entry], to journal: ACPJournal) {
         for entry in entries {
             switch entry {
@@ -171,6 +176,7 @@ struct ACPJournalTests {
                 sent += line.count
                 received += Lines.answer(String(100 + number)).count
             }
+            try await trimmed(journal)
             #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int ?? .max <= limits.size)
         }
         write([.received(Data("half".utf8))], to: journal)
@@ -203,11 +209,37 @@ struct ACPJournalTests {
         await client.shutdown()
     }
 
+    /// It takes seconds for a big file, and whoever appends is the main thread or the agent's output.
+    @Test func nobodyWaitsForATrim() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = try ACPJournal.create(at: url, agent: "a", limits: .init(size: 20_000, kept: 5000))
+        write(Lines.start, to: journal)
+        ACPJournal.trimming.suspend()
+        for number in 0..<400 { write([.received(Lines.text("n\(number) "))], to: journal) }
+        journal.setNote(Data("kept".utf8), for: "note")
+        #expect(journal.isTrimming)
+        ACPJournal.trimming.resume()
+        try await trimmed(journal)
+        write([.received(Lines.text("last"))], to: journal)
+        // Everything from after the trim began is there, and what was dropped is from before.
+        let read = try contents()
+        let text = String(decoding: read.entries.reduce(into: Data()) { if case let .received(bytes) = $1 { $0 += bytes } }, as: UTF8.self)
+        #expect(!read.isComplete && !text.contains(#""n0 ""#) && read.notes.map(\.key) == ["note"])
+        for number in 370..<400 { #expect(text.contains("\"n\(number) \"")) }
+        #expect(text.hasSuffix(String(decoding: Lines.text("last"), as: UTF8.self)))
+        let whole = (Lines.initialized + Lines.sessionOpened).count + (0..<400).reduce(0) { $0 + Lines.text("n\($1) ").count }
+        #expect(read.receivedEnd == UInt64(whole + Lines.text("last").count))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["chat.journal"])
+    }
+
     /// Nothing can be dropped from a single line, so it is given up rather than kept wrong.
-    @Test func anEndlessLineMakesItUseless() throws {
+    @Test func anEndlessLineMakesItUseless() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let journal = try ACPJournal.create(at: url, agent: "a", limits: .init(size: 10_000, kept: 5000))
-        for _ in 0..<100 { #expect(journal.received(Data(repeating: 65, count: 1000))) }
+        for _ in 0..<100 {
+            #expect(journal.received(Data(repeating: 65, count: 1000)))
+            try await trimmed(journal)
+        }
         #expect(ACPJournal.open(at: url) == nil)
         #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int ?? .max < 1000)
     }

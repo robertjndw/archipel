@@ -198,6 +198,24 @@ final class SessionChannel: LinkChannel {
         if case let .lost(error) = end { ready.settle(.failure(error)) } else { ready.settle(.failure(RemoteError.sessionEnded)) }
     }
 
+    /// Whether an exited program's last words can still be asked for, until `release()`.
+    var isHeldAfterExit: Bool {
+        kind == .stdio && state.withLock { $0.exitLink.map { !$0.isClosed } ?? false }
+    }
+
+    /// Call when the machine has forgotten the session. An exited one stays known to its link until
+    /// then, and would for as long as the connection lasts.
+    func release() {
+        let stderr: Promise<Data>? = state.withLock { state in
+            guard state.end != nil else { return nil }
+            state.exitLink?.forget(state.channel)
+            state.exitLink = nil
+            defer { state.stderrWaiter = nil }
+            return state.stderrWaiter
+        }
+        stderr?.settle(.failure(RemoteError.sessionEnded))
+    }
+
     // MARK: From the session
 
     func received(_ frame: Frame, on link: Link) throws(RemoteError) {
@@ -411,6 +429,22 @@ final class SessionChannel: LinkChannel {
             }
             guard let wait else { return }
             try await wait.value()
+        }
+    }
+
+    /// Waits until the session has confirmed all input so far. False when it ends before that.
+    func delivered() async -> Bool {
+        let target = state.withLock { $0.outbox.appended }
+        while true {
+            let (isDelivered, wait): (Bool, Promise<Void>?) = state.withLock { state in
+                if state.outbox.confirmed >= target { return (true, nil) }
+                guard state.end == nil else { return (false, nil) }
+                let waiter = state.roomWaiter ?? Promise<Void>()
+                state.roomWaiter = waiter
+                return (false, waiter)
+            }
+            guard let wait else { return isDelivered }
+            guard (try? await wait.value()) != nil else { return false }
         }
     }
 

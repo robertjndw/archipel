@@ -11,6 +11,7 @@ struct RemoteMachinesSettingsView: View {
     private enum SheetTarget: Identifiable {
         case add
         case edit(Machine)
+        case addresses(Machine)
         case remove(Machine)
         case question(Machine)
 
@@ -18,6 +19,7 @@ struct RemoteMachinesSettingsView: View {
             switch self {
             case .add: "add"
             case .edit(let machine): "edit-\(machine.id)"
+            case .addresses(let machine): "addresses-\(machine.id)"
             case .remove(let machine): "remove-\(machine.id)"
             case .question(let machine): "question-\(machine.id)"
             }
@@ -33,10 +35,11 @@ struct RemoteMachinesSettingsView: View {
                 }
                 ForEach(store.machines) { machine in
                     MachineRow(
-                        machine: machine, phase: store.phase(of: machine.id),
+                        machine: machine, phase: store.phase(of: machine.id), reach: store.reach(of: machine.id),
                         connect: { store.connect(machine) },
                         disconnect: { store.disconnect(machine.id) },
                         edit: { sheet = .edit(machine) },
+                        showAddresses: { sheet = .addresses(machine) },
                         remove: { sheet = .remove(machine) }
                     )
                 }
@@ -56,7 +59,11 @@ struct RemoteMachinesSettingsView: View {
                     model.activeWindow.addRemoteProject(on: machine)
                 }
             case .edit(let machine): EditMachineSheet(store: store, machine: machine)
-            case .remove(let machine): RemoveMachineSheet(store: store, machine: machine)
+            case .addresses(let machine):
+                MachineAddressesSheet(
+                    machineName: machine.name, approvals: model.gitRelay.approvals.filter { $0.machine == machine.id }, remove: model.forgetAddress
+                )
+            case .remove(let machine): RemoveMachineSheet(store: store, machine: machine, projectCount: model.projectCount(on: machine.id))
             case .question(let machine): ConnectMachineSheet(name: machine.name, connection: store.connection(to: machine))
             }
         }
@@ -67,7 +74,10 @@ struct RemoteMachinesSettingsView: View {
     }
 
     private var askingMachine: Machine? {
-        model.remoteMachines.machines.first { model.remoteMachines.connections[$0.id]?.asked != nil }
+        model.remoteMachines.machines.first {
+            guard let connection = model.remoteMachines.connections[$0.id] else { return false }
+            return connection.origin == .settings && connection.asked != nil
+        }
     }
 }
 
@@ -95,9 +105,11 @@ private struct MachinesEmptyState: View {
 private struct MachineRow: View {
     let machine: Machine
     let phase: RemoteMachine.Phase
+    let reach: MachineReach
     let connect: () -> Void
     let disconnect: () -> Void
     let edit: () -> Void
+    let showAddresses: () -> Void
     let remove: () -> Void
 
     var body: some View {
@@ -165,6 +177,8 @@ private struct MachineRow: View {
     @ViewBuilder
     private var menuItems: some View {
         Button("Edit…", action: edit)
+        Button("Approved Addresses…", action: showAddresses)
+            .accessibilityIdentifier("settings.remoteMachines.machine.\(machine.name).addresses")
         Button("Remove…", role: .destructive, action: remove)
     }
 
@@ -172,20 +186,19 @@ private struct MachineRow: View {
         if case .connected = phase { true } else { false }
     }
 
-    private var isBusy: Bool { phase == .connecting || phase == .installing }
+    private var isBusy: Bool { reach == .connecting }
 
     private var isFailed: Bool {
         if case .failed = phase { true } else { false }
     }
 
     private var status: String {
-        switch phase {
-        case .idle: String(localized: "Not connected")
-        case .connecting: String(localized: "Connecting…")
-        case .installing: String(localized: "Copying Archipel's helper…")
-        case .connected(let system): String(localized: "Connected · \(system.summary)")
-        case .waiting: String(localized: "Offline. Archipel keeps trying.")
-        case .failed(let error): error.localizedDescription
+        if case .connected(let system) = phase { return String(localized: "Connected · \(system.summary)") }
+        return switch reach {
+        case .connected, .connecting:
+            phase == .installing ? String(localized: "Copying Archipel's helper…") : String(localized: "Connecting…")
+        case .retrying: String(localized: "Offline. Archipel keeps trying.")
+        case .disconnected(let error): error?.localizedDescription ?? String(localized: "Not connected")
         }
     }
 }
@@ -208,7 +221,7 @@ private func previewMachines() -> [MachineConnection] {
         MachineConnection(.preview("build-server", "build-server"), preview: .connected(.preview(arch: "x86_64"))),
         MachineConnection(.preview("Lab", "lab"), preview: .connecting),
         MachineConnection(.preview("Home", "alex@home.example.com"), preview: .waiting(until: .distantFuture, .timedOut)),
-        MachineConnection(.preview("Old laptop", "alex@10.0.0.12"), preview: .failed(.hostKeyChanged)),
+        MachineConnection(.preview("Old laptop", "alex@10.0.0.12"), preview: .failed(.hostKeyChanged(.preview))),
         MachineConnection(.preview("Spare", "spare"), preview: .idle),
     ]
 }

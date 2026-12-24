@@ -5,7 +5,7 @@ import Foundation
 public enum RemoteError: Error, Equatable, Sendable {
     /// The machine shows another key than the one this Mac knows. Either it was set up again or
     /// something is between it and this Mac. The user is not asked, and it is not retried.
-    case hostKeyChanged
+    case hostKeyChanged(ChangedHostKey?)
     /// The user did not confirm the key of an unknown machine.
     case hostKeyNotAccepted
     case authenticationFailed(String)
@@ -61,12 +61,13 @@ extension RemoteError: LocalizedError {
 
     private var message: String {
         switch self {
-        case .hostKeyChanged:
+        case let .hostKeyChanged(key?): key.message
+        case .hostKeyChanged(nil):
             String(localized: "The machine's key has changed. If you didn't reinstall it, someone may be intercepting the connection. Only remove the old key from known_hosts if you know why it changed.")
         case .hostKeyNotAccepted: String(localized: "The machine's key wasn't confirmed.")
         case let .authenticationFailed(detail): String(localized: "The machine didn't accept the sign-in. \(detail)")
         case .questionUnanswered: String(localized: "ssh asked a question that wasn't answered.")
-        case .needsAnswer: String(localized: "ssh needs something from you to reconnect, such as a password.")
+        case .needsAnswer: String(localized: "ssh needs something from you to reconnect, such as a password or a touch on your security key.")
         case let .sshConfiguration(detail): String(localized: "ssh can't use its configuration. \(detail)")
         case let .unsupportedSystem(found): String(localized: "Archipel doesn't support this system: \(found). It works with Linux and macOS on arm64 and x86_64.")
         case let .helperMissing(platform): String(localized: "This copy of Archipel doesn't include its helper for \(platform).")
@@ -84,6 +85,8 @@ extension RemoteError: LocalizedError {
         case let .refused(code, message):
             switch (code, message) {
             case ("NoSuchSession", _), ("SessionDied", _): String(localized: "The session no longer exists on the machine.")
+            case ("SessionBusy", _): String(localized: "A session on the machine isn't responding.")
+            case ("SpawnTimeout", _): String(localized: "The program didn't start in time. Its folder may be on a disk that doesn't respond.")
             case ("SpawnFailed", _) where message.hasSuffix("NOENT"): String(localized: "The program or folder doesn't exist on the machine.")
             default: String(localized: "The machine reported an error: \(code) \(message)")
             }

@@ -80,7 +80,7 @@ struct RemoteTrashTests {
     @Test func filesOfOneNameTrashedAtOnceAreAllKept() async throws {
         let (machine, files) = try await machine(.other)
         try await machine.sh("for i in 1 2 3 4 5 6 7 8; do mkdir work/$i; for n in a b c d; do echo $i$n > work/$i/$n; done; done")
-        try await withThrowingTaskGroup(of: [URL].self) { group in
+        try await withThrowingTaskGroup(of: [RemoteTrash.Leftover].self) { group in
             for i in 1...8 {
                 group.addTask { try await RemoteTrash.trash(["a", "b", "c", "d"].map { try url("work/\(i)/\($0)", on: machine) }, in: machine.url("work")) }
             }
@@ -95,7 +95,7 @@ struct RemoteTrashTests {
         let (machine, _) = try await machine(.mac, tools: Self.tool("mv", "exit 0"))
         try await machine.sh("echo x > work/a")
         let item = try url("work/a", on: machine)
-        #expect(try await RemoteTrash.trash([item], in: machine.url("work")) == [item])
+        #expect(try await RemoteTrash.trash([item], in: machine.url("work")) == [.init(url: item)])
     }
 
     @Test(arguments: systems) func aLinkIsMovedAndNotFollowed(_ system: System) async throws {
@@ -126,7 +126,7 @@ struct RemoteTrashTests {
         await #expect(throws: RemoteFolderError()) { try await RemoteTrash.trash([elsewhere], in: work) }
         await #expect(throws: RemoteFolderError()) { try await RemoteTrash.trash([URL(filePath: "/tmp/x")], in: work) }
         let items = [try url("work/up/file", on: machine), try url("work/other/file", on: machine)]
-        #expect(try await RemoteTrash.trash(items, in: work) == items)
+        #expect(try await RemoteTrash.trash(items, in: work) == items.map { .init(url: $0) })
         #expect(try await machine.sh("cat file work2/file") == "x\nx\n")
     }
 
@@ -134,14 +134,14 @@ struct RemoteTrashTests {
         let (machine, files) = try await machine(system)
         try await machine.sh("echo x > work/a; echo x > .Trash; echo x > .local")
         let items = [try url("work/a", on: machine), try url("work/gone", on: machine)]
-        #expect(try await RemoteTrash.trash([items[0]], in: machine.url("work")) == [items[0]])
+        #expect(try await RemoteTrash.trash([items[0]], in: machine.url("work")) == [.init(url: items[0])])
         #expect(try await machine.sh("cat work/a") == "x\n")
         try await machine.sh("rm .Trash .local")
         #expect(try await RemoteTrash.trash(items, in: machine.url("work")).isEmpty)
         #expect(try await machine.sh("ls \(files)") == "a\n")
         // A name that is not text comes back from git like this.
         let unreadable = try url("work/caf\u{FFFD}", on: machine)
-        #expect(try await RemoteTrash.trash([unreadable], in: machine.url("work")) == [unreadable])
+        #expect(try await RemoteTrash.trash([unreadable], in: machine.url("work")) == [.init(url: unreadable)])
     }
 
     /// Root may write everywhere, and that is who the containers have.
@@ -149,7 +149,7 @@ struct RemoteTrashTests {
         let (machine, files) = try await machine(system)
         try await machine.sh("mkdir work/locked; echo x > work/locked/a; echo x > work/b; chmod 555 work/locked")
         let items = [try url("work/locked/a", on: machine), try url("work/b", on: machine)]
-        #expect(try await RemoteTrash.trash(items, in: machine.url("work")) == [items[0]])
+        #expect(try await RemoteTrash.trash(items, in: machine.url("work")) == [.init(url: items[0], reason: .notPermitted)])
         #expect(try await machine.sh("cat work/locked/a; ls \(files); chmod 755 work/locked") == "x\nb\n")
     }
 
@@ -169,8 +169,18 @@ struct RemoteTrashTests {
         try await machine.sh("mkdir -p \(folder)/dir; echo small > \(folder)/dir/small; head -c 3000000 /dev/zero > \(folder)/large; ln -s /etc \(folder)/link")
         let root = try #require(RemotePath(machine: machine.id, absolutePath: folder)).url(isDirectory: true)
         let items = try ["dir", "large", "link"].map { try #require(RemotePath(machine: machine.id, absolutePath: folder + "/" + $0)).url(isDirectory: false) }
-        #expect(try await RemoteTrash.trash(items, in: root, skipsFolders: false, copyLimit: 1000) == [items[1]])
+        #expect(try await RemoteTrash.trash(items, in: root, skipsFolders: false, copyLimit: 1000) == [.init(url: items[1], reason: .tooLarge)])
         #expect(try await machine.sh("ls \(folder); cat \(files)/dir/small; readlink \(files)/link; wc -c < \(folder)/large") == "large\nsmall\n/etc\n3000000\n")
+    }
+
+    /// Two file systems, as far as `stat` can tell.
+    @Test(.enabled(if: PretendMachine.container == nil)) func whatIsTooLargeToCopySaysSo() async throws {
+        let (machine, _) = try await machine(.mac, tools: Self.tool("stat", #"case "$3" in */.Trash) echo 1 ;; *) echo 2 ;; esac"#))
+        try await machine.sh("mkdir work/large; head -c 200000 /dev/zero > work/large/file; echo x > work/small")
+        let items = [try url("work/large", on: machine), try url("work/small", on: machine)]
+        let left = try await RemoteTrash.trash(items, in: machine.url("work"), skipsFolders: false, copyLimit: 100)
+        #expect(left == [.init(url: items[0], reason: .tooLarge)])
+        #expect(try await machine.sh("ls work .Trash") == ".Trash:\nsmall\n\nwork:\nlarge\n")
     }
 
     @Test func manyItemsStayWithinWhatOneCommandTakes() async throws {
@@ -183,7 +193,7 @@ struct RemoteTrashTests {
         let folder = try #require(RemotePath(machine: id, absolutePath: "/work"))
         let items = try (0..<2000).map { try #require(RemotePath(machine: id, absolutePath: "/work/" + String(repeating: "ü", count: 50) + "\($0)")).url(isDirectory: false) }
         let left = try await RemoteTrash.trash(items, in: folder.url(isDirectory: true))
-        #expect(left.count == sizes.withLock { $0.count } && left.last == items.last)
+        #expect(left.count == sizes.withLock { $0.count } && left.last?.url == items.last)
         #expect(sizes.withLock { $0.allSatisfy { $0 < 128 << 10 } })
     }
 
