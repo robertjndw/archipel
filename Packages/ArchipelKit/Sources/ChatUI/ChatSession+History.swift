@@ -1,5 +1,6 @@
 import ACPKit
 import Foundation
+import RemoteFolderKit
 
 /// Why a request a chat makes for the app, outside the conversation, was not sent or not
 /// answered. Refusals from the agent itself come through as `ACPError`.
@@ -51,9 +52,14 @@ extension ChatSession {
     /// Throws `ChatSessionRequestError.unsupported` when `canListSessions` is false,
     /// `.timedOut` after the configuration's request time, `CancellationError` when the calling
     /// task is cancelled (the agent is asked to drop the request), and the agent's `ACPError`.
+    ///
+    /// `cwd` is a folder as the app knows it. One that is not on the agent's machine is refused with
+    /// `RemoteFolderError`: the agent would answer for its own folder at that place.
     public func listSessions(cwd: String? = nil, cursor: String? = nil) async throws -> ListSessionsResponse {
         guard canListSessions, let client else { throw ChatSessionRequestError.unsupported }
-        return try await requestOutsideConversation { try await client.listSessions(cwd: cwd, cursor: cursor) }
+        let folder = cwd.map(ChatFolder.init)
+        if let folder, configuration?.folder.isOnSameMachine(as: folder) == false { throw RemoteFolderError() }
+        return try await requestOutsideConversation { try await client.listSessions(cwd: folder?.agentPath, cursor: cursor) }
     }
 
     /// Deletes a conversation from the agent's history. Refuses the conversation this chat has
@@ -105,7 +111,9 @@ extension ChatSession {
     /// `.signInRequired(_, terminalMethods:)`: the agent as this chat starts it, with the method's
     /// arguments appended and its variables set (see `ChatLaunch.forTerminalAuth(_:)`).
     /// `environment` goes on top of the app's own, as for the chat. Run it in the chat's
-    /// working directory; once it exits with status 0, call `retry(afterSignIn: true)`.
+    /// working directory; once it exits with status 0, call `retry(afterSignIn: true)`. For an agent on
+    /// another machine that is a terminal over there, with `machineTerminalArguments` and
+    /// `machineEnvironment`.
     ///
     /// Throws `ChatSessionRequestError.notATerminalMethod` for any other method, and what
     /// resolving the launch throws (`ChatLaunchError`) if this chat never got that far.

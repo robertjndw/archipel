@@ -1,6 +1,7 @@
 import ACPKit
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 
 /// A file or folder of the worktree that an @ in the composer can name.
 struct FileMention: Hashable, Sendable, Identifiable {
@@ -23,7 +24,11 @@ struct FileMention: Hashable, Sendable, Identifiable {
     }
 
     func url(in root: URL) -> URL {
-        root.appending(path: path, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+        // Spelled as `RemotePath` spells it, or it would name nothing.
+        if let place = RemotePath(root), let file = RemotePath(machine: place.machine, absolutePath: (place.absolutePath == "/" ? "" : place.absolutePath) + "/" + path) {
+            return file.url(isDirectory: isDirectory)
+        }
+        return root.appending(path: path, directoryHint: isDirectory ? .isDirectory : .notDirectory)
     }
 }
 
@@ -102,9 +107,10 @@ enum FileMentions {
 
     /// `file` as it is on disk. A listing gives away a folder by its trailing slash, and git
     /// lists a submodule and a link to a folder without one, so the one entry that was chosen is
-    /// looked at before its name goes into the text and its URL into the prompt.
+    /// looked at before its name goes into the text and its URL into the prompt. On another machine
+    /// that would hold up the keystroke, and the slash is all that is lost.
     static func resolved(_ file: FileMention, in root: URL) -> FileMention {
-        guard !file.isDirectory else { return file }
+        guard !file.isDirectory, !root.isRemote else { return file }
         let url = file.url(in: root).resolvingSymlinksInPath()
         guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return file }
         var folder = file
@@ -332,6 +338,12 @@ enum FileMentions {
 
     /// The id a file URL has as a candidate of the worktree at `root`, or nil outside it.
     static func id(of url: URL, in root: URL) -> String? {
+        if root.isRemote {
+            guard let base = RemotePath(root), let file = RemotePath(url), file.machine == base.machine else { return nil }
+            let prefix = base.absolutePath == "/" ? "/" : base.absolutePath + "/"
+            guard file.absolutePath.hasPrefix(prefix), file.absolutePath != prefix else { return nil }
+            return String(file.absolutePath.dropFirst(prefix.count)) + (url.hasDirectoryPath ? "/" : "")
+        }
         var base = root.standardizedFileURL.path(percentEncoded: false)
         if !base.hasSuffix("/") { base += "/" }
         let path = url.standardizedFileURL.path(percentEncoded: false)
@@ -342,6 +354,7 @@ enum FileMentions {
     /// The worktree's files that went along with earlier prompts, as candidate ids, the newest
     /// prompt first: what someone is most likely to mention again.
     static func recentIDs(in items: [ChatItem], root: URL) -> [String] {
+        let folder = ChatFolder(root.path(percentEncoded: false))
         var seen = Set<String>()
         var ids: [String] = []
         for case let .userMessage(message) in items.reversed() {
@@ -351,7 +364,7 @@ enum FileMentions {
                 case let .image(_, _, uri): uri
                 default: nil
                 }
-                guard let url = uri.flatMap(URL.init(string:)), url.isFileURL, let id = id(of: url, in: root) else { continue }
+                guard let url = uri.flatMap(folder.url(ofAgentURI:)), let id = id(of: url, in: root) else { continue }
                 if seen.insert(id).inserted { ids.append(id) }
             }
         }

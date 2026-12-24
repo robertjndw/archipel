@@ -47,7 +47,8 @@ public struct CodexAdapter: AgentAdapter {
             // the app's, so each command fails. Full access means it asks about nothing, which is
             // what `accessModes` steers clear of; here the app's sandbox is the boundary, and the
             // one Codex would add is not available whatever mode is picked.
-            boundedEnvironment: ["INITIAL_AGENT_MODE": "agent-full-access"]
+            boundedEnvironment: ["INITIAL_AGENT_MODE": "agent-full-access"],
+            deviceSignInArguments: ["login", "--device-auth"]
         )
     }
 

@@ -22,7 +22,7 @@ struct UserMessageView: View {
                     AttachmentFlow(items: chips, alignment: .trailing)
                 }
                 if !message.text.isEmpty {
-                    SearchableText(text: message.text)
+                    LongText(text: message.text)
                         .lineSpacing(3)
                         .textSelection(.enabled)
                         .padding(.horizontal, 12)
@@ -171,7 +171,7 @@ struct ThoughtRow: View {
             .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
 
             if isExpanded {
-                SearchableText(text: message.text)
+                LongText(text: message.text)
                     .zoomedFont(.callout)
                     .lineSpacing(3)
                     .foregroundStyle(.secondary)
@@ -194,6 +194,26 @@ struct SearchableText: View {
 
     var body: some View {
         highlight.map { Text($0.apply(to: text)) } ?? Text(verbatim: text)
+    }
+}
+
+/// Plain text of any length, laid out as far as `TextExcerpt` allows until the reader asks for more.
+private struct LongText: View {
+    let text: String
+
+    @State private var pages = 1
+    @Environment(\.textHighlight) private var highlight
+
+    var body: some View {
+        // Find marks its hit in the text as a whole, so all of it has to be there.
+        if highlight?.current?.text != text, let start = TextExcerpt.start(of: text, pages: pages) {
+            VStack(alignment: .leading, spacing: 8) {
+                SearchableText(text: start)
+                ShowMoreButton { pages += 1 }
+            }
+        } else {
+            SearchableText(text: text)
+        }
     }
 }
 

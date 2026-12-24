@@ -1,5 +1,6 @@
 import AgentKit
 import ArchipelCore
+import ChatUI
 import EditorUI
 import SwiftUI
 import RemoteKit
@@ -536,6 +537,11 @@ private struct SessionContent: View {
                     history: model.chatHistory(forSession: sessionID)
                 )
                 .equatable()
+                .overlay {
+                    if let remote = model.remoteSessions[sessionID] {
+                        RemoteSessionLayer(sessionID: sessionID, state: remote, chat: chat)
+                    }
+                }
             } else if let failure = model.launchFailures[sessionID] {
                 ContentUnavailableView {
                     Label("Can't Start", systemImage: "exclamationmark.triangle")
@@ -598,18 +604,30 @@ private struct RemoteSessionLayer: View {
     @Environment(WindowModel.self) private var window
     let sessionID: Session.ID
     let state: RemoteSessionState
+    var chat: ChatSession?
 
     var body: some View {
         let background = model.terminalColors.map { Color($0.background) } ?? .black
-        if state.stage == .connecting {
-            // Says by itself how it went.
-            RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
-                .background(background)
-        } else {
-            RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: background) {
-                connect(reportsFailure: true)
-            } useHere: {
-                model.reclaimRemoteSession(sessionID)
+        ZStack {
+            if let chat {
+                if chat.phase.isStarting, obstacle != nil {
+                    RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
+                        .background(.background)
+                } else {
+                    RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: nil) {
+                        connect(reportsFailure: true)
+                    } useHere: {}
+                }
+            } else if state.stage == .connecting {
+                // Says by itself how it went.
+                RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
+                    .background(background)
+            } else {
+                RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: background) {
+                    connect(reportsFailure: true)
+                } useHere: {
+                    model.reclaimRemoteSession(sessionID)
+                }
             }
         }
     }

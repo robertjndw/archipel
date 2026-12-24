@@ -17,6 +17,10 @@ extension ChatSession {
         public var isReady: Bool {
             if case .ready = self { true } else { false }
         }
+
+        public var isStarting: Bool {
+            if case .starting = self { true } else { false }
+        }
     }
 
     /// What starting is busy with, for the view to describe.
@@ -39,7 +43,9 @@ extension ChatSession {
     public enum Event: Sendable, Equatable {
         /// `.sessionStarted`, `.promptSubmitted`, `.activity` (throttled), `.attentionRequested`
         /// with `.permission` or `.question`, `.turnFinished`, `.turnFailed` and `.processExited`.
-        /// Never sent for history that is being replayed.
+        /// Never sent for history that is being replayed, nor for what an agent did while the app was closed: of that the owner
+        /// hears once how things stand. `.turnInterrupted` comes when a turn from an earlier run
+        /// turns out to be lost with its agent.
         case agent(AgentEvent)
         /// The agent's own session id, sent once the first prompt got an update or a result: an
         /// agent that merely started has no conversation worth resuming. Not sent for the id the
@@ -89,7 +95,8 @@ extension ChatSession {
     public struct Configuration: Sendable {
         /// The agent's name as the user knows it, such as "Claude Code".
         public var agentName: String
-        /// The absolute directory the agent works in.
+        /// The absolute directory the agent works in, as the app knows it: for one on another machine
+        /// the path of its remote URL. `folder` has the name the agent gets.
         public var workingDirectory: String
         /// The agent's session id to restore, or nil to start a new conversation.
         public var existingAgentSessionID: String?
@@ -98,7 +105,15 @@ extension ChatSession {
         /// `ChatLauncher.resolve`; a `ChatLaunchError` becomes a matching `ChatFailure`.
         public var resolveLaunch: @Sendable (_ progress: @escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> ChatLaunch
         /// Starts the process. Defaults to `ChatAgentConnection.spawn`.
-        public var connect: @Sendable (ChatLaunch, _ workingDirectory: String) throws -> ChatAgentConnection
+        public var connect: ChatAgentConnector
+        /// Looks for the agent this chat had in an earlier run of the app, before one is started.
+        /// Nil when there is none to go on with. For an agent that goes on without the app.
+        public var continuation: (@Sendable () async -> ChatContinuation?)?
+        /// Whether the agent's machine can be reached: now, and again with every change. The chat
+        /// waits while it can't, and no clock runs. Nil for an agent on this Mac.
+        public var reachability: (@Sendable () -> AsyncStream<Bool>)?
+        /// Replaces the ways to sign in that the agent names, for when those can't work where it runs.
+        public var signInMethods: (@Sendable ([AuthMethod]) -> [AuthMethod])?
         public var timing: Timing
         /// Lists the working directory's files for @ mentions, as relative paths without what
         /// git ignores. Defaults to asking git. When it throws, as git does outside a repository,
@@ -122,7 +137,7 @@ extension ChatSession {
             existingAgentSessionID: String? = nil,
             clientInfo: Implementation,
             resolveLaunch: @escaping @Sendable (_ progress: @escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> ChatLaunch,
-            connect: @escaping @Sendable (ChatLaunch, _ workingDirectory: String) throws -> ChatAgentConnection = ChatAgentConnection.spawn,
+            connect: @escaping ChatAgentConnector = ChatAgentConnection.spawn,
             timing: Timing = Timing()
         ) {
             self.agentName = agentName
@@ -309,6 +324,8 @@ public struct QueuedPrompt: Sendable, Equatable, Identifiable {
     public let id: UUID
     public var text: String
     public var attachments: [URL]
+    /// What the transcript shows in place of the text.
+    var displayedAs: String?
 
     public init(id: UUID = UUID(), text: String, attachments: [URL] = []) {
         self.id = id

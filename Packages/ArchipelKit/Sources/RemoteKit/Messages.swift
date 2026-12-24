@@ -292,6 +292,11 @@ public struct RemoteSession: Sendable, Identifiable, Equatable {
     public let isOurs: Bool
     /// Number of the oldest output byte the session still has.
     let oldestOutput: UInt64
+    /// Number of the byte after its newest one.
+    let outputEnd: UInt64
+
+    /// What a session holds before its program has to wait, as in the helper.
+    static let outputLimit = 16 << 20
 }
 
 struct SessionList: Decodable {
@@ -348,7 +353,8 @@ struct SessionList: Decodable {
                 isBlocked: container.lenient(.blocked) ?? false,
                 note: tag?.note ?? "",
                 isOurs: tag?.owner == owner,
-                oldestOutput: end - min(held, end)
+                oldestOutput: end - min(held, end),
+                outputEnd: end
             )
         }
     }

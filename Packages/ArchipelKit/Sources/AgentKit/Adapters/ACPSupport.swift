@@ -39,6 +39,9 @@ public struct ACPSupport: Sendable, Equatable {
     /// A JSON object sent as `_meta` when the chat sets up its session, for the same case as
     /// `boundedArguments`: for an agent whose adapter takes the setting only per session.
     public var boundedSessionMeta: String?
+    /// Arguments for the agent's CLI to sign in with a code entered in any browser, for an agent on
+    /// another machine that would otherwise open a browser over there. Nil when it doesn't need that.
+    public var deviceSignInArguments: [String]?
 
     public enum Launch: Sendable, Equatable {
         /// The agent's own CLI speaks ACP when started with these arguments.
@@ -60,7 +63,8 @@ public struct ACPSupport: Sendable, Equatable {
         boundedAccessModes: [AccessLevel: [String]]? = nil,
         boundedArguments: [String] = [],
         boundedEnvironment: [String: String] = [:],
-        boundedSessionMeta: String? = nil
+        boundedSessionMeta: String? = nil,
+        deviceSignInArguments: [String]? = nil
     ) {
         self.registryID = registryID
         self.launch = launch
@@ -73,5 +77,6 @@ public struct ACPSupport: Sendable, Equatable {
         self.boundedArguments = boundedArguments
         self.boundedEnvironment = boundedEnvironment
         self.boundedSessionMeta = boundedSessionMeta
+        self.deviceSignInArguments = deviceSignInArguments
     }
 }

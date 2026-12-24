@@ -204,7 +204,7 @@ struct ChatElicitationTests {
         #expect(harness.session.elicitations.first?.sessionId == nil)
         #expect(harness.session.isAwaitingUser)
 
-        try await waitUntil("the deadline came and held") { harness.session.startDeadlineHolds > 0 }
+        try await waitUntil("the deadline came and held") { harness.session.heldDeadlines > 0 }
         #expect(harness.session.phase == .starting(.connecting))
 
         // The agent finishes on its own: the question goes with the request it was tied to.

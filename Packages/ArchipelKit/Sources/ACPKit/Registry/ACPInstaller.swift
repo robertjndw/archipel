@@ -27,6 +27,13 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
     case localArchiveRejected
     /// Asked for an existing install only, and there is none to return.
     case notInstalled
+    /// The disk of the machine it was to be installed on, or the user's share of it.
+    case machineFull
+    case machineFolderNotWritable(String)
+    /// What arrived on the machine is shorter than what was sent.
+    case transferIncomplete
+    /// The file is there and may not be run, as on a disk mounted that way.
+    case machineForbidsPrograms
 
     public var errorDescription: String? {
         switch self {
@@ -70,6 +77,14 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
             String(localized: "The registry lists a download on this Mac instead of on the web, so it was rejected.")
         case .notInstalled:
             String(localized: "This agent's chat adapter isn't installed.")
+        case .machineFull:
+            String(localized: "There is no space left on the machine.")
+        case .machineFolderNotWritable(let detail):
+            String(localized: "Archipel can't write to its folder in your home folder on the machine. \(detail)")
+        case .transferIncomplete:
+            String(localized: "The program didn't arrive on the machine in full. Try again.")
+        case .machineForbidsPrograms:
+            String(localized: "The machine doesn't allow programs to run from your home folder.")
         }
     }
 }
@@ -127,14 +142,6 @@ public actor ACPInstaller {
         var env: [String: String]?
     }
 
-    private struct InFlight {
-        /// Tells this install apart from a later one for the same version, once it was abandoned.
-        let id: UUID
-        var task: Task<ACPInstalledAgent, any Error>
-        var observers: [UUID: ProgressHandler] = [:]
-        var waiters = 0
-    }
-
     /// What `installRecord` reports about a finished install.
     public struct Record: Sendable, Equatable {
         public var source: ACPInstalledAgent.Source
@@ -147,7 +154,7 @@ public actor ACPInstaller {
     private let session: URLSession
     private let onDownload: @Sendable (URL) async -> Void
     private let npmTimeout: Duration
-    private var inFlight: [String: InFlight] = [:]
+    private let installs = SharedWork<ACPInstalledAgent>()
     /// Versions handed out for a launch in this run, by agent. A chat may be starting or running
     /// one of them, so `removeOtherVersions` leaves them for a later cleanup.
     private var launchedVersions: [String: Set<String>] = [:]
@@ -169,7 +176,7 @@ public actor ACPInstaller {
 
     /// Versions with a completed install, sorted by name.
     public func installedVersions(of agentID: String) -> [String] {
-        guard isSafeComponent(agentID) else { return [] }
+        guard ACPInstallRules.isSafeComponent(agentID) else { return [] }
         let directory = root.appendingPathComponent(agentID)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         return names
@@ -182,7 +189,7 @@ public actor ACPInstaller {
     /// Versions installed or returned with `forLaunch` in this run stay, since a chat may be using
     /// one; a later update removes them.
     public func removeOtherVersions(of agentID: String, keeping version: String) {
-        guard isSafeComponent(agentID) else { return }
+        guard ACPInstallRules.isSafeComponent(agentID) else { return }
         let directory = root.appendingPathComponent(agentID)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         let launched = launchedVersions[agentID] ?? []
@@ -193,7 +200,7 @@ public actor ACPInstaller {
 
     /// How a completed install of `version` came about, nil when there is none.
     public func installRecord(of agentID: String, version: String) -> Record? {
-        guard isSafeComponent(agentID), isSafeComponent(version),
+        guard ACPInstallRules.isSafeComponent(agentID), ACPInstallRules.isSafeComponent(version),
               let marker = readMarker(in: root.appendingPathComponent(agentID).appendingPathComponent(version))
         else { return nil }
         return Record(source: marker.package == nil ? .binary : .npmPackage, checksumVerified: marker.checksumVerified)
@@ -225,9 +232,9 @@ public actor ACPInstaller {
         guard case .binary(let archive, let cmd, let args, let env, let sha256) = distribution else {
             throw ACPInstallError.notBinaryDistribution
         }
-        guard isSafeComponent(agentID) else { throw ACPInstallError.invalidIdentifier(agentID) }
-        guard isSafeComponent(version) else { throw ACPInstallError.invalidIdentifier(version) }
-        try validate(cmd: cmd)
+        guard ACPInstallRules.isSafeComponent(agentID) else { throw ACPInstallError.invalidIdentifier(agentID) }
+        guard ACPInstallRules.isSafeComponent(version) else { throw ACPInstallError.invalidIdentifier(version) }
+        try ACPInstallRules.validate(cmd: cmd)
 
         let directory = root.appendingPathComponent(agentID).appendingPathComponent(version)
         if let existing = installed(at: directory, version: version, cmd: cmd, args: args, env: env) {
@@ -236,16 +243,12 @@ public actor ACPInstaller {
         }
         guard !existingOnly else { throw ACPInstallError.notInstalled }
 
-        // The program is run as the user, so it must not come over a connection anyone on the
-        // network could rewrite. A checksum does not cover this: the registry may not offer one.
-        if archive.isFileURL {
-            guard allowsFileArchives else { throw ACPInstallError.localArchiveRejected }
-        } else if archive.scheme != "https" {
-            throw ACPInstallError.downloadFailed(String(localized: "the registry lists an insecure download address"))
-        }
+        try checkSource(archive, allowsFiles: allowsFileArchives)
 
-        let installed = try await coalesced(key: "\(agentID)/\(version)", progress: progress) { report in
-            try await self.doInstall(
+        let installed = try await installs.value(for: "\(agentID)/\(version)", progress: progress) { report in
+            // The one that was running when this caller looked may be done by now.
+            if let existing = await self.installed(at: directory, version: version, cmd: cmd, args: args, env: env) { return existing }
+            return try await self.doInstall(
                 agentID: agentID, version: version, archive: archive, cmd: cmd, args: args,
                 env: env, sha256: sha256, progress: report
             )
@@ -254,86 +257,58 @@ public actor ACPInstaller {
         return installed
     }
 
-    /// Runs `work` once for any number of callers asking for the same `key` at the same time.
-    ///
-    /// A caller whose task is cancelled stops waiting at once and gets `CancellationError`; the
-    /// others still get the result. Only when the last caller is gone is the install itself
-    /// cancelled, which stops its download or its npm process, and a later caller starts afresh.
-    private func coalesced(
-        key: String,
-        progress: ProgressHandler?,
-        work: @escaping @Sendable (@escaping ProgressHandler) async throws -> ACPInstalledAgent
-    ) async throws -> ACPInstalledAgent {
-        let observerID = UUID()
-        if inFlight[key] == nil {
-            let id = UUID()
-            let task = Task {
-                try await self.perform(key: key, id: id, work: work)
-            }
-            inFlight[key] = InFlight(id: id, task: task)
+    /// The program is run as the user, so it must not come over a connection anyone on the network
+    /// could rewrite. A checksum does not cover this: the registry may not offer one.
+    private func checkSource(_ archive: URL, allowsFiles: Bool) throws {
+        if archive.isFileURL {
+            guard allowsFiles else { throw ACPInstallError.localArchiveRejected }
+        } else if archive.scheme != "https" {
+            throw ACPInstallError.downloadFailed(String(localized: "the registry lists an insecure download address"))
         }
-        guard var flight = inFlight[key] else { throw ACPInstallError.installFailed(String(localized: "install vanished")) }
-        flight.waiters += 1
-        if let progress { flight.observers[observerID] = progress }
-        inFlight[key] = flight
-        defer { leave(key: key, id: flight.id, observer: observerID) }
-        return try await waitCancellably(for: flight.task)
     }
 
     /// How many callers wait on the install of this version, for tests.
-    func waiterCount(agentID: String, version: String) -> Int {
-        inFlight["\(agentID)/\(version)"]?.waiters ?? 0
-    }
-
-    private func leave(key: String, id: UUID, observer: UUID) {
-        // Gone or replaced: the install finished, and `perform` already let go of it.
-        guard var flight = inFlight[key], flight.id == id else { return }
-        flight.observers[observer] = nil
-        flight.waiters -= 1
-        if flight.waiters > 0 {
-            inFlight[key] = flight
-        } else {
-            flight.task.cancel()
-            inFlight[key] = nil
-        }
-    }
-
-    private func perform(
-        key: String,
-        id: UUID,
-        work: @Sendable (@escaping ProgressHandler) async throws -> ACPInstalledAgent
-    ) async throws -> ACPInstalledAgent {
-        defer { if inFlight[key]?.id == id { inFlight[key] = nil } }
-        let report: ProgressHandler = { [weak self] fraction in
-            await self?.broadcast(key: key, fraction)
-        }
-        return try await work(report)
-    }
-
-    private func broadcast(key: String, _ fraction: Double) async {
-        for observer in inFlight[key]?.observers.values ?? [:].values {
-            await observer(fraction)
-        }
+    func waiterCount(agentID: String, version: String) async -> Int {
+        await installs.waiterCount(for: "\(agentID)/\(version)")
     }
 
     private func doInstall(
         agentID: String, version: String, archive: URL, cmd: String, args: [String],
         env: [String: String], sha256: String?, progress: @escaping ProgressHandler
     ) async throws -> ACPInstalledAgent {
-        let fileManager = FileManager.default
-        let agentDirectory = root.appendingPathComponent(agentID)
-        let finalDirectory = agentDirectory.appendingPathComponent(version)
-        sweepStaleStaging(in: agentDirectory)
+        let finalDirectory = root.appendingPathComponent(agentID).appendingPathComponent(version)
+        let staging = try makeStaging(agentID: agentID)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let (content, verified) = try await fetch(archive, cmd: cmd, sha256: sha256, into: staging, progress: progress)
+        await clearQuarantine(content)
 
+        try commit(content, to: finalDirectory, marker: Marker(checksumVerified: verified, package: nil, cmd: cmd, args: args, env: env))
+
+        guard let result = installed(at: finalDirectory, version: version, cmd: cmd, args: args, env: env) else {
+            throw ACPInstallError.executableMissing(cmd)
+        }
+        await progress(1)
+        return result
+    }
+
+    private func makeStaging(agentID: String) throws -> URL {
+        let agentDirectory = root.appendingPathComponent(agentID)
+        sweepStaleStaging(in: agentDirectory)
         // Dot-prefixed so listings and cleanup never mistake it for a version.
         let staging = agentDirectory.appendingPathComponent(".staging-\(UUID().uuidString)")
         do {
-            try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         } catch {
             throw ACPInstallError.installFailed(error.localizedDescription)
         }
-        defer { try? fileManager.removeItem(at: staging) }
+        return staging
+    }
 
+    /// Downloads, checks and unpacks `archive` inside `staging`.
+    private func fetch(
+        _ archive: URL, cmd: String, sha256: String?, into staging: URL, progress: @escaping ProgressHandler
+    ) async throws -> (content: URL, isVerified: Bool) {
+        let fileManager = FileManager.default
         let downloaded = staging.appendingPathComponent("download")
         await onDownload(archive)
         try await download(archive, to: downloaded, progress: progress)
@@ -358,15 +333,56 @@ public actor ACPInstaller {
         guard siblings == ["content"] else { throw ACPInstallError.unsafeArchive }
         let stagedExecutable = try resolveExecutable(in: content, cmd: cmd)
         try makeExecutable(stagedExecutable)
-        await clearQuarantine(content)
+        return (content, verified)
+    }
 
-        try commit(content, to: finalDirectory, marker: Marker(checksumVerified: verified, package: nil, cmd: cmd, args: args, env: env))
+    // MARK: For another machine
 
-        guard let result = installed(at: finalDirectory, version: version, cmd: cmd, args: args, env: env) else {
-            throw ACPInstallError.executableMissing(cmd)
+    /// A program that was downloaded and checked here, packed again to be sent somewhere else.
+    final class Parcel: Sendable {
+        let archive: Data
+        let isVerified: Bool
+        private let staging: URL
+
+        fileprivate init(archive: Data, isVerified: Bool, staging: URL) {
+            self.archive = archive
+            self.isVerified = isVerified
+            self.staging = staging
         }
-        await progress(1)
-        return result
+
+        deinit { try? FileManager.default.removeItem(at: staging) }
+    }
+
+    /// Downloads a `.binary` distribution for some other machine. Everything `install` checks about an
+    /// archive is checked here, and what goes on is always a `.tar.gz`, which any system can unpack
+    /// without a program it may lack. Those for Linux are that already, and at 200 MB packing one again
+    /// takes longer than the download.
+    func pack(
+        agentID: String, distribution: ACPDistribution, allowsFileArchives: Bool, progress: @escaping ProgressHandler
+    ) async throws -> Parcel {
+        guard case .binary(let archive, let cmd, _, _, let sha256) = distribution else { throw ACPInstallError.notBinaryDistribution }
+        guard ACPInstallRules.isSafeComponent(agentID) else { throw ACPInstallError.invalidIdentifier(agentID) }
+        try ACPInstallRules.validate(cmd: cmd)
+        try checkSource(archive, allowsFiles: allowsFileArchives)
+        let staging = try makeStaging(agentID: agentID)
+        do {
+            let (content, verified) = try await fetch(archive, cmd: cmd, sha256: sha256, into: staging, progress: progress)
+            var packed = staging.appendingPathComponent("download")
+            if ![".tar.gz", ".tgz"].contains(where: archive.lastPathComponent.lowercased().hasSuffix) {
+                packed = staging.appendingPathComponent("packed.tar.gz")
+                // Without the first options it would tell the machine the user's name on this Mac, and
+                // leave a `._` file for every attribute.
+                try await Self.run("/usr/bin/tar", [
+                    "--no-mac-metadata", "--no-xattrs", "--no-acls", "--no-fflags", "--uid", "0", "--gid", "0", "--uname", "", "--gname", "",
+                    "--options", "gzip:compression-level=1", "-czf", packed.path, "-C", content.path, ".",
+                ])
+            }
+            try? FileManager.default.removeItem(at: staging.appendingPathComponent("unpack"))
+            return Parcel(archive: try Data(contentsOf: packed, options: .alwaysMapped), isVerified: verified, staging: staging)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
     }
 
     // MARK: Package install
@@ -389,9 +405,9 @@ public actor ACPInstaller {
         guard case .npx(let package, let args, let env) = distribution else {
             throw ACPInstallError.notPackageDistribution
         }
-        guard isSafeComponent(agentID) else { throw ACPInstallError.invalidIdentifier(agentID) }
-        guard isSafeComponent(version) else { throw ACPInstallError.invalidIdentifier(version) }
-        guard let name = Self.packageName(ofSpec: package) else { throw ACPInstallError.invalidPackageSpec(package) }
+        guard ACPInstallRules.isSafeComponent(agentID) else { throw ACPInstallError.invalidIdentifier(agentID) }
+        guard ACPInstallRules.isSafeComponent(version) else { throw ACPInstallError.invalidIdentifier(version) }
+        guard let name = ACPInstallRules.packageName(ofSpec: package) else { throw ACPInstallError.invalidPackageSpec(package) }
 
         // Explicit directory flag: URLs compare unequal otherwise, depending on whether the path existed yet.
         let directory = root.appendingPathComponent(agentID).appendingPathComponent(version, isDirectory: true)
@@ -407,27 +423,17 @@ public actor ACPInstaller {
         }
 
         let timeout = npmTimeout
-        let installed = try await coalesced(key: "\(agentID)/\(version)", progress: progress) { report in
-            try await self.doInstallPackage(
+        let installed = try await installs.value(for: "\(agentID)/\(version)", progress: progress) { report in
+            if let existing = await self.installedPackage(
+                at: directory, version: version, package: package, name: name, args: args, env: env, node: tools.node
+            ) { return existing }
+            return try await self.doInstallPackage(
                 agentID: agentID, version: version, package: package, name: name,
                 args: args, env: env, tools: tools, timeout: timeout, progress: report
             )
         }
         if forLaunch { noteLaunch(of: agentID, version: version) }
         return installed
-    }
-
-    /// The package name of an exact, registry-hosted npm spec such as `@scope/name@1.2.3`, or nil
-    /// for anything else. Deliberately narrow: the spec is handed to npm, and a tampered registry
-    /// must not be able to smuggle in a URL, a path, a git source, a version range or a flag.
-    static func packageName(ofSpec spec: String) -> String? {
-        let name = "[A-Za-z0-9][A-Za-z0-9._~-]*"
-        let pattern = "^((?:@\(name)/)?\(name))@[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
-        guard let expression = try? NSRegularExpression(pattern: pattern),
-              let match = expression.firstMatch(in: spec, range: NSRange(spec.startIndex..., in: spec)),
-              let range = Range(match.range(at: 1), in: spec)
-        else { return nil }
-        return String(spec[range])
     }
 
     private func doInstallPackage(
@@ -507,29 +513,7 @@ public actor ACPInstaller {
               let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "its package.json is missing or unreadable")) }
 
-        let relative: String
-        switch manifest["bin"] {
-        case let single as String:
-            relative = single
-        case let table as [String: String]:
-            let unscoped = String(name.split(separator: "/").last ?? Substring(name))
-            if let match = table[unscoped] {
-                relative = match
-            } else if table.count == 1, let only = table.values.first {
-                relative = only
-            } else if table.isEmpty {
-                throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "it declares no bin"))
-            } else {
-                let keys = table.keys.sorted().joined(separator: ", ")
-                throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "it declares several bins (\(keys)) and none is named \"\(unscoped)\""))
-            }
-        default:
-            throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "it declares no bin"))
-        }
-        guard !relative.isEmpty, !relative.contains("\0") else {
-            throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "its bin path is empty"))
-        }
-
+        let relative = try ACPInstallRules.bin(in: manifest, package: name)
         let candidate = packageDirectory.appendingPathComponent(relative)
         guard FileManager.default.fileExists(atPath: candidate.path) else {
             throw ACPInstallError.noRunnableBin(package: name, reason: String(localized: "its bin \"\(relative)\" does not exist"))
@@ -560,20 +544,6 @@ public actor ACPInstaller {
 
     // MARK: Checks
 
-    private func isSafeComponent(_ value: String) -> Bool {
-        !value.isEmpty && value != "." && value != ".." && !value.hasPrefix(".")
-            && !value.contains("/") && !value.contains("\0")
-    }
-
-    /// Rejects absolute paths and any `..` segment up front; the symlink-resolved check after
-    /// unpacking covers what a lexical test cannot.
-    private func validate(cmd: String) throws {
-        let parts = cmd.split(separator: "/", omittingEmptySubsequences: false)
-        if cmd.isEmpty || cmd.hasPrefix("/") || cmd.hasPrefix("~") || cmd.contains("\0") || parts.contains("..") {
-            throw ACPInstallError.invalidCommand(cmd)
-        }
-    }
-
     private func readMarker(in directory: URL) -> Marker? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent(Self.markerName)) else { return nil }
         return try? JSONDecoder().decode(Marker.self, from: data)
@@ -596,7 +566,7 @@ public actor ACPInstaller {
     }
 
     private func resolveExecutable(in directory: URL, cmd: String) throws -> URL {
-        try validate(cmd: cmd)
+        try ACPInstallRules.validate(cmd: cmd)
         let candidate = directory.appendingPathComponent(cmd)
         guard FileManager.default.fileExists(atPath: candidate.path) else {
             throw ACPInstallError.executableMissing(cmd)

@@ -17,6 +17,31 @@ public enum RemoteLoginShell {
         return ["/bin/sh", "-c", script(isInteractive: isInteractive), "archipel", line]
     }
 
+    /// `argv` for a program that is talked to over stdin and stdout, where a greeting in a startup file
+    /// would end up in the middle of its first message. Here the login shell only says what its
+    /// environment is, and the program is started from outside of it. Nothing that startup files print
+    /// gets through, not to stderr either, which is there to say why the program failed.
+    ///
+    /// Not by keeping the two aside as further file descriptors: bash closes those when it is a login
+    /// shell in some builds, macOS's among them.
+    public static func pipedArgv(_ argv: [String], isInteractive: Bool = true) -> [String] {
+        // By a shell for a shell, so it is quoted right. The marker is escaped as in `locate`.
+        let line = "exec /bin/sh -c " + quoted(#"printf '\001archipel\001'; export -p"#)
+        return ["/bin/sh", "-c", adoptEnvironment + start, "archipel", script(isInteractive: isInteractive), line] + argv
+    }
+
+    /// Without an answer the program still starts, with what ssh gave it. The folder stays the one it is
+    /// to run in, whatever a startup file changed to.
+    private static let adoptEnvironment = #"""
+        archipel_folder=$PWD
+        archipel_mark=$(printf '\001archipel\001')
+        archipel_env=$(/bin/sh -c "$1" archipel "$2" </dev/null 2>/dev/null)
+        shift 2
+        case $archipel_env in *"$archipel_mark"*) eval "${archipel_env##*"$archipel_mark"}" ;; esac
+        PWD=$archipel_folder
+
+        """#
+
     /// Has the login shell run the line in `$1`.
     ///
     /// - The line is not passed on in words of its own: nvm and others look at `$@` when a startup

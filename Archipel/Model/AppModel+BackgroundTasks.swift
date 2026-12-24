@@ -59,6 +59,9 @@ extension AppModel {
         // Only the transcript is compared with what was started, and a machine's isn't here.
         let isHere = !goesOnWithoutThisMac(id)
         switch event {
+        // A chat's turn comes without a list.
+        case .turnFinished(_, _, nil) where !isHere:
+            taskWatches[id]?.listedAt = .now
         case .turnFinished(_, _, .some):
             taskWatches[id, default: BackgroundTaskWatch()].listedAt = .now
             taskWatches[id]?.handled = []
@@ -159,7 +162,13 @@ extension AppModel {
         let (servers, ended) = await Task.detached(priority: .utility) { activity.tasksToGiveUp(quietSince: quietSince, now: now) }.value
         guard self.activity(for: id) == activity, taskWatches[id]?.listedAt == watch.listedAt else { return }
         if !servers.isEmpty { apply(.backgroundTasksAreServers(servers), to: id) }
-        if !ended.isEmpty { apply(.backgroundTasksEnded(ended), to: id) }
+        guard !ended.isEmpty else { return }
+        if let chat = chats[id] {
+            // It would list them again otherwise.
+            chat.backgroundTasksEnded(ended.map { TaskEnd(id: $0, date: .now, wasStopped: true) })
+        } else {
+            apply(.backgroundTasksEnded(ended), to: id)
+        }
     }
 
     private func lookAtTasks(of held: [Session.ID]) async {

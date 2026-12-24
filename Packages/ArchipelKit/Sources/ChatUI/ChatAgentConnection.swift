@@ -2,13 +2,27 @@ import ACPKit
 import Foundation
 import RemoteFolderKit
 
+/// Starts an agent. Runs on the caller's actor, so starting one on this Mac happens in a single step
+/// that quitting can't get in the middle of. Has to notice cancellation: it can wait for a machine for
+/// as long as that is offline. Ends any other agent this chat still has before it starts one.
+public typealias ChatAgentConnector = nonisolated(nonsending) @Sendable (ChatLaunch, _ workingDirectory: String) async throws -> ChatAgentConnection
+
 /// A started agent: the pipe to it, plus what a chat needs from the process behind it.
 public struct ChatAgentConnection: Sendable {
+    let id = UUID()
     public var transport: any ACPTransport
-    /// The end of the agent's stderr, for failure messages.
+    /// The end of the agent's stderr, for failure messages, as far as it is known here.
     public var stderrText: @Sendable () -> String
-    /// Stops the process without waiting, for app quit.
+    /// Brings `stderrText` up to date, within a moment. Nil for an agent on this Mac, whose stderr is
+    /// always known.
+    public var readStderr: (@Sendable () async -> Void)?
+    /// Ends the agent without waiting.
     public var terminateNow: @Sendable () -> Void
+    /// Lets go of an agent that goes on without the app, without waiting. Nil for one that has to
+    /// end with it.
+    public var letGo: (@Sendable () -> Void)?
+    /// Where the chat keeps what the next run needs to go on with this agent.
+    public var journal: ACPJournal?
     /// Waits up to the given time for the process to exit; false when it is still running then.
     public var waitForExit: @Sendable (Duration) async -> Bool
     /// Whether the process is known to have exited, after which `terminateNow` has nothing left
@@ -20,14 +34,20 @@ public struct ChatAgentConnection: Sendable {
     public init(
         transport: any ACPTransport,
         stderrText: @escaping @Sendable () -> String = { "" },
+        readStderr: (@Sendable () async -> Void)? = nil,
         terminateNow: @escaping @Sendable () -> Void = {},
+        letGo: (@Sendable () -> Void)? = nil,
+        journal: ACPJournal? = nil,
         waitForExit: @escaping @Sendable (Duration) async -> Bool = { _ in true },
         hasExited: @escaping @Sendable () -> Bool = { false },
         processID: Int32? = nil
     ) {
         self.transport = transport
         self.stderrText = stderrText
+        self.readStderr = readStderr
         self.terminateNow = terminateNow
+        self.letGo = letGo
+        self.journal = journal
         self.waitForExit = waitForExit
         self.hasExited = hasExited
         self.processID = processID
@@ -64,6 +84,32 @@ public struct ChatAgentConnection: Sendable {
     }
 }
 
+/// An agent from an earlier run of the app that may still be at work.
+public struct ChatContinuation: Sendable {
+    /// Everything said with it so far.
+    public var recording: ACPRecording
+    /// Where `recording` came from and goes on.
+    public var journal: ACPJournal
+    /// Takes the agent up again where the recording ends. `backlog` is how much it has said since.
+    /// Waits while its machine is offline, and while the agent is there and doesn't answer, which it
+    /// tells `onSilence` each time. Throws when it is gone or can't be gone on with.
+    public var attach: @Sendable (_ onSilence: @escaping @MainActor @Sendable (any Error) -> Void) async throws -> (connection: ChatAgentConnection, backlog: Int)
+    /// Ends the agent instead, without waiting.
+    public var end: @Sendable () -> Void
+
+    public init(
+        recording: ACPRecording,
+        journal: ACPJournal,
+        attach: @escaping @Sendable (_ onSilence: @escaping @MainActor @Sendable (any Error) -> Void) async throws -> (connection: ChatAgentConnection, backlog: Int),
+        end: @escaping @Sendable () -> Void
+    ) {
+        self.recording = recording
+        self.journal = journal
+        self.attach = attach
+        self.end = end
+    }
+}
+
 extension ChatAgentConnection {
     /// The last lines of the agent's stderr, or nil when it printed nothing.
     func stderrTail(maxLines: Int = 12, maxCharacters: Int = 2000) -> String? {
@@ -93,22 +139,35 @@ extension ChatAgentConnection {
 final class AgentProcessRegistry {
     static let shared = AgentProcessRegistry()
 
-    private var entries: [(owner: UUID, connection: ChatAgentConnection)] = []
+    /// `isEnding` once the chat decided that the agent goes, so that quitting in the middle of it
+    /// doesn't leave one running.
+    private var entries: [(owner: UUID, connection: ChatAgentConnection, isEnding: Bool)] = []
 
     func register(_ connection: ChatAgentConnection, owner: UUID) {
         pruneExited()
-        entries.append((owner, connection))
+        entries.append((owner, connection, false))
     }
 
-    /// Signals every process `owner` started that may still be running.
+    func markEnding(_ connection: ChatAgentConnection?) {
+        guard let index = entries.firstIndex(where: { $0.connection.id == connection?.id }) else { return }
+        entries[index].isEnding = true
+    }
+
+    /// For app quit: signals every process `owner` started that may still be running, and lets go
+    /// of those that go on without the app.
     func terminate(owner: UUID) {
-        pruneExited()
-        for entry in entries where entry.owner == owner { entry.connection.terminateNow() }
+        leave { $0 == owner }
     }
 
     func terminateAll() {
+        leave { _ in true }
+    }
+
+    private func leave(_ isMeant: (UUID) -> Bool) {
         pruneExited()
-        for entry in entries { entry.connection.terminateNow() }
+        for entry in entries where isMeant(entry.owner) {
+            if let letGo = entry.connection.letGo, !entry.isEnding { letGo() } else { entry.connection.terminateNow() }
+        }
     }
 
     /// How many processes are held, for tests.

@@ -3,6 +3,7 @@ import AgentKit
 import AppKit
 import ArchipelCore
 import ChatUI
+import EditorUI
 import TerminalKit
 
 /// Where chat agents come from: the registry index and the adapters installed from it. One of each
@@ -10,6 +11,8 @@ import TerminalKit
 struct ChatAgentSources {
     let registry: ACPRegistryStore
     let installer: ACPInstaller
+    /// The same for the machines agents run on.
+    let remoteInstaller: ACPRemoteInstaller
 
     /// `ARCHIPEL_ACP_REGISTRY` replaces the registry's address, so UI tests can serve a `file://`
     /// index with stub agents instead of reaching the network. Never in a release build: whoever
@@ -25,6 +28,7 @@ struct ChatAgentSources {
             indexURL: override ?? ACPRegistryStore.defaultIndexURL
         )
         installer = ACPInstaller(root: support.appending(path: "acp-agents", directoryHint: .isDirectory))
+        remoteInstaller = ACPRemoteInstaller(downloads: installer)
     }
 }
 
@@ -167,11 +171,13 @@ extension AppModel {
         )
     }
 
-    private func receive(_ event: ChatSession.Event, for id: Session.ID) {
+    func receive(_ event: ChatSession.Event, for id: Session.ID) {
         guard let session = workspace.session(id: id) else { return }
+        // What an agent offers and has used up there says nothing about the one here.
+        let isRemote = remoteSessions[id] != nil
         switch event {
         case .agent(let event):
-            if event == .sessionStarted, let chat = chats[id] {
+            if !isRemote, event == .sessionStarted, let chat = chats[id] {
                 modelCatalogs.remember(chat.controls, for: session.agent.rawValue)
                 chatFacts.remember(chat.agentCapabilities, for: session.agent.rawValue)
             }
@@ -184,7 +190,7 @@ extension AppModel {
             }
             // The chat's agent writes the same logs as the CLI.
             switch event {
-            case .turnFinished, .turnFailed: refreshUsage(of: session.agent.adapter)
+            case .turnFinished, .turnFailed: if !isRemote { refreshUsage(of: session.agent.adapter) }
             default: break
             }
             if event == .sessionStarted, let chat = chats[id], let prompt = initialPrompts.removeValue(forKey: id) {
@@ -296,6 +302,7 @@ extension AppModel {
     /// conversation exists, and then the other side starts a new one.
     func setInterface(_ interface: SessionInterface, for id: Session.ID) {
         guard canSwitchInterface(id), workspace.session(id: id)?.effectiveInterface != interface else { return }
+        forgetRemoteProgram(of: id)
         tearDown(id, restarting: true)
         mutate { $0.updateSession(id: id) { $0.interface = interface } }
         ensureRunning(id)
@@ -303,11 +310,23 @@ extension AppModel {
 
     // MARK: Links
 
+    /// Opens what an agent on another machine linked to, at the line it named, as a link to a file of
+    /// this Mac does.
+    func openRemoteFile(_ url: URL, at position: MarkdownFilePosition?, in worktreeID: Worktree.ID) {
+        // Asked before opening, see `openSessionLink`.
+        if let position { EditorReveal.request(url, line: position.line, column: position.column) }
+        openFile(url, in: worktreeID, preview: true)
+    }
+
     /// A link in a chat reply. Agent output is untrusted, and stricter rules than the terminal's
     /// apply, because Markdown hides where a link really goes: folders, apps and anything that
     /// runs are only shown in Finder, never opened. Option flips where a file or web page opens,
     /// like ⌘⌥-click in a terminal.
     func openChatLink(_ url: URL, from sessionID: Session.ID) {
+        if let worktree = workspace.worktree(containing: sessionID), worktree.path.isRemote,
+           let file = ChatLinkPolicy.remoteFile(for: url, in: ChatFolder(worktree.path.path(percentEncoded: false))) {
+            return openRemoteFile(file.url, at: file.position, in: worktree.id)
+        }
         // Ahead of the policy, which looks the file up to decide.
         if url.isFileURL, !canReachFiles(ofWorktree: workspace.worktree(containing: sessionID)?.id) { return }
         let alternate = NSEvent.modifierFlags.contains(.option)
