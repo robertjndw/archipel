@@ -41,10 +41,11 @@ pub const Replay = struct {
     }
 
     /// An older offset than the last one is fine and does nothing.
-    pub fn ack(self: *Replay, offset: u64) error{OutOfRange}!void {
+    pub fn ack(self: *Replay, gpa: Allocator, offset: u64) error{OutOfRange}!void {
         if (offset > self.end()) return error.OutOfRange;
         if (offset <= self.base) return;
         self.held.consume(@intCast(offset - self.base));
+        self.held.trim(gpa);
         self.base = offset;
     }
 };
@@ -73,12 +74,12 @@ test "replays from the confirmed offset only" {
     defer r.deinit(gpa);
     try r.append(gpa, "0123456789");
     try testing.expectEqualStrings("456789", try r.from(4));
-    try r.ack(4);
+    try r.ack(gpa, 4);
     try testing.expectEqualStrings("456789", try r.from(4));
     try testing.expectError(error.OutOfRange, r.from(3));
     try testing.expectError(error.OutOfRange, r.from(11));
-    try testing.expectError(error.OutOfRange, r.ack(11));
-    try r.ack(2);
+    try testing.expectError(error.OutOfRange, r.ack(gpa, 11));
+    try r.ack(gpa, 2);
     try testing.expectEqual(4, r.base);
     try testing.expectEqualStrings("", try r.from(10));
 }
@@ -89,10 +90,23 @@ test "a full buffer leaves no room until something is confirmed" {
     defer r.deinit(gpa);
     try r.append(gpa, "abcdefgh");
     try testing.expectEqual(0, r.room());
-    try r.ack(3);
+    try r.ack(gpa, 3);
     try testing.expectEqual(3, r.room());
     try r.append(gpa, "ijk");
     try testing.expectEqualStrings("defghijk", try r.from(3));
+}
+
+test "a confirmed burst does not stay in memory" {
+    const gpa = testing.allocator;
+    var r: Replay = .{ .limit = 1 << 20 };
+    defer r.deinit(gpa);
+    const burst = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(burst);
+    try r.append(gpa, burst);
+    try r.ack(gpa, r.end());
+    try testing.expect(r.held.list.capacity <= 4 * 1024);
+    try r.append(gpa, "go on");
+    try testing.expectEqualStrings("go on", try r.from(1 << 20));
 }
 
 test "random kills lose and repeat nothing" {
@@ -131,7 +145,7 @@ test "random kills lose and repeat nothing" {
                 try testing.expectEqual(@as(u8, @truncate(received *% 31)), b);
                 received += 1;
             }
-            if (random.boolean()) try r.ack(received);
+            if (random.boolean()) try r.ack(gpa, received);
         }
     }
 }

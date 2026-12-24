@@ -183,7 +183,7 @@ extension ChatSession {
         }
         agentProcesses.register(connection, owner: agentProcessOwner)
         journal = connection.journal
-        let client = ACPClient(transport: connection.transport)
+        let client = ACPClient(transport: connection.transport, limits: clientLimits)
         let inbox = EventInbox()
         self.client = client
         self.connection = connection
@@ -264,7 +264,7 @@ extension ChatSession {
                 // retry would be shown twice otherwise.
                 let previous = transcript
                 transcriptBeforeLoad = previous
-                transcript = ChatTranscript()
+                transcript = newTranscript()
                 isReplayPending = true
                 do {
                     let setup = try await withDeadline(timing.loadSession, launchID: launchID) {
@@ -276,7 +276,7 @@ extension ChatSession {
                     guard isCurrent(launchID) else { return }
                     transcriptBeforeLoad = nil
                     transcript.apply(setup)
-                    isHistoryUnavailable = false
+                    isHistoryUnavailable = transcript.isMissingBeginning
                     restored = true
                 } catch {
                     await waitForReplayEnd()
@@ -335,9 +335,9 @@ extension ChatSession {
         var effects: [Event] = [.agent(.sessionStarted)]
         reportTitleAndUsage(into: &effects)
         emit(effects)
-        if case let .prompt(blocks) = pendingRetry {
+        if case let .prompt(blocks, source) = pendingRetry {
             pendingRetry = nil
-            submit(blocks, showsBubble: false)
+            resubmit(blocks, from: source)
         }
     }
 
@@ -404,9 +404,9 @@ extension ChatSession {
         switch retry {
         case let .openSession(existingID):
             await openSession(restoring: existingID, launchID: launchID)
-        case let .prompt(blocks):
+        case let .prompt(blocks, source):
             phase = .ready
-            submit(blocks, showsBubble: false)
+            resubmit(blocks, from: source)
         case nil:
             phase = .ready
         }
@@ -548,7 +548,10 @@ extension ChatSession {
         // A compaction goes with the process. Background calls are left to `.closed`, which
         // reports them as over to the owner.
         transcript.endCompactions()
-        if isTurnRunning { transcript.endTurn(nil) }
+        if isTurnRunning {
+            takeBackUndeliveredPrompt(transcript: &transcript)
+            transcript.endTurn(nil)
+        }
         endTurnState()
         dropAllRequests(transcript: &transcript)
         if let client {

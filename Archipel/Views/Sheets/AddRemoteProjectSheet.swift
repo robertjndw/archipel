@@ -58,11 +58,8 @@ struct AddRemoteProjectSheet: View {
         return store.machines.first { $0.id == id }
     }
 
-    private var phase: RemoteMachine.Phase { machine.map { store.phase(of: $0.id) } ?? .idle }
-
-    private var isConnected: Bool {
-        if case .connected = phase { true } else { false }
-    }
+    private var reach: MachineReach { machine.map { store.reach(of: $0.id) } ?? .disconnected(nil) }
+    private var isConnected: Bool { reach == .connected }
 
     private var step: Step {
         if place == .newMachine {
@@ -73,9 +70,9 @@ struct AddRemoteProjectSheet: View {
         // Also when it asks again after the connection was lost while looking through the folders.
         if let asked = store.connections[machine.id]?.asked { return .connecting(asked.id) }
         if browser != nil || isConnected { return .folders }
-        switch phase {
-        case .connecting, .installing, .connected: return .connecting(nil)
-        case .idle, .waiting, .failed: return .failed
+        switch reach {
+        case .connecting, .connected: return .connecting(nil)
+        case .retrying, .disconnected: return .failed
         }
     }
 
@@ -93,7 +90,7 @@ struct AddRemoteProjectSheet: View {
                 failedStep.transition(.opacity)
             case .folders:
                 if let browser, let machine {
-                    RemoteFolderBrowserView(browser: browser, machineName: machine.name, phase: phase) { store.connect(machine) }
+                    RemoteFolderBrowserView(browser: browser, machineName: machine.name, reach: reach) { store.connect(machine, from: .sheet) }
                         .transition(.opacity)
                 }
             }
@@ -150,7 +147,7 @@ struct AddRemoteProjectSheet: View {
                     },
                     onConfirm: open
                 ) { choice, isSelected in
-                    MachineChoiceRow(choice: choice, phase: phase(of: choice), isSelected: isSelected)
+                    MachineChoiceRow(choice: choice, reach: reach(of: choice), isSelected: isSelected)
                 } empty: {
                     EmptyView()
                 }
@@ -172,8 +169,8 @@ struct AddRemoteProjectSheet: View {
         .scrollDisabled(true)
     }
 
-    private func phase(of choice: MachineChoice) -> RemoteMachine.Phase {
-        if case .machine(let machine) = choice { store.phase(of: machine.id) } else { .idle }
+    private func reach(of choice: MachineChoice) -> MachineReach {
+        if case .machine(let machine) = choice { store.reach(of: machine.id) } else { .disconnected(nil) }
     }
 
     private func moveSelection(by offset: Int) {
@@ -197,15 +194,7 @@ struct AddRemoteProjectSheet: View {
     }
 
     private var failedStep: some View {
-        let error: RemoteError? = switch phase {
-        case .waiting(_, let error), .failed(let error): error
-        case .idle, .connecting, .installing, .connected: nil
-        }
-        return MachineStep(
-            symbolName: "exclamationmark.triangle",
-            title: String(localized: "\(machine?.name ?? "") isn't connected"),
-            message: error?.localizedDescription
-        ) { EmptyView() }
+        MachineFailureStep(name: machine?.name ?? "", error: reach.error)
             .frame(height: SheetLayout.machineHeight)
             .accessibilityIdentifier("remoteProject.connectionFailure")
     }
@@ -274,10 +263,10 @@ struct AddRemoteProjectSheet: View {
             showFolders()
         case .idle, .failed:
             startedID = machine.id
-            store.connect(machine)
+            store.connect(machine, from: .sheet)
         case .connecting, .installing, .waiting:
             // Someone else wanted this connection, so it goes on without the sheet.
-            store.connect(machine)
+            store.connect(machine, from: .sheet)
         }
     }
 
@@ -306,7 +295,12 @@ struct AddRemoteProjectSheet: View {
     }
 
     private func abandonConnection() {
-        if let startedID { store.disconnect(startedID) }
+        if let startedID {
+            store.disconnect(startedID)
+        } else if let machine, let connection = store.connections[machine.id], connection.origin == .sheet, connection.asked != nil {
+            // The question came over here, and nobody would see it any more.
+            store.disconnect(machine.id)
+        }
         startedID = nil
     }
 }
@@ -329,7 +323,7 @@ private enum MachineChoice: Identifiable {
 
 private struct MachineChoiceRow: View {
     let choice: MachineChoice
-    let phase: RemoteMachine.Phase
+    let reach: MachineReach
     let isSelected: Bool
 
     var body: some View {
@@ -380,11 +374,11 @@ private struct MachineChoiceRow: View {
     }
 
     private var state: String? {
-        switch phase {
-        case .idle: String(localized: "Not connected")
-        case .connecting, .installing: String(localized: "Connecting…")
+        switch reach {
+        case .disconnected(nil): String(localized: "Not connected")
+        case .connecting: String(localized: "Connecting…")
         case .connected: String(localized: "Connected")
-        case .waiting, .failed: String(localized: "Offline")
+        case .retrying, .disconnected: String(localized: "Offline")
         }
     }
 }
@@ -454,7 +448,7 @@ extension AddRemoteProjectSheet {
 }
 
 #Preview("Can't connect") {
-    AddRemoteProjectSheet(previewing: [RemotePreview.connection(.failed(.hostKeyChanged))], opening: RemotePreview.studioID)
+    AddRemoteProjectSheet(previewing: [RemotePreview.connection(.failed(.hostKeyChanged(.preview)))], opening: RemotePreview.studioID)
 }
 
 #Preview("Folders") { AddRemoteProjectSheet.browsing("/home/alex/code") }

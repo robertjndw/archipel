@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import Foundation
 import RemoteKit
+import WebKit
 
 /// Pages of servers on other machines. `localhost` in a project on a machine means that machine, in
 /// a terminal's text as well as in the address of a web tab, which is saved the way it is there.
@@ -48,33 +49,64 @@ extension AppModel {
         }
     }
 
-    /// Creates the page of a web tab, if it has none for that address.
+    /// Creates the page of a web tab, if it has none for that address. All pages in a project on a
+    /// machine share what is kept for that machine, whichever site they are on: its terminals can
+    /// name any site, and that one can lead to the machine's ports.
     func openWebPage(_ url: URL, in tab: Tab.ID) {
-        guard let (address, machine) = serverAddress(url, in: workspace.worktree(containingTab: tab)?.id) else { return webPages.open(tab, url: url) }
-        webPages.open(tab, url: url) { [weak self] in
-            guard let self else { return nil }
-            do {
+        guard webPages.page(for: tab, url: url) == nil else { return }
+        let worktree = workspace.worktree(containingTab: tab)
+        guard let machine = worktree?.path.machineID else { return webPages.open(tab, url: url) }
+        let server = serverAddress(url, in: worktree?.id).map { address, _ in
+            WebPageStore.Server(machine: machine) { [weak self] in
+                guard let self else { throw RemoteError.notConnected }
                 return try await reachable(address, on: machine, for: tab)
-            } catch RemoteError.notConnected {
-                // Can happen at every launch, for a tab from the last one. An empty page is enough.
-                return nil
-            } catch {
-                problem = error.localizedDescription
-                return nil
+            }
+        }
+        // One that was removed must not get a new place on disk.
+        let websites: WKWebsiteDataStore = remoteMachines.machine(machine) == nil ? .nonPersistent() : WKWebsiteDataStore(forIdentifier: machine)
+        webPages.open(tab, url: url, of: machine, websites: websites, server: server)
+    }
+
+    /// The ports of this Mac that lead to a machine.
+    var forwardedPorts: Set<Int> {
+        remoteMachines.connections.values.reduce(into: []) { $0.formUnion($1.remote?.ports.localPorts ?? []) }
+    }
+
+    /// The machine that a port of this Mac leads to, if it does.
+    func machineBehind(_ port: Int) -> Machine.ID? {
+        remoteMachines.connections.first { $0.value.remote?.ports.localPorts.contains(port) == true }?.key
+    }
+
+    /// Cookies and storage of the pages of removed machines. WebKit only deletes them once the last
+    /// page is gone, which is a moment after we let go of it. What is left after that is tried again
+    /// at the next launch.
+    func removeWebsitesOfRemovedMachines() {
+        let removed = remoteMachines.machinesWithWebsitesToRemove
+        guard !removed.isEmpty else { return }
+        webPages.close(Set(webTabs { removed.contains($0) }.map(\.id)))
+        Task {
+            for id in removed {
+                for _ in 0..<20 where remoteMachines.machinesWithWebsitesToRemove.contains(id) {
+                    if (try? await WKWebsiteDataStore.remove(forIdentifier: id)) != nil {
+                        remoteMachines.removedWebsites(of: id)
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
             }
         }
     }
 
-    /// Disconnecting a machine closes its ports here. The pages that are open in tabs get theirs back
-    /// with the next connection, or not even Reload would find the server again.
-    func reopenPorts(of id: Machine.ID) {
-        for tab in workspace.allWorktrees.filter({ $0.path.machineID == id }).flatMap(\.panes).flatMap(\.tabs) {
-            guard case .web(let url) = tab.content, webPages.page(for: tab.id, url: url) != nil, let address = LoopbackAddress(url) else { continue }
-            Task {
-                guard let reachable = try? await reachable(address, on: id, for: tab.id) else { return }
-                webPages.moved(tab.id, url: url, to: reachable)
-            }
+    private func webTabs(on isWanted: (Machine.ID) -> Bool) -> [Tab] {
+        workspace.allWorktrees.filter { $0.path.machineID.map(isWanted) == true }.flatMap(\.panes).flatMap(\.tabs).filter {
+            if case .web = $0.content { true } else { false }
         }
+    }
+
+    /// Disconnecting a machine closes its ports here. The pages that are open in tabs get theirs back
+    /// with the next connection, and those that waited for it are loaded.
+    func reopenPorts(of id: Machine.ID) {
+        for tab in webTabs(on: { $0 == id }) { webPages.reconnected(tab.id) }
     }
 
     /// Runs with every change of the workspace. A port closes with the last thing it was opened for.

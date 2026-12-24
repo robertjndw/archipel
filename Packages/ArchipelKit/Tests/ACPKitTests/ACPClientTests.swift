@@ -644,7 +644,9 @@ struct ACPClientTests {
 
     @Test func oversizedLineIsAProtocolError() async throws {
         let (transport, agentTransport) = InMemoryTransport.pair()
-        let client = ACPClient(transport: transport, maximumMessageSize: 1024)
+        var limits = ACPLimits.local
+        limits.message = 1024
+        let client = ACPClient(transport: transport, limits: limits)
         var events = client.events.makeAsyncIterator()
         try agentTransport.sendRaw(Data(#"{"jsonrpc":"2.0","method":"x"}"#.utf8 + [0x0A]))
         for _ in 0..<10 {

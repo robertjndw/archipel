@@ -127,7 +127,11 @@ public struct ChatAgentService: Sendable {
         } catch {
             throw .couldNotStart(.couldNotStart(agentName: agentName, message: error.localizedDescription))
         }
-        let client = ACPClient(transport: connection.transport)
+        let client = ACPClient(transport: connection.transport, limits: configuration.folder.isRemote ? .remote : .local)
+        // Only answers count here, but what isn't read holds up the ones behind it.
+        Task {
+            for await event in client.events { if case let .read(bytes) = event { client.handled(bytes) } }
+        }
         let result = await talk(to: client, connection: connection, requiring: offers, body)
         await connection.stop(client, exitWithin: Self.exitGrace)
         return try result.get()

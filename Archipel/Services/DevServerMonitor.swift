@@ -52,10 +52,12 @@ final class DevServerMonitor {
 
     /// `processIDs` says which processes belong to each session, to tell whose listener a port is.
     /// `remote` is nil for a session whose program is out of reach, and its servers then stay as they are.
+    /// `forwardedPorts` are the ones here that lead to a machine, and so are no server of this Mac.
     func start(
         terminals: @escaping () -> [Session.ID: TerminalSession],
         remote: @escaping (Session.ID) -> Remote? = { _ in nil },
-        processIDs: @escaping () -> [Session.ID: [Int32]] = { [:] }
+        processIDs: @escaping () -> [Session.ID: [Int32]] = { [:] },
+        forwardedPorts: @escaping () -> Set<Int> = { [] }
     ) {
         task?.cancel()
         task = Task { [weak self] in
@@ -72,14 +74,15 @@ final class DevServerMonitor {
                     try? await Task.sleep(for: Self.interval)
                 }
                 guard !Task.isCancelled, let self else { return }
-                await self.scan(terminals(), remote: remote, processIDs: processIDs(), recheckConfirmed: resumed)
+                await self.scan(terminals(), remote: remote, processIDs: processIDs(), forwarded: forwardedPorts(), recheckConfirmed: resumed)
                 resumed = false
             }
         }
     }
 
     private func scan(
-        _ terminals: [Session.ID: TerminalSession], remote: (Session.ID) -> Remote?, processIDs: [Session.ID: [Int32]], recheckConfirmed: Bool
+        _ terminals: [Session.ID: TerminalSession], remote: (Session.ID) -> Remote?, processIDs: [Session.ID: [Int32]],
+        forwarded: Set<Int>, recheckConfirmed: Bool
     ) async {
         guard !isScanning else { return }
         isScanning = true
@@ -112,14 +115,16 @@ final class DevServerMonitor {
         guard !probes.isEmpty else { return }
 
         askMachines(probes, remotes, terminals)
-        await scanThisMac(probes.filter { remotes[$0.key] == nil }, terminals, processIDs)
+        await scanThisMac(probes.filter { remotes[$0.key] == nil }, terminals, processIDs, except: forwarded)
     }
 
     private func scanThisMac(
-        _ probes: [Session.ID: [DevServerLink]], _ terminals: [Session.ID: TerminalSession], _ processIDs: [Session.ID: [Int32]]
+        _ probes: [Session.ID: [DevServerLink]], _ terminals: [Session.ID: TerminalSession], _ processIDs: [Session.ID: [Int32]],
+        except forwarded: Set<Int>
     ) async {
         guard !probes.isEmpty else { return }
-        let listening = await Self.listeningPorts(probes)
+        // Not even asked, which would open a connection on the machine every time.
+        let listening = await Self.listeningPorts(probes.mapValues { $0.filter { !forwarded.contains($0.port) } })
         // Only open candidates need an owner; confirmed servers were vetted when they appeared.
         let hasOpenCandidate = probes.keys.contains { id in
             let open = listening[id] ?? []

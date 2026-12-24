@@ -156,6 +156,8 @@ final class PretendHelper: Sendable {
         var sessions: [String: Session] = [:]
         var ended: [String: Session] = [:]
         var mostAtOnce = 0
+        /// The sessions are there and answer nobody.
+        var isStuck = false
         var isOnline = true
         var wires: [HelperWire] = []
         /// What a program that is started is like.
@@ -263,6 +265,9 @@ final class PretendHelper: Sendable {
             case .ping:
                 wire.reply(.pong, 0, frame.payload)
             case .list:
+                if state.isStuck {
+                    return wire.reply(.listOK, frame.channel, json: String(decoding: try! JSONEncoder().encode(["sessions": [], "silent": Array(state.sessions.keys)]), as: UTF8.self))
+                }
                 let infos = state.sessions.map { id, session in
                     Info(
                         id: id, running: session.exit == nil, attached: session.client != nil, code: session.exit, meta: session.meta,

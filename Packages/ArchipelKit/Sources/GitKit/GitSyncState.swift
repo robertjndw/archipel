@@ -6,6 +6,21 @@ public enum GitOperation: Equatable, Sendable {
     case commit, push, pull, fetch
 }
 
+/// The branch someone saw when they asked for a push, and where it said it goes. A machine that is
+/// asked again names whichever branch it likes, so a push there has to be of this one or not happen.
+public struct GitPushExpectation: Equatable, Sendable {
+    public var branch: String?
+    /// Nil for a branch that was not published.
+    public var upstream: String?
+
+    public init(branch: String?, upstream: String?) {
+        self.branch = branch
+        self.upstream = upstream
+    }
+
+    public init(_ status: GitStatus) { self.init(branch: status.branch, upstream: status.upstream) }
+}
+
 /// Whether pull, push and fetch make sense for a worktree right now, and what Push is called. The
 /// one rule for the Changes tab's sync menu and main button, the Project menu, the palette and the
 /// sidebar's batch menu.

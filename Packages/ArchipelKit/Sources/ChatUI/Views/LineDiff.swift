@@ -104,6 +104,17 @@ enum LineDiff {
         return (result, false)
     }
 
+    /// More of a line than this is of no use to a reader, and one can be a whole minified file.
+    static let maximumLineLength = 2000
+
+    static func shown(_ line: Substring) -> String {
+        // A character takes at least a byte, and counting them all takes long.
+        guard line.utf8.count > maximumLineLength, let end = line.index(line.startIndex, offsetBy: maximumLineLength, limitedBy: line.endIndex), end < line.endIndex else {
+            return String(line)
+        }
+        return line[..<end] + "\u{2026}"
+    }
+
     static func trimmed(_ changes: [Change], context: Int) -> [DiffLine] {
         var keep = [Bool](repeating: false, count: changes.count)
         for (index, change) in changes.enumerated() where change.kind != .context {
@@ -124,7 +135,7 @@ enum LineDiff {
                 lines.append(DiffLine(id: lines.count, kind: .gap, text: ""))
             }
             skipped = false
-            lines.append(DiffLine(id: lines.count, kind: change.kind, text: String(change.text)))
+            lines.append(DiffLine(id: lines.count, kind: change.kind, text: shown(change.text)))
         }
         return lines
     }
@@ -141,13 +152,7 @@ enum OutputTail {
 
     static func tail(of text: String, maximumLines: Int = 400) -> Result {
         let lines = LineDiff.splitLines(text)
-        guard lines.count > maximumLines else {
-            return Result(text: lines.joined(separator: "\n"), lineCount: lines.count, hiddenLines: 0)
-        }
-        return Result(
-            text: lines.suffix(maximumLines).joined(separator: "\n"),
-            lineCount: maximumLines,
-            hiddenLines: lines.count - maximumLines
-        )
+        let shown = lines.suffix(maximumLines).map(LineDiff.shown)
+        return Result(text: shown.joined(separator: "\n"), lineCount: shown.count, hiddenLines: lines.count - shown.count)
     }
 }

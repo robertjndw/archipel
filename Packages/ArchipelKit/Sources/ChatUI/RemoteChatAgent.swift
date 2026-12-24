@@ -123,7 +123,7 @@ public final class RemoteChatAgent {
     public nonisolated static func removeJournals(in folder: URL, keeping chats: Set<UUID>) {
         let kept = Set(chats.map { journal(of: $0, in: folder).lastPathComponent })
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for file in files where [".journal", ".journal.new"].contains(where: file.lastPathComponent.hasSuffix) && !kept.contains(file.lastPathComponent) {
+        for file in files where ([""] + ACPJournal.leftoverSuffixes).map({ ".journal" + $0 }).contains(where: file.lastPathComponent.hasSuffix) && !kept.contains(file.lastPathComponent) {
             try? FileManager.default.removeItem(at: file)
         }
     }
@@ -178,6 +178,8 @@ public final class RemoteChatAgent {
         }
     }
 
+    static var busyRetry: Duration = .seconds(5)
+
     /// Runs `work` once the machine is connected, and again when the connection breaks in the middle.
     private static func whenConnected<Value: Sendable>(_ machine: RemoteMachine, _ work: @MainActor () async throws -> Value) async throws -> Value {
         while true {
@@ -188,6 +190,10 @@ public final class RemoteChatAgent {
             } catch let error as RemoteError where error == .notConnected || error.isWorthRetrying {
                 // The machine can take a moment to notice that it isn't connected any more.
                 try await Task.sleep(for: .milliseconds(100))
+            } catch RemoteError.refused(code: "SessionBusy", _) {
+                // It is still there, only stuck or suspended. Giving up would start a second agent
+                // beside it.
+                try await Task.sleep(for: busyRetry)
             }
         }
     }

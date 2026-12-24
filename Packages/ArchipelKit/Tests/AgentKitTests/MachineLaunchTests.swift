@@ -111,6 +111,15 @@ struct MachineLaunchTests {
         #expect(try await AgentRegistry.builtIn.programs(on: machine) == MachinePrograms(agents: ["claude", "shell"], hasGit: false))
     }
 
+    @Test func aMachineIsAskedForItsAgentsAndNotThisMac() {
+        let answered = UUID(), silent = UUID()
+        var availability = AgentAvailability(onThisMac: ["claude", "shell"])
+        availability.onMachines[answered] = MachinePrograms(agents: ["codex", "shell"], hasGit: true)
+        #expect(availability.has("codex", on: answered) && !availability.has("claude", on: answered))
+        #expect(availability.has("claude", on: nil) && !availability.has("codex", on: nil))
+        #expect(availability.has("codex", on: silent) && availability.has("claude", on: silent))
+    }
+
     @Test func scriptsRunInTheClosestShellThereIs() async throws {
         let machine = try await PretendMachine()
         let place = WorktreeEnvironment(worktreePath: try machine.url("a b"), rootPath: try machine.url(), branch: "x")

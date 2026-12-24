@@ -21,7 +21,8 @@ import Testing
     final class WireSlot: Sendable { let wire = Mutex<ProcessWire?>(nil) }
     private let slot: WireSlot
 
-    init() throws {
+    /// `uplink` is how many bytes a second get from here to the helper, and otherwise as many as can.
+    init(uplink: Int? = nil) throws {
         folder = try ShortFolder()
         try FileManager.default.createDirectory(at: folder.url.appending(path: "bin"), withIntermediateDirectories: false)
         try FileManager.default.copyItem(at: LocalHelper.program!, to: folder.url.appending(path: "bin/archipel-remote"))
@@ -38,7 +39,7 @@ import Testing
                 executable: folder + "/bin/archipel-remote", arguments: ["bridge", "--dir", folder + "/run"],
                 environment: ["HOME": folder, "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "MACHINE_ONLY": "yes"]
             ))
-            let link = Link(wire, hasSetup: false)
+            let link = Link(uplink.map { SlowWire(wire, rate: $0) } ?? wire, hasSetup: false)
             try link.start()
             let system = try await link.greet()
             slot.wire.withLock { $0 = wire }
@@ -47,8 +48,8 @@ import Testing
     }
 
     /// Ends every session afterwards, also when the test fails: they would outlive the tests.
-    static func run(_ body: @MainActor (LocalHelper) async throws -> Void) async throws {
-        let helper = try LocalHelper()
+    static func run(uplink: Int? = nil, _ body: @MainActor (LocalHelper) async throws -> Void) async throws {
+        let helper = try LocalHelper(uplink: uplink)
         try await helper.connected()
         let result: Result<Void, any Error>
         do { result = .success(try await body(helper)) } catch { result = .failure(error) }
@@ -77,6 +78,29 @@ import Testing
     func lines(of name: String) throws -> [String] {
         try String(contentsOfFile: file(name), encoding: .utf8).split(separator: "\n").map(String.init)
     }
+}
+
+/// Sends one thing after the other at `rate` bytes a second, so that whatever is queued is in the way
+/// of what comes after it.
+private final class SlowWire: Wire {
+    private let wire: ProcessWire
+    private let rate: Int
+    private let queue = DispatchQueue(label: "slow-wire")
+
+    init(_ wire: ProcessWire, rate: Int) { (self.wire, self.rate) = (wire, rate) }
+
+    func start(onBytes: @escaping @Sendable (Data) -> Void, onEnd: @escaping @Sendable (WireEnd) -> Void) throws {
+        try wire.start(onBytes: onBytes, onEnd: onEnd)
+    }
+
+    func send(_ data: Data, done: @escaping @Sendable () -> Void) {
+        queue.async { [wire, rate] in
+            Thread.sleep(forTimeInterval: Double(data.count) / Double(rate))
+            wire.send(data, done: done)
+        }
+    }
+
+    func stop() { wire.stop() }
 }
 
 /// Collects a session's output in the background.
@@ -279,7 +303,11 @@ struct HelperTests {
             for word in ShellTests.nasty { #expect(try await machine.run(["printf", "%s", word]).stdoutText == word) }
             let blob = Data((0..<1_500_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) })
             #expect(try await machine.run(["cat"], stdin: blob).stdout == blob)
-            await #expect(throws: RemoteError.refused(code: "SpawnFailed", message: "NOENT")) { try await machine.run(["no-such-program"]) }
+            #expect(try await machine.run(["cat"], stdin: blob, window: 1 << 20).stdout == blob)
+            // Its input is on the way before anyone knows that there is nobody to read it.
+            await #expect(throws: RemoteError.refused(code: "SpawnFailed", message: "exec: NOENT")) { try await machine.run(["no-such-program"], stdin: blob) }
+            #expect(try await machine.run(["wc", "-c"], stdin: Data("four".utf8)).stdoutText.contains("4"))
+            await #expect(throws: RemoteError.refused(code: "SpawnFailed", message: "exec: NOENT")) { try await machine.run(["no-such-program"]) }
             await #expect(throws: RemoteError.tooLarge) { try await machine.run(["echo", String(repeating: "a", count: 300_000)]) }
             await #expect(throws: RemoteError.outputTooLarge(limit: 1 << 20)) { try await machine.run(["yes"], outputLimit: 1 << 20) }
 

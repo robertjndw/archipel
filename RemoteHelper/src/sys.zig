@@ -112,6 +112,12 @@ pub fn lock(fd: fd_t) void {
     while (flock(fd, exclusive) != 0 and interrupted()) {}
 }
 
+/// Whether someone else holds `lock` on the same file. Does not wait.
+pub fn isLocked(fd: fd_t) bool {
+    const shared_nonblocking = 1 | 4;
+    return flock(fd, shared_nonblocking) != 0 and errno() == .AGAIN;
+}
+
 // MARK: Signals
 
 var signal_pipe: [2]fd_t = .{ -1, -1 };
@@ -152,6 +158,12 @@ fn defaultSignals() void {
 
 pub fn killGroup(pid: pid_t, sig: u8) void {
     _ = c.kill(-pid, @fromBackingInt(@as(@typeInfo(SIG).@"enum".tag_type, @intCast(sig))));
+}
+
+/// For a child that may not lead its group yet, moments after the fork.
+pub fn killChild(pid: pid_t, sig: u8) void {
+    const signal: SIG = @fromBackingInt(@as(@typeInfo(SIG).@"enum".tag_type, @intCast(sig)));
+    if (c.kill(-pid, signal) != 0) _ = c.kill(pid, signal);
 }
 
 pub fn foregroundGroup(pty: fd_t) ?pid_t {
@@ -202,6 +214,9 @@ pub const Failure = struct {
 /// "no such program" reaches the user as an error instead of a terminal that
 /// closes at once.
 fn runChild(cmd: Command, report: fd_t) noreturn {
+    // Close-on-exec is not enough. In a folder that does not respond the child
+    // never gets that far, and would hold the pipes of other programs open.
+    closeInherited(report);
     defaultSignals();
     if (cmd.cwd) |dir| if (c.chdir(dir) != 0) fail(report, .chdir);
     // execvp looks PATH up in the environment of the new program this way.
@@ -216,15 +231,30 @@ fn fail(report: fd_t, stage: @FieldType(Failure, "stage")) noreturn {
     c._exit(127);
 }
 
-fn awaitExec(pid: pid_t, report: [2]fd_t, failure: *Failure) !void {
-    close(report[1]);
-    defer close(report[0]);
+/// Everything but the standard descriptors and `kept`.
+fn closeInherited(kept: ?fd_t) void {
+    var fd: fd_t = 3;
+    while (fd < 1024) : (fd += 1) if (fd != kept) close(fd);
+}
+
+/// Whether the program runs by now, or an error if it never will.
+pub fn hasStarted(report: fd_t, failure: *Failure) error{SpawnFailed}!bool {
     var msg: [2]u8 = undefined;
-    const n = read(report[0], &msg) catch 0;
-    if (n < 2) return;
+    const n = read(report, &msg) catch |err| switch (err) {
+        error.WouldBlock => return false,
+        error.Closed => 0,
+    };
+    if (n < 2) return true;
     failure.* = .{ .stage = @fromBackingInt(@intCast(msg[0])), .errno = @fromBackingInt(@as(@typeInfo(c.E).@"enum".tag_type, @intCast(msg[1]))) };
-    _ = c.waitpid(pid, null, 0);
     return error.SpawnFailed;
+}
+
+fn awaitExec(pid: pid_t, report: fd_t, failure: *Failure) !void {
+    defer close(report);
+    _ = hasStarted(report, failure) catch |err| {
+        _ = c.waitpid(pid, null, 0);
+        return err;
+    };
 }
 
 pub const PtyChild = struct { pid: pid_t, pty: fd_t };
@@ -235,6 +265,13 @@ pub fn spawnPty(cmd: Command, size: winsize, failure: *Failure) !PtyChild {
     if (openpty(&master, &slave, null, null, &size) != 0) return error.NoPty;
     errdefer close(master);
     cloexec(master);
+    // The system's default is off, and backspace at a prompt that reads whole
+    // lines would then leave half a character behind.
+    var modes: c.termios = undefined;
+    if (c.tcgetattr(slave, &modes) == 0) {
+        modes.iflag.IUTF8 = true;
+        _ = c.tcsetattr(slave, .NOW, &modes);
+    }
     const report = try pipe();
     const pid = c.fork();
     if (pid < 0) return error.ForkFailed;
@@ -243,20 +280,51 @@ pub fn spawnPty(cmd: Command, size: winsize, failure: *Failure) !PtyChild {
         runChild(cmd, report[1]);
     }
     close(slave);
-    try awaitExec(pid, report, failure);
+    close(report[1]);
+    try awaitExec(pid, report[0], failure);
     nonblock(master);
     return .{ .pid = pid, .pty = master };
 }
 
-pub const PipeChild = struct { pid: pid_t, stdin: fd_t, stdout: fd_t, stderr: fd_t };
+pub const PipeChild = struct {
+    pid: pid_t,
+    stdin: fd_t,
+    stdout: fd_t,
+    stderr: fd_t,
+    /// Readable as soon as `hasStarted` can tell. Until then the program may be
+    /// stuck on its way, in a folder on a server that went away.
+    report: fd_t,
+};
 
+/// Waits until the program runs.
 pub fn spawnPipes(cmd: Command, failure: *Failure) !PipeChild {
-    const in = try pipe();
-    const out = try pipe();
-    const err = try pipe();
-    const report = try pipe();
+    var child = try startPipes(cmd);
+    errdefer for ([_]fd_t{ child.stdin, child.stdout, child.stderr }) |fd| close(fd);
+    try awaitExec(child.pid, child.report, failure);
+    child.report = -1;
+    return child;
+}
+
+/// Returns at once. What is written to the program's input before it runs is
+/// there when it does.
+pub fn startPipes(cmd: Command) !PipeChild {
+    var pipes: [4][2]fd_t = undefined;
+    var opened: usize = 0;
+    errdefer for (pipes[0..opened]) |pair| for (pair) |fd| close(fd);
+    for (&pipes) |*pair| {
+        pair.* = try pipe();
+        opened += 1;
+    }
+    const in, const out, const err, const report = pipes;
+
+    // Until the child has handlers of its own, ours would tell the parent about
+    // a signal meant for the child, and the child would ignore it. It unblocks
+    // them itself.
+    var all: c.sigset_t = undefined;
+    var before: c.sigset_t = undefined;
+    _ = c.sigfillset(&all);
+    _ = c.sigprocmask(c.SIG.BLOCK, &all, &before);
     const pid = c.fork();
-    if (pid < 0) return error.ForkFailed;
     if (pid == 0) {
         // A session of its own, so one signal reaches everything it starts.
         _ = c.setsid();
@@ -265,12 +333,11 @@ pub fn spawnPipes(cmd: Command, failure: *Failure) !PipeChild {
         _ = c.dup2(err[1], 2);
         runChild(cmd, report[1]);
     }
-    for ([_]fd_t{ in[0], out[1], err[1] }) |fd| close(fd);
-    const ours: PipeChild = .{ .pid = pid, .stdin = in[1], .stdout = out[0], .stderr = err[0] };
-    errdefer for ([_]fd_t{ ours.stdin, ours.stdout, ours.stderr }) |fd| close(fd);
-    try awaitExec(pid, report, failure);
-    for ([_]fd_t{ ours.stdin, ours.stdout, ours.stderr }) |fd| nonblock(fd);
-    return ours;
+    _ = c.sigprocmask(c.SIG.SETMASK, &before, null);
+    if (pid < 0) return error.ForkFailed;
+    for ([_]fd_t{ in[0], out[1], err[1], report[1] }) |fd| close(fd);
+    for ([_]fd_t{ in[1], out[0], err[0] }) |fd| nonblock(fd);
+    return .{ .pid = pid, .stdin = in[1], .stdout = out[0], .stderr = err[0], .report = report[0] };
 }
 
 /// For a hook: starts a program with our environment on the given descriptors.
@@ -316,8 +383,7 @@ pub fn spawnDetached(self_path: [*:0]const u8, args: Argv, channel: fd_t) !void 
         _ = c.dup2(null_fd, 2);
         // sshd keeps a connection open while anything holds its pipes, and
         // not everything we inherited is marked close-on-exec.
-        var fd: fd_t = 3;
-        while (fd < 1024) : (fd += 1) close(fd);
+        closeInherited(null);
         defaultSignals();
         _ = c.execve(self_path, args.ptr, @ptrCast(c.environ));
         c._exit(127);
@@ -342,4 +408,58 @@ pub fn socketPair() ![2]fd_t {
     if (c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds) != 0) return error.SocketFailed;
     for (fds) |fd| cloexec(fd);
     return fds;
+}
+
+const testing = std.testing;
+
+/// Everything the program writes until its pty or pipe closes.
+fn testOutput(fd: fd_t, buf: []u8) ![]const u8 {
+    var len: usize = 0;
+    const deadline = now() + 10_000;
+    while (true) {
+        const n = read(fd, buf[len..]) catch |err| switch (err) {
+            error.WouldBlock => {
+                if (now() >= deadline) return error.Timeout;
+                var fds = [_]pollfd{.{ .fd = fd, .events = POLL.IN, .revents = 0 }};
+                poll(&fds, 100);
+                continue;
+            },
+            error.Closed => 0,
+        };
+        if (n == 0) return buf[0..len];
+        len += n;
+    }
+}
+
+test "backspace takes away a whole character" {
+    const cmd: Command = .{
+        .argv = &.{ "sh", "-c", "read -r x; printf '<%s>' \"$x\"" },
+        .env = &.{"PATH=/usr/bin:/bin"},
+    };
+    var failure: Failure = .{};
+    const child = try spawnPty(cmd, .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 }, &failure);
+    defer close(child.pty);
+    _ = try write(child.pty, "\u{e9}\u{1f600}\x7f\x7fa\n");
+    var buf: [1024]u8 = undefined;
+    const text = try testOutput(child.pty, &buf);
+    _ = c.waitpid(child.pid, null, 0);
+    try testing.expect(std.mem.endsWith(u8, text, "<a>"));
+}
+
+test "a signal right after the start ends the child and nothing else" {
+    const cmd: Command = .{ .argv = &.{ "sleep", "30" }, .env = &.{"PATH=/usr/bin:/bin"} };
+    const heard = try signals();
+    for (0..50) |_| {
+        const child = try startPipes(cmd);
+        defer for ([_]fd_t{ child.stdin, child.stdout, child.stderr, child.report }) |fd| close(fd);
+        killChild(child.pid, 15);
+        const exit = while (true) {
+            if (reap(child.pid)) |exit| break exit;
+            sleepMs(1);
+        };
+        try testing.expectEqual(Exit{ .signal = 15 }, exit);
+    }
+    var buf: [256]u8 = undefined;
+    const n = try read(heard, &buf);
+    for (buf[0..n]) |sig| try testing.expectEqual(@backingInt(SIG.CHLD), sig);
 }

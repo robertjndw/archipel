@@ -3,6 +3,35 @@ import Foundation
 /// Moves files on another machine to the trash of its user, `~/.Trash` on a Mac and the one of the
 /// freedesktop specification elsewhere, which file managers there show and can restore from.
 public enum RemoteTrash {
+    /// An item that is still where it was.
+    public struct Leftover: Sendable, Equatable {
+        public enum Reason: Sendable, Equatable {
+            /// The trash is on another file system, and it is too much to copy.
+            case tooLarge
+            /// The folder it is in can't be changed.
+            case notPermitted
+            case other
+        }
+
+        public var url: URL
+        public var reason: Reason
+
+        public init(url: URL, reason: Reason = .other) {
+            self.url = url
+            self.reason = reason
+        }
+
+        /// One sentence for the user.
+        public var explanation: String {
+            let name = url.lastPathComponent
+            return switch reason {
+            case .tooLarge: String(localized: "\(name) is on another disk than the Trash and too large to move there. Delete it in a terminal instead.")
+            case .notPermitted: String(localized: "You don't have permission to move \(name).")
+            case .other: String(localized: "\(name) is still there.")
+            }
+        }
+    }
+
     /// Returns those of `items` that are still where they were. One that was gone already is not
     /// among them. A symlink is moved as the link it is.
     ///
@@ -11,19 +40,19 @@ public enum RemoteTrash {
     ///
     /// There is only the trash in the home folder. From another file system an item has to be copied
     /// there, so one that is too large for that stays. Nothing is ever deleted instead.
-    public static func trash(_ items: [URL], in folder: URL, skipsFolders: Bool = false) async throws -> [URL] {
+    public static func trash(_ items: [URL], in folder: URL, skipsFolders: Bool = false) async throws -> [Leftover] {
         try await trash(items, in: folder, skipsFolders: skipsFolders, copyLimit: 256 << 10)
     }
 
     /// `copyLimit` is in KB, for all items of a round trip together.
-    static func trash(_ items: [URL], in folder: URL, skipsFolders: Bool, copyLimit: Int) async throws -> [URL] {
+    static func trash(_ items: [URL], in folder: URL, skipsFolders: Bool, copyLimit: Int) async throws -> [Leftover] {
         guard let root = RemotePath(folder) else { throw RemoteFolderError() }
         let places = try items.map { item in
             guard let place = RemotePath(item), place.machine == root.machine, isBelow(place.absolutePath, root.absolutePath) else { throw RemoteFolderError() }
             return place.absolutePath
         }
         let all = Set(places)
-        var left: [URL] = []
+        var left: [Leftover] = []
         var batch: [(url: URL, path: String, words: [String])] = []
         var size = 0
         func send() async throws {
@@ -43,7 +72,9 @@ public enum RemoteTrash {
                 // A name that isn't UTF-8 arrives here with replacement characters, and a file of that
                 // spelling was never there.
                 case UInt8(ascii: "g") where !item.path.unicodeScalars.contains("\u{FFFD}"): break
-                default: left.append(item.url)
+                case UInt8(ascii: "b"): left.append(Leftover(url: item.url, reason: .tooLarge))
+                case UInt8(ascii: "p"): left.append(Leftover(url: item.url, reason: .notPermitted))
+                default: left.append(Leftover(url: item.url))
                 }
             }
             batch = []
@@ -109,7 +140,8 @@ public enum RemoteTrash {
         }
     }
 
-    /// Prints a letter for each item: `m`oved, `l`eft, `g`one before, or a `f`older that was skipped.
+    /// Prints a letter for each item: `m`oved, `g`one before, a `f`older that was skipped, or left
+    /// where it is: too `b`ig to copy, not `p`ermitted, or `l` for anything else.
     ///
     /// - The `.trashinfo` file comes first and with noclobber, which is how two programs keep from
     ///   taking the same name.
@@ -156,11 +188,12 @@ public enum RemoteTrash {
           fi
           there "$name" || return 2
           if [ "$skips" = 1 ] && [ -d "$name" ] && [ ! -L "$name" ]; then return 3; fi
-          [ -w . ] || return 1
+          [ -w . ] || return 5
           if [ -z "$here" ] || [ "$here" != "$home" ]; then
             size=$(du -sk "$name" 2>/dev/null)
             size=${size%%[!0-9]*}
-            [ -n "$size" ] && [ "$size" -le "$budget" ] || return 1
+            [ -n "$size" ] || return 1
+            [ "$size" -le "$budget" ] || return 4
             budget=$((budget - size))
           fi
           n=0
@@ -181,7 +214,7 @@ public enum RemoteTrash {
         }
         while [ $# -ge 4 ]; do
           move "$1" "$2" "$3" "$4"
-          case $? in 0) printf m ;; 2) printf g ;; 3) printf f ;; *) printf l ;; esac
+          case $? in 0) printf m ;; 2) printf g ;; 3) printf f ;; 4) printf b ;; 5) printf p ;; *) printf l ;; esac
           shift 4
         done
         """#

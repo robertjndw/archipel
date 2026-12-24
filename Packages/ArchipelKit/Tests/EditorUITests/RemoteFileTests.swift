@@ -65,6 +65,16 @@ private final class Line: Sendable {
     }
 }
 
+private final class Counter: Sendable {
+    private let state = Mutex((now: 0, all: 0, most: 0))
+    var value: Int { state.withLock { $0.all } }
+    var now: Int { state.withLock { $0.now } }
+    var most: Int { state.withLock { $0.most } }
+    func add() { state.withLock { $0.all += 1 } }
+    func enter() { state.withLock { $0.all += 1; $0.now += 1; $0.most = max($0.most, $0.now) } }
+    func leave() { state.withLock { $0.now -= 1 } }
+}
+
 @MainActor
 struct RemoteFileTests {
     let store = FileDocumentStore()
@@ -271,7 +281,7 @@ struct RemoteFileTests {
         #expect(buffer.state == .text)
         type("mine ", in: buffer)
         await #expect(throws: RemoteCommandError.notConnected) { try await store.saveAndWait(url) }
-        #expect(buffer.saveError == RemoteCommandError.notConnected.localizedDescription)
+        #expect(buffer.saveError == RemoteCommandError.notConnected.localizedDescription && !buffer.isSaveUnconfirmed)
         #expect(store.isDirty(url) && buffer.text == "mine old\n")
         line.breakDown(nil)
         try await store.saveAndWait(url)
@@ -287,11 +297,12 @@ struct RemoteFileTests {
         type("mine ", in: buffer)
         line.breakDown(.cutWhileSending)
         await #expect(throws: RemoteFiles.Failure.self) { try await store.saveAndWait(url) }
-        #expect(store.isDirty(url) && buffer.saveError != nil && buffer.text == "mine old\n")
+        #expect(store.isDirty(url) && buffer.isSaveUnconfirmed && buffer.saveError != nil && buffer.text == "mine old\n")
         #expect(try await line.machine.sh("cat f; ls -A") == "old\nf\n")
         line.breakDown(nil)
         await buffer.reload()
-        #expect(store.isDirty(url) && buffer.conflict == nil && buffer.saveError != nil)
+        // It is known now that it didn't arrive.
+        #expect(store.isDirty(url) && buffer.conflict == nil && buffer.saveError != nil && !buffer.isSaveUnconfirmed)
         try await store.saveAndWait(url)
         #expect(try await line.machine.sh("cat f") == "mine old\n")
         #expect(!store.isDirty(url) && buffer.saveError == nil)
@@ -306,12 +317,12 @@ struct RemoteFileTests {
         type("1 ", in: buffer)
         line.breakDown(.cutBeforeAnswer)
         await #expect(throws: RemoteFiles.Failure.self) { try await store.saveAndWait(url) }
-        #expect(store.isDirty(url))
+        #expect(store.isDirty(url) && buffer.isSaveUnconfirmed)
         type("2 ", in: buffer)
         line.breakDown(nil)
         if byLooking {
             await buffer.reload()
-            #expect(buffer.conflict == nil && buffer.saveError == nil && store.isDirty(url))
+            #expect(buffer.conflict == nil && buffer.saveError == nil && !buffer.isSaveUnconfirmed && store.isDirty(url))
         }
         try await store.saveAndWait(url)
         #expect(buffer.conflict == nil && !store.isDirty(url))
@@ -346,6 +357,47 @@ struct RemoteFileTests {
     }
 
     // MARK: Closing and quitting
+
+    /// A machine whose answer never comes. `stopped` counts the commands that were cancelled.
+    private func endless() throws -> (url: URL, asked: Gate, stopped: @Sendable () -> Int) {
+        let asked = Gate()
+        asked.open()
+        let counter = Counter()
+        let id = ScriptedMachine.register { _ in
+            await asked.pass()
+            do { try await Task.sleep(for: .seconds(60)) } catch { counter.add(); throw error }
+            return .printed("")
+        }
+        return (try #require(RemotePath(machine: id, absolutePath: "/movie.mp4")).url(isDirectory: false), asked, { counter.value })
+    }
+
+    @Test func closingATabStopsItsDownload() async throws {
+        let (url, asked, stopped) = try endless()
+        let buffer = store.buffer(for: url)
+        let look = Task { await buffer.poll() }
+        await asked.reached()
+        store.close(url)
+        await look.value
+        #expect(stopped() == 1)
+    }
+
+    @Test func aTabInTheBackgroundStopsItsDownloadAndStartsAgain() async throws {
+        let (url, asked, stopped) = try endless()
+        let buffer = store.buffer(for: url)
+        buffer.beginWatching()
+        let look = Task { await buffer.poll() }
+        await asked.reached()
+        buffer.endWatching()
+        await look.value
+        // Not a machine that can't be reached.
+        #expect(stopped() == 1 && buffer.state == .loading)
+        buffer.beginWatching()
+        let again = Task { await buffer.poll() }
+        try await Task.sleep(for: .milliseconds(50))
+        buffer.endWatching()
+        await again.value
+        #expect(stopped() == 2)
+    }
 
     @Test func quittingCanWaitForASaveThatIsUnderWay() async throws {
         let line = try await Line()
@@ -591,6 +643,52 @@ struct RemoteFileTests {
         for link in ["../images/leak.png", "../../out.png", "../notes.txt", "../images/none.png", "README.md", "//elsewhere/a.png"] {
             await #expect(throws: (any Error).self, "\(link)") { try await load(link) }
         }
+    }
+
+    /// WebKit asks for every image of a page at once.
+    @Test func aPageFullOfImagesLoadsAFewAtATimeAndStopsWithThePreview() async throws {
+        let reads = Counter()
+        let id = ScriptedMachine.register { _ in
+            reads.enter()
+            defer { reads.leave() }
+            try await Task.sleep(for: .seconds(60))
+            return .printed("")
+        }
+        let document = try #require(RemotePath(machine: id, absolutePath: "/repo/README.md")).url(isDirectory: false)
+        let handler = PreviewScheme.Handler(root: document.deletingLastPathComponent(), document: document)
+        let base = PreviewScheme.url(for: document)
+        let page = Task {
+            await withTaskGroup { group in
+                for number in 0..<50 {
+                    guard let url = URL(string: "x.png?\(number)", relativeTo: base)?.absoluteURL else { continue }
+                    group.addTask { do { for try await _ in handler.reply(for: URLRequest(url: url)) {} } catch {} }
+                }
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while reads.now < RemoteImageAllowance.atOnce, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(reads.value == RemoteImageAllowance.atOnce)
+        page.cancel()
+        await page.value
+        let end = ContinuousClock.now + .seconds(20)
+        while reads.now > 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+        // One that waited can still get its turn between two that are dropped, and stops then.
+        #expect(reads.now == 0 && reads.most == RemoteImageAllowance.atOnce)
+    }
+
+    @Test func imagesOfOnePageShareATotal() async throws {
+        let allowance = RemoteImageAllowance(total: 100)
+        let limits = Mutex<[Int]>([])
+        func load(_ size: Int) async throws -> Int {
+            try await allowance.load(atMost: 60) { limit in limits.withLock { $0.append(limit) }; return Data(count: size) }.count
+        }
+        #expect(try await load(60) == 60)
+        // A small one still fits when a large one was refused.
+        await #expect(throws: URLError.self) { try await load(50) }
+        #expect(try await load(40) == 40)
+        await #expect(throws: URLError.self) { try await load(1) }
+        #expect(limits.withLock { $0 } == [60, 40, 40])
     }
 
     @Test func previewImagesAreNotLookedUpHere() async throws {

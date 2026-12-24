@@ -52,7 +52,7 @@ extension GitRelay {
     /// for a detached HEAD.
     func gitHubBranch(in folder: URL) async throws -> GitHubBranch? {
         guard let place = RemotePath(folder) else { throw RemoteFolderError() }
-        let survey = try await GitRelaySurvey.take(in: place, withStatus: true)
+        let survey = try await GitRelaySurvey.take(in: place, withStatus: true, withBranches: false)
         guard let branch = survey.branch else { return nil }
         let repositories = try gitHubRepositories(of: survey, on: place.machine)
         // A branch that tracks one of another name, main for example, is not pushed there.
@@ -69,7 +69,7 @@ extension GitRelay {
     /// In the order in which `gh` looks for the repository that pull requests go to. Never empty.
     func gitHubRepositories(in folder: URL) async throws -> [GitHubLocation] {
         guard let place = RemotePath(folder) else { throw RemoteFolderError() }
-        return try gitHubRepositories(of: await GitRelaySurvey.take(in: place, withStatus: false), on: place.machine)
+        return try gitHubRepositories(of: await GitRelaySurvey.take(in: place, withStatus: false, withBranches: false), on: place.machine)
     }
 
     private func gitHubRepositories(of survey: GitRelaySurvey, on machine: UUID) throws -> [GitHubLocation] {
@@ -105,6 +105,9 @@ struct RelayedGitHub: CodeHost {
         // A fork and the repository it comes from.
         for repository in branch.repositories.prefix(2) {
             let found = try await gitHub.pullRequests(ofBranch: branch.name.text, in: repository.argument)
+                // Its comments are asked for, and resolved, at the host in its link, which is this
+                // server's word. A repository that was renamed has another name there, never another host.
+                .filter { $0.request.url.scheme == "https" && $0.request.url.host()?.lowercased() == repository.host && $0.request.url.port == nil }
             if let request = Self.request(for: branch, among: found) { return request }
         }
         return nil

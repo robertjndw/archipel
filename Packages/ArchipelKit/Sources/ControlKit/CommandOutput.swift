@@ -67,7 +67,7 @@ public enum CommandOutput {
         if let project = status.project { rows.append(["Project", clean(project)]) }
         if let worktree = status.worktree {
             rows.append(["Worktree", clean(worktree.branch ?? "(detached)") + (worktree.isMain ? " *" : "")])
-            rows.append(["Path", clean(worktree.path)])
+            rows.append(["Path", place(worktree.path, on: worktree.machine)])
         } else {
             rows.append(["Worktree", "none (the working directory is not in a tracked worktree)"])
         }
@@ -93,7 +93,7 @@ public enum CommandOutput {
         for worktree in worktrees {
             var row = [
                 worktree.isMain ? "*" : " ", clean(worktree.branch ?? "(detached)"), String(worktree.sessions),
-                worktree.changes.map(String.init) ?? "-", clean(worktree.path),
+                worktree.changes.map(String.init) ?? "-", place(worktree.path, on: worktree.machine),
             ]
             if showProject { row.insert(clean(worktree.project), at: 1) }
             rows.append(row)
@@ -105,13 +105,13 @@ public enum CommandOutput {
         guard !sessions.isEmpty else { return "No sessions." }
         var rows = [["STATE", "AGENT", "TITLE", "PATH"]]
         for session in sessions {
-            rows.append([session.state.rawValue, clean(session.agent), clean(session.title), clean(session.worktreePath)])
+            rows.append([session.state.rawValue, clean(session.agent), clean(session.title), place(session.worktreePath, on: session.machine)])
         }
         return table(rows).joined(separator: "\n")
     }
 
     private static func createdWorktree(_ worktree: ControlResult.WorktreeInfo) -> String {
-        var rows = [["path", clean(worktree.path)]]
+        var rows = [["path", place(worktree.path, on: worktree.machine)]]
         rows.append(["branch", clean(worktree.branch ?? "(detached)")])
         rows.append(["id", worktree.id.uuidString.lowercased()])
         return (["Created worktree"] + labelled(rows, indent: "  ")).joined(separator: "\n")
@@ -119,17 +119,22 @@ public enum CommandOutput {
 
     private static func startedSession(_ session: ControlResult.SessionInfo) -> String {
         let title = session.title.isEmpty ? "" : " " + "\"" + clean(session.title) + "\""
-        let rows = [["path", clean(session.worktreePath)], ["id", session.id.uuidString.lowercased()]]
+        let rows = [["path", place(session.worktreePath, on: session.machine)], ["id", session.id.uuidString.lowercased()]]
         return (["Started \(clean(session.agent)) session\(title) (\(session.state.rawValue))"] + labelled(rows, indent: "  "))
             .joined(separator: "\n")
     }
 
     private static func removedText(_ removed: ControlResult.Removed) -> String {
-        var text = "Removed worktree " + clean(removed.path)
+        var text = "Removed worktree " + place(removed.path, on: removed.machine)
         if let branch = removed.branch {
             text += removed.branchDeleted ? "\nDeleted branch " + clean(branch) : "\nKept branch " + clean(branch)
         }
         return text
+    }
+
+    /// A path with the machine it is on, unless that is this Mac.
+    public static func place(_ path: String, on machine: String?) -> String {
+        clean(path) + (machine.map { " (on \(clean($0)))" } ?? "")
     }
 
     /// Rows of label and value, with the values lined up.

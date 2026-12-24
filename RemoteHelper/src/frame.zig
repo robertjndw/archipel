@@ -43,7 +43,9 @@ pub const Type = enum(u8) {
     /// Ends a session without attaching. Answered with `exit`.
     kill = 0x16,
     /// Connects to a port of this machine. Then `data`, `window` and `eof` go
-    /// both ways. It is over when both sides sent `eof`, or with `err`.
+    /// both ways. It is over when both sides sent `eof`, or with `err`. The
+    /// client doesn't have to wait for `dial_ok` with the first 256 KB, which are
+    /// part of the window that `dial_ok` names.
     dial = 0x17,
     dial_ok = 0x18,
 
@@ -57,7 +59,7 @@ pub const Type = enum(u8) {
     /// u64: every byte below this offset is safely with the receiver.
     ack = 0x22,
     /// u32: the sender may send this many more data bytes. On channel 0 it is
-    /// about what all dialed connections together have on the wire: the client
+    /// about what all dialed connections together have on the wire: each side
     /// returns what arrived, whether or not it could pass it on yet.
     window = 0x23,
     eof = 0x24,
@@ -91,6 +93,11 @@ pub const Type = enum(u8) {
 /// `flags` of a data frame coming from an exec.
 pub const stream_stdout: u8 = 0;
 pub const stream_stderr: u8 = 1;
+
+/// `flags` of the data a client sends to a dialed connection. It counts against
+/// the window on channel 0, which has to work out also when the channel is gone
+/// by the time it arrives.
+pub const data_dialed: u8 = 1;
 
 /// `flags` of a report that goes on in the next frame.
 pub const report_more: u8 = 1;

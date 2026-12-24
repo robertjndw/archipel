@@ -74,7 +74,7 @@ fn run(init: std.process.Init.Minimal) !u8 {
     } else if (std.mem.eql(u8, verb, "session")) {
         try session.main(gpa, dir orelse return error.FolderMissing);
     } else if (std.mem.eql(u8, verb, "list")) {
-        for (try bridge.list(gpa, arena, try Place.open(arena, dir))) |info| {
+        for ((try bridge.list(gpa, arena, try Place.open(arena, dir))).sessions) |info| {
             print(1, try proto.encode(arena, info));
             print(1, "\n");
         }

@@ -27,16 +27,13 @@ struct RemoteFilesTests {
 
     @Test func listsWhatIsThere() async throws {
         let machine = try await PretendMachine()
-        try await machine.sh("mkdir -p d/sub d/.git; printf 12345 > d/five; echo x > d/.hidden; ln -s sub d/dir-link; ln -s five d/link; ln -s nowhere d/broken; ln -s .. d/up; touch -t 202001020304 d/five")
+        try await machine.sh("mkdir -p d/sub d/.git; printf 12345 > d/five; echo x > d/.hidden; ln -s sub d/dir-link; ln -s five d/link; ln -s nowhere d/broken; ln -s .. d/up")
         let listing = try await RemoteFiles.list(try file("d", on: machine))
         let entries = Dictionary(uniqueKeysWithValues: listing.entries.map { ($0.name, $0) })
         #expect(Set(entries.keys) == ["sub", ".git", "five", ".hidden", "dir-link", "link", "broken", "up"])
         #expect(entries["sub"]?.kind == .folder && entries["sub"]?.isSymlink == false)
         #expect(entries["dir-link"]?.kind == .folder && entries["dir-link"]?.isSymlink == true)
         #expect(entries["link"]?.kind == .file && entries["broken"]?.kind == .other)
-        #expect(entries["five"]?.size == 5)
-        let modified = try #require(entries["five"]?.modified)
-        #expect(abs(modified.timeIntervalSince1970 - 1_577_934_240) < 86_400)
         #expect(entries["five"]?.url == (try file("d/five", on: machine)))
         #expect(entries["sub"]?.url == (try machine.url("d/sub")))
         #expect(!listing.isCut)
@@ -54,7 +51,6 @@ struct RemoteFilesTests {
         }
         let listing = try await RemoteFiles.list(machine.url())
         #expect(Set(listing.entries.map(\.name)) == Set(Self.names))
-        #expect(listing.entries.allSatisfy { $0.size == 1 })
         #expect(try await RemoteFiles.stamps(of: listing.entries.map(\.url)).values.allSatisfy { $0.kind == .file && $0.text != nil })
     }
 
@@ -68,9 +64,35 @@ struct RemoteFilesTests {
         #expect(result[folders[1]] == .failure(.notAFolder(machine.home + "/file")))
         #expect(try result[folders[2]]?.get().entries.map(\.name) == ["2"])
         #expect(result[folders[3]] == .failure(.notFound(machine.home + "/nowhere")))
-        #expect(try result[folders[4]]?.get() == RemoteFiles.Listing(entries: [], isCut: false))
+        let empty = try #require(try result[folders[4]]?.get())
+        #expect(empty.entries.isEmpty && !empty.isCut)
         if try await !isRoot(on: machine) { #expect(result[folders[5]] == .failure(.notReadable(machine.home + "/shut"))) }
         try await machine.sh("chmod 755 shut")
+    }
+
+    @Test func aFolderThatIsStillTheSameIsNotSentAgain() async throws {
+        let machine = try await PretendMachine()
+        try await machine.sh("mkdir a b; echo x > a/1; echo x > b/2")
+        let folders = try ["a", "b"].map { try machine.url($0) }
+        var known = try await RemoteFiles.list(folders).compactMapValues { try $0.get().digest }
+        #expect(known.count == 2)
+        #expect(try await RemoteFiles.list(folders, unless: known).isEmpty)
+        try await machine.sh("echo more > a/1; echo x > b/3")
+        let changed = try await RemoteFiles.list(folders, unless: known)
+        #expect(Array(changed.keys) == [folders[1]])
+        let listing = try #require(try changed[folders[1]]?.get())
+        #expect(Set(listing.entries.map(\.name)) == ["2", "3"])
+        known[folders[1]] = listing.digest
+        #expect(try await RemoteFiles.list(folders, unless: known).isEmpty)
+        // Also a file that becomes a folder of the same name, and a folder that goes.
+        try await machine.sh("rm -r b/2 a; mkdir b/2")
+        let result = try await RemoteFiles.list(folders, unless: known)
+        #expect(try result[folders[1]]?.get().entries.first { $0.name == "2" }?.kind == .folder)
+        #expect(result[folders[0]] == .failure(.notFound(machine.home + "/a")))
+        // A machine can't claim that for a folder nobody asked about like that.
+        let liar = ScriptedMachine.register { _ in .printed("same\0\0/\0") }
+        let folder = try #require(RemotePath(machine: liar, absolutePath: "/home/me")).url(isDirectory: true)
+        await #expect(throws: RemoteCommandError.unexpectedAnswer) { try await RemoteFiles.list(folder) }
     }
 
     @Test func aHugeFolderIsCutWithoutHarmToTheNext() async throws {
@@ -87,7 +109,7 @@ struct RemoteFilesTests {
     }
 
     @Test func aHostileListingNamesNothingElse() async throws {
-        let machine = ScriptedMachine.register { _ in .printed("-f..\0-f.\0-fa/b\0-f/etc\0-f\0-fgood\0=1 2\n\0end\0\0/\0") }
+        let machine = ScriptedMachine.register { _ in .printed("-f..\0-f.\0-fa/b\0-f/etc\0-f\0-fgood\0end\0\0/\0") }
         let folder = try #require(RemotePath(machine: machine, absolutePath: "/home/me")).url(isDirectory: true)
         let listing = try await RemoteFiles.list(folder)
         #expect(listing.entries.map(\.name) == ["good"])
@@ -96,6 +118,35 @@ struct RemoteFilesTests {
             let folder = try #require(RemotePath(machine: machine, absolutePath: "/home/me")).url(isDirectory: true)
             await #expect(throws: (any Error).self) { try await RemoteFiles.list(folder) }
         }
+    }
+
+    // MARK: Walking
+
+    @Test func walksAFolderThatGitDoesNotKnow() async throws {
+        struct NoRepository: Error {}
+        let machine = try await PretendMachine()
+        try await machine.sh("mkdir -p d/src/deep d/.git d/node_modules/x 'd/a b'; cd d; echo x > .env; echo x > top; echo x > src/deep/c; echo x > .git/HEAD; echo x > node_modules/x/y; echo x > 'a b/new\nline'; ln -s .. up")
+        let root = try machine.url("d")
+        let all = try await RemoteFiles.paths(below: root, limit: 100) { throw NoRepository() }
+        #expect(all == [".env", "a b/new\nline", "src/deep/c", "top", "up"])
+        // What lies deepest goes first.
+        #expect(try await RemoteFiles.walk(root, limit: 4) == [".env", "a b/new\nline", "top", "up"])
+        #expect(try await RemoteFiles.paths(below: root, limit: 100) { ["from git"] } == ["from git"])
+    }
+
+    /// An empty list would say that the folder is empty.
+    @Test func aFolderThatCannotBeWalkedSaysWhy() async throws {
+        struct Broken: Error {}
+        let machine = try await PretendMachine()
+        try await machine.sh("echo x > f")
+        await #expect(throws: RemoteFiles.Failure.notFound(machine.home + "/nope")) { try await RemoteFiles.walk(machine.url("nope"), limit: 10) }
+        let root = try machine.url()
+        // The walk would take as long again.
+        let before = machine.commands.count
+        await #expect(throws: RemoteCommandError.timedOut) { try await RemoteFiles.paths(below: root, limit: 10) { throw RemoteCommandError.timedOut } }
+        #expect(machine.commands.count == before)
+        machine.disconnect()
+        await #expect(throws: RemoteCommandError.notConnected) { try await RemoteFiles.paths(below: root, limit: 10) { throw Broken() } }
     }
 
     // MARK: Reading
@@ -381,6 +432,31 @@ struct RemoteFilesTests {
         await poll(RemoteCommandError.notConnected)
         await poll(nil)
         #expect(looks == 5)
+    }
+
+    @MainActor @Test func aLookThatIsNotWantedAnyMoreIsStopped() async throws {
+        let check = RemoteCheck()
+        let gate = Gate()
+        var wasStopped = false
+        let first = Task {
+            await check.run(isUrgent: false) {
+                await gate.pass()
+                wasStopped = Task.isCancelled
+                try Task.checkCancellation()
+            }
+        }
+        await gate.reached()
+        check.cancel()
+        // The next one waits neither for it nor because it failed.
+        var looks = 0
+        await check.run(isUrgent: false) { looks += 1 }
+        #expect(looks == 1 && !wasStopped)
+        gate.open()
+        await first.value
+        #expect(wasStopped)
+        await check.run(isUrgent: false) { looks += 1 }
+        #expect(looks == 2)
+        check.cancel()
     }
 
     @MainActor @Test func aChangeIsAboutOneMachine() throws {

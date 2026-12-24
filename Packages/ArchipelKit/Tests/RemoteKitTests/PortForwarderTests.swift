@@ -132,19 +132,34 @@ private struct Played {
     let helper: FakeHelper
     let owner = UUID()
 
-    init(patience: Duration = .seconds(10)) async throws {
+    init(patience: Duration = .seconds(10), uploads: Int = 256 * 1024) async throws {
         forwarder = PortForwarder(patience: patience)
         (link, helper) = try await FakeHelper.link()
+        helper.send(.window, 0, .number(UInt32(uploads)))
         forwarder.connected(link, .new)
         #expect(try await helper.next(.window) == Frame(type: .window, channel: 0, payload: .number(UInt32(512 * 1024))))
     }
 
     /// Opens a connection to a port of its own and answers for the machine.
-    func connect(window: UInt32 = 1000, to port: Int = Occupant.freePort()) async throws -> (Visitor, UInt32) {
+    func connect(window: UInt32 = 256 * 1024, to port: Int = Occupant.freePort()) async throws -> (Visitor, UInt32) {
         let visitor = try await Visitor(try await forwarder.open(port, for: owner))
         let channel = try await helper.next(.dial).channel
         helper.send(.dialOK, channel, json: #"{"window":\#(window)}"#)
         return (visitor, channel)
+    }
+
+    private var uploaded: Int { helper.sent(.data).reduce(0) { $0 + $1.payload.count } }
+
+    /// Waits until the helper has got `count` bytes that the test has not taken.
+    func uploaded(_ count: Int) async throws {
+        try await eventually("\(count) bytes arrive") { uploaded >= count }
+        #expect(uploaded == count)
+    }
+
+    /// There is nothing to wait for when something is not sent.
+    func staysAt(_ count: Int) async throws {
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(uploaded == count)
     }
 }
 
@@ -213,6 +228,18 @@ private struct Played {
         #expect(ports == [wanted])
     }
 
+    /// Whoever looks for servers of this Mac has to leave these out.
+    @Test func knowsWhichPortsHereAreNoServersOfThisMac() async throws {
+        let played = try await Played()
+        let occupant = try #require(Occupant("127.0.0.1"))
+        let free = Occupant.freePort()
+        let moved = try await played.forwarder.open(occupant.port, for: played.owner)
+        _ = try await played.forwarder.open(free, for: played.owner)
+        #expect(played.forwarder.localPorts == [moved, free])
+        played.forwarder.retain(only: [])
+        #expect(played.forwarder.localPorts.isEmpty)
+    }
+
     @Test func closesWithItsLastOwner() async throws {
         let played = try await Played()
         let port = Occupant.freePort()
@@ -242,12 +269,8 @@ private struct Played {
 
     @Test func bothDirectionsEndByThemselves() async throws {
         let played = try await Played()
-        let (visitor, channel) = try await played.connect(window: 10)
-        try await visitor.send("0123456789abc")
-        #expect(try await played.helper.next(.data).payload.text == "0123456789")
-        try await played.helper.settled()
-        #expect(played.helper.sent(.data).isEmpty)
-        played.helper.send(.window, channel, .number(UInt32(100)))
+        let (visitor, channel) = try await played.connect()
+        try await visitor.send("abc")
         #expect(try await played.helper.next(.data).payload.text == "abc")
         visitor.finish()
         #expect(try await played.helper.next(.eof).channel == channel)
@@ -255,6 +278,91 @@ private struct Played {
         played.helper.send(.eof, channel)
         #expect(try await visitor.rest().text == "answer")
         #expect(played.helper.sent(.close).isEmpty)
+    }
+
+    /// The browser's request is on its way before anyone knows whether there is a server.
+    @Test func whatTheBrowserSaysFirstDoesNotWait() async throws {
+        let played = try await Played()
+        let visitor = try await Visitor(try await played.forwarder.open(Occupant.freePort(), for: played.owner))
+        try await visitor.send("GET /")
+        visitor.finish()
+        let channel = try await played.helper.next(.dial).channel
+        #expect(try await played.helper.next(.data) == Frame(type: .data, flags: Frame.dialed, channel: channel, payload: Data("GET /".utf8)))
+        #expect(try await played.helper.next(.eof).channel == channel)
+        played.helper.send(.dialOK, channel, json: #"{"window":262144}"#)
+        played.helper.send(.data, channel, Data("answer".utf8))
+        played.helper.send(.eof, channel)
+        #expect(try await visitor.rest().text == "answer")
+    }
+
+    /// A connection has a window of its own, whatever is left of the shared one. `dialOK` adds nothing to it.
+    @Test(arguments: [false, true]) func sendsOnlyWhatItsWindowAllows(_ isEarly: Bool) async throws {
+        let played = try await Played(uploads: 1 << 20)
+        let visitor = try await Visitor(try await played.forwarder.open(Occupant.freePort(), for: played.owner))
+        let channel = try await played.helper.next(.dial).channel
+        if !isEarly { played.helper.send(.dialOK, channel, json: #"{"window":262144}"#) }
+        let sending = Task { try await visitor.send(Data(count: 2 << 20)) }
+        try await played.uploaded(256 * 1024)
+        if isEarly { played.helper.send(.dialOK, channel, json: #"{"window":262144}"#) }
+        try await played.staysAt(256 * 1024)
+        played.helper.send(.window, channel, .number(UInt32(1000)))
+        try await played.uploaded(257 * 1024 - 24)
+        visitor.stop()
+        _ = await sending.result
+    }
+
+    /// Without a shared limit this would be 32 MB in front of what is typed into a terminal.
+    @Test func manyUploadsShareOneWindow() async throws {
+        let played = try await Played()
+        let port = try await played.forwarder.open(Occupant.freePort(), for: played.owner)
+        var visitors: [Visitor] = []
+        for _ in 0..<PortForwarder.limit { visitors.append(try await Visitor(port)) }
+        for visitor in visitors { try await visitor.send(Data(count: 20_000)) }
+        try await played.uploaded(256 * 1024)
+        try await played.staysAt(256 * 1024)
+        // Each one gets its turn, and those who had one go to the end of the line.
+        for round in 1..<10 {
+            played.helper.send(.window, 0, .number(UInt32(256 * 1024)))
+            try await played.uploaded(min((round + 1) * 256 * 1024, PortForwarder.limit * 20_000))
+        }
+        let amounts = Dictionary(grouping: played.helper.sent(.data), by: \.channel).mapValues { $0.reduce(0) { $0 + $1.payload.count } }
+        #expect(amounts.count == PortForwarder.limit && amounts.values.allSatisfy { $0 == 20_000 })
+        #expect(!played.link.isClosed)
+    }
+
+    @Test func aSmallRequestWaitsForOneTurnOnly() async throws {
+        let played = try await Played(uploads: 64 * 1024)
+        let (large, _) = try await played.connect()
+        let sending = Task { try await large.send(Data(count: 2 << 20)) }
+        try await played.uploaded(64 * 1024)
+        let (small, channel) = try await played.connect()
+        try await small.send("GET /")
+        try await played.staysAt(64 * 1024)
+        played.helper.send(.window, 0, .number(UInt32(32 * 1024)))
+        try await eventually("its turn") { played.helper.sent(.data).contains { $0.channel == channel } }
+        large.stop()
+        _ = await sending.result
+    }
+
+    /// What was meant for one that is gone goes to the next.
+    @Test func thoseWhoLeaveTheLineTakeNothing() async throws {
+        let played = try await Played(uploads: 1000)
+        let (first, _) = try await played.connect()
+        try await first.send(Data(count: 1000))
+        try await played.uploaded(1000)
+        let port = Occupant.freePort()
+        let other = UUID()
+        let leaving = try await Visitor(try await played.forwarder.open(port, for: other))
+        try await leaving.send("a")
+        _ = try await played.helper.next(.dial)
+        try await played.staysAt(1000)
+        try await first.send("b")
+        played.forwarder.retain(only: [played.owner])
+        _ = try await played.helper.next(.close)
+        played.helper.send(.window, 0, .number(UInt32(1)))
+        try await played.uploaded(1001)
+        #expect(played.helper.sent(.data).last?.payload.text == "b")
+        withExtendedLifetime(leaving) {}
     }
 
     @Test func theServerCanEndFirst() async throws {
@@ -363,6 +471,7 @@ private struct Played {
         try await late.send("b")
 
         let (link, helper) = try await FakeHelper.link()
+        helper.send(.window, 0, .number(UInt32(1000)))
         played.forwarder.connected(link, .new)
         var said: Set<String> = []
         for _ in 0..<2 {

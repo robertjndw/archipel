@@ -217,6 +217,9 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     /// The last save failed because the text no longer fits the file's legacy encoding, which only
     /// saving in another encoding gets out of.
     private(set) var saveFailedOnEncoding = false
+    /// The machine never said how the last save went, so `saveError` is not about a failure. The next
+    /// look at the file tells.
+    private(set) var isSaveUnconfirmed = false
     /// Bumped by every save the conflict refuses, so the conflict bar can draw the eye to itself.
     private(set) var refusedSaveCount = 0
     /// Bumped on every change on disk, for views that reload themselves (Quick Look).
@@ -295,12 +298,16 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     func endWatching() {
         watchCount = max(0, watchCount - 1)
         guard watchCount == 0 else { return }
+        // It may be fetching megabytes that nobody will see. A text is small, and its edits are better
+        // off when it is known what became of the file.
+        if isRemote, state != .text { check.cancel() }
         watcher?.stop()
         watcher = nil
     }
 
     fileprivate func close() {
         isClosed = true
+        check.cancel()
         watcher?.stop()
         watcher = nil
     }
@@ -574,8 +581,14 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             refusedSaveCount += 1
             throw error
         } catch {
-            if case RemoteFiles.Failure.unconfirmed = error, !unconfirmedTexts.contains(text) { unconfirmedTexts.append(text) }
-            saveError = error.localizedDescription
+            if case RemoteFiles.Failure.unconfirmed = error {
+                isSaveUnconfirmed = true
+                if !unconfirmedTexts.contains(text) { unconfirmedTexts.append(text) }
+                saveError = String(localized: "The machine didn't confirm the save. Your edits are kept here, and Archipel checks again once it answers.")
+            } else {
+                isSaveUnconfirmed = false
+                saveError = error.localizedDescription
+            }
             saveFailedOnEncoding = error is TextFileFormat.EncodingError
             throw error
         }
@@ -618,6 +631,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         pendingDiskText = nil
         saveError = nil
         saveFailedOnEncoding = false
+        isSaveUnconfirmed = false
         unconfirmedTexts = []
         // Discarded while it was on its way, which could not be stopped any more. What is over there
         // now is what a discarded file shows, unless the user went on typing.
@@ -639,6 +653,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             result = try await Self.loadRemotely(fileURL, unless: isLoaded ? remoteFingerprint : nil)
         } catch {
             guard current == generation else { return }
+            // Stopped because nobody was looking any more, which says nothing about the machine.
+            if Task.isCancelled { throw error }
             switch error {
             case RemoteFiles.Failure.changedWhileReading:
                 break
@@ -664,6 +680,17 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             revision += 1
             show(content)
         }
+        settleUnconfirmedSave()
+    }
+
+    /// After a look that found something other than the text whose save got no answer; `confirm` has
+    /// dealt with the rest. The text can still arrive late, and is recognised then as well.
+    private func settleUnconfirmedSave() {
+        guard isSaveUnconfirmed else { return }
+        isSaveUnconfirmed = false
+        // Not again when it was dismissed. A conflict has a bar of its own, which says what to do.
+        guard saveError != nil else { return }
+        saveError = conflict == nil ? String(localized: "The connection was lost, and the machine still has the old version. Save again.") : nil
     }
 
     private enum RemoteContent {
@@ -822,7 +849,8 @@ extension TextBuffer {
         edit: String? = nil,
         conflict: Conflict? = nil,
         saveError: String? = nil,
-        saveFailedOnEncoding: Bool = false
+        saveFailedOnEncoding: Bool = false,
+        isSaveUnconfirmed: Bool = false
     ) -> TextBuffer {
         let buffer = TextBuffer(url: url) { _ in }
         buffer.isPreviewSample = true
@@ -834,6 +862,7 @@ extension TextBuffer {
         buffer.conflict = conflict
         buffer.saveError = saveError
         buffer.saveFailedOnEncoding = saveFailedOnEncoding
+        buffer.isSaveUnconfirmed = isSaveUnconfirmed
         return buffer
     }
 }

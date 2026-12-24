@@ -56,6 +56,8 @@ struct Outbox: Sendable {
     /// How many of the held bytes went out on the current connection, and on any.
     private var sent = 0
     private var everSent = 0
+    /// Counts all input, for whoever wants to know when it has arrived.
+    private(set) var appended: UInt64 = 0
 
     /// `known` is input an earlier run of the app has for the session, which may have got any part
     /// of it, and its first number.
@@ -64,6 +66,7 @@ struct Outbox: Sendable {
         guard let known else { return }
         base = known.at
         held.append(contentsOf: known.bytes)
+        appended = UInt64(known.bytes.count)
         everSent = known.bytes.count
     }
 
@@ -73,11 +76,15 @@ struct Outbox: Sendable {
         return next >= base && next - base <= UInt64(held.count)
     }
 
+    /// How much of it the session has.
+    var confirmed: UInt64 { appended - UInt64(held.count) }
+
     var room: Int { limit - held.count }
     var isAllSent: Bool { base != nil && sent == held.count }
 
     mutating func append(_ bytes: Data) {
         held.append(contentsOf: bytes)
+        appended += UInt64(bytes.count)
     }
 
     /// Starts over on a new connection, whose session has everything below `next`.

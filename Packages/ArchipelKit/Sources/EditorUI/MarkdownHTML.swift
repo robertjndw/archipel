@@ -12,7 +12,8 @@ enum MarkdownHTML {
     /// The fenced blocks with a language, in document order, for highlighting ahead of `render`.
     static func codeBlocks(in markdown: String) -> [CodeBlock] {
         var collector = CodeBlockCollector()
-        collector.visit(parse(markdown))
+        guard let document = parse(markdown) else { return [] }
+        collector.visit(document)
         return collector.blocks
     }
 
@@ -20,12 +21,15 @@ enum MarkdownHTML {
     /// without runs is shown plain. In a task that has been cancelled it stops early and returns
     /// what it has, which the caller is expected to throw away.
     static func render(_ markdown: String, highlights: [Int: [HighlightRun]] = [:]) -> String {
+        guard let document = parse(markdown) else { return "<pre><code>\(escape(markdown))</code></pre>\n" }
         var renderer = Renderer(highlights: highlights)
-        return renderer.visit(parse(markdown))
+        return renderer.visit(document)
     }
 
-    private static func parse(_ markdown: String) -> Document {
-        Document(parsing: strippingFrontMatter(markdown))
+    /// Nil for a document nested too deeply to go through, which is shown as it is written.
+    private static func parse(_ markdown: String) -> Document? {
+        let text = strippingFrontMatter(markdown)
+        return MarkdownLimits.allow(text, nodes: .max) ? Document(parsing: text) : nil
     }
 
     /// YAML front matter is metadata for site generators, not prose. GitHub and VS Code both leave

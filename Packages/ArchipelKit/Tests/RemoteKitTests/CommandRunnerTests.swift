@@ -74,6 +74,57 @@ import Testing
         #expect(pieces.withLock { $0 } == [Data("one".utf8), Data("two".utf8)])
     }
 
+    /// Waiting for `exec_ok` first would cost every save and commit another round trip.
+    @Test func inputDoesNotWaitForTheCommandToStart() async throws {
+        let (machine, helper) = try await connected()
+        defer { machine.disconnect() }
+        let runner = machine.commandRunner
+        let small = Task { try await runner.run(RemoteCommand(["cat"], stdin: Data("in".utf8), timeout: nil), onStdout: nil) }
+        var request = try await helper.next(.exec)
+        #expect(try await helper.next(.data).payload == Data("in".utf8))
+        _ = try await helper.next(.eof)
+        helper.send(.execOK, request.channel, json: #"{"window":262144}"#)
+        helper.send(.exit, request.channel, json: #"{"code":0,"out_end":0}"#)
+        #expect(try await small.value.status == 0)
+        #expect(helper.sent(.eof).isEmpty)
+
+        // What goes out early is part of the window and not on top of it.
+        let large = Task { try await runner.run(RemoteCommand(["cat"], stdin: Data(count: 1 << 20), timeout: nil), onStdout: nil) }
+        request = try await helper.next(.exec)
+        func sent() -> Int { helper.sent(.data).reduce(0) { $0 + $1.payload.count } }
+        try await eventually("the early input") { helper.sent(.data).reduce(0) { $0 + $1.payload.count } >= CommandChannel.earlyInput }
+        #expect(sent() == CommandChannel.earlyInput)
+        helper.send(.execOK, request.channel, json: #"{"window":262144}"#)
+        try await eventually("a whole window") { helper.sent(.data).reduce(0) { $0 + $1.payload.count } >= 262_144 }
+        try await helper.settled()
+        #expect(sent() == 262_144 && helper.sent(.eof).isEmpty)
+        helper.send(.window, request.channel, .number(UInt32(1 << 20)))
+        _ = try await helper.next(.eof)
+        #expect(sent() == 1 << 20)
+        helper.send(.exit, request.channel, json: #"{"code":0,"out_end":0}"#)
+        _ = try await large.value
+    }
+
+    @Test func aDownloadCanAskForALargerWindow() async throws {
+        let (machine, helper) = try await connected()
+        defer { machine.disconnect() }
+        let runner = machine.commandRunner
+        var command = RemoteCommand(["cat"], timeout: nil, outputLimit: 1 << 30)
+        for window in [RemoteCommand.usualWindow, RemoteCommand.downloadWindow] {
+            command.outputWindow = window
+            let count = Mutex(0)
+            let output = Task { [command] in try await runner.run(command) { piece in count.withLock { $0 += piece.count } } }
+            let request = try await helper.next(.exec)
+            let asked = try #require(try JSONSerialization.jsonObject(with: request.payload) as? [String: Any])
+            #expect(asked["window"] as? Int == window)
+            helper.send(.execOK, request.channel, json: #"{"window":262144}"#)
+            for _ in 0..<(window / (16 << 10)) { helper.send(.data, request.channel, Data(count: 16 << 10)) }
+            helper.send(.exit, request.channel, json: #"{"code":0,"out_end":0}"#)
+            _ = try await output.value
+            #expect(count.withLock { $0 } == window)
+        }
+    }
+
     /// The limit on output that only passes through can be gigabytes, and errors are kept in memory.
     @Test func errorsAreNotKeptWithoutEndWhileStreaming() async throws {
         let (machine, helper) = try await connected()

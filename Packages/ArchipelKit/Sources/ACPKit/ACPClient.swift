@@ -40,14 +40,14 @@ public final class ACPClient: Sendable {
 
     /// `cancellationGrace` is how long a request whose task was cancelled waits for the agent to
     /// answer the `$/cancel_request` before it fails on its own.
-    public init(transport: any ACPTransport, maximumMessageSize: Int = 256 << 20, cancellationGrace: Duration = .seconds(2)) {
-        connection = ACPConnection(transport: transport, maximumMessageSize: maximumMessageSize, cancellationGrace: cancellationGrace)
+    public init(transport: any ACPTransport, limits: ACPLimits = .local, cancellationGrace: Duration = .seconds(2)) {
+        connection = ACPConnection(transport: transport, limits: limits, cancellationGrace: cancellationGrace)
     }
 
     /// Goes on with the agent process `recording` was made with; see `ACPConnection`. Don't call
     /// `initialize` or open a session on it: the recording says how that went.
-    public init(continuing recording: ACPRecording, maximumMessageSize: Int = 256 << 20, cancellationGrace: Duration = .seconds(2)) {
-        connection = ACPConnection(continuing: recording, maximumMessageSize: maximumMessageSize, cancellationGrace: cancellationGrace)
+    public init(continuing recording: ACPRecording, limits: ACPLimits = .local, cancellationGrace: Duration = .seconds(2)) {
+        connection = ACPConnection(continuing: recording, limits: limits, cancellationGrace: cancellationGrace)
     }
 
     /// Brings the pipe to the agent of `init(continuing:)`; see `ACPConnection.attach(_:backlog:)`.
@@ -176,6 +176,19 @@ public final class ACPClient: Sendable {
     public func cancel(sessionId: String, answeringRequestsOf sessions: Set<String>) async {
         await connection.cancel(sessionId: sessionId, answeringRequestsOf: sessions)
     }
+
+    /// Like `cancel(sessionId:)`, with a note for the record of what is sent; see `ACPNote`.
+    public func cancel(sessionId: String, note: ACPNote?) async {
+        await connection.cancel(sessionId: sessionId, answeringRequestsOf: [sessionId], note: note)
+    }
+
+    /// See `ACPConnection.withdrawPrompt(sessionId:)`.
+    public func withdrawPrompt(sessionId: String) async -> Bool {
+        await connection.withdrawPrompt(sessionId: sessionId)
+    }
+
+    /// See `ACPEvent.read`.
+    public func handled(_ bytes: Int) { connection.handled(bytes) }
 
     /// Answers an open agent request as cancelled, whatever its kind: an elicitation with
     /// `cancel`. Returns false when it was

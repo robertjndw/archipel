@@ -63,17 +63,17 @@ extension AppModel {
     /// The agents History lists: enabled ones that speak ACP, since the list comes from their
     /// chat adapter, and whose CLI is installed. Not `canStartSession`, which lets the default
     /// agent through so its key is never dead; a list would only fail for it.
-    var historyAgents: [any AgentAdapter] {
-        agentsInMenuOrder.filter { $0.acp != nil && isInstalled($0) }
+    func historyAgents(on machine: UUID?) -> [any AgentAdapter] {
+        agentsInMenuOrder.filter { $0.acp != nil && isInstalled($0, on: machine) }
     }
 
-    func isHistoryAgent(_ agent: any AgentAdapter) -> Bool {
-        historyAgents.contains { $0.id == agent.id }
+    func isHistoryAgent(_ agent: any AgentAdapter, on machine: UUID?) -> Bool {
+        historyAgents(on: machine).contains { $0.id == agent.id }
     }
 
     /// Whether History has anything to look at in the window: an open worktree and an agent to ask.
     func canShowHistory(in window: WindowModel) -> Bool {
-        window.openWorktree != nil && !historyAgents.isEmpty
+        window.openWorktree.map { !historyAgents(on: $0.path.machineID).isEmpty } ?? false
     }
 
     /// Whether the session's own history panel can open: a chat on screen whose agent lists its
@@ -125,7 +125,7 @@ extension AppModel {
     /// conversations a tab holds. Nothing is fetched here.
     func historySources(in worktreeID: Worktree.ID) -> [HistorySource] {
         guard let worktree = workspace.worktree(id: worktreeID) else { return [] }
-        return historyAgents.map { agent in
+        return historyAgents(on: worktree.path.machineID).map { agent in
             let key = historyKey(agent: agent, worktree: worktree)
             let model = historyEntry(for: key).model
             // Cheap, and tabs open and close between looks.

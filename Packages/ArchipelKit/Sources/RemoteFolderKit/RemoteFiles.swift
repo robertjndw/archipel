@@ -41,9 +41,6 @@ public enum RemoteFiles {
         /// Of what a symlink leads to. One that leads nowhere is `other`.
         public var kind: Kind
         public var isSymlink: Bool
-        /// These two are a symlink's own, and nil when the machine can't tell.
-        public var size: Int64?
-        public var modified: Date?
     }
 
     public struct Listing: Sendable, Equatable {
@@ -51,6 +48,8 @@ public enum RemoteFiles {
         public var entries: [Entry]
         /// There are more than `entries` holds. Which were left out is up to the machine's disk.
         public var isCut: Bool
+        /// Of the listing as it arrived, to ask later only for what is new.
+        public var digest: String?
     }
 
     public enum Failure: Error, Equatable, Sendable, LocalizedError {
@@ -86,27 +85,39 @@ public enum RemoteFiles {
             case let .notAFile(path): String(localized: "\(path) isn't a file.")
             case .diskFull: String(localized: "There is no space left on the machine.")
             case let .notWritten(detail): String(localized: "The machine couldn't write the file. \(detail)")
-            case let .unconfirmed(reason): String(localized: "It isn't certain that the file was saved. \(reason)")
+            case let .unconfirmed(reason): String(localized: "The machine didn't confirm that the file was saved. \(reason)")
             }
         }
     }
 
     // MARK: Listing
 
-    /// All of `folders`, which have to be on one machine, with one round trip for every few.
-    public static func list(_ folders: [URL], limit: Int = 5000) async throws -> [URL: Result<Listing, Failure>] {
+    /// All of `folders`, which have to be on one machine, with one round trip for every few. `known` has
+    /// digests of earlier listings. A folder that is still like that is left out of the result.
+    public static func list(_ folders: [URL], unless known: [URL: String] = [:], limit: Int = 5000) async throws -> [URL: Result<Listing, Failure>] {
         let (machine, places) = try places(folders)
         var result: [URL: Result<Listing, Failure>] = [:]
         for start in stride(from: 0, to: folders.count, by: foldersAtOnce) {
             let range = start..<min(start + foldersAtOnce, folders.count)
-            let output = try await run(listScript, [String(listingLimit)] + places[range].map(\.absolutePath), on: machine, answer: listingLimit * range.count)
+            let output = try await run(
+                listScript, [String(listingLimit)] + range.flatMap { [places[$0].absolutePath, known[folders[$0]] ?? ""] }, on: machine,
+                answer: listingLimit * range.count
+            )
             var sections = output.split(separator: 0, omittingEmptySubsequences: false).split(separator: Data("/".utf8), omittingEmptySubsequences: false)
             // What is behind the last mark.
             sections.removeLast()
             guard sections.count == range.count else { throw RemoteCommandError.unexpectedAnswer }
             for (index, section) in zip(range, sections) {
-                // Before the mark is a name that was cut in two, or nothing.
-                result[folders[index]] = listing(of: section.dropLast(), in: places[index], limit: limit)
+                if section.first == Data("same".utf8) {
+                    guard known[folders[index]] != nil else { throw RemoteCommandError.unexpectedAnswer }
+                    continue
+                }
+                var listing = listing(of: section, in: places[index], limit: limit)
+                if case .success(var found) = listing, let first = section.first, let last = section.last {
+                    found.digest = hash(output[first.startIndex..<last.endIndex])
+                    listing = .success(found)
+                }
+                result[folders[index]] = listing
             }
         }
         return result
@@ -123,34 +134,18 @@ public enum RemoteFiles {
 
     private static func listing(of fields: ArraySlice<Data>, in folder: RemotePath, limit: Int) -> Result<Listing, Failure> {
         let parent = folder.absolutePath == "/" ? "" : folder.absolutePath
+        // Behind the last zero is a name that was cut in two, or nothing.
+        let fields = fields.dropLast()
         var entries: [Entry] = []
-        var batch: [Entry?] = []
         for field in fields {
             switch field.first {
             case UInt8(ascii: "m"): return .failure(.notFound(folder.absolutePath))
             case UInt8(ascii: "n"): return .failure(.notAFolder(folder.absolutePath))
             case UInt8(ascii: "d"): return .failure(.notReadable(folder.absolutePath))
-            case UInt8(ascii: "="):
-                let lines = field.dropFirst().split(separator: UInt8(ascii: "\n"))
-                for (index, entry) in batch.enumerated() {
-                    guard var entry else { continue }
-                    // One line for each, or one of them went away and there is no telling which.
-                    if lines.count == batch.count {
-                        let numbers = String(decoding: lines[index], as: UTF8.self).split(separator: " ").map { Int64($0) }
-                        if numbers.count == 2, let size = numbers[0], let modified = numbers[1] {
-                            entry.size = size
-                            entry.modified = Date(timeIntervalSince1970: TimeInterval(modified))
-                        }
-                    }
-                    entries.append(entry)
-                }
-                batch = []
-            case UInt8(ascii: "-"), UInt8(ascii: "l"): batch.append(entry(field, below: parent, on: folder.machine))
+            case UInt8(ascii: "-"), UInt8(ascii: "l"): if let entry = entry(field, below: parent, on: folder.machine) { entries.append(entry) }
             default: break
             }
         }
-        // Names whose numbers were cut off.
-        entries += batch.compactMap(\.self)
         let isWhole = fields.last == Data("end".utf8)
         return .success(Listing(entries: Array(entries.prefix(limit)), isCut: !isWhole || entries.count > limit))
     }
@@ -169,33 +164,81 @@ public enum RemoteFiles {
         return Entry(name: name, url: place.url(isDirectory: kind == .folder && !isSymlink), kind: kind, isSymlink: isSymlink)
     }
 
-    /// For each folder the entries, then a mark no name can be. `find` and `head` as in
-    /// `RemoteFolderListing`: it can be cut off, and only `ls` failing too means that the folder
-    /// can't be read.
+    /// The arguments are how much one folder may send, then each folder with the digest that is known
+    /// of it. For each it prints the entries, or that they are the same, then a mark no name can be.
+    /// `find` and `head` as in `RemoteFolderListing`: it can be cut off, and only `ls` failing too
+    /// means that the folder can't be read.
     private static let listScript = shared + #"""
         n=$1; shift
-        for p; do
+        entries() {
+          {
+            find . ! -name . -prune -exec /bin/sh -c '
+              for f; do
+                if [ -L "$f" ]; then l=l; else l=-; fi
+                if [ -d "$f" ]; then t=d; elif [ -f "$f" ]; then t=f; else t=o; fi
+                printf "%s%s\000" "$l$t" "${f#./}"
+              done
+            ' archipel {} + 2>/dev/null || ls . >/dev/null 2>&1 || say denied
+            say end
+          } | head -c "$n"
+        }
+        while [ $# -ge 2 ]; do
           (
-            if ! cd -P -- "$p" 2>/dev/null; then
-              if [ -d "$p" ]; then say denied; elif [ -e "$p" ]; then say notafolder; else say missing; fi
+            if ! cd -P -- "$1" 2>/dev/null; then
+              if [ -d "$1" ]; then say denied; elif [ -e "$1" ]; then say notafolder; else say missing; fi
               exit
             fi
-            {
-              find . ! -name . -prune -exec /bin/sh -c '
-                for f; do
-                  if [ -L "$f" ]; then l=l; else l=-; fi
-                  if [ -d "$f" ]; then t=d; elif [ -f "$f" ]; then t=f; else t=o; fi
-                  printf "%s%s\000" "$l$t" "${f#./}"
-                done
-                printf =
-                if stat -c %s / >/dev/null 2>&1; then stat -c "%s %Y" "$@"; else stat -f "%z %m" "$@"; fi 2>/dev/null
-                printf "\000"
-              ' archipel {} + 2>/dev/null || ls . >/dev/null 2>&1 || say denied
-              say end
-            } | head -c "$n"
+            if [ -n "$2" ] && [ "$(entries | digest)" = "$2" ]; then say same; else entries; fi
           )
           printf '\000/\000'
+          shift 2
         done
+        """#
+
+    // MARK: Walking
+
+    private static let skippedFolders = ["node_modules", ".build", "DerivedData"]
+
+    /// The files below `root` as paths relative to it, for a list to search in. `listed` asks git, which
+    /// knows what is ignored. Where that is no use, because the folder is no repository or git isn't
+    /// there, all files count but those in hidden folders and build output, `limit` at most.
+    public static func paths(below root: URL, limit: Int, listed: @Sendable () async throws -> [String]) async throws -> [String] {
+        do {
+            return try await listed()
+        } catch let error where error is CancellationError || error as? RemoteCommandError == .timedOut {
+            throw error
+        } catch {
+            // Anything else that is wrong with the machine or the folder, this runs into as well.
+            return try await walk(root, limit: limit)
+        }
+    }
+
+    /// In one round trip. `find` goes through one folder after the other, so what the machine cuts off
+    /// is cut anywhere, and only what arrived can be cut by depth.
+    public static func walk(_ root: URL, limit: Int) async throws -> [String] {
+        let (machine, places) = try places([root])
+        let bytes = 4 << 20
+        let output = try await run(walkScript, [places[0].absolutePath, String(bytes)] + skippedFolders.flatMap { ["-o", "-name", $0] }, on: machine, answer: bytes)
+        var fields = output.split(separator: 0, omittingEmptySubsequences: false)[...]
+        switch fields.popFirst().map({ String(decoding: $0, as: UTF8.self) }) {
+        case "ok": break
+        case "missing": throw Failure.notFound(places[0].absolutePath)
+        case "denied": throw Failure.notReadable(places[0].absolutePath)
+        default: throw RemoteCommandError.unexpectedAnswer
+        }
+        // Behind the last zero is a name that was cut in two, or nothing.
+        let files = fields.dropLast().compactMap { String(validating: $0.dropFirst(2), as: UTF8.self) }.filter { !$0.isEmpty }
+        guard files.count > limit else { return files.sorted() }
+        func depth(_ path: String) -> Int { path.utf8.count { $0 == UInt8(ascii: "/") } }
+        return files.map { (depth($0), $0) }.sorted { $0 < $1 }.prefix(limit).map(\.1).sorted()
+    }
+
+    /// The folder, how much it may send, and what else not to look into, as words for `find`.
+    private static let walkScript = shared + #"""
+        cd -P -- "$1" 2>/dev/null || { if [ -e "$1" ]; then say denied; else say missing; fi; exit 0; }
+        n=$2; shift 2
+        say ok
+        find . ! -name . -type d \( -name '.*' "$@" \) -prune -o ! -type d -print0 2>/dev/null | head -c "$n"
         """#
 
     // MARK: Stamps
@@ -435,9 +478,8 @@ public enum RemoteFiles {
         look() {
           s=$(stat -L -c '%s %i %Z %y %z' "$1" 2>/dev/null) || s=$(stat -L -f '%z %i %c %Fm %Fc' "$1" 2>/dev/null) || s=
         }
-        sha() {
-          { sha256sum < "$1" || shasum -a 256 < "$1" || openssl dgst -sha256 -r < "$1"; } 2>/dev/null | { read -r h r; printf %s "$h"; }
-        }
+        digest() { { sha256sum || shasum -a 256 || openssl dgst -sha256 -r; } 2>/dev/null | { read -r h r; printf %s "$h"; }; }
+        sha() { { digest < "$1"; } 2>/dev/null; }
         real() { cd -P -- "$1" 2>/dev/null && pwd -P && printf x; }
         hidden() {
           d=${f%/*}
@@ -523,6 +565,8 @@ public enum RemoteFiles {
 @MainActor
 public final class RemoteCheck {
     private var running: Task<Void, Never>?
+    /// Which look `running` is. One that was cancelled can end after the next has begun.
+    private var turn = 0
     private var isWantedAgain = false
     private var failures = 0
     private var notBefore: ContinuousClock.Instant?
@@ -544,13 +588,18 @@ public final class RemoteCheck {
             return await running.value
         }
         if !isUrgent, let notBefore, now() < notBefore { return }
+        turn += 1
+        let current = turn
         let task = Task {
             repeat {
                 isWantedAgain = false
                 do {
                     try await look()
+                    guard current == turn else { return }
                     failures = 0
                     notBefore = nil
+                } catch where current != turn {
+                    return
                 } catch RemoteCommandError.notConnected {
                     failures = 0
                     notBefore = nil
@@ -563,5 +612,15 @@ public final class RemoteCheck {
         }
         running = task
         await task.value
+    }
+
+    /// Stops the look that is under way, and what it runs on the machine, when nobody wants the answer
+    /// any more. Cancelling the task that called `run` doesn't: another caller may wait for the same look.
+    public func cancel() {
+        guard let running else { return }
+        turn += 1
+        isWantedAgain = false
+        self.running = nil
+        running.cancel()
     }
 }

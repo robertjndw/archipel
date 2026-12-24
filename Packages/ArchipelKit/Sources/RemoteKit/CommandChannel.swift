@@ -19,18 +19,26 @@ public enum RemoteOutputStream: Sendable { case stdout, stderr }
 final class CommandChannel: LinkChannel {
     typealias Chunk = (stream: RemoteOutputStream, bytes: Data)
 
-    private static let window = 256 * 1024
+    /// What a command may put on the wire at once unless it asks for more.
+    static let defaultWindow = 256 * 1024
+    /// Input that may go out right behind the request, without waiting for `exec_ok`: a round trip
+    /// less for nearly every command. `exec_early` in the helper's bridge.zig is the same number.
+    ///
+    /// - It is part of the window that `exec_ok` names, which is never smaller, and not on top of it.
+    /// - `data`, `eof`, `window` and `signal` may all come before `exec_ok`. The helper keeps them, in
+    ///   order, for a command it is still starting.
+    /// - What was sent to a command that could not be started is dropped without a word.
+    static let earlyInput = 64 * 1024
 
     private struct State {
         var link: Link?
         var channel: UInt32 = 0
-        var isStarted = false
         /// The output isn't needed any more, but the command can only end once it has been read.
         var isDiscarding = false
         var result: Result<RemoteExit, RemoteError>?
         var inbox = FIFO<Chunk>()
         var taken = 0
-        var window = ReceiveWindow(size: CommandChannel.window)
+        var window: ReceiveWindow
         var wake: Promise<Void>?
         var stdin: Data
         var sent = 0
@@ -40,17 +48,17 @@ final class CommandChannel: LinkChannel {
 
     private let state: Mutex<State>
 
-    private init(stdin: Data) {
-        state = Mutex(State(stdin: stdin))
+    private init(stdin: Data, window: Int) {
+        state = Mutex(State(window: ReceiveWindow(size: window), stdin: stdin))
     }
 
     /// Runs `argv` and waits for it to end. Cancelling the task returns at once and stops the command
     /// with SIGTERM. The helper sends SIGKILL two seconds later if that was not enough.
     static func run(
         _ argv: [String], on link: Link, folder: String?, environment: [String: String?], stdin: Data,
-        outputLimit: Int, onOutput: (@Sendable (RemoteOutputStream, Data) async -> Void)?
+        window: Int = defaultWindow, outputLimit: Int, onOutput: (@Sendable (RemoteOutputStream, Data) async -> Void)?
     ) async throws -> RemoteOutput {
-        let command = CommandChannel(stdin: stdin)
+        let command = CommandChannel(stdin: stdin, window: window)
         try Task.checkCancellation()
         let request = ExecRequest(argv: argv, cwd: folder, env: environment, window: UInt32(window))
         try command.start(on: link, try Wording.encode(request))
@@ -79,6 +87,8 @@ final class CommandChannel: LinkChannel {
         try state.withLock { state throws(RemoteError) in
             state.link = link
             state.channel = try link.open(self, .exec, request)
+            state.credit.grant(UInt32(Self.earlyInput))
+            pump(&state)
         }
     }
 
@@ -127,7 +137,7 @@ final class CommandChannel: LinkChannel {
     }
 
     private func pump(_ state: inout State) {
-        guard state.isStarted, let link = state.link else { return }
+        guard let link = state.link else { return }
         while state.sent < state.stdin.count, state.credit.available > 0 {
             let count = min(state.credit.available, Frame.dataChunk, state.stdin.count - state.sent)
             let start = state.stdin.startIndex + state.sent
@@ -146,8 +156,8 @@ final class CommandChannel: LinkChannel {
             guard state.result == nil else { return nil }
             switch frame.type {
             case .execOK:
-                state.credit.grant(try Wording.decode(ExecReply.self, from: frame.payload).window)
-                state.isStarted = true
+                let window = try Wording.decode(ExecReply.self, from: frame.payload).window
+                state.credit.grant(window - min(window, UInt32(Self.earlyInput)))
                 pump(&state)
             case .window:
                 guard let bytes = frame.payload.littleEndian(UInt32.self) else { throw .brokenProtocol("window") }

@@ -47,7 +47,7 @@ extension AppModel {
         // Read before the logs download, like the agent below.
         let instructions = settings.fixChecksInstructions
         // Read before the logs download, so the agent that starts is the one the menu named.
-        let newSessionAgent = promptAgent
+        let newSessionAgent = promptAgent(on: machineID(ofWorktree: worktreeID))
         if target == .newSession, newSessionAgent == nil { return }
         feedbackInFlight.insert(worktreeID)
         // Shown at once, so the click visibly did something while the logs download.
@@ -109,7 +109,7 @@ extension AppModel {
         // A rebased branch needs a forced push, which Archipel never does for a machine.
         let strategy = state.root.isRemote ? .merge : settings.resolveConflictsStrategy
         let instructions = settings.resolveConflictsInstructions
-        let newSessionAgent = promptAgent
+        let newSessionAgent = promptAgent(on: machineID(ofWorktree: worktreeID))
         if target == .newSession, newSessionAgent == nil { return }
         feedbackInFlight.insert(worktreeID)
         // Shown at once, so the click visibly did something while the base branch downloads.

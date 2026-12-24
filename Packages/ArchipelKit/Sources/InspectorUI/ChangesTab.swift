@@ -328,7 +328,7 @@ final class ChangesModel {
         guard control.isEnabled else { return }
         let text = message
         let offered = control.mode
-        run(.commit) { [git, root] in
+        run(.commit) { [git, root] _ in
             // Asked now, with the stages queued before this commit done. The status on screen can
             // still be the one from before a stage click, with nothing staged, and going by that
             // would turn "commit the file I just staged" into "commit everything".
@@ -420,7 +420,8 @@ final class ChangesModel {
 
     func push() {
         guard syncState.canPush else { return }
-        run(.push) { [git, root] in try await git.push(in: root) } onSuccess: { [self] in
+        let expected = GitPushExpectation(status)
+        run(.push) { [git, root] in try await git.push(in: root, expecting: expected, progress: $0) } onSuccess: { [self] in
             // A push can create the remote branch a pull request is opened from.
             await sendOffArrow(.up) { await state.refresh(GitRefreshRequest(readsRemotes: true, pullRequestAge: .zero)) }
         }
@@ -428,7 +429,7 @@ final class ChangesModel {
 
     func pull() {
         guard syncState.canPull else { return }
-        run(.pull) { [git, root] in try await git.pull(in: root) } onSuccess: { [self] in
+        run(.pull) { [git, root] in try await git.pull(in: root, progress: $0) } onSuccess: { [self] in
             await sendOffArrow(.down) {}
         }
     }
@@ -444,14 +445,14 @@ final class ChangesModel {
 
     func fetch() {
         guard syncState.canFetch else { return }
-        run(.fetch) { [git, root] in try await git.fetch(in: root, userInitiated: true) } onSuccess: {}
+        run(.fetch) { [git, root] in try await git.fetch(in: root, userInitiated: true, progress: $0) } onSuccess: {}
     }
 
     /// One action at a time per worktree, counting those started from the menus; the checks and
     /// the work share a single task so nothing can interleave.
     private func run(
         _ activity: Activity,
-        work: @escaping @Sendable () async throws -> Void,
+        work: @escaping @Sendable (@escaping @Sendable (GitRelayProgress) -> Void) async throws -> Void,
         onSuccess: @escaping () async -> Void
     ) {
 #if DEBUG
@@ -461,11 +462,12 @@ final class ChangesModel {
         runsOperation = true
         actionError = nil
         let previous = pendingChange
-        let outcome = Task { () -> (any Error)? in
+        let outcome = Task { [state] () -> (any Error)? in
             // A commit right after a quick stage click would otherwise race it for the index.
             await previous?.value
             do {
-                try await work()
+                // A commit must not be stopped halfway.
+                if activity == .commit { try await work { _ in } } else { try await state.runTransfer(work) }
                 return nil
             } catch {
                 return error
@@ -1215,6 +1217,7 @@ extension ChangesModel {
         root: URL = PreviewSamples.root,
         message: String = "",
         activity: Activity? = nil,
+        progress: GitRelayProgress? = nil,
         hasRemote: Bool = true,
         pullRequest: GitPullRequest? = nil,
         refreshError: String? = nil,
@@ -1229,7 +1232,8 @@ extension ChangesModel {
             pullRequest: pullRequest.flatMap { pullRequest in
                 status.branch.map { PullRequestLookup(branch: $0, pullRequest: pullRequest, checkedAt: .now) }
             },
-            operation: activity
+            operation: activity,
+            transfer: progress.flatMap { progress in activity.map { GitTransfer($0, progress: progress) } }
         )
         let model = ChangesModel(state: state)
         model.isPreviewSample = true

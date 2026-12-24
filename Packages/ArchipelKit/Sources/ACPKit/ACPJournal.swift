@@ -154,6 +154,9 @@ public final class ACPJournal: Sendable {
         state.isClosed = true
     }
 
+    /// Trimming reads and checks the whole file, which can take seconds.
+    static let trimming = DispatchQueue(label: "ACPJournal.trimming", qos: .utility, attributes: .concurrent)
+
     private func append(_ make: () -> Data) -> Bool {
         let result: (isOpen: Bool, trimmedSize: Int?) = state.withLock { state in
             guard !state.isClosed else { return (false, nil) }
@@ -168,7 +171,11 @@ public final class ACPJournal: Sendable {
             state.isTrimming = true
             return (true, state.size)
         }
-        if let size = result.trimmedSize { trim(upTo: size) }
+        // Never by the caller, which is the main thread or what the agent's output comes through.
+        if let size = result.trimmedSize { Self.trimming.async { [self] in
+            var next: Int? = size
+            while let size = next { next = trim(upTo: size) }
+        } }
         return result.isOpen
     }
 
@@ -184,8 +191,11 @@ public final class ACPJournal: Sendable {
     }
 
     /// Reads and writes without the lock, as this takes a moment for a big file and the main thread
-    /// records notes. What is recorded meanwhile is moved over as it is.
-    private func trim(upTo size: Int) {
+    /// records notes. What is recorded meanwhile is moved over as it is. A journal that is closed or
+    /// removed before this is done stays as it is, and the next run trims it.
+    ///
+    /// Returns the size to go on with when so much came in the meantime that it is too large again.
+    private func trim(upTo size: Int) -> Int? {
         let path = url.path(percentEncoded: false)
         var content: Data?
         if let whole = try? Data(contentsOf: url), whole.count >= size, let (_, recording, length) = Self.read(whole.prefix(size)), length == size {
@@ -194,24 +204,44 @@ public final class ACPJournal: Sendable {
             content = (try? JSONEncoder().encode(head)).map { Self.record(.head, $0) }
             for entry in trimmed.entries { content?.append(Self.record(entry)) }
         }
-        state.withLock { state in
+        // One endless line, or thousands of open requests, don't get smaller. Trying again with every
+        // record would take all the time there is.
+        if let size = content?.count, size > limits.size / 4 * 3 { content = nil }
+        // Not for one that was closed or replaced: its successor may be writing a file of that name.
+        let isWanted = state.withLock { isInPlace($0) }
+        let new = isWanted ? content.flatMap { try? Self.write($0, toNewFileAt: path + Self.trimmedSuffix) } : nil
+        return state.withLock { state -> Int? in
             state.isTrimming = false
-            guard state.file >= 0 else { return }
-            guard isInPlace(state) else { return Self.close(&state) }
-            // One endless line, or thousands of open requests. Trying again with every record would
-            // take all the time there is.
-            guard var content, content.count <= limits.size / 4 * 3 else { return spoil(&state) }
+            var isMoved = false
+            defer {
+                if !isMoved, let new {
+                    Darwin.close(new)
+                    unlink(path + Self.trimmedSuffix)
+                }
+            }
+            guard state.file >= 0 else { return nil }
+            guard isInPlace(state) else {
+                Self.close(&state)
+                return nil
+            }
+            func giveUp() -> Int? {
+                spoil(&state)
+                return nil
+            }
+            guard let new, let content else { return giveUp() }
             let reader = Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-            guard reader >= 0 else { return spoil(&state) }
+            guard reader >= 0 else { return giveUp() }
             let handle = FileHandle(fileDescriptor: reader, closeOnDealloc: true)
             guard (try? handle.seek(toOffset: UInt64(size))) != nil, let tail = try? handle.readToEnd() ?? Data(), tail.count == state.size - size else {
-                return spoil(&state)
+                return giveUp()
             }
-            content.append(tail)
-            guard let file = try? Self.replace(url, with: content) else { return spoil(&state) }
+            guard Self.write(tail, to: new), rename(path + Self.trimmedSuffix, path) == 0 else { return giveUp() }
+            isMoved = true
             Darwin.close(state.file)
-            state.file = file
-            state.size = content.count
+            state.file = new
+            state.size = content.count + tail.count
+            state.isTrimming = state.size > limits.size
+            return state.isTrimming ? state.size : nil
         }
     }
 
@@ -257,6 +287,15 @@ public final class ACPJournal: Sendable {
     private static func number(_ data: Data, at index: Int) -> UInt32 {
         (0..<4).reduce(0) { $0 | UInt32(data[index + $1]) << (8 * $1) }
     }
+
+    /// The name of a trimmed file until it takes the journal's place. Not the one `create` uses, as the
+    /// next agent's journal may be started in the meantime.
+    private static let trimmedSuffix = ".trimmed"
+    /// What files next to a journal can be called when the app died while it wrote one.
+    public static let leftoverSuffixes = [".new", trimmedSuffix]
+
+    /// For tests that look at the file.
+    var isTrimming: Bool { state.withLock { $0.isTrimming } }
 
     /// What a file holds right now, for tests that look at one that is in use.
     static func peek(at url: URL) -> ACPRecording? {
@@ -319,13 +358,25 @@ public final class ACPJournal: Sendable {
     private static func replace(_ url: URL, with content: Data) throws -> Int32 {
         let path = url.path(percentEncoded: false)
         let new = path + ".new"
-        unlink(new)
-        let file = Darwin.open(new, O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        guard write(content, to: file), rename(new, path) == 0 else {
+        let file = try write(content, toNewFileAt: new)
+        guard rename(new, path) == 0 else {
             let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             Darwin.close(file)
             unlink(new)
+            throw error
+        }
+        return file
+    }
+
+    /// In place of whatever is there.
+    private static func write(_ content: Data, toNewFileAt path: String) throws -> Int32 {
+        unlink(path)
+        let file = Darwin.open(path, O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard write(content, to: file) else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            Darwin.close(file)
+            unlink(path)
             throw error
         }
         return file

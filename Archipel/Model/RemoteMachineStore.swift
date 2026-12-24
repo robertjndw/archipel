@@ -18,9 +18,13 @@ final class RemoteMachineStore {
     private(set) var connections: [Machine.ID: MachineConnection] = [:]
     /// The home folders of machines that were connected since the app started, symlinks resolved.
     private(set) var homes: [Machine.ID: URL] = [:]
+    /// Nothing connects while this is false, whoever wants it to.
+    @ObservationIgnored var isEnabled: () -> Bool = { true }
+    /// Whether the sidebar has projects on the machine.
+    @ObservationIgnored var isInUse: (Machine.ID) -> Bool = { _ in false }
     /// Runs with every new connection, once commands can be run on the machine.
     @ObservationIgnored var onConnected: (Machine.ID) -> Void = { _ in }
-    /// Runs when a machine got another address.
+    /// Runs when a machine got another address, or is back in the list.
     @ObservationIgnored var onMoved: (Machine.ID) -> Void = { _ in }
     @ObservationIgnored var onRemoved: (Machine.ID) -> Void = { _ in }
 
@@ -28,6 +32,15 @@ final class RemoteMachineStore {
     /// agent closed while offline would work on unseen after the app was quit.
     @ObservationIgnored private var ending: [String: [String]] {
         didSet { defaults.set(ending, forKey: Key.ending) }
+    }
+
+    /// Removed machines whose pages may still have cookies and storage here.
+    @ObservationIgnored private(set) var machinesWithWebsitesToRemove: Set<Machine.ID> {
+        didSet { defaults.set(machinesWithWebsitesToRemove.isEmpty ? nil : machinesWithWebsitesToRemove.map(\.uuidString), forKey: Key.websites) }
+    }
+
+    @ObservationIgnored private var retired: RetiredMachines {
+        didSet { defaults.set(try? JSONEncoder().encode(retired), forKey: Key.retired) }
     }
 
     /// What a session was last known to be doing. It reports each change once, so an agent that
@@ -48,8 +61,10 @@ final class RemoteMachineStore {
 
     private enum Key {
         static let machines = "settings.remoteMachines"
+        static let retired = "remoteMachines.retired"
         static let ending = "remoteMachines.endingSessions"
         static let lastSeen = "remoteMachines.lastSeen"
+        static let websites = "remoteMachines.websitesToRemove"
         static let addresses = "remoteMachines.approvedAddresses"
     }
 
@@ -64,7 +79,9 @@ final class RemoteMachineStore {
         let entries = defaults.data(forKey: Key.machines).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
         var ids: Set<Machine.ID> = []
         machines = entries.compactMap(\.machine).filter { ids.insert($0.id).inserted }
+        retired = defaults.data(forKey: Key.retired).flatMap { try? JSONDecoder().decode(RetiredMachines.self, from: $0) } ?? .init()
         ending = defaults.dictionary(forKey: Key.ending) as? [String: [String]] ?? [:]
+        machinesWithWebsitesToRemove = Set((defaults.stringArray(forKey: Key.websites) ?? []).compactMap(UUID.init))
         lastSeen = defaults.data(forKey: Key.lastSeen).flatMap { try? JSONDecoder().decode([String: LastSeen].self, from: $0) } ?? [:]
     }
 
@@ -76,6 +93,16 @@ final class RemoteMachineStore {
         connections[machine.id] = connection
         follow(connection)
         watch()
+        // It may have its old id back, and what its pages keep from now on is wanted.
+        machinesWithWebsitesToRemove.remove(machine.id)
+        guard isInUse(machine.id) else { return }
+        retired.returned(machine.id)
+        onMoved(machine.id)
+    }
+
+    /// The id for a machine that is about to be added: the one it had, if projects are waiting for it.
+    func idForNewMachine(at destination: SSHDestination) -> Machine.ID {
+        retired.id(at: destination, isInUse: isInUse) ?? UUID()
     }
 
     func rename(_ id: Machine.ID, to name: String) {
@@ -94,10 +121,14 @@ final class RemoteMachineStore {
     /// Only takes it out of the list. The helper is removed through its connection before this.
     func remove(_ id: Machine.ID) {
         dropConnection(id)
+        if let machine = machine(id) { retired.retire(machine, isInUse: isInUse) }
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
+        machinesWithWebsitesToRemove.insert(id)
         onRemoved(id)
     }
+
+    func removedWebsites(of id: Machine.ID) { machinesWithWebsitesToRemove.remove(id) }
 
     // MARK: Approved addresses
 
@@ -117,6 +148,8 @@ final class RemoteMachineStore {
 
     func phase(of id: Machine.ID) -> RemoteMachine.Phase { connections[id]?.phase ?? .idle }
 
+    func reach(of id: Machine.ID) -> MachineReach { connections[id]?.reach ?? .disconnected(nil) }
+
     func connection(to machine: Machine) -> MachineConnection {
         if let existing = connections[machine.id] { return existing }
         let connection = MachineConnection(machine)
@@ -127,9 +160,22 @@ final class RemoteMachineStore {
 
     func machine(_ id: Machine.ID) -> Machine? { machines.first { $0.id == id } }
 
-    func connect(_ machine: Machine, asking: Bool = true) {
-        connection(to: machine).connect(asking: asking)
+    func connect(_ machine: Machine, asking: Bool = true, from origin: MachineConnection.Origin = .settings) {
+        guard isEnabled() else { return }
+        connection(to: machine).connect(asking: asking, from: origin)
         watch()
+    }
+
+    /// For a sheet that waits for the outcome, also of a machine that isn't in the list yet.
+    func connectAndWait(_ connection: MachineConnection) async throws -> RemoteSystem {
+        guard isEnabled() else { throw TurnedOff() }
+        defer { stopWatchingIfIdle() }
+        watch()
+        return try await connection.connectAndWait()
+    }
+
+    struct TurnedOff: LocalizedError {
+        var errorDescription: String? { String(localized: "Remote Machines is turned off in Settings.") }
     }
 
     func disconnect(_ id: Machine.ID) {
@@ -161,6 +207,7 @@ final class RemoteMachineStore {
             for await system in Observations({ connection.system }) {
                 guard !Task.isCancelled else { return }
                 guard system != nil, let remote = connection.remote else { continue }
+                connection.finishAttempt()
                 RemoteCommandRunners.register(remote.commandRunner, for: id)
                 let home = try? await RemoteFolderListing.resolve(on: id)
                 guard !Task.isCancelled, let self else { return }
@@ -222,7 +269,32 @@ final class RemoteMachineStore {
                     self?.connections.values.forEach { $0.wake() }
                 }
             },
+            Task { [weak self] in
+                for await _ in Self.screenUnlocks() {
+                    self?.connections.values.forEach { $0.screenUnlocked() }
+                }
+            },
         ]
+    }
+
+    /// macOS only tells this under a name it doesn't document. Should that ever go away, the network
+    /// and waking up remain.
+    private static func screenUnlocks() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let observer = UnlockObserver { continuation.yield() }
+            // The app is rarely the active one at that moment, and would only hear of it once it is.
+            DistributedNotificationCenter.default().addObserver(
+                observer, selector: #selector(UnlockObserver.unlocked), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil,
+                suspensionBehavior: .deliverImmediately
+            )
+            continuation.onTermination = { _ in DistributedNotificationCenter.default().removeObserver(observer) }
+        }
+    }
+
+    private nonisolated final class UnlockObserver: NSObject, Sendable {
+        private let action: @Sendable () -> Void
+        init(_ action: @escaping @Sendable () -> Void) { self.action = action }
+        @objc func unlocked() { action() }
     }
 
     private func stopWatchingIfIdle() {
@@ -252,7 +324,9 @@ final class RemoteMachineStore {
         defaults.removePersistentDomain(forName: "ArchipelPreviewRemoteMachines")
         self.defaults = defaults
         machines = connections.map(\.machine)
+        retired = .init()
         ending = [:]
+        machinesWithWebsitesToRemove = []
         lastSeen = [:]
         self.connections = Dictionary(uniqueKeysWithValues: connections.map { ($0.machine.id, $0) })
     }

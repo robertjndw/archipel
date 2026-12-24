@@ -149,7 +149,11 @@ public final class GitWorktreeState {
     public private(set) var remotes: [String]?
     public private(set) var pullRequestLookup: PullRequestLookup?
     public private(set) var operation: GitOperation?
+    /// How far `operation` is and that it can be stopped. Only set once it has taken a moment, and only
+    /// for a folder on another machine.
+    public private(set) var transfer: GitTransfer?
 
+    @ObservationIgnored private var transferTask: Task<Void, any Error>?
     @ObservationIgnored private let environment: GitStateEnvironment
     /// Told about every status read that was kept, for the host to follow the branch name.
     @ObservationIgnored var onStatusRead: ((GitStatus) -> Void)?
@@ -224,6 +228,42 @@ public final class GitWorktreeState {
     public func end(_ operation: GitOperation) {
         if self.operation == operation { self.operation = nil }
     }
+
+    /// Runs the push, pull or fetch that was begun. `work` is handed what to report its progress to.
+    /// Throws `CancellationError` after `stopTransfer()`.
+    public func runTransfer(
+        showingAfter delay: Duration = .milliseconds(1500), _ work: @escaping @Sendable (@escaping @Sendable (GitRelayProgress) -> Void) async throws -> Void
+    ) async throws {
+        guard root.isRemote, let operation else { return try await work { _ in } }
+        // It reports far more often than anyone can read.
+        let (updates, update) = AsyncStream.makeStream(of: GitRelayProgress.self, bufferingPolicy: .bufferingNewest(1))
+        let task = Task { try await work { update.yield($0) } }
+        let display = Task {
+            try await Task.sleep(for: delay)
+            try Task.checkCancellation()
+            transfer = GitTransfer(operation)
+            for await progress in updates {
+                try Task.checkCancellation()
+                transfer = GitTransfer(operation, progress: progress)
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        transferTask = task
+        defer {
+            display.cancel()
+            transferTask = nil
+            transfer = nil
+        }
+        do {
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        } catch {
+            // What was cut off has its own words for it.
+            throw task.isCancelled ? CancellationError() : error
+        }
+    }
+
+    /// Leaves both sides as they were, or with commits no branch points to yet.
+    public func stopTransfer() { transferTask?.cancel() }
 
     // MARK: Reading
 
@@ -421,7 +461,8 @@ public final class GitWorktreeState {
         diffStat: GitDiffStat? = nil,
         remotes: [String]? = ["origin"],
         pullRequest: PullRequestLookup? = nil,
-        operation: GitOperation? = nil
+        operation: GitOperation? = nil,
+        transfer: GitTransfer? = nil
     ) -> GitWorktreeState {
         let state = GitWorktreeState(root: root, environment: GitStateEnvironment(looksUpPullRequests: { true }))
         state.status = status
@@ -431,6 +472,7 @@ public final class GitWorktreeState {
         state.remotes = remotes
         state.pullRequestLookup = pullRequest
         state.operation = operation
+        state.transfer = transfer
         return state
     }
 }

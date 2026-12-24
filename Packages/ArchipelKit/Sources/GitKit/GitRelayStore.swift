@@ -50,10 +50,14 @@ struct GitRelayStore: Sendable {
     /// The checks are git's own for a server that takes in what strangers push. Those turned off are
     /// about how old tools wrote dates, names and modes: harmless, and too many public
     /// repositories have such commits. What arrives stays packed, which bounds what it takes up here.
+    ///
+    /// The server is only the one that was approved. One that sends git on to another address would
+    /// have it sign in there, and the machine would get what only this Mac's owner may read.
     private static let hardening: [String] = [
         "core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0", "maintenance.auto=false",
         "transfer.fsckObjects=true", "fetch.fsckObjects=true", "submodule.recurse=false", "fetch.recurseSubmodules=false",
         "push.recurseSubmodules=no", "push.followTags=false", "fetch.pruneTags=false", "fetch.unpackLimit=1", "transfer.unpackLimit=1", "fetch.writeCommitGraph=false", "transfer.bundleURI=false",
+        "http.followRedirects=false", "fetch.uriProtocols=",
     ].flatMap { ["-c", $0] } + [
         "zeroPaddedFilemode", "badTimezone", "missingSpaceBeforeDate", "badDate", "badDateOverflow", "zeroPaddedDate",
         "missingSpaceBeforeEmail", "missingEmail", "missingNameBeforeEmail", "badName", "badEmail", "nullSha1",
@@ -106,7 +110,7 @@ struct GitRelayStore: Sendable {
     func removeLeftovers() {
         try? FileManager.default.removeItem(at: temporaryFolder)
         let packs = folder.appending(path: "objects/pack")
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: packs.path)) ?? [] where name.hasPrefix("tmp_") {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: packs.path)) ?? [] where name.hasPrefix("tmp_") || name.hasPrefix(".tmp-") {
             try? FileManager.default.removeItem(at: packs.appending(path: name))
         }
     }
@@ -199,7 +203,15 @@ struct GitRelayStore: Sendable {
         try Data(tags.map { $0.line + "\n" }.joined().utf8).write(to: deliveredTagsFile, options: .atomic)
     }
 
+    /// Puts small packs together and leaves large ones alone, or it would write the whole history anew
+    /// every few hours. Now and then it does, which is also what gets rid of commits no branch has.
+    /// Both can be stopped at any time.
     func tidy() async throws {
-        _ = try await git(["-c", "gc.auto=6700", "-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"], lane: .network)
+        let mark = folder.appending(path: "archipel-packed")
+        let last = try? FileManager.default.attributesOfItem(atPath: mark.path)[.modificationDate] as? Date
+        let isDue = last.map { $0.timeIntervalSinceNow < -30 * 24 * 3600 } ?? false
+        // Before it starts: one that is always stopped must not begin again with every fetch.
+        if last == nil || isDue { try Data().write(to: mark) }
+        _ = try await git(isDue ? ["-c", "gc.autoDetach=false", "gc", "--quiet"] : ["repack", "-d", "--geometric=2", "--quiet"], lane: .network)
     }
 }

@@ -88,7 +88,11 @@ extension WindowModel {
     private func keepOpen(after error: any Error) {
         // The tabs queued behind this one stay open with it.
         queuedTabCloses = nil
-        app.problem = String(localized: "The file couldn't be saved, so its tab was kept open. \(error.localizedDescription)")
+        if case RemoteFiles.Failure.unconfirmed = error {
+            app.problem = String(localized: "The machine didn't confirm the save, so the tab was kept open. Your edits are still in it, and Archipel checks again once the machine answers.")
+        } else {
+            app.problem = String(localized: "The file couldn't be saved, so its tab was kept open. \(error.localizedDescription)")
+        }
     }
 
     func resolve(_ interruption: AppModel.SessionInterruption) {
@@ -111,8 +115,10 @@ extension WindowModel {
         continueQueuedTabCloses(after: request.tab.id)
     }
 
-    /// Restarts the session, asking first when that would interrupt it.
+    /// Restarts the session, asking first when that would interrupt it. One on another machine that
+    /// couldn't be shown is only shown again, which interrupts nothing.
     func restartSession(_ id: Session.ID, fresh: Bool = false) {
+        if app.showAgain(id, fresh: fresh) { return }
         if let interruption = app.interruption(of: id, by: .restart(fresh: fresh)) {
             sessionAwaitingInterruptDecision = interruption
             return

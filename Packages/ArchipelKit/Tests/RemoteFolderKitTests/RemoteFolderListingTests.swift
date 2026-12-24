@@ -82,6 +82,18 @@ struct RemoteFolderListingTests {
         }
     }
 
+    /// Work that goes through a path folder by folder has to stay small, whatever the machine says.
+    @Test func aPathLongerThanAnySystemAllowsIsRefused() async throws {
+        for path in [String(repeating: "/a", count: 2500), "/" + String(repeating: "a", count: 5000)] {
+            let machine = ScriptedMachine.register { _ in .printed("ok\0-\(path)\n\0end\0") }
+            await #expect(throws: RemoteFolderListing.Failure.unusableName) { try await RemoteFolderListing.list(on: machine) }
+            await #expect(throws: RemoteFolderListing.Failure.unusableName) { try await RemoteFolderListing.resolve(on: machine) }
+        }
+        let longest = String(repeating: "/a", count: 2048)
+        #expect(RemotePath(machine: UUID(), absolutePath: longest + "/")?.absolutePath == longest)
+        #expect(RemotePath(machine: UUID(), absolutePath: longest + "/a") == nil)
+    }
+
     @Test func asksWhichItemsExist() async throws {
         let machine = try await PretendMachine()
         try await machine.sh("mkdir 'a b'; echo x > file; ln -s nowhere broken")

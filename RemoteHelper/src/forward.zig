@@ -11,7 +11,11 @@ const Queue = @import("queue.zig").Queue;
 const Allocator = std.mem.Allocator;
 const c = std.c;
 
+/// Known to the client, which doesn't wait for `dial_ok` before it uses this.
 pub const window = 256 * 1024;
+/// What all connections together may have on their way here. As much as one of
+/// them alone, so a single upload is not slower for it.
+pub const shared_window = 256 * 1024;
 const low = 64 * 1024;
 /// How long a server may take to accept, which on loopback is only ever long
 /// when its queue is full.

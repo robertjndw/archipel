@@ -151,7 +151,7 @@ private struct RunMachineState: View {
     var body: some View {
         let machine = model.remoteMachines.machine(machineID)
         RemoteSessionOverlay(
-            obstacle: RemoteSessionObstacle(model.remoteMachines.phase(of: machineID)), machineName: machine?.name ?? String(localized: "The machine"),
+            obstacle: model.obstacle(on: machineID), machineName: machine?.name ?? String(localized: "The machine"),
             background: nil, connect: { if let machine { window?.connect(to: machine) } }, useHere: {}
         )
         // Below `RunDetailHeader`, whose picker still works while the machine is away.

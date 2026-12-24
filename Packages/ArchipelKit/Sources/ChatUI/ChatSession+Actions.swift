@@ -80,7 +80,7 @@ extension ChatSession {
         bubble += files.map { Self.linkBlock(for: $0, in: folder) }
         let acceptsImages = promptCapabilities.image
         let embedsText = promptCapabilities.embeddedContext
-        return submit(showing: bubble, keeping: prompt) {
+        return submit(showing: bubble, source: prompt, isKept: true) {
             await Task.detached(priority: .userInitiated) {
                 Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText, in: folder)
             }.value
@@ -119,26 +119,26 @@ extension ChatSession {
         return submit(prompt)
     }
 
+    /// Sends a prompt that was refused for want of a sign-in once more. It is in the transcript.
     @discardableResult
-    func submit(_ blocks: [ContentBlock], showsBubble: Bool) -> Bool {
-        submit(showing: showsBubble ? blocks : nil) { blocks }
+    func resubmit(_ blocks: [ContentBlock], from source: QueuedPrompt?) -> Bool {
+        submit(showing: nil, source: source, isKept: false) { blocks }
     }
 
     /// Starts a turn at once and sends the prompt `makeBlocks` builds. Until the prompt is out the
-    /// turn already counts as running, so no second prompt can overtake it.
-    private func submit(showing bubble: [ContentBlock]?, keeping prompt: QueuedPrompt? = nil, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
+    /// turn already counts as running, so no second prompt can overtake it. `isKept` is for a prompt that
+    /// nothing else would bring back in the next run.
+    private func submit(showing bubble: [ContentBlock]?, source prompt: QueuedPrompt?, isKept: Bool, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
         guard let client, let sessionID = agentSessionID, canAcceptPrompt else { return false }
-        if let prompt {
-            // Before anything is awaited: from here on the composer no longer has it.
-            keep(prompt)
-            if isAttaching { catchUp?.unsent.append(prompt) }
-        }
+        // Before anything is awaited: from here on the composer no longer has it.
+        if isKept, let prompt { keep(prompt) }
         if let bubble { transcript.appendUserPrompt(bubble) }
         transcript.dropPromptSuggestions()
         turnError = nil
         notice = nil
         isTurnRunning = true
         isCancelling = false
+        runningPrompt = RunningPrompt(source: prompt)
         turnCount += 1
         let turn = turnCount
         // The first update of every turn is reported, however close to the last turn's.
@@ -150,13 +150,16 @@ extension ChatSession {
             // Stopped, or the agent lost, while the prompt was being put together.
             guard isCurrent(launchID), self.client === client, isTurnRunning, turnCount == turn else { return }
             if isCancelling {
+                // The stop is done with, and nothing about it has to reach the agent.
+                journal?.setNote(nil, for: Self.stopKey)
+                if isAttaching { return endWithdrawnTurn() }
                 prompt.map(forget)
                 transcript.endTurn(.cancelled)
                 endTurnState()
                 emit(.agent(.turnFinished(message: nil)))
                 return
             }
-            runningPrompt = blocks
+            runningPrompt?.blocks = blocks
             do {
                 try await client.prompt(sessionId: sessionID, blocks: blocks, note: journal == nil ? nil : Self.note(showing: bubble, of: prompt))
             } catch {
@@ -168,7 +171,11 @@ extension ChatSession {
                 endTurnState()
                 turnError = Self.readableTurnError((error as? ACPError) ?? .encodingFailed(error.localizedDescription))
                 emit(.agent(.turnFinished(message: nil)))
+                return
             }
+            guard isCurrent(launchID), self.client === client, isTurnRunning, turnCount == turn else { return }
+            runningPrompt?.isSent = true
+            if isCancelling { await stopTurn(turn, of: client, in: sessionID) }
         }
         return true
     }
@@ -352,7 +359,28 @@ extension ChatSession {
         // `client.cancel` answers them; only the ones tied to the chat's own requests stay.
         dropElicitations(where: { $0.sessionId != nil && $0.subagentID == nil }, transcript: &transcript)
         startCancelGrace(configuration.timing.cancelGrace)
-        await client.cancel(sessionId: agentSessionID)
+        // Quitting before it is on its way must not lose it.
+        journal?.setNote(Data(), for: Self.stopKey)
+        // Too early for a prompt that is still being put together: that is stopped where it is sent.
+        if runningPrompt?.isSent == true { await stopTurn(turnCount, of: client, in: agentSessionID) }
+    }
+
+    private func stopTurn(_ turn: Int, of client: ACPClient, in sessionID: String) async {
+        // The agent isn't there yet, and doesn't have to hear of a prompt that was stopped before it was.
+        if isAttaching, await client.withdrawPrompt(sessionId: sessionID) {
+            guard self.client === client, isTurnRunning, turnCount == turn else { return }
+            return endWithdrawnTurn()
+        }
+        await client.cancel(sessionId: sessionID, note: journal == nil ? nil : ACPNote(clears: Self.stopKey))
+    }
+
+    /// Ends a turn whose prompt never left, which goes back to the composer.
+    private func endWithdrawnTurn() {
+        journal?.setNote(nil, for: Self.stopKey)
+        takeBackUndeliveredPrompt(transcript: &transcript)
+        transcript.endTurn(.cancelled)
+        endTurnState()
+        emit(.agent(.turnFinished(message: nil)))
     }
 
     func startCancelGrace(_ grace: Duration) {
