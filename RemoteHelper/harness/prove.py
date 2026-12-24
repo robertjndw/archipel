@@ -481,7 +481,7 @@ def x_exec():
     c = Command(link, ["sh", "-c", "trap '' TERM; sleep 100"]); time.sleep(0.3); s = time.time(); c.cancel(); c.wait()
     assert c.exit["signal"] == 9 and 1.5 < time.time() - s < 3.5, c.exit
     c = Command(link, ["sleep", "100"]); time.sleep(0.2); c.cancel(); assert c.wait().exit["signal"] == 15
-    c = Command(link, ["no-such-program"]).wait(); assert c.err["message"] == "NOENT", c.err
+    c = Command(link, ["no-such-program"]).wait(); assert c.err["message"] == "exec: NOENT", c.err
     c = Command(link, ["sh", "-c", "head -c 50000000 /dev/zero"]).wait(); assert len(c.out[0]) == 50000000
     c = Command(link, ["sh", "-c", "sleep 60 & echo hi"]); s = time.time(); c.wait(); assert c.out[0] == b"hi\n" and time.time() - s < 3
     many = [Command(link, ["sh", "-c", f"sleep 0.3; echo {i}"]) for i in range(40)]
@@ -540,7 +540,7 @@ def x_survival():
 @test
 def x_shell():
     """The user's login shell: job control, window size, a full scrollback limit."""
-    id = sid("sh"); link = Link(target); link.create(id=id, kind="terminal", env={"MARK": "it is here"}, scrollback=2000, **({"argv": ["bash", "-il"]} if target.mac else {}))
+    id = sid("sh"); link = Link(target); link.create(id=id, kind="terminal", env={"MARK": "it is here", "HISTFILE": "/dev/null"}, scrollback=2000, **({"argv": ["bash", "-il"]} if target.mac else {}))
     t = Terminal(id).attach(link); time.sleep(1.5)
     t.type("echo \"<$MARK|$TERM|$0>\"\r"); t.shows("<it is here|xterm-256color|" + ("bash>" if target.mac else "-bash>"))
     t.type("sleep 500\r"); time.sleep(0.5); t.type("\x03"); t.type("echo code=$?\r"); t.shows("code=130")
