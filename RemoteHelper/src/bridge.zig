@@ -696,8 +696,9 @@ pub fn list(gpa: Allocator, arena: Allocator, place: Place) !Sessions {
         const fd = place.connect(id) catch |err| {
             switch (err) {
                 error.StaleSession => place.removeIfStale(id),
-                error.SessionBusy => try silent.append(arena, id),
-                else => {},
+                error.NoSuchSession => {},
+                // Whatever is in the way, such as no descriptor left, says nothing about the session.
+                else => try silent.append(arena, id),
             }
             continue;
         };
@@ -707,7 +708,8 @@ pub fn list(gpa: Allocator, arena: Allocator, place: Place) !Sessions {
         try asked.append(arena, .{ .id = id, .fd = fd });
     }
     var found: std.ArrayList(std.json.Value) = .empty;
-    const deadline = sys.now() + 1000;
+    // Everything else on this connection waits meanwhile.
+    const deadline = sys.now() + 500;
     for (asked.items) |*a| {
         const info: ?[]const u8 = answer: while (true) {
             var buf: [4096]u8 = undefined;

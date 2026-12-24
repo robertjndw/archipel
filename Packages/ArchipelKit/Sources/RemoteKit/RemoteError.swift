@@ -108,3 +108,9 @@ extension String {
         return String(String(result).split(separator: " ").joined(separator: " ").prefix(500))
     }
 }
+
+extension RemoteError {
+    /// The session is there and doesn't answer, because its process is stuck or suspended. The only
+    /// refusal that doesn't settle anything.
+    public var isBusySession: Bool { if case .refused(code: "SessionBusy", _) = self { true } else { false } }
+}
