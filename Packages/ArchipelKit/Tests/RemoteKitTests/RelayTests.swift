@@ -32,16 +32,6 @@ private final class Surface: Sendable {
         return setrlimit(RLIMIT_NOFILE, &limit) == 0
     }()
 
-    /// While others open and close theirs, macOS now and then refuses one that it has a moment later.
-    private static func openTerminal() -> Int32 {
-        for _ in 0..<5 {
-            let master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
-            if master >= 0 { return master }
-            usleep(10000)
-        }
-        return posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
-    }
-
     let pid: pid_t
     private let master: Int32
     private let state = Shared(State())
@@ -53,9 +43,33 @@ private final class Surface: Sendable {
         self.replies = replies
         self.answersMarkers = answersMarkers
         _ = Self.hasRoomForFiles
-        master = Self.openTerminal()
+        // On a busy CI machine macOS once said that a pty it had just handed out does not exist (ENXIO).
+        // Nothing of ours has run by then, so another one will do.
+        var attempt = 1
+        while true {
+            do {
+                (master, pid) = try Self.open(command, environment, columns: columns, rows: rows)
+                break
+            } catch let error as POSIXError where error.code == .ENXIO && attempt < 5 {
+                attempt += 1
+            }
+        }
+        if isReading { startReading() }
+        let child = pid
+        Thread { [state] in
+            var status: Int32 = 0
+            while waitpid(child, &status, 0) < 0, errno == EINTR {}
+            state.withLock { $0.status = status & 0x7F == 0 ? (status >> 8) & 0xFF : -(status & 0x7F) }
+        }.start()
+    }
+
+    /// A new pty with `command` on it.
+    private static func open(_ command: String, _ environment: [String: String], columns: UInt16, rows: UInt16) throws -> (master: Int32, pid: pid_t) {
+        let master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
         guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0, let name = ptsname(master) else {
-            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+            let error = POSIXError(.init(rawValue: errno) ?? .EIO)
+            if master >= 0 { close(master) }
+            throw error
         }
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -71,22 +85,18 @@ private final class Surface: Sendable {
         let arguments = ["/bin/sh", "-c", command].map { strdup($0) } + [nil]
         let variables = environment.map { strdup($0.key + "=" + $0.value) } + [nil]
         defer { (arguments + variables).forEach { free($0) } }
-        var pid: pid_t = 0
         // The size has to be there before the program looks, and only sticks while someone has the pty open.
-        let holder = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC)
+        let holder = Darwin.open(name, O_RDWR | O_NOCTTY | O_CLOEXEC)
         defer { close(holder) }
         var size = winsize(ws_row: rows, ws_col: columns, ws_xpixel: columns * 8, ws_ypixel: rows * 16)
         _ = ioctl(master, TIOCSWINSZ, &size)
+        var pid: pid_t = 0
         let result = posix_spawn(&pid, "/bin/sh", &actions, &attributes, arguments, variables)
-        guard result == 0 else { throw POSIXError(.init(rawValue: result) ?? .EIO) }
-        self.pid = pid
-        if isReading { startReading() }
-        let child = pid
-        Thread { [state] in
-            var status: Int32 = 0
-            while waitpid(child, &status, 0) < 0, errno == EINTR {}
-            state.withLock { $0.status = status & 0x7F == 0 ? (status >> 8) & 0xFF : -(status & 0x7F) }
-        }.start()
+        guard result == 0 else {
+            close(master)
+            throw POSIXError(.init(rawValue: result) ?? .EIO)
+        }
+        return (master, pid)
     }
 
     deinit {
