@@ -395,7 +395,7 @@ def x_survival():
 @test
 def x_shell():
     """The user's login shell: job control, window size, a full scrollback limit."""
-    id = sid("sh"); link = Link(target); link.create(id=id, kind="terminal", env={"MARK": "it is here"}, scrollback=2000, **({"argv": ["bash", "-il"]} if target.mac else {}))
+    id = sid("sh"); link = Link(target); link.create(id=id, kind="terminal", env={"MARK": "it is here", "HISTFILE": "/dev/null"}, scrollback=2000, **({"argv": ["bash", "-il"]} if target.mac else {}))
     t = Terminal(id).attach(link); time.sleep(1.5)
     t.type("echo \"<$MARK|$TERM|$0>\"\r"); t.shows("<it is here|xterm-256color|" + ("bash>" if target.mac else "-bash>"))
     t.type("sleep 500\r"); time.sleep(0.5); t.type("\x03"); t.type("echo code=$?\r"); t.shows("code=130")
