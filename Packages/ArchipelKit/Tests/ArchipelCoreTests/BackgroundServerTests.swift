@@ -52,7 +52,7 @@ struct BackgroundServerTests {
         var activity = finished(BackgroundTask(id: "server", command: "npm run dev"))
         let before = activity
         #expect(activity.isUnfinished)
-        let (servers, ended) = activity.tasksToGiveUp(listedAt: Self.start, now: Self.start)
+        let (servers, ended) = activity.tasksToGiveUp(quietSince: Self.start, now: Self.start)
         #expect(servers == ["server"] && ended.isEmpty)
         activity.apply(.backgroundTasksAreServers(servers), isBeingViewed: false, at: Self.start)
         #expect(!activity.isUnfinished && activity.unread && activity.backgroundTasks == 1)
@@ -61,9 +61,9 @@ struct BackgroundServerTests {
 
     @Test func aMachinesOtherTasksHoldTheResultOnlyForSoLong() {
         var activity = finished(BackgroundTask(id: "tests", command: "npm test"), BackgroundTask(id: "flow", kind: .job))
-        let early = activity.tasksToGiveUp(listedAt: Self.start, now: Self.late - 1)
+        let early = activity.tasksToGiveUp(quietSince: Self.start, now: Self.late - 1)
         #expect(early.servers.isEmpty && early.ended.isEmpty)
-        let (servers, ended) = activity.tasksToGiveUp(listedAt: Self.start, now: Self.late)
+        let (servers, ended) = activity.tasksToGiveUp(quietSince: Self.start, now: Self.late)
         #expect(servers == ["tests"] && ended == ["flow"])
         activity.apply(.backgroundTasksAreServers(servers), isBeingViewed: false, at: Self.late)
         #expect(activity.isUnfinished)
@@ -74,24 +74,33 @@ struct BackgroundServerTests {
     @Test func aWorkflowWhoseAgentsStillReportIsNotGivenUp() {
         var activity = finished(BackgroundTask(id: "flow", kind: .job))
         activity.apply(.subagentActivity(id: "a"), isBeingViewed: false, at: Self.late - 5)
-        #expect(activity.tasksToGiveUp(listedAt: Self.start, now: Self.late).ended.isEmpty)
+        #expect(activity.tasksToGiveUp(quietSince: Self.start, now: Self.late).ended.isEmpty)
     }
 
-    @Test func aMachinesListedSubagentsExpireWhenQuiet() {
-        var here = finished(subagents: ["a"])
-        var there = here
-        there.subagents.letListedExpire()
-        #expect(here.subagents.nextExpiry == nil && there.subagents.nextExpiry == Self.late)
-        here.expireSubagents(at: Self.late)
-        there.expireSubagents(at: Self.late)
-        #expect(here.isUnfinished && !there.isUnfinished && there.unread)
+    /// Nobody can see on a machine that the user stopped it.
+    @Test func aMachinesListedSubagentIsGivenUpWhenQuiet() {
+        var activity = finished(subagents: ["a"])
+        #expect(activity.subagents.nextExpiry == nil)
+        #expect(activity.tasksToGiveUp(quietSince: Self.start, now: Self.late - 1).ended.isEmpty)
+        // It could not be heard until just now.
+        #expect(activity.tasksToGiveUp(quietSince: Self.late - 1, now: Self.late).ended.isEmpty)
+        let before = activity
+        let (servers, ended) = activity.tasksToGiveUp(quietSince: Self.start, now: Self.late)
+        #expect(servers.isEmpty && ended == ["a"])
+        activity.apply(.backgroundTasksEnded(ended), isBeingViewed: false, at: Self.late)
+        #expect(!activity.isUnfinished && activity.unread)
+        #expect(StatusPulse.kind(from: before, to: activity, siblings: [], isOver: true) == .finished)
+    }
+
+    @Test func aLongCommandIsCut() {
+        #expect(BackgroundTask(id: "a", command: String(repeating: "x ", count: 100_000)).command?.count == BackgroundTask.commandLimit)
     }
 
     @Test func aMachineCannotPileUpTasks() {
         var activity = SessionActivity(status: .working)
-        for number in 0..<(SubagentRoster.countLimit + 10) {
+        for number in 0..<(SessionActivity.taskLimit + 10) {
             activity.apply(.backgroundTaskStarted(BackgroundTask(id: "\(number)")), isBeingViewed: false, at: Self.start)
         }
-        #expect(activity.backgroundTasks == SubagentRoster.countLimit)
+        #expect(activity.backgroundTasks == SessionActivity.taskLimit)
     }
 }

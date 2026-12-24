@@ -64,10 +64,9 @@ public struct SubagentRoster: Equatable, Sendable {
         forgetGone()
     }
 
-    /// For a session on another machine. The transcript that would tell of a stopped one is there, so
-    /// the listed ones expire like the others.
-    public mutating func letListedExpire() {
-        listed = []
+    /// Those that would have expired by now, the listed ones as well.
+    func quiet(at now: Date) -> Set<String> {
+        Set(lastSeen.filter { now.timeIntervalSince($0.value) >= Self.quietLimit }.keys)
     }
 
     /// `isMidTurn` is whether the main agent was in a turn when the event arrived.
