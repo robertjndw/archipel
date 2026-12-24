@@ -43,6 +43,9 @@ final class SessionChannel: LinkChannel {
         var isAttached = false
         var attachment: UInt64 = 0
         var end: RemoteSessionEnd?
+        /// It answered an attach once, so it exists.
+        var wasAttached = false
+        var busyRetry = Duration.seconds(5)
         /// We are ending the session, so its hanging up is no surprise.
         var isEnding = false
 
@@ -109,12 +112,14 @@ final class SessionChannel: LinkChannel {
 
     // MARK: Connections
 
-    /// Moves over to `link`. Called again for every new one.
-    func attach(to link: Link) {
+    /// Moves over to `link`. Called again for every new one, and after `busyRetry` when the session was
+    /// there before and doesn't answer now.
+    func attach(to link: Link, busyRetry: Duration = .seconds(5)) {
         do {
             try state.withLock { state throws(RemoteError) in
                 guard state.end == nil else { return }
                 state.link = link
+                state.busyRetry = busyRetry
                 state.isAttached = false
                 state.attachment += 1
                 state.answers.removeAll()
@@ -223,6 +228,7 @@ final class SessionChannel: LinkChannel {
         var settled: [Promise<Void>] = []
         var stderr: Promise<Data>?
         var isReady = false
+        var retry: Duration?
         try state.withLock { state throws(RemoteError) in
             if frame.type == .stderrTail, state.exitLink === link {
                 stderr = state.stderrWaiter
@@ -245,6 +251,7 @@ final class SessionChannel: LinkChannel {
                 try state.outbox.resume(at: reply.in_next)
                 state.credit.grant(reply.window)
                 state.isAttached = true
+                state.wasAttached = true
                 state.sentEOF = false
                 isReady = true
                 // The last confirmation may have been lost with the old connection, and the
@@ -300,7 +307,14 @@ final class SessionChannel: LinkChannel {
             case .err where state.isEnding:
                 break
             case .err:
-                ended = .lost(FailureMessage.error(from: frame.payload))
+                let error = FailureMessage.error(from: frame.payload)
+                if state.wasAttached, error.isBusySession {
+                    // Only stuck. Taken for gone, its program would be started again beside it.
+                    link.forget(state.channel)
+                    retry = state.busyRetry
+                } else {
+                    ended = .lost(error)
+                }
             default:
                 break
             }
@@ -313,6 +327,16 @@ final class SessionChannel: LinkChannel {
         stderr?.settle(.success(frame.payload))
         if isReady { ready.settle() }
         if let ended { finish(ended) }
+        if let retry { attachAgain(to: link, after: retry) }
+    }
+
+    private func attachAgain(to link: Link, after pause: Duration) {
+        Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            // Another connection attaches by itself.
+            guard let self, state.withLock({ $0.end == nil && !$0.isEnding && $0.link === link }) else { return }
+            attach(to: link, busyRetry: pause)
+        }
     }
 
     private func deliver(_ chunk: Chunk, _ state: inout State) {
