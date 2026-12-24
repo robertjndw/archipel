@@ -103,11 +103,16 @@ public final class ChildProcess: Sendable {
     }
 
     /// Starts `executable` with `arguments`. A bare name is looked up in `environment["PATH"]`.
+    ///
+    /// With `onOutput`, stdout goes there instead of into `output`, which then only finishes. It is
+    /// called on one queue, and nothing more is read until it returns. A child that writes faster
+    /// than its output is handled has to wait that way, where the stream would keep growing.
     public init(
         executable: String,
         arguments: [String] = [],
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        currentDirectory: String? = nil
+        currentDirectory: String? = nil,
+        onOutput: (@Sendable (Data) -> Void)? = nil
     ) throws {
         let path = try Self.resolve(executable, path: environment["PATH"])
         let stdin = try Self.makePipe()
@@ -157,7 +162,7 @@ public final class ChildProcess: Sendable {
         let pipeEnded: @Sendable () -> Void = {
             if openPipes.countDown() { continuation.finish() }
         }
-        stdoutReader = PipeReader(fd: stdout.read, queue: readQueue, onChunk: { continuation.yield($0) }, onEnd: pipeEnded)
+        stdoutReader = PipeReader(fd: stdout.read, queue: readQueue, onChunk: onOutput ?? { continuation.yield($0) }, onEnd: pipeEnded)
         let buffer = stderrBuffer
         stderrReader = PipeReader(fd: stderr.read, queue: readQueue, onChunk: { buffer.append($0) }, onEnd: pipeEnded)
         stdoutReader.start()
@@ -227,14 +232,21 @@ public final class ChildProcess: Sendable {
         // Waits without reaping, so the pid stays taken until the lock below is held: reaping is
         // what frees the group id, and the group state has to change in the same step.
         var info = siginfo_t()
-        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0, errno == EINTR {}
         var status: Int32 = 0
-        group.withLock { group in
-            while waitpid(pid, &status, 0) < 0 {
-                // ECHILD would mean someone else reaped it; nothing more can be learned then.
-                guard errno == EINTR else { break }
+        while true {
+            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0, errno == EINTR {}
+            let isOver = group.withLock { group in
+                // On macOS the wait above also returns for a child that is only stopped. Blocking
+                // here would then keep the lock, and with it every signal that could end the child.
+                var reaped: pid_t
+                repeat { reaped = waitpid(pid, &status, WNOHANG) } while reaped < 0 && errno == EINTR
+                guard reaped != 0 else { return false }
+                // An error would mean someone else reaped it; nothing more can be learned then.
+                group.life = Self.probe(processGroup) ? .membersLeft : .gone
+                return true
             }
-            group.life = Self.probe(processGroup) ? .membersLeft : .gone
+            if isOver { break }
+            usleep(50_000)
         }
         // The <sys/wait.h> macros do not come through to Swift.
         let signal = status & 0x7F
@@ -263,6 +275,19 @@ public final class ChildProcess: Sendable {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             writeQueue.async {
                 continuation.resume(with: Result { try self.writeAll(data) })
+            }
+        }
+    }
+
+    /// Queues `data` behind earlier writes and returns at once, for callers that need their writes
+    /// in the order they made them and cannot suspend. `completion` runs on the writing queue.
+    public func enqueue(_ data: Data, completion: @escaping @Sendable ((any Error)?) -> Void) {
+        writeQueue.async {
+            do {
+                try self.writeAll(data)
+                completion(nil)
+            } catch {
+                completion(error)
             }
         }
     }

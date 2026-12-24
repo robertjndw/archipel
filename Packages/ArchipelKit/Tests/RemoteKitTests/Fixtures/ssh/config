@@ -1,0 +1,14 @@
+# Suggested machines
+Host build  staging "quoted name-ok" # not a host
+  HostName 10.0.0.1
+Host *.example.com !secret web? prod
+host=lower
+	HOST	tabbed
+Host -oProxyCommand=evil
+Include conf.d/*.conf
+Include ~/more
+Include missing
+Match host x
+  User me
+Host build
+Include config

@@ -44,6 +44,14 @@ if [[ ! -d "$root/Packages/TerminalKit/Frameworks/GhosttyKit.xcframework" ]]; th
   exit 1
 fi
 
+helpers="$root/RemoteHelper/zig-out/release"
+for machine in linux-aarch64 linux-x86_64 macos-aarch64 macos-x86_64; do
+  if [[ ! -f "$helpers/$machine/archipel-remote" ]]; then
+    echo "error: The remote helper for $machine is missing. Run: cd RemoteHelper && zig build release" >&2
+    exit 1
+  fi
+done
+
 signed=false
 [[ -n "${SIGNING_IDENTITY:-}" ]] && signed=true
 notarize=false
@@ -61,6 +69,12 @@ else
   echo "warning: SIGNING_IDENTITY is not set, signing ad-hoc. Gatekeeper will block this build on first launch." >&2
   # Spelled out so a developer's Configs/Local.xcconfig can't switch it back to their team.
   signing=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
+fi
+
+if $signed; then
+  # Xcode copies them as plain resources, and notarization wants every Mac program signed.
+  codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+    "$helpers/macos-aarch64/archipel-remote" "$helpers/macos-x86_64/archipel-remote" >&2
 fi
 
 echo "Archiving Archipel $version ($build)..." >&2
