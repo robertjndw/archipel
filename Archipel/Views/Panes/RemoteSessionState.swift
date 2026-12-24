@@ -213,7 +213,7 @@ private struct RemoteSessionPreview: View {
         RemoteSessionPreview(obstacle: .needsConnecting(nil))
         RemoteSessionPreview(obstacle: .turnedOff)
         RemoteSessionPreview(obstacle: .removed)
-        RemoteSessionPreview(obstacle: .needsConnecting(.hostKeyChanged), machineName: "Entwicklungsrechner im Rechenzentrum Frankfurt am Main, Halle 4")
+        RemoteSessionPreview(obstacle: .needsConnecting(.hostKeyChanged(.preview)), machineName: "Entwicklungsrechner im Rechenzentrum Frankfurt am Main, Halle 4")
         RemoteSessionPreview(obstacle: .openElsewhere)
     }
 }

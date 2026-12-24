@@ -211,7 +211,7 @@ private func previewMachines() -> [MachineConnection] {
         MachineConnection(.preview("build-server", "build-server"), preview: .connected(.preview(arch: "x86_64"))),
         MachineConnection(.preview("Lab", "lab"), preview: .connecting),
         MachineConnection(.preview("Home", "alex@home.example.com"), preview: .waiting(until: .distantFuture, .timedOut)),
-        MachineConnection(.preview("Old laptop", "alex@10.0.0.12"), preview: .failed(.hostKeyChanged)),
+        MachineConnection(.preview("Old laptop", "alex@10.0.0.12"), preview: .failed(.hostKeyChanged(.preview))),
         MachineConnection(.preview("Spare", "spare"), preview: .idle),
     ]
 }

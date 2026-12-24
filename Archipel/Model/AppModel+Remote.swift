@@ -72,8 +72,7 @@ extension AppModel {
     }
 
     /// The machine is reached at another address from now on, or was added again. Either way over a
-    /// new connection. What was attached
-    /// to the old one would wait for it forever.
+    /// new connection. What was attached to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
         // It may be another one altogether.
         agentAvailability.onMachines[id] = nil
@@ -180,7 +179,7 @@ extension AppModel {
     /// running or has ended: an end nobody has seen yet is worth showing.
     private func runningSession(of id: Session.ID, on remote: RemoteMachine, system: RemoteSystem, at place: RemotePath) async throws -> String {
         guard let session = workspace.session(id: id) else { throw CancellationError() }
-        if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.sessions().contains(where: { $0.id == known && $0.isOurs }) {
+        if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.session(known)?.isOurs == true {
             let last = remoteMachines.lastSeen(known)
             apply(.launched, to: id)
             apply(.sessionStarted, to: id)

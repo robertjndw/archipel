@@ -117,7 +117,7 @@ extension RemoteMachine.Phase {
         machine.disconnect()
     }
 
-    @Test(arguments: [RemoteError.hostKeyChanged, .authenticationFailed(""), .unsupportedSystem("Plan 9"), .needsAnswer, .questionUnanswered, .hostKeyNotAccepted, .protocolMismatch("2")])
+    @Test(arguments: [RemoteError.hostKeyChanged(nil), .authenticationFailed(""), .unsupportedSystem("Plan 9"), .needsAnswer, .questionUnanswered, .hostKeyNotAccepted, .protocolMismatch("2")])
     func stopsWhereTryingAgainIsPointless(_ error: RemoteError) async throws {
         let attempts = Attempts()
         let machine = machine(attempts)
@@ -192,6 +192,79 @@ extension RemoteMachine.Phase {
         machine.disconnect()
     }
 
+    @Test func aChangeOfNetworkDuringATryIsNotForgotten() async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts, delay: .seconds(3600))
+        machine.connect()
+        let first = try await attempts.next()
+        machine.networkChanged()
+        // The user waits for this one, so it is left to finish, and the next one can still ask.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(attempts.count == 1)
+        first.outcome.settle(.failure(RemoteError.timedOut))
+        let second = try await attempts.next()
+        #expect(second.canAsk)
+
+        // Nothing changed under this one.
+        second.outcome.settle(.failure(RemoteError.timedOut))
+        try await reach(machine, "waiting", \.isWaiting)
+        machine.wake()
+        // Never answers, like a try over the route that is gone. It is replaced.
+        #expect(try await !attempts.next().canAsk)
+        machine.networkChanged()
+        let helper = try await attempts.accept()
+        try await reach(machine, "connected", \.isConnected)
+
+        // One that came before the connection does not count for its end.
+        helper.end()
+        try await reach(machine, "waiting", \.isWaiting)
+        #expect(attempts.count == 4)
+        machine.disconnect()
+    }
+
+    @Test func aRefusalWhileTheUserWasAwayIsTriedAgainOnceTheyAreBack() async throws {
+        for reason in [RemoteError.authenticationFailed("Permission denied (publickey)."), .needsAnswer] {
+            let attempts = Attempts()
+            let machine = machine(attempts)
+            machine.connect()
+            try await attempts.accept().end()
+            try await attempts.refuse(reason)
+            try await reach(machine, "failed") { $0 == .failed(reason) }
+
+            // Never by itself.
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(attempts.count == 2)
+            machine.wake()
+            let third = try await attempts.next()
+            #expect(!third.canAsk)
+            // Unlocked while that one was already being refused.
+            machine.screenUnlocked()
+            third.outcome.settle(.failure(reason))
+            try await attempts.refuse(reason)
+            try await reach(machine, "failed again") { $0 == .failed(reason) }
+            #expect(attempts.count == 4)
+
+            // What the user saw fail is theirs to go on with.
+            machine.connect()
+            try await attempts.refuse(reason)
+            try await reach(machine, "failed for the user") { $0 == .failed(reason) }
+            machine.screenUnlocked()
+            #expect(machine.phase == .failed(reason) && attempts.count == 5)
+        }
+    }
+
+    @Test func aChangedKeyIsNeverTriedAgain() async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts)
+        machine.connect()
+        try await attempts.accept().end()
+        try await attempts.refuse(.hostKeyChanged(nil))
+        try await reach(machine, "failed") { $0 == .failed(.hostKeyChanged(nil)) }
+        machine.wake()
+        machine.screenUnlocked()
+        #expect(machine.phase == .failed(.hostKeyChanged(nil)) && attempts.count == 2)
+    }
+
     @Test func disconnectingEndsTheWaitingToo() async throws {
         let attempts = Attempts()
         let machine = machine(attempts, delay: .seconds(3600))
@@ -226,6 +299,36 @@ extension RemoteMachine.Phase {
         helper.send(.listOK, try await helper.next(.list).channel, json: #"{"sessions":[{"id":"a","kind":"stdio","meta":"other"}]}"#)
         await #expect(throws: RemoteError.usedByOthers(1)) { try await leaving.value }
         #expect(machine.phase.isConnected && helper.sent(.kill).isEmpty && helper.sent(.exec).isEmpty)
+        machine.disconnect()
+    }
+
+    /// Taken for gone, its agent would be started a second time beside the first.
+    @Test func aSessionThatDoesNotAnswerIsNotGone() async throws {
+        let attempts = Attempts()
+        let machine = machine(attempts)
+        machine.connect()
+        let helper = try await attempts.accept()
+        try await reach(machine, "connected", \.isConnected)
+        let silent = RemoteError.refused(code: "SessionBusy", message: "")
+        func answer() async throws {
+            helper.send(.listOK, try await helper.next(.list).channel, json: #"{"sessions":[{"id":"a","kind":"stdio"}],"silent":["b"]}"#)
+        }
+
+        let known = Task { try await machine.session("a") }
+        try await answer()
+        #expect(try await known.value?.id == "a")
+        let stuck = Task { try await machine.session("b") }
+        try await answer()
+        await #expect(throws: silent) { try await stuck.value }
+        let gone = Task { try await machine.session("c") }
+        try await answer()
+        #expect(try await gone.value == nil)
+
+        // Nobody could end it any more without the helper.
+        let leaving = Task { try await machine.uninstall() }
+        try await answer()
+        await #expect(throws: silent) { try await leaving.value }
+        #expect(helper.sent(.kill).isEmpty && helper.sent(.exec).isEmpty)
         machine.disconnect()
     }
 }

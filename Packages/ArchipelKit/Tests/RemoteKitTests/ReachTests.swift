@@ -45,7 +45,7 @@ import Testing
         history.startOver()
         #expect(reaches([.connecting, waiting], history: &history) == [.connecting, .retrying(error)])
         history.startOver()
-        #expect(reaches([.connecting, .failed(.hostKeyChanged)], history: &history) == [.connecting, .disconnected(.hostKeyChanged)])
+        #expect(reaches([.connecting, .failed(.hostKeyChanged(nil))], history: &history) == [.connecting, .disconnected(.hostKeyChanged(nil))])
     }
 
     /// Cancelling a question hangs up. Nothing is on its way then, and nothing went wrong.

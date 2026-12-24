@@ -27,21 +27,24 @@ struct SSH: Sendable {
         "BatchMode=no",
         // QUIET in the config would hide why it failed, and VERBOSE would bury it.
         "LogLevel=ERROR",
+        // After a reconnect every terminal gets its scrollback again, close to a megabyte each.
+        "Compression=yes",
         "ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=3",
     ]
 
-    func launch(_ destination: SSHDestination, command: String, askpass: [String: String]) -> Launch {
+    /// `environment` is what the user's shell has. Only a few variables of it get to ssh.
+    func launch(_ destination: SSHDestination, command: String, environment: [String: String], askpass: [String: String]) -> Launch {
         Launch(
             executable: executable,
             arguments: extraArguments + Self.options.flatMap { ["-o", $0] } + ["--", destination.text, command],
-            environment: Self.environment(from: ProcessInfo.processInfo.environment).merging(askpass) { _, new in new }
+            environment: Self.environment(from: environment).merging(askpass) { _, new in new }
         )
     }
 
     /// The config can name variables to send along with `SendEnv`, with wildcards. What is not in
-    /// here cannot be sent. The PATH is for proxy commands.
+    /// here cannot be sent. The PATH is for proxy commands, the last two are where the keys are.
     static func environment(from all: [String: String]) -> [String: String] {
-        var result = all.filter { ["HOME", "USER", "LOGNAME", "PATH", "SSH_AUTH_SOCK"].contains($0.key) }
+        var result = all.filter { ["HOME", "USER", "LOGNAME", "PATH", "SSH_AUTH_SOCK", "SSH_SK_PROVIDER"].contains($0.key) }
         result["PATH"] = result["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         return result
     }
@@ -50,8 +53,10 @@ struct SSH: Sendable {
     /// so its words are all there is. It does not translate them.
     static func failure(_ end: WireEnd) -> RemoteError {
         func says(_ parts: String...) -> Bool { parts.contains { end.stderr.contains($0) } }
-        if says("REMOTE HOST IDENTIFICATION HAS CHANGED", "REVOKED HOST KEY") || (says("Host key for") && says("has changed")) {
-            return .hostKeyChanged
+        // Without details, which would tell how to forget the revocation.
+        if says("REVOKED HOST KEY") { return .hostKeyChanged(nil) }
+        if says("REMOTE HOST IDENTIFICATION HAS CHANGED") || (says("Host key for") && says("has changed")) {
+            return .hostKeyChanged(ChangedHostKey(stderr: end.stderr))
         }
         if says("Host key verification failed") { return .hostKeyNotAccepted }
         if says("Permission denied (", "Too many authentication failures") { return .authenticationFailed(end.reason) }

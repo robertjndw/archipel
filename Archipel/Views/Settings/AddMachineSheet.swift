@@ -337,7 +337,7 @@ extension AddMachineSheet {
 }
 
 #Preview("Failed, longest, dark") {
-    AddMachineSheet(previewing: "alex@studio.local", failure: .hostKeyChanged)
+    AddMachineSheet(previewing: "alex@studio.local", failure: .hostKeyChanged(.preview))
         .preferredColorScheme(.dark)
 }
 
@@ -349,6 +349,12 @@ extension AddMachineSheet {
 #Preview("Password") {
     AddMachineSheet(previewing: "alex@studio.local", connection: MachineConnection(
         .preview("studio.local", "alex@studio.local"), preview: .connecting, asking: .secret(prompt: "alex@studio.local's password:")
+    ))
+}
+
+#Preview("Security key") {
+    AddMachineSheet(previewing: "alex@studio.local", connection: MachineConnection(
+        .preview("studio.local", "alex@studio.local"), preview: .connecting, asking: .previewSecurityKey
     ))
 }
 

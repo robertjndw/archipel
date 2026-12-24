@@ -448,7 +448,7 @@ extension AddRemoteProjectSheet {
 }
 
 #Preview("Can't connect") {
-    AddRemoteProjectSheet(previewing: [RemotePreview.connection(.failed(.hostKeyChanged))], opening: RemotePreview.studioID)
+    AddRemoteProjectSheet(previewing: [RemotePreview.connection(.failed(.hostKeyChanged(.preview)))], opening: RemotePreview.studioID)
 }
 
 #Preview("Folders") { AddRemoteProjectSheet.browsing("/home/alex/code") }
