@@ -218,14 +218,16 @@ public struct ControlResult: Codable, Equatable, Sendable {
         public var worktree: WorktreeInfo?
         public var workingSessions: Int
         public var waitingSessions: Int
+        public var failedSessions: Int
         public var agents: [AgentInfo]
 
-        public init(appVersion: String, project: String? = nil, worktree: WorktreeInfo? = nil, workingSessions: Int, waitingSessions: Int, agents: [AgentInfo]) {
+        public init(appVersion: String, project: String? = nil, worktree: WorktreeInfo? = nil, workingSessions: Int, waitingSessions: Int, failedSessions: Int = 0, agents: [AgentInfo]) {
             self.appVersion = appVersion
             self.project = project
             self.worktree = worktree
             self.workingSessions = workingSessions
             self.waitingSessions = waitingSessions
+            self.failedSessions = failedSessions
             self.agents = agents
         }
     }
@@ -312,6 +314,8 @@ public struct ControlResult: Codable, Equatable, Sendable {
             case working
             /// Waiting for the user to answer or approve something.
             case needsInput = "needs-input"
+            /// The last turn ended in an error.
+            case failed
             /// At its prompt, with nothing running.
             case idle
             case exited

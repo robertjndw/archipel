@@ -4,7 +4,7 @@ import Foundation
 /// ActivityKit so it builds and tests anywhere; `WorkspaceActivityAttributes` adopts it as the
 /// activity's content state.
 public struct WorkspaceActivityState: Codable, Hashable, Sendable {
-    public enum Phase: String, Codable, Sendable { case needsYou, working, unread }
+    public enum Phase: String, Codable, Sendable { case needsYou, failed, working, unread }
 
     public struct Entry: Codable, Hashable, Sendable, Identifiable {
         /// The session or run.
@@ -40,6 +40,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
     public var phase: Phase
     public var needsYou: Int
     public var working: Int
+    public var failed: Int
     public var unread: Int
     public var entries: [Entry]
     public var workingSince: Date?
@@ -49,6 +50,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         phase: Phase,
         needsYou: Int,
         working: Int,
+        failed: Int = 0,
         unread: Int,
         entries: [Entry],
         workingSince: Date?,
@@ -57,6 +59,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         self.phase = phase
         self.needsYou = needsYou
         self.working = working
+        self.failed = failed
         self.unread = unread
         self.entries = entries
         self.workingSince = workingSince
@@ -86,6 +89,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
 
         let phase: Phase = switch dominant {
         case .needsAttention: .needsYou
+        case .failed: .failed
         case .working: .working
         case .unread: .unread
         }
@@ -107,6 +111,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
             phase: phase,
             needsYou: summary.needsAttention,
             working: summary.working,
+            failed: summary.failed,
             unread: summary.unread,
             entries: shown,
             workingSince: since,
@@ -127,7 +132,24 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
 
     /// For VoiceOver; the wording lives in `AttentionSummary`.
     public var accessibilityLabel: String {
-        AttentionSummary(needsAttention: needsYou, unread: unread, working: working).accessibilityDescription
+        AttentionSummary(needsAttention: needsYou, failed: failed, unread: unread, working: working).accessibilityDescription
+    }
+}
+
+extension WorkspaceActivityState {
+    /// Activities from older versions have no `failed`, but have to decode so they can be ended.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            phase: container.decode(Phase.self, forKey: .phase),
+            needsYou: container.decode(Int.self, forKey: .needsYou),
+            working: container.decode(Int.self, forKey: .working),
+            failed: container.decodeIfPresent(Int.self, forKey: .failed) ?? 0,
+            unread: container.decode(Int.self, forKey: .unread),
+            entries: container.decode([Entry].self, forKey: .entries),
+            workingSince: container.decodeIfPresent(Date.self, forKey: .workingSince),
+            answerable: container.decodeIfPresent(Answerable.self, forKey: .answerable)
+        )
     }
 }
 

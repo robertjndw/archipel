@@ -272,11 +272,23 @@ extension AppModel {
     /// they cannot say.
     private func localConversations(of adapter: any AgentAdapter, in folder: String) async -> [LocalConversation]? {
         guard let reader = adapter.localConversations else { return nil }
+        let (environment, home) = await conversationsHome()
+        return await Task.detached { reader.list(folder, environment, home) }.value
+    }
+
+    /// The file the agent keeps the conversation `id` in, or nil when it can't be found.
+    func conversationFile(_ id: String, of adapter: any AgentAdapter, in folder: String) async -> URL? {
+        guard let reader = adapter.localConversations else { return nil }
+        let (environment, home) = await conversationsHome()
+        return await Task.detached { reader.file(id, folder, environment, home) }.value
+    }
+
+    private func conversationsHome() async -> (environment: [String: String], home: URL) {
         let environment = await LoginEnvironment.resolvedEnvironment()
         // The CLI finds its files through HOME, which a login shell or a test can point elsewhere.
         let home = environment["HOME"].flatMap { $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
             ?? FileManager.default.homeDirectoryForCurrentUser
-        return await Task.detached { reader.list(folder, environment, home) }.value
+        return (environment, home)
     }
 
     /// Whether the agent can be started to list or delete without installing anything first.

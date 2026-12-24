@@ -71,7 +71,8 @@ public enum CommandOutput {
         } else {
             rows.append(["Worktree", "none (the working directory is not in a tracked worktree)"])
         }
-        rows.append(["Sessions", "\(status.workingSessions) working, \(status.waitingSessions) waiting"])
+        let failed = status.failedSessions > 0 ? ", \(status.failedSessions) failed" : ""
+        rows.append(["Sessions", "\(status.workingSessions) working, \(status.waitingSessions) waiting\(failed)"])
         var lines = labelled(rows)
         if !status.agents.isEmpty {
             lines.append("Agents:")

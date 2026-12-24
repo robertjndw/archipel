@@ -141,27 +141,134 @@ struct SessionActivityTests {
         #expect(!activity.completedTurn)
     }
 
-    @Test func backgroundTasksDoNotHoldBackAFinishedTurn() {
+    @Test func aServerDoesNotHoldBackAFinishedTurn() {
         var activity = SessionActivity(status: .working)
-        activity.apply(.turnFinished(message: "Server is up", backgroundTasks: 1), isBeingViewed: false)
+        activity.apply(.turnFinished(message: "Server is up", tasks: [BackgroundTask(id: "a")]), isBeingViewed: false)
+        #expect(activity.showsProgress)
+        #expect(!activity.unread)
+
+        // It never exits, so the result has to be announced regardless.
+        activity.apply(.backgroundTasksAreServers(["a"]), isBeingViewed: false)
         #expect(activity.backgroundTasks == 1)
-        // A dev server never exits, so the result has to be announced regardless.
         #expect(activity.unread)
-        #expect(!activity.isBusy)
+        #expect(!activity.showsProgress)
         #expect(activity.hasWorkInFlight)
+
+        // Already known, so the next turn isn't held back.
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a")]), isBeingViewed: false)
+        #expect(activity.unread)
+        #expect(!activity.showsProgress)
+    }
+
+    @Test(arguments: [BackgroundTask.Kind.command, .job])
+    func workLeftRunningHoldsBackAFinishedTurn(kind: BackgroundTask.Kind) {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: "Started", tasks: [BackgroundTask(id: "a", kind: kind)]), isBeingViewed: false)
+        #expect(activity.showsProgress)
+        #expect(activity.attention == .working)
+        #expect(!activity.unread)
+        // A command may never end, and must not silence other tabs or keep the Mac awake.
+        #expect(activity.isBusy == (kind == .job))
+
+        // Claude starts another turn when it ends, and that one has the result.
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        activity.apply(.turnFinished(message: "Done", tasks: []), isBeingViewed: false)
+        #expect(!activity.showsProgress)
+        #expect(activity.unread)
+    }
+
+    @Test func aTeamThatStaysAroundDoesNotHoldBackAFinishedTurn() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a", kind: .standing)]), isBeingViewed: false)
+        #expect(activity.unread)
+        #expect(!activity.showsProgress)
+    }
+
+    @Test func aQuestionShowsWhileWorkIsLeftRunning() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a", kind: .job)]), isBeingViewed: false)
+        activity.apply(.attentionRequested(.permission, message: "Bash", subagent: "w"), isBeingViewed: false)
+        #expect(activity.attention == .needsUser)
+        activity.apply(.subagentActivity(id: "w"), isBeingViewed: false)
+        #expect(activity.attention == .working)
+    }
+
+    @Test func aFailedTurnIsNoResult() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.backgroundTaskStarted(BackgroundTask(id: "w", kind: .job)), isBeingViewed: false)
+        activity.apply(.turnFailed(message: "API Error: Rate limit reached"), isBeingViewed: false)
+        #expect(activity.status == .finished)
+        #expect(activity.failedTurn)
+        #expect(!activity.completedTurn)
+        #expect(activity.lastMessage == "API Error: Rate limit reached")
+        #expect(activity.attention == .failed)
+        #expect(activity.needsMe)
+        #expect(!activity.showsProgress)
+
+        // Once seen, the running work shows again. The error is kept.
+        activity.markViewed()
+        #expect(activity.attention == .working)
+        activity.apply(.backgroundTasksEnded(["w"]), isBeingViewed: false)
+        #expect(activity.attention == nil)
+        #expect(activity.failedTurn)
+
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        #expect(!activity.failedTurn)
+    }
+
+    @Test func aSubagentsAnswerDoesNotReopenAFailedTurn() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.subagentStarted(id: "a"), isBeingViewed: false)
+        activity.apply(.turnFailed(message: nil), isBeingViewed: false)
+        activity.apply(.attentionRequested(.permission, message: "Bash", subagent: "a"), isBeingViewed: false)
+        #expect(activity.attention == .needsUser)
+        activity.apply(.subagentActivity(id: "a"), isBeingViewed: false)
+        #expect(activity.status == .finished)
+        #expect(activity.failedTurn)
+    }
+
+    @Test func aTurnThatFailsKeepsWhatItStarted() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.backgroundTaskStarted(BackgroundTask(id: "a")), isBeingViewed: false)
+        #expect(activity.status == .working)
+        activity.apply(.turnFinished(message: nil), isBeingViewed: false)
+        #expect(activity.showsProgress)
+        #expect(!activity.unread)
+    }
+
+    @Test func aWorkflowStoppedAfterAnInterruptedTurnEndsQuietly() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "w", kind: .job)]), isBeingViewed: false)
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        activity.apply(.turnInterrupted, isBeingViewed: false)
+        #expect(activity.isUnfinished)
+        activity.apply(.backgroundTasksEnded(["w"]), isBeingViewed: false)
+        #expect(!activity.isUnfinished)
+        #expect(!activity.unread)
+    }
+
+    @Test func anInterruptedTurnDoesNotWaitForCommands() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a")]), isBeingViewed: false)
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        activity.apply(.turnInterrupted, isBeingViewed: false)
+        #expect(!activity.showsProgress)
+        activity.apply(.backgroundTasksEnded(["a"]), isBeingViewed: false)
+        #expect(!activity.unread)
     }
 
     @Test func backgroundTasksFollowTheLatestReport() {
         var activity = SessionActivity(status: .working)
-        activity.apply(.turnFinished(message: nil, backgroundTasks: 2), isBeingViewed: false)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a"), BackgroundTask(id: "b")]), isBeingViewed: false)
         // StopFailure and Codex say nothing about background work.
         activity.apply(.turnFinished(message: nil), isBeingViewed: false)
         #expect(activity.backgroundTasks == 2)
-        activity.apply(.turnFinished(message: nil, backgroundTasks: 0), isBeingViewed: false)
+        activity.apply(.turnFinished(message: nil, tasks: []), isBeingViewed: false)
         #expect(activity.backgroundTasks == 0)
         #expect(!activity.hasWorkInFlight)
 
-        activity.apply(.turnFinished(message: nil, backgroundTasks: 1), isBeingViewed: false)
+        activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a")]), isBeingViewed: false)
         activity.apply(.processExited(code: 0), isBeingViewed: false)
         #expect(activity.backgroundTasks == 0)
     }
@@ -169,7 +276,7 @@ struct SessionActivityTests {
     @Test func agentLeavingAShellDropsItsTurnAndWork() {
         var activity = SessionActivity(status: .working)
         activity.apply(.subagentStarted(id: "a"), isBeingViewed: false)
-        activity.apply(.turnFinished(message: "done", backgroundTasks: 2), isBeingViewed: false)
+        activity.apply(.turnFinished(message: "done", tasks: [BackgroundTask(id: "a"), BackgroundTask(id: "b")]), isBeingViewed: false)
         #expect(activity.completedTurn)
 
         activity.apply(.agentLeft, isBeingViewed: false)
@@ -184,7 +291,7 @@ struct SessionActivityTests {
     @Test func backgroundSubagentsKeepTheSpinnerAfterTheTurnEnds() {
         var activity = SessionActivity(status: .working)
         activity.apply(.subagentStarted(id: "a"), isBeingViewed: false)
-        activity.apply(.turnFinished(message: "done", backgroundTasks: nil), isBeingViewed: false)
+        activity.apply(.turnFinished(message: "done"), isBeingViewed: false)
         #expect(activity.status == .finished)
         #expect(activity.showsProgress)
 
@@ -341,7 +448,7 @@ struct SessionActivityTests {
 
     @Test func anInterruptedTurnIsOverWithoutAResult() {
         var activity = turnWithSubagents("a")
-        activity.backgroundTasks = 1
+        activity.apply(.backgroundTasksChanged([BackgroundTask(id: "a")]), isBeingViewed: false)
         activity.apply(.turnInterrupted, isBeingViewed: false)
         #expect(activity.status == .finished)
         #expect(!activity.completedTurn)
