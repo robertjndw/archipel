@@ -336,7 +336,7 @@ def x_exec():
     c = Command(link, ["sh", "-c", "trap '' TERM; sleep 100"]); time.sleep(0.3); s = time.time(); c.cancel(); c.wait()
     assert c.exit["signal"] == 9 and 1.5 < time.time() - s < 3.5, c.exit
     c = Command(link, ["sleep", "100"]); time.sleep(0.2); c.cancel(); assert c.wait().exit["signal"] == 15
-    c = Command(link, ["no-such-program"]).wait(); assert c.err["message"] == "NOENT", c.err
+    c = Command(link, ["no-such-program"]).wait(); assert c.err["message"] == "exec: NOENT", c.err
     c = Command(link, ["sh", "-c", "head -c 50000000 /dev/zero"]).wait(); assert len(c.out[0]) == 50000000
     c = Command(link, ["sh", "-c", "sleep 60 & echo hi"]); s = time.time(); c.wait(); assert c.out[0] == b"hi\n" and time.time() - s < 3
     many = [Command(link, ["sh", "-c", f"sleep 0.3; echo {i}"]) for i in range(40)]
