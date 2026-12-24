@@ -148,8 +148,8 @@ public final class RemoteChatAgent {
     private func find() async -> ChatContinuation? {
         let (url, limits) = (url, limits)
         guard let (journal, recording) = await Task.detached(operation: { ACPJournal.open(at: url, limits: limits) }).value else { return nil }
-        return ChatContinuation(recording: recording, journal: journal) { [self] in
-            try await Self.whenConnected(machine) { [self] in
+        return ChatContinuation(recording: recording, journal: journal) { [self] onSilence in
+            try await Self.whenConnected(machine, onSilence: onSilence) { [self] in
                 _ = try await endOthers(than: journal.agent)
                 let transport = try await machine.attachAgent(recordedIn: journal, after: recording)
                 return (Self.connection(over: transport, journal: journal), transport.backlog)
@@ -162,7 +162,7 @@ public final class RemoteChatAgent {
 
     /// Ends every other agent of this chat, and returns whether `id` is there.
     private func endOthers(than id: String) async throws -> Bool {
-        let sessions = try await machine.sessions().filter { $0.isOurs && $0.note == note }
+        let sessions = try await machine.sessions(with: id).filter { $0.isOurs && $0.note == note }
         for other in sessions where other.id != id { try await machine.endSession(other.id) }
         return sessions.contains { $0.id == id }
     }
@@ -181,7 +181,9 @@ public final class RemoteChatAgent {
     static var busyRetry: Duration = .seconds(5)
 
     /// Runs `work` once the machine is connected, and again when the connection breaks in the middle.
-    private static func whenConnected<Value: Sendable>(_ machine: RemoteMachine, _ work: @MainActor () async throws -> Value) async throws -> Value {
+    private static func whenConnected<Value: Sendable>(
+        _ machine: RemoteMachine, onSilence: @MainActor (any Error) -> Void = { _ in }, _ work: @MainActor () async throws -> Value
+    ) async throws -> Value {
         while true {
             for await isConnected in Observations({ isConnected(machine) }) where isConnected { break }
             try Task.checkCancellation()
@@ -190,9 +192,10 @@ public final class RemoteChatAgent {
             } catch let error as RemoteError where error == .notConnected || error.isWorthRetrying {
                 // The machine can take a moment to notice that it isn't connected any more.
                 try await Task.sleep(for: .milliseconds(100))
-            } catch RemoteError.refused(code: "SessionBusy", _) {
+            } catch let error as RemoteError where error.isBusySession {
                 // It is still there, only stuck or suspended. Giving up would start a second agent
                 // beside it.
+                onSilence(error)
                 try await Task.sleep(for: busyRetry)
             }
         }

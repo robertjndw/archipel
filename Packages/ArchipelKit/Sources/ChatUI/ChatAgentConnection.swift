@@ -86,15 +86,16 @@ public struct ChatContinuation: Sendable {
     /// Where `recording` came from and goes on.
     public var journal: ACPJournal
     /// Takes the agent up again where the recording ends. `backlog` is how much it has said since.
-    /// Waits while its machine is offline. Throws when it is gone or can't be gone on with.
-    public var attach: @Sendable () async throws -> (connection: ChatAgentConnection, backlog: Int)
+    /// Waits while its machine is offline, and while the agent is there and doesn't answer, which it
+    /// tells `onSilence` each time. Throws when it is gone or can't be gone on with.
+    public var attach: @Sendable (_ onSilence: @escaping @MainActor @Sendable (any Error) -> Void) async throws -> (connection: ChatAgentConnection, backlog: Int)
     /// Ends the agent instead, without waiting.
     public var end: @Sendable () -> Void
 
     public init(
         recording: ACPRecording,
         journal: ACPJournal,
-        attach: @escaping @Sendable () async throws -> (connection: ChatAgentConnection, backlog: Int),
+        attach: @escaping @Sendable (_ onSilence: @escaping @MainActor @Sendable (any Error) -> Void) async throws -> (connection: ChatAgentConnection, backlog: Int),
         end: @escaping @Sendable () -> Void
     ) {
         self.recording = recording

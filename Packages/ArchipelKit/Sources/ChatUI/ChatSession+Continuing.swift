@@ -79,7 +79,11 @@ extension ChatSession {
 
         let attached: (connection: ChatAgentConnection, backlog: Int)
         do {
-            attached = try await found.attach()
+            attached = try await found.attach { [weak self] error in
+                guard let self, isCurrent(launchID), !isAgentSilent else { return }
+                isAgentSilent = true
+                notice = error.localizedDescription
+            }
         } catch {
             return isCurrent(launchID) ? stopContinuing(restoring: existingID) : .done
         }
@@ -89,6 +93,10 @@ extension ChatSession {
         }
         continuation = nil
         isAttaching = false
+        if isAgentSilent {
+            isAgentSilent = false
+            notice = nil
+        }
         outages += 1
         agentProcesses.register(attached.connection, owner: agentProcessOwner)
         connection = attached.connection
@@ -133,7 +141,11 @@ extension ChatSession {
                 Task { await client.cancel(sessionId: agentSessionID, note: ACPNote(clears: Self.stopKey)) }
             }
         } else {
-            if past.hasUnsentStop { journal?.setNote(nil, for: Self.stopKey) }
+            if past.hasUnsentStop {
+                // The app was closed while the stopped prompt was still being put together.
+                returnQueueToDraft()
+                journal?.setNote(nil, for: Self.stopKey)
+            }
             // The app was closed between a turn's end and the next prompt, or before a prompt was out.
             sendNextQueuedPrompt()
         }
@@ -188,6 +200,7 @@ extension ChatSession {
     func endPast() {
         past = nil
         isAttaching = false
+        isAgentSilent = false
         resumePastWaiters()
     }
 
@@ -477,6 +490,7 @@ extension ChatSession {
     }
 
     func waitUntilReachable() async {
-        for await isWaiting in Observations({ self.isWaitingForMachine }) where !isWaiting { return }
+        // A machine that answers for an agent that doesn't is as reachable as it gets.
+        for await isWaiting in Observations({ self.isWaitingForMachine && !self.isAgentSilent }) where !isWaiting { return }
     }
 }

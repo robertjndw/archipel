@@ -67,6 +67,8 @@ public final class ChatSession {
     var isMachineReachable = true
     /// Going on with an agent from an earlier run and not connected to it yet.
     var isAttaching = false
+    /// Its machine has the agent, which is stuck and can't be attached to.
+    var isAgentSilent = false
     /// Whether `agentSessionID` names a conversation worth resuming: restored, or used by a prompt.
     public internal(set) var isAgentSessionIDConfirmed = false
     /// The agent's name as the user knows it, such as "Claude Code".
