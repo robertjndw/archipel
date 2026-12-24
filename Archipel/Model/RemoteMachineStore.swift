@@ -42,12 +42,22 @@ final class RemoteMachineStore {
         var isWorking = false
         var asks: AttentionReason?
         var message: String?
-        /// What it left running when its turn ended, without the commands.
-        var tasks: [BackgroundTask]?
+        var background: Background?
+    }
 
-        static func remembered(_ tasks: [BackgroundTask]) -> [BackgroundTask]? {
-            let kept = tasks.filter { $0.id.utf8.count <= 100 }.prefix(20).map { BackgroundTask(id: $0.id, kind: $0.kind) }
-            return kept.isEmpty ? nil : kept
+    /// What a session has running besides its turn. The ids are a machine's word, so only a few are
+    /// kept, and no commands.
+    struct Background: Codable, Equatable {
+        var tasks: [BackgroundTask]
+        var subagents: [String]
+        /// The turn is over, and its result waits for these.
+        var holdsResult: Bool
+
+        init?(_ activity: SessionActivity) {
+            tasks = activity.tasks.filter { $0.id.utf8.count <= 100 }.prefix(20).map { BackgroundTask(id: $0.id, kind: $0.kind) }
+            subagents = Array(activity.subagents.ids.filter { $0.utf8.count <= 100 }.sorted().prefix(20))
+            holdsResult = activity.completedTurn && activity.isUnfinished
+            if tasks.isEmpty, subagents.isEmpty { return nil }
         }
     }
 
