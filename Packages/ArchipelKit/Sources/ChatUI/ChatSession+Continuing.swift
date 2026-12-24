@@ -357,7 +357,7 @@ extension ChatSession {
         case .note(Self.deliveredKey, let data):
             if let id = runningPrompt?.source?.id, data == Data(id.uuidString.utf8) { runningPrompt?.isDelivered = true }
 
-        case .note(Self.repliedKey, _):
+        case .note(Self.replyKey, _):
             break
 
         case let .note(key, data):
@@ -438,8 +438,25 @@ extension ChatSession {
     static let stopKey = "stop"
     /// The key of the note with the id of the last prompt that got where the agent runs.
     private static let deliveredKey = "delivered"
-    /// The key of the note that the owner heard the end of the last reply without a prompt.
-    static let repliedKey = "replied"
+    /// The key of the note with the `ReplyState`.
+    static let replyKey = "reply"
+
+    /// What the owner was told about the last turn, and a reply without a prompt after it. The next run
+    /// can't tell from the conversation alone, and would report an end twice or not at all.
+    enum ReplyState: String {
+        /// Everything so far.
+        case reported
+        /// A reply goes on.
+        case open
+        /// A turn has ended and that is kept back, because a reply may follow.
+        case held
+
+        init?(_ data: Data) { self.init(rawValue: String(decoding: data, as: UTF8.self)) }
+    }
+
+    func record(_ state: ReplyState) {
+        journal?.setNote(Data(state.rawValue.utf8), for: Self.replyKey)
+    }
 
     func keep(_ prompt: QueuedPrompt) {
         guard let journal else { return }
