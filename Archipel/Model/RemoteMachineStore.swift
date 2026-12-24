@@ -25,6 +25,7 @@ final class RemoteMachineStore {
     @ObservationIgnored var onConnected: (Machine.ID) -> Void = { _ in }
     /// Runs when a machine got another address, or is back in the list.
     @ObservationIgnored var onMoved: (Machine.ID) -> Void = { _ in }
+    @ObservationIgnored var onRemoved: (Machine.ID) -> Void = { _ in }
 
     /// Sessions the user closed whose machine has not confirmed it, by machine. Kept on disk, or an
     /// agent closed while offline would work on unseen after the app was quit.
@@ -115,6 +116,12 @@ final class RemoteMachineStore {
         machines[index].name = name
     }
 
+    /// Counts for conversations that start after this.
+    func setClaudeLocation(_ location: Machine.ClaudeLocation, for id: Machine.ID) {
+        guard let index = machines.firstIndex(where: { $0.id == id }), machines[index].claudeRunsOn != location else { return }
+        machines[index].claudeRunsOn = location
+    }
+
     /// A connection to the old destination ends. The next one goes to the new.
     func setDestination(_ destination: SSHDestination, for id: Machine.ID) {
         guard let index = machines.firstIndex(where: { $0.id == id }), machines[index].destination != destination else { return }
@@ -129,6 +136,7 @@ final class RemoteMachineStore {
         if let machine = machine(id) { retired.retire(machine, isInUse: isInUse) }
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
+        onRemoved(id)
     }
 
     func machine(at destination: SSHDestination, besides id: Machine.ID? = nil) -> Machine? {

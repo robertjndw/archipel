@@ -1,3 +1,4 @@
+import AgentKit
 import RemoteKit
 import SwiftUI
 import UISupport
@@ -12,6 +13,7 @@ final class NewMachineAttempt {
     }
     /// Nil while the name follows the host.
     private var typedName: String?
+    var claudeRunsOn = Machine.ClaudeLocation.machine
     var secret = ""
     private(set) var connection: MachineConnection?
     private(set) var failure: String?
@@ -51,7 +53,7 @@ final class NewMachineAttempt {
             return
         }
         failure = nil
-        let machine = Machine(id: store.idForNewMachine(at: destination), name: name, destination: destination)
+        let machine = Machine(id: store.idForNewMachine(at: destination), name: name, destination: destination, claudeRunsOn: claudeRunsOn)
         let connection = MachineConnection(machine)
         self.connection = connection
         task = Task {
@@ -106,6 +108,7 @@ struct NewMachineForm: View {
                     .accessibilityIdentifier("settings.remoteMachines.sheet.host")
                 TextField("Name", text: $attempt.nameText)
                     .accessibilityIdentifier("settings.remoteMachines.sheet.name")
+                ClaudeLocationPicker(selection: $attempt.claudeRunsOn)
             } footer: {
                 if let failure = attempt.failure {
                     SheetFailureLabel(failure)
@@ -254,13 +257,43 @@ enum MachineFields {
     }
 }
 
-/// Changes a machine's name or host.
+/// Where Claude's own process runs, with what that means for the login.
+struct ClaudeLocationPicker: View {
+    @Binding var selection: Machine.ClaudeLocation
+    @Environment(AppModel.self) private var model: AppModel?
+
+    var body: some View {
+        Picker(selection: $selection) {
+            Text("The Machine").tag(Machine.ClaudeLocation.machine)
+            Text("This Mac").tag(Machine.ClaudeLocation.thisMac)
+        } label: {
+            Text("Claude runs on")
+            Text(explanation)
+        }
+        .accessibilityIdentifier("settings.remoteMachines.claudeLocation")
+    }
+
+    private var explanation: String {
+        switch selection {
+        case .machine: String(localized: "Keeps working while your Mac sleeps. Your Claude login is stored on the machine.")
+        case .thisMac: [String(localized: "Your Claude login stays on this Mac. Claude pauses when your Mac sleeps."), ignored].compactMap(\.self).joined(separator: " ")
+        }
+    }
+
+    private var ignored: String? {
+        guard let options = model?.claudeOptionsIgnoredHere, !options.isEmpty else { return nil }
+        return String(localized: "These arguments from your presets aren't used there: \(options.formatted(.list(type: .and)))")
+    }
+}
+
+/// Changes a machine's name, host or where Claude runs.
 struct EditMachineSheet: View {
     let store: RemoteMachineStore
     let machine: Machine
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var host: String
+    @State private var claudeRunsOn: Machine.ClaudeLocation
     @State private var failure: String?
 
     init(store: RemoteMachineStore, machine: Machine) {
@@ -268,6 +301,7 @@ struct EditMachineSheet: View {
         self.machine = machine
         _name = State(initialValue: machine.name)
         _host = State(initialValue: machine.destination.text)
+        _claudeRunsOn = State(initialValue: machine.claudeRunsOn)
     }
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -281,6 +315,7 @@ struct EditMachineSheet: View {
                 TextField("Host", text: $host, prompt: Text("user@host"))
                     .accessibilityIdentifier("settings.remoteMachines.edit.host")
                     .onChange(of: host) { failure = nil }
+                ClaudeLocationPicker(selection: $claudeRunsOn)
             } footer: {
                 if let failure {
                     SheetFailureLabel(failure)
@@ -312,6 +347,8 @@ struct EditMachineSheet: View {
         switch MachineFields.destination(trimmedHost, in: store, besides: machine.id) {
         case .success(let destination):
             store.rename(machine.id, to: trimmedName)
+            store.setClaudeLocation(claudeRunsOn, for: machine.id)
+            // Last, since it starts sessions again that were waiting for the machine.
             store.setDestination(destination, for: machine.id)
             dismiss()
         case .failure(let problem):
@@ -369,6 +406,15 @@ extension AddMachineSheet {
 
 #Preview("Edit") {
     EditMachineSheet(store: RemoteMachineStore(preview: []), machine: .preview("Studio", "alex@studio.local"))
+}
+
+#Preview("Edit, arguments that aren't used") {
+    let model = AppModel.emptyPreview()
+    model.settings.launchPresets = [LaunchPreset(agentID: "claude", name: "Mine", arguments: "--dangerously-skip-permissions --append-system-prompt 'Be brief.'")]
+    var machine = Machine.preview("Studio", "alex@studio.local")
+    machine.claudeRunsOn = .thisMac
+    return EditMachineSheet(store: RemoteMachineStore(preview: []), machine: machine)
+        .environment(model)
 }
 
 #Preview("Edit, dark") {

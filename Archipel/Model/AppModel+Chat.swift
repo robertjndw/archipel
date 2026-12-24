@@ -296,6 +296,7 @@ extension AppModel {
     /// conversation exists, and then the other side starts a new one.
     func setInterface(_ interface: SessionInterface, for id: Session.ID) {
         guard canSwitchInterface(id), workspace.session(id: id)?.effectiveInterface != interface else { return }
+        forgetRemoteProgram(of: id)
         tearDown(id, restarting: true)
         mutate { $0.updateSession(id: id) { $0.interface = interface } }
         ensureRunning(id)

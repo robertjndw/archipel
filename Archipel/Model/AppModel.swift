@@ -259,10 +259,10 @@ final class AppModel {
     let chatAgents: ChatAgentSources?
     /// The Ghostty colors the panes draw around terminals; nil without a terminal engine.
     private(set) var terminalColors: TerminalColors?
-    private let hookServer: HookServer
+    let hookServer: HookServer
     /// False when the hook server could not start. Another Archipel may be listening on the socket
     /// then, and it would take this one's hooks for its own sessions.
-    private var ownsHookSocket = false
+    private(set) var ownsHookSocket = false
     /// Answers the `archipel` command; see AppModel+Control. Made the first time it is started, so
     /// a user who turned the command off never has a socket, and never in previews.
     @ObservationIgnored private var controlServer: ControlServer?
@@ -290,7 +290,7 @@ final class AppModel {
         ids: (UserDefaults.standard.stringArray(forKey: AppModel.recentTabsKey) ?? []).compactMap(UUID.init(uuidString:))
     )
     private static let recentTabsKey = "recentTabIDs"
-    private let hookExecutableURL: URL
+    let hookExecutableURL: URL
     /// The helper's stable link, or nil when it could not be created. An agent that remembers what
     /// the user trusted by command line (`AgentAdapter.hookTrustToken(link:)`) must not have its
     /// hooks point into the app bundle.
@@ -442,6 +442,7 @@ final class AppModel {
             }
         }
         refreshAttention()
+        removeStaleClaudeSessions()
         for id in sessionIDsOnScreen { ensureRunning(id) }
         openVisibleWebPages()
         loadOrchestratorRuns()
@@ -457,6 +458,7 @@ final class AppModel {
         remoteMachines.isInUse = { [weak self] in self?.projectCount(on: $0) ?? 0 > 0 }
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
+        remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
         connectMachinesInUse()
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
@@ -911,7 +913,7 @@ final class AppModel {
 
     /// `machine` is where the agent would run, nil for this Mac.
     func isInstalled(_ agent: any AgentAdapter, on machine: UUID? = nil) -> Bool {
-        agentAvailability.has(agent.id, on: machine)
+        agentAvailability.has(agent.id, on: home(of: agent, workingOn: machine))
     }
 
     /// The tools may have been installed since the launch said they were missing.
@@ -2058,6 +2060,8 @@ final class AppModel {
         else { return }
         // Before anything is asked or started for it on this Mac, and for chats and scripts as well.
         if worktree.path.isRemote, terminalApp != nil {
+            // Waiting for its machine, maybe without a terminal so far.
+            guard remoteSessions[id] == nil else { return }
             if session.agentSessionID != nil { initialPrompts[id] = nil }
             if scriptSessions[id] == nil, session.agent.adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
             launchFailures[id] = nil
@@ -2771,6 +2775,7 @@ final class AppModel {
         stopGitWatching()
         remoteMachines.disconnectAll()
         for terminal in terminals.values { terminal.close() }
+        endClaudesHere()
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
         // terminal's process, nothing else would end a chat's agent when the app goes.
         for chat in chats.values { chat.terminateNow() }

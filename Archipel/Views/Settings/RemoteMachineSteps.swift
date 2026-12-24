@@ -5,7 +5,7 @@ import UISupport
 extension SheetLayout {
     /// The sheets about a machine keep this height while they go from a form to progress, a
     /// question and the result, so the buttons stay where they are.
-    static let machineHeight: CGFloat = 250
+    static let machineHeight: CGFloat = 310
 }
 
 /// One step of connecting to or removing a machine: what is going on in a few words, with room
