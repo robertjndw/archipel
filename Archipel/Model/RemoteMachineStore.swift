@@ -224,8 +224,9 @@ final class RemoteMachineStore {
         Task {
             do {
                 try await remote.endSession(session)
-            } catch RemoteError.refused {
-                // It answered, so there is nothing left to try again.
+            } catch let error as RemoteError where !error.isBusySession {
+                // Without an answer it is tried again on the next connection.
+                guard case .refused = error else { return }
             } catch {
                 return
             }

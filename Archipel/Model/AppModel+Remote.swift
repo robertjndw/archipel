@@ -79,6 +79,13 @@ extension AppModel {
     func machineMoved(_ id: Machine.ID) {
         // It may be another one altogether.
         agentAvailability.onMachines[id] = nil
+        // Some may have failed only because the machine wasn't in the list.
+        let failed = workspace.allWorktrees.filter { $0.path.machineID == id }.flatMap(\.sessions).map(\.id)
+            .filter { launchFailures[$0] != nil && remoteSessions[$0] == nil }
+        for session in failed {
+            tearDown(session, restarting: true)
+            if sessionIDsOnScreen.contains(session) { ensureRunning(session) }
+        }
         // A Claude on this Mac goes on. Its tools use whatever connection there is.
         let sessions = remoteSessions.filter { $0.value.machine == id && $0.value.stage != .takenOver && $0.value.claude == nil }.keys
         guard settings.remoteMachinesEnabled, remoteSessions.values.contains(where: { $0.machine == id }), let machine = remoteMachines.machine(id) else { return }
