@@ -112,6 +112,25 @@ private struct Home {
         try await eventually("the partial copy is removed") { [home] in try home.leftovers.isEmpty }
     }
 
+    @Test(arguments: [SIGHUP, SIGTERM]) func aScriptThatIsStoppedLeavesNoCopy(_ signal: Int32) async throws {
+        let home = try Home()
+        let script = Process()
+        script.executableURL = URL(filePath: "/bin/sh")
+        script.arguments = ["-c", HelperSetup(helpers: home.helpers).script]
+        script.environment = ["HOME": home.folder.path + "/home", "PATH": home.tools]
+        let input = Pipe()
+        (script.standardInput, script.standardOutput, script.standardError) = (input, FileHandle.nullDevice, FileHandle.nullDevice)
+        try script.run()
+        try input.fileHandleForWriting.write(contentsOf: Data("upload 10\nabc".utf8))
+        try await eventually("the upload began") { [home] in (try? home.leftovers)?.isEmpty == false }
+        kill(script.processIdentifier, signal)
+        try input.fileHandleForWriting.close()
+        let id = script.processIdentifier
+        try await eventually("it ended") { kill(id, 0) != 0 }
+        #expect(try home.leftovers.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: home.installed.path))
+    }
+
     @Test func aFolderThatCannotBeMadeIsAnInstallError() async throws {
         let home = try Home()
         try home.folder.write("in the way", to: "home/.archipel-remote")
