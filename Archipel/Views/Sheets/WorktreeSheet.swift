@@ -314,7 +314,7 @@ struct WorktreeSheet: View {
             return Text("Restores \(name(selected?.title ?? "")) from the archive with its sessions.")
         case .issue(let issue):
             let branch = name(issueBranch(issue, taken: takenIssueBranchNames))
-            guard let agent = model.promptAgent else {
+            guard let agent = model.promptAgent(on: project.folderURL.machineID) else {
                 return Text("Creates \(branch) from \(baseBranch) in a new worktree.")
             }
             return Text("Creates \(branch) from \(baseBranch) and starts \(name(agent.displayName)) on the issue.")
@@ -650,7 +650,7 @@ struct WorktreeSheet: View {
 
     private func issueHelp(_ issue: Issue, taken: Set<String>) -> String {
         let branch = issueBranch(issue, taken: taken)
-        guard let agent = model.promptAgent else {
+        guard let agent = model.promptAgent(on: project.folderURL.machineID) else {
             return String(localized: "Creates \(branch) from \(baseBranch)")
         }
         return String(localized: "Creates \(branch) from \(baseBranch) and starts \(agent.displayName) on the issue")

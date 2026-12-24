@@ -311,7 +311,7 @@ struct RootView: View {
     /// Failing Checks is: the sessions that take prompts, and a new session of `promptAgent`.
     private func pullRequestActions(for worktree: Worktree) -> PullRequestActions {
         let worktreeID = worktree.id
-        let agent = model.promptAgent
+        let agent = model.promptAgent(on: worktree.path.machineID)
         let destination = { (target: PullRequestSendTarget) -> AgentSendTarget in
             switch target {
             case .session(let id): .session(id)

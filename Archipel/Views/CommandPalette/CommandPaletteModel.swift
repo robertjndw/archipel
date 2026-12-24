@@ -53,7 +53,7 @@ struct PaletteCommand: Identifiable {
         let shortcutHints = ["⌘T", "⌥⌘T", "⇧⌘T"]
         let canStartSession = model.worktreeForNewSession(worktreeID) != nil
         let newSessions = model.agentsInMenuOrder.enumerated().flatMap { index, agent in
-            let isAvailable = canStartSession && model.canStartSession(with: agent)
+            let isAvailable = canStartSession && model.canStartSession(with: agent, on: worktree?.path.machineID)
             var commands = [PaletteCommand(
                 id: "new-\(agent.id)",
                 title: String(localized: "New \(agent.displayName) Session"),
@@ -86,7 +86,7 @@ struct PaletteCommand: Identifiable {
                 title: String(localized: "New \(entry.agent.displayName) Session: \(entry.preset.title)"),
                 symbol: entry.agent.symbolName,
                 shortcutHint: index < 9 ? "⌃⌘\(index + 1)" : nil,
-                isAvailable: canStartSession && model.canStartSession(with: entry.agent)
+                isAvailable: canStartSession && model.canStartSession(with: entry.agent, on: worktree?.path.machineID)
             ) {
                 if let worktreeID { model.newSession(in: worktreeID, agent: entry.agent, preset: entry.preset) }
             }

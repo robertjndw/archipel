@@ -1014,7 +1014,7 @@ private struct NewSessionMenu: View {
 
     private func newDefaultSession() {
         let agent = model.defaultAgent
-        guard model.canStartSession(with: agent) else {
+        guard model.canStartSession(with: agent, on: model.machineID(ofWorktree: worktree)) else {
             // Show the menu instead of doing nothing. The disabled item explains what is missing,
             // and another agent might still work.
             let actions = MenuActions()
@@ -1028,12 +1028,13 @@ private struct NewSessionMenu: View {
     private func makeMenu(_ actions: MenuActions) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        let machine = model.machineID(ofWorktree: worktree)
         for agent in model.enabledAgents {
-            let canStart = model.canStartSession(with: agent)
+            let canStart = model.canStartSession(with: agent, on: machine)
             let item = actions.item(String(localized: "New \(agent.displayName) Session"), enabled: canStart) {
                 model.newSession(in: worktree, agent: agent, pane: pane)
             }
-            if !canStart { item.toolTip = agent.missingCommandHint }
+            if !canStart { item.toolTip = model.missingCommandHint(for: agent, on: machine) }
             menu.addItem(item)
             if agent.acp != nil {
                 // Shown in place of the item above while Option is held, like Option in the
@@ -1053,7 +1054,7 @@ private struct NewSessionMenu: View {
             let submenu = NSMenu()
             submenu.autoenablesItems = false
             for entry in presets {
-                submenu.addItem(actions.item(String(localized: "\(entry.agent.displayName): \(entry.preset.title)"), enabled: model.canStartSession(with: entry.agent)) {
+                submenu.addItem(actions.item(String(localized: "\(entry.agent.displayName): \(entry.preset.title)"), enabled: model.canStartSession(with: entry.agent, on: machine)) {
                     model.newSession(in: worktree, agent: entry.agent, preset: entry.preset, pane: pane)
                 })
             }

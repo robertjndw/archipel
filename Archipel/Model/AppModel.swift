@@ -184,9 +184,9 @@ final class AppModel {
     private(set) var installedEditors: [ExternalEditor] = []
     /// The agents the app can start and the hooks it understands.
     let agentRegistry = AgentRegistry.builtIn
-    /// Ids of the agents whose executable is on the login PATH, for dimming the ones that are not.
-    /// Holds every agent until the PATH is known, so nothing is dimmed on a guess.
-    private(set) var installedAgentIDs = Set(AgentRegistry.builtIn.adapters.map(\.id))
+    /// The agents whose executable is on the login PATH, here and on each machine, for dimming the ones
+    /// that are not. Holds every agent until the PATH is known, so nothing is dimmed on a guess.
+    var agentAvailability = AgentAvailability(onThisMac: Set(AgentRegistry.builtIn.adapters.map(\.id)))
     /// Lookups overlap (timer, activation, a changed executable path); only the latest may apply.
     @ObservationIgnored private var agentAvailabilityGeneration = 0
     /// False on a Mac without Xcode or the Command Line Tools; see `DeveloperTools`. Nothing may
@@ -458,6 +458,8 @@ final class AppModel {
         refreshWorktreeDiscovery()
         refreshGitStatus(lookingUpPullRequests: true)
         startGitWatching()
+        remoteMachines.isEnabled = { [settings] in settings.remoteMachinesEnabled }
+        remoteMachines.isInUse = { [weak self] in self?.projectCount(on: $0) ?? 0 > 0 }
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
         remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
@@ -596,7 +598,10 @@ final class AppModel {
     /// Turns the experimental Remote Machines on or off. Off hangs up everywhere and keeps the list.
     func setRemoteMachines(enabled: Bool) {
         settings.remoteMachinesEnabled = enabled
-        if enabled { connectMachinesInUse() } else { remoteMachines.disconnectAll() }
+        guard !enabled else { return connectMachinesInUse() }
+        remoteMachines.disconnectAll()
+        // Has nothing left to connect to, and takes its own attempt with it.
+        for window in windowModels { window.remoteProjectRequest = nil }
     }
 
     /// Returns nil once the servers listen, else the sentence for the user. The bounded one only
@@ -888,6 +893,7 @@ final class AppModel {
     /// Looks for each agent's executable once the login PATH is known. A missing agent is otherwise
     /// only found out when a session fails to start.
     func refreshAgentAvailability() {
+        for machine in remoteMachines.machines where remoteMachines.connections[machine.id]?.system != nil { refreshAgentAvailability(on: machine.id) }
         agentAvailabilityGeneration += 1
         let generation = agentAvailabilityGeneration
         Task { [weak self] in
@@ -901,7 +907,7 @@ final class AppModel {
                 }.map(\.agent.id))
             }.value
             guard generation == self.agentAvailabilityGeneration else { return }
-            if installed != self.installedAgentIDs { self.installedAgentIDs = installed }
+            if installed != self.agentAvailability.onThisMac { self.agentAvailability.onThisMac = installed }
             // Until the user picks one, the default is an agent that can actually start.
             if let first = agents.first(where: {
                 $0.capabilities.acceptsPrompts && installed.contains($0.id) && self.settings.isEnabled($0.id)
@@ -911,8 +917,9 @@ final class AppModel {
         }
     }
 
-    func isInstalled(_ agent: any AgentAdapter) -> Bool {
-        installedAgentIDs.contains(agent.id)
+    /// `machine` is where the agent would run, nil for this Mac.
+    func isInstalled(_ agent: any AgentAdapter, on machine: UUID? = nil) -> Bool {
+        agentAvailability.has(agent.id, on: machine)
     }
 
     /// The tools may have been installed since the launch said they were missing.
@@ -1964,6 +1971,8 @@ final class AppModel {
             state = activity.backgroundTasks == 1 ? String(localized: "it is running a background task") : String(localized: "it is running background tasks")
         } else if let command = foregroundCommand(of: id) {
             state = String(localized: "\(command) is running")
+        } else if let unseen = unseenWork(of: session) {
+            state = unseen
         } else {
             return nil
         }
@@ -2038,7 +2047,7 @@ final class AppModel {
     }
 
     var hasWorkingSessions: Bool {
-        activities.values.contains(where: \.isBusy)
+        activities.needThisMacAwake(except: goesOnWithoutThisMac)
     }
 
     // MARK: Running sessions

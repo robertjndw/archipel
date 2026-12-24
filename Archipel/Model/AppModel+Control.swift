@@ -103,7 +103,7 @@ extension AppModel {
             project = try resolver.project(command.project)
             // Everything that can be checked is checked before git makes anything, so a bad agent
             // name never leaves a worktree behind.
-            if let launch = command.agent { _ = try agentStart(for: launch) }
+            if let launch = command.agent { _ = try agentStart(for: launch, on: project.folderURL.machineID) }
         } catch {
             return ControlResponse(error: error)
         }
@@ -137,7 +137,7 @@ extension AppModel {
         if let launch = command.agent {
             // Asked again: the settings can have changed while git worked.
             do throws(ControlError) {
-                session = try startAgent(agentStart(for: launch), in: creation.worktreeID, focus: command.focus)
+                session = try startAgent(agentStart(for: launch, on: project.folderURL.machineID), in: creation.worktreeID, focus: command.focus)
             } catch {
                 warnings.append("The worktree was created, but the agent wasn't started. \(error.message)")
             }
@@ -190,7 +190,7 @@ extension AppModel {
             // git refuses a branch that is checked out elsewhere. A worktree whose folder was deleted
             // does not count here; `createWorktree` asks about that one through LeftoverWorktreeError.
             if let holder = try await git.worktrees(of: folder).first(where: { $0.branch == branch && !Self.isLeftover($0) }) {
-                throw ControlError("The branch \(branch) is already checked out at \(holder.path.path).")
+                throw ControlError("The branch \(branch) is already checked out at \(place(of: holder.path)).")
             }
             return try await createWorktree(in: project, branch: branch, createBranch: false, select: select)
         }
@@ -217,7 +217,7 @@ extension AppModel {
         } catch {
             return ControlResponse(error: error)
         }
-        let path = selected.path.path
+        let path = place(of: selected.path)
         let selector = command.worktree.trimmingCharacters(in: .whitespacesAndNewlines)
         // Elsewhere a path inside a worktree stands for it. Deleting is different: a typo in a
         // path to some subfolder must not take the whole worktree with it.
@@ -242,7 +242,7 @@ extension AppModel {
         // What waits on git comes first, so everything read from the app afterwards is current
         // when the removal starts.
         // One on a machine counts as there until git, or the removal itself, says otherwise.
-        let folderExists = selected.path.isRemote || FileManager.default.fileExists(atPath: path)
+        let folderExists = selected.path.isRemote || FileManager.default.fileExists(atPath: selected.path.path)
         var changes = WorktreeRemovalCheck.Changes.clean
         if !command.force, folderExists {
             do {
@@ -286,7 +286,9 @@ extension AppModel {
             warnings.append("The branch \(name) wasn't deleted: \(reason)")
         }
         return ControlResponse(result: ControlResult(
-            removed: ControlResult.Removed(path: path, branch: branch ?? worktree.branch, branchDeleted: deleted),
+            removed: ControlResult.Removed(
+                path: selected.path.pathOnItsMachine, machine: selected.path.machineID.map(machineName), branch: branch ?? worktree.branch, branchDeleted: deleted
+            ),
             warnings: warnings.isEmpty ? nil : warnings
         ))
     }
@@ -296,7 +298,7 @@ extension AppModel {
         var check = WorktreeRemovalCheck(changes: changes)
         // Resolved, since a file can be open under another spelling of the worktree's path.
         let root = Self.resolvedKey(worktree.path) + "/"
-        check.unsavedFiles = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(root) }.map { $0.path(percentEncoded: false) }.sorted()
+        check.unsavedFiles = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(root) }.map(\.pathOnItsMachine).sorted()
         for session in worktree.sessions {
             let activity = activity(for: session.id)
             // A session still starting may be about to take its first prompt.
@@ -315,7 +317,7 @@ extension AppModel {
     private func startSession(_ command: ControlCommand.StartSession, _ resolver: ControlResolver) -> ControlResponse {
         do throws(ControlError) {
             let worktree = try resolver.worktree(command.worktree)
-            let session = try startAgent(agentStart(for: command.agent), in: worktree.id, focus: command.focus)
+            let session = try startAgent(agentStart(for: command.agent, on: worktree.path.machineID), in: worktree.id, focus: command.focus)
             return ControlResponse(result: ControlResult(session: session))
         } catch {
             return ControlResponse(error: error)
@@ -331,7 +333,7 @@ extension AppModel {
 
     /// Only names the user's own settings know: an agent that can reach the socket must not be able
     /// to start another with arguments the user never chose.
-    private func agentStart(for launch: ControlCommand.AgentLaunch) throws(ControlError) -> AgentStart {
+    private func agentStart(for launch: ControlCommand.AgentLaunch, on machine: UUID?) throws(ControlError) -> AgentStart {
         let adapter: any AgentAdapter
         if let name = launch.agent?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             guard let found = agentRegistry.adapters.first(where: { $0.id.caseInsensitiveCompare(name) == .orderedSame }) else {
@@ -344,7 +346,8 @@ extension AppModel {
         guard settings.isEnabled(adapter.id) else {
             throw ControlError("\(adapter.displayName) is turned off in Archipel's settings.")
         }
-        guard isInstalled(adapter) else {
+        guard isInstalled(adapter, on: machine) else {
+            if let machine { throw ControlError("\(adapter.displayName) isn't installed on \(machineName(machine)).") }
             throw ControlError("\(adapter.displayName) isn't installed, or Archipel can't find it on your PATH.")
         }
 
@@ -444,6 +447,14 @@ extension AppModel {
 
     // MARK: Results
 
+    private func machineName(_ id: UUID) -> String { remoteMachines.machine(id)?.name ?? "another machine" }
+
+    /// A folder as the messages name it.
+    private func place(of folder: URL) -> String {
+        guard let machine = folder.machineID else { return folder.path }
+        return CommandOutput.place(folder.pathOnItsMachine, on: machineName(machine))
+    }
+
     private func worktreeInfo(_ worktree: Worktree) -> ControlResult.WorktreeInfo? {
         workspace.project(containingWorktree: worktree.id).map { worktreeInfo(worktree, in: $0) }
     }
@@ -454,7 +465,8 @@ extension AppModel {
         ControlResult.WorktreeInfo(
             id: worktree.id,
             project: project.name,
-            path: worktree.path.path,
+            path: worktree.path.pathOnItsMachine,
+            machine: worktree.path.machineID.map(machineName),
             branch: worktree.branch,
             isMain: worktree.isMain,
             sessions: worktree.sessions.count,
@@ -468,7 +480,8 @@ extension AppModel {
             title: session.displayTitle,
             agent: session.agent.rawValue,
             worktree: worktree.id,
-            worktreePath: worktree.path.path,
+            worktreePath: worktree.path.pathOnItsMachine,
+            machine: worktree.path.machineID.map(machineName),
             state: ControlResult.SessionInfo.State(activity(for: session.id))
         )
     }

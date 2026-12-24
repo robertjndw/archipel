@@ -115,8 +115,10 @@ extension WindowModel {
         continueQueuedTabCloses(after: request.tab.id)
     }
 
-    /// Restarts the session, asking first when that would interrupt it.
+    /// Restarts the session, asking first when that would interrupt it. One on another machine that
+    /// couldn't be shown is only shown again, which interrupts nothing.
     func restartSession(_ id: Session.ID, fresh: Bool = false) {
+        if app.showAgain(id, fresh: fresh) { return }
         if let interruption = app.interruption(of: id, by: .restart(fresh: fresh)) {
             sessionAwaitingInterruptDecision = interruption
             return

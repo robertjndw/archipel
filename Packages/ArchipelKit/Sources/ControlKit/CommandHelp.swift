@@ -165,7 +165,7 @@ public enum CommandHelp {
 
     ## Context
 
-    The working directory decides the project and worktree: the deepest tracked worktree that holds it. `--project` and `--worktree` take an id, a path, or a name or branch that fits exactly one; an ambiguous one fails and lists the candidates. Run `archipel status` to see what the app thinks the context is.
+    The working directory decides the project and worktree: the deepest tracked worktree that holds it. `--project` and `--worktree` take an id, a path, or a name or branch that fits exactly one; an ambiguous one fails and lists the candidates. Projects on another machine are listed with its name; their paths don't exist on this Mac, so pass an id, name or branch for those. Run `archipel status` to see what the app thinks the context is.
 
     ## Commands
 
