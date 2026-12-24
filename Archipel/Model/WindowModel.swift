@@ -39,9 +39,8 @@ final class WindowModel {
     var isAddingProject = false
     /// The Add Remote Project sheet.
     var remoteProjectRequest: RemoteProjectRequest?
-    /// The machine the user asked to connect to from this window. Its questions belong here too.
-    private(set) var connectingMachineID: Machine.ID?
-    /// Set while ssh asks something about that machine.
+    /// Set while ssh asks something about a machine the user connects to from this window, and until
+    /// they have read why it didn't work.
     var machineAsking: Machine?
     let machinePresence = MachinePresence()
     /// Asks whether this Mac may sign in where a machine says its repository's remote is.
@@ -393,14 +392,12 @@ final class WindowModel {
     /// `machine` is the one to start with. Nil starts with the one used last.
     func addRemoteProject(on machine: Machine.ID? = nil) {
         guard app.settings.remoteMachinesEnabled, readyForSheet() else { return }
-        // The sheet asks the questions of the machine it connects to by itself.
-        connectingMachineID = nil
         remoteProjectRequest = RemoteProjectRequest(machineID: machine)
     }
 
-    func connect(to machine: Machine) {
-        connectingMachineID = machine.id
-        app.remoteMachines.connect(machine)
+    /// With `reportsFailure` a sheet says why it didn't work.
+    func connect(to machine: Machine, reportsFailure: Bool = true) {
+        app.remoteMachines.connect(machine, from: .window(id, reportsFailure: reportsFailure))
     }
 
     // MARK: Palette

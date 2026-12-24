@@ -20,12 +20,27 @@ struct AddressRequest: Identifiable {
     }
 
     let id = UUID()
-    let remote: String
-    let address: GitRelayAddress
-    /// What was approved for the same repository before.
+    let approval: GitRelayApproval
+    /// What was approved for the same remote before.
     let earlier: GitRelayAddress?
     let machineName: String
     let answer: Answer
+
+    var address: GitRelayAddress { approval.address }
+}
+
+/// An address with its host standing out, since that is where `github.com.example.net` gives itself away.
+struct GitRelayAddressText: View {
+    let address: GitRelayAddress
+
+    var body: some View {
+        var text = AttributedString(address.description)
+        if let range = text.range(of: address.host) { text[range].inlinePresentationIntent = .stronglyEmphasized }
+        return Text(text)
+            .font(.callout.monospaced())
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 /// Shown before this Mac first signs in to a server for a repository on another machine, and when the
@@ -43,10 +58,10 @@ struct RemoteAddressSheet: View {
             message: message
         ) {
             VStack(spacing: 6) {
-                address(request.address)
+                GitRelayAddressText(address: request.address)
                     .accessibilityIdentifier("remoteAddress.address")
                 if let earlier = request.earlier {
-                    address(earlier)
+                    GitRelayAddressText(address: earlier)
                         .strikethrough()
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("Before: \(earlier.description)")
@@ -73,20 +88,11 @@ struct RemoteAddressSheet: View {
     }
 
     private var message: String {
+        let remote = request.approval.isForPushOnly ? String(localized: "pushes to \(request.approval.remote)") : request.approval.remote
         if request.earlier != nil {
-            return String(localized: "\(request.machineName) now names this address for \(request.remote). If you didn't change it, don't connect: Archipel would sign in there as you.")
+            return String(localized: "\(request.machineName) now names this address for \(remote). If you didn't change it, don't connect: Archipel would sign in there as you.")
         }
-        return String(localized: "\(request.machineName) names this address for \(request.remote). Archipel signs in there with this Mac's login, which \(request.machineName) never gets.")
-    }
-
-    /// The host stands out, since that is where `github.com.example.net` gives itself away.
-    private func address(_ address: GitRelayAddress) -> some View {
-        var text = AttributedString(address.description)
-        if let range = text.range(of: address.host) { text[range].inlinePresentationIntent = .stronglyEmphasized }
-        return Text(text)
-            .font(.callout.monospaced())
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
+        return String(localized: "\(request.machineName) names this address for \(remote). Archipel signs in there with this Mac's login, which \(request.machineName) never gets.")
     }
 
     private func finish(_ isApproved: Bool) {
@@ -96,14 +102,20 @@ struct RemoteAddressSheet: View {
 }
 
 #if DEBUG
-private func addressPreview(_ address: String, earlier: String? = nil) -> some View {
+extension GitRelayApproval {
+    static func preview(_ address: String, repository: String = "/home/alex/orbit", remote: String = "origin", isForPushOnly: Bool = false) -> GitRelayApproval {
+        GitRelayApproval(machine: UUID(), repository: repository, remote: remote, isForPushOnly: isForPushOnly, address: try! GitRelayAddress(address))
+    }
+}
+
+private func addressPreview(_ address: String, isForPushOnly: Bool = false, earlier: String? = nil) -> some View {
     RemoteAddressSheet(request: AddressRequest(
-        remote: "origin", address: try! GitRelayAddress(address), earlier: earlier.map { try! GitRelayAddress($0) }, machineName: "studio",
-        answer: .init(nil)
+        approval: .preview(address, isForPushOnly: isForPushOnly), earlier: earlier.map { try! GitRelayAddress($0) }, machineName: "studio", answer: .init(nil)
     ))
 }
 
 #Preview("First time") { addressPreview("git@github.com:alex/orbit.git") }
+#Preview("For pushes") { addressPreview("git@github.com:alex/orbit-fork.git", isForPushOnly: true) }
 #Preview("Changed, dark") {
     addressPreview("https://github.com.example.net/alex/orbit.git", earlier: "https://github.com/alex/orbit.git").preferredColorScheme(.dark)
 }

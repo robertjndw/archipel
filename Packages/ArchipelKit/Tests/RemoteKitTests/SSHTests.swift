@@ -234,7 +234,11 @@ struct SSHTests {
             let other = try String(contentsOfFile: path + ".pub", encoding: .utf8).split(separator: " ")
             try remote.setKnownHosts("\(host) \(other[0]) \(other[1])\n")
             remote.makeMachine()
-            #expect(await remote.connect() == .failed(.hostKeyChanged))
+            guard case let .failed(.hostKeyChanged(key?)) = await remote.connect() else { throw Unexpected(what: "\(remote.phases)") }
+            #expect(key.host == host && key.file == remote.local.path + "/known_hosts" && key.line == 1)
+            // The command it names does what it says.
+            #expect(try await runProcess(URL(filePath: "/bin/zsh"), ["-fc", key.command]).status == 0)
+            #expect(remote.knownHosts.isEmpty)
             #expect(remote.asked.count == 1)
             try remote.setKnownHosts(good)
         }

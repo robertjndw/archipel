@@ -126,19 +126,19 @@ struct SidebarProjectHeader: View {
     private var isAway: Bool { window.machinePresence.isAway(project.folderURL.machineID) }
 
     private var machineDescription: String {
-        guard let machine else { return String(localized: "The machine of this project isn't in Archipel anymore") }
+        guard let machine else { return String(localized: "The machine of this project isn't in Archipel anymore. Add it again to open the project.") }
         guard isAway else { return String(localized: "On \(machine.name)", comment: "The machine a project is on") }
         let state = String(localized: "\(machine.name) isn't connected", comment: "The machine a project is on")
-        guard case .failed(let error) = model.remoteMachines.phase(of: machine.id) else { return state }
+        guard let error = model.remoteMachines.reach(of: machine.id).error else { return state }
         return state + ". " + error.localizedDescription
     }
 
     /// Nil while there is nothing to do about the connection.
     private var connectableMachine: Machine? {
         guard model.settings.remoteMachinesEnabled, let machine else { return nil }
-        switch model.remoteMachines.phase(of: machine.id) {
-        case .idle, .waiting, .failed: return machine
-        case .connecting, .installing, .connected: return nil
+        switch model.remoteMachines.reach(of: machine.id) {
+        case .retrying, .disconnected: return machine
+        case .connecting, .connected: return nil
         }
     }
 

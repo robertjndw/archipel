@@ -23,6 +23,8 @@ final class FileTreeModel {
     private var expanded: [String: URL] = [:]
     /// Folders with more in them than is listed, by path key.
     private var cutFolders: Set<String> = []
+    /// What the machine is told so that it doesn't send a folder again that is as it is shown, by path key.
+    @ObservationIgnored private var digests: [String: String] = [:]
     /// Why the machine the folder is on doesn't answer. What was listed before stays.
     private(set) var connectionProblem: String?
     @ObservationIgnored private let check = RemoteCheck()
@@ -107,9 +109,9 @@ final class FileTreeModel {
     /// Everything the user can see in one round trip.
     private func loadFromMachine() async throws {
         let folders = [root] + expanded.values.filter { $0.pathKey != root.pathKey && isVisible($0) }
-        let listings: [URL: Result<RemoteFiles.Listing, RemoteFiles.Failure>]
+        let listings: [URL: Result<RemoteFolder, any Error>]
         do {
-            listings = try await RemoteFiles.list(folders)
+            listings = try await Self.contents(of: folders, unless: digests)
         } catch {
             if connectionProblem != error.localizedDescription { connectionProblem = error.localizedDescription }
             throw error
@@ -117,9 +119,11 @@ final class FileTreeModel {
         if connectionProblem != nil { connectionProblem = nil }
         for (folder, listing) in listings {
             let key = folder.pathKey
-            let isCut = (try? listing.get().isCut) == true
+            let found = try? listing.get()
+            digests[key] = found?.digest
+            let isCut = found?.isCut == true
             if cutFolders.contains(key) != isCut { if isCut { cutFolders.insert(key) } else { cutFolders.remove(key) } }
-            show(listing.map(Self.nodes).mapError { $0 }, in: folder)
+            show(listing.map(\.nodes), in: folder)
         }
     }
 
@@ -133,6 +137,7 @@ final class FileTreeModel {
         children = children.filter { !isTrashed($0.key) }
         listingErrors = listingErrors.filter { !isTrashed($0.key) }
         cutFolders = cutFolders.filter { !isTrashed($0) }
+        digests = digests.filter { !isTrashed($0.key) }
     }
 
     func relativePath(of url: URL) -> String {
@@ -193,6 +198,22 @@ final class FileTreeModel {
                 let isDirectory = (try? url.resourceValues(forKeys: Set(keys)).isDirectory) ?? false
                 return FileNode(url: url, name: url.lastPathComponent, isDirectory: isDirectory)
             })
+    }
+
+    private struct RemoteFolder: Sendable {
+        var nodes: [FileNode]
+        var isCut: Bool
+        var digest: String?
+    }
+
+    /// Without the folders that are still like `digests` says. Sorting thousands of names takes long
+    /// enough to drop frames.
+    @concurrent
+    private nonisolated static func contents(of folders: [URL], unless digests: [String: String]) async throws -> [URL: Result<RemoteFolder, any Error>] {
+        let known = Dictionary(folders.compactMap { folder in digests[folder.pathKey].map { (folder, $0) } }) { first, _ in first }
+        return try await RemoteFiles.list(folders, unless: known).mapValues { listing in
+            listing.map { RemoteFolder(nodes: nodes($0), isCut: $0.isCut, digest: $0.digest) }.mapError { $0 }
+        }
     }
 
     /// Shows the same as `contents`, a link to a folder as a leaf included.

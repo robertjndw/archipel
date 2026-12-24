@@ -23,11 +23,12 @@ extension AppModel {
     /// The agent for a new session that starts with a prompt, such as an issue or failing checks.
     /// Usually the default agent, even if it isn't installed: its session then says what is
     /// missing, as with ⌘T. If the default is a shell, which would run the prompt as commands,
-    /// this is the next installed agent in menu order.
-    var promptAgent: (any AgentAdapter)? {
+    /// this is the next installed agent in menu order. `machine` is where the session would run, nil
+    /// for this Mac.
+    func promptAgent(on machine: UUID?) -> (any AgentAdapter)? {
         let preferred = defaultAgent
         if preferred.capabilities.acceptsPrompts { return preferred }
-        return agentsInMenuOrder.first { $0.capabilities.acceptsPrompts && canStartSession(with: $0) }
+        return agentsInMenuOrder.first { $0.capabilities.acceptsPrompts && canStartSession(with: $0, on: machine) }
     }
 
     /// The order of the File menu and the palette: the default agent gets ⌘T, the others follow.
@@ -44,10 +45,23 @@ extension AppModel {
         }
     }
 
-    /// False for an agent that is not installed. The default agent is let through regardless: ⌘T
-    /// should never be a dead key, and the session it opens says what is missing.
-    func canStartSession(with agent: any AgentAdapter) -> Bool {
-        isInstalled(agent) || agent.id == defaultAgent.id
+    /// False for an agent that is not installed where the session would run, which `machine` says and
+    /// is nil for this Mac. The default agent is let through regardless: ⌘T should never be a dead
+    /// key, and the session it opens says what is missing.
+    func canStartSession(with agent: any AgentAdapter, on machine: UUID?) -> Bool {
+        isInstalled(agent, on: machine) || agent.id == defaultAgent.id
+    }
+
+    /// The machine a worktree is on, nil for this Mac.
+    func machineID(ofWorktree id: Worktree.ID?) -> UUID? {
+        id.flatMap(workspace.worktree(id:))?.path.machineID
+    }
+
+    /// The tooltip on a start button that is disabled because the agent's executable is missing.
+    func missingCommandHint(for agent: any AgentAdapter, on machine: UUID?) -> String {
+        guard let machine else { return String(localized: "The \"\(agent.executableName)\" command wasn't found on your PATH") }
+        let name = remoteMachines.machine(machine)?.name ?? String(localized: "the machine")
+        return String(localized: "The \"\(agent.executableName)\" command wasn't found on \(name)")
     }
 
     func islandSummaries() -> [Island.ID: AttentionSummary] {

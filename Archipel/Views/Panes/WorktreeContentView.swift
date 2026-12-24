@@ -412,7 +412,7 @@ private struct PaneView: View {
                     GlassEffectContainer {
                         HStack(spacing: 8) {
                             ForEach(model.enabledAgents, id: \.id) { agent in
-                                let canStart = model.canStartSession(with: agent)
+                                let canStart = model.canStartSession(with: agent, on: worktree.path.machineID)
                                 Button(agent.displayName, symbol: agent.symbolName) {
                                     // ⌥-click opens the other interface, the way ⌥ flips where a link opens.
                                     let flips = agent.acp != nil && NSEvent.modifierFlags.contains(.option)
@@ -420,7 +420,7 @@ private struct PaneView: View {
                                     model.newSession(in: worktree.id, agent: agent, pane: pane.id, interface: interface)
                                 }
                                 .disabled(!canStart)
-                                .help(canStart ? startHelp(for: agent) : agent.missingCommandHint)
+                                .help(canStart ? startHelp(for: agent) : model.missingCommandHint(for: agent, on: worktree.path.machineID))
                             }
                         }
                     }
@@ -605,53 +605,45 @@ private struct RemoteSessionLayer: View {
     let sessionID: Session.ID
     let state: RemoteSessionState
     var chat: ChatSession?
-    /// Stays while the next try runs, or the pane would switch back and forth with every one.
-    @State private var failure: String?
 
     var body: some View {
-        let phase = model.remoteMachines.phase(of: state.machine)
         let background = model.terminalColors.map { Color($0.background) } ?? .black
         ZStack {
             if let chat {
-                if chat.phase.isStarting, obstacle(in: phase) != nil {
-                    RemoteSessionPlaceholder(machineName: name, failure: failure, connect: connect)
+                if chat.phase.isStarting, obstacle != nil {
+                    RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
                         .background(.background)
                 } else {
-                    RemoteSessionOverlay(obstacle: obstacle(in: phase), machineName: name, background: nil, connect: connect, useHere: {})
+                    RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: nil) {
+                        connect(reportsFailure: true)
+                    } useHere: {}
                 }
             } else if state.stage == .connecting {
-                RemoteSessionPlaceholder(machineName: name, failure: failure, connect: connect)
+                // Says by itself how it went.
+                RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
                     .background(background)
             } else {
-                RemoteSessionOverlay(obstacle: obstacle(in: phase), machineName: name, background: background, connect: connect) {
+                RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: background) {
+                    connect(reportsFailure: true)
+                } useHere: {
                     model.reclaimRemoteSession(sessionID)
                 }
-            }
-        }
-        .onChange(of: phase, initial: true) {
-            switch phase {
-            case .waiting(_, let error), .failed(let error): failure = error.localizedDescription
-            case .connected: failure = nil
-            case .idle, .connecting, .installing: break
             }
         }
     }
 
     private var name: String { model.remoteMachines.machine(state.machine)?.name ?? String(localized: "The machine") }
 
-    private func obstacle(in phase: RemoteMachine.Phase) -> RemoteSessionObstacle? {
-        if state.stage == .takenOver { return .openElsewhere }
-        return switch phase {
-        case .connected: nil
-        case .connecting, .installing, .waiting: .reconnecting
-        case .idle, .failed: .needsConnecting
-        }
+    private var obstacle: RemoteSessionObstacle? {
+        let obstacle = model.obstacle(on: state.machine)
+        // There is no taking it back from here without the machine.
+        guard state.stage == .takenOver, obstacle != .turnedOff, obstacle != .removed else { return obstacle }
+        return .openElsewhere
     }
 
-    private func connect() {
+    private func connect(reportsFailure: Bool) {
         guard let machine = model.remoteMachines.machine(state.machine) else { return }
-        failure = nil
-        window.connect(to: machine)
+        window.connect(to: machine, reportsFailure: reportsFailure)
     }
 }
 

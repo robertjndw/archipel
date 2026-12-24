@@ -23,7 +23,7 @@ enum SessionMenuEntries {
                 window.restartSession(id, fresh: true)
             }))
         }
-        if model.isHistoryAgent(session.agent.adapter) {
+        if model.isHistoryAgent(session.agent.adapter, on: model.workspace.worktree(containing: id)?.path.machineID) {
             entries.append(.button(SidebarMenuButton(title: String(localized: "History…"), symbol: "clock.arrow.circlepath") {
                 // History lists the selected worktree's, which showing the session makes this one's.
                 show()

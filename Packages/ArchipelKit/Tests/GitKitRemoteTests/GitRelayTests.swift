@@ -59,7 +59,7 @@ import TestSupport
         let world = try await RelayWorld(setsUp: false)
         try await world.commitOnServer("one")
         try await world.machine.sh("cd repo; git init -q; git symbolic-ref HEAD refs/heads/main; git remote add origin \(world.address)")
-        await #expect(throws: GitRelayError.addressNotApproved(remote: "origin", try world.approval(world.address))) { try await world.relay.fetch(in: world.repository) }
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval(world.address))) { try await world.relay.fetch(in: world.repository) }
         try world.approve(world.address)
         await #expect(throws: GitRelayError.neverFetched) { try await world.relay.fetch(in: world.repository) }
         #expect(world.connections == 0)
@@ -155,8 +155,8 @@ import TestSupport
         // A fork to push to, which is another address.
         try await world.mac("git clone -q --bare server/o/r.git server/o/fork.git")
         try await world.there("git config push.default simple; git remote add fork git@github.com:o/fork.git; git config remote.pushDefault fork; echo y > x; git commit -q -a -m y")
-        await #expect(throws: GitRelayError.addressNotApproved(remote: "fork", try world.approval("git@github.com:o/fork.git"))) { try await world.relay.push(in: world.repository) }
-        try world.approve("git@github.com:o/fork.git")
+        await #expect(throws: GitRelayError.addressNotApproved(try world.approval("git@github.com:o/fork.git", of: "fork"))) { try await world.relay.push(in: world.repository) }
+        try world.approve("git@github.com:o/fork.git", of: "fork")
         try await world.relay.push(in: world.repository)
         #expect(try await world.mac("git -C server/o/fork.git log -1 --format=%s task") == "y")
         #expect(try await world.server("for-each-ref --format='%(refname) %(subject)'") == "refs/heads/main x")
@@ -335,6 +335,49 @@ import TestSupport
         try await world.commitOnServer("two")
         try await small.fetch(in: world.repository, userInitiated: true)
         #expect(try await world.counts() == ["0", "1"])
+    }
+
+    @Test func smallPacksArePutTogetherAndLargeOnesLeftAlone() async throws {
+        let world = try await RelayWorld()
+        try await world.mac("cd work; for i in $(seq 200); do echo $i > f$i; done; git add .; git commit -q -m many; git push -q origin main")
+        // Its own tidying would be in the way.
+        let relay = GitRelay(root: world.root, approvals: world.relay.approvals, limits: .init(), environment: world.environment) { _ in }
+        try await relay.fetch(in: world.repository)
+        let store = GitRelayStore(root: world.root, machine: world.id, repository: world.machine.home + "/repo", isSHA256: false, environment: world.environment)
+        func packs() throws -> [String: Int] {
+            let folder = store.folder.appending(path: "objects/pack")
+            return Dictionary(uniqueKeysWithValues: try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+                .filter { $0.pathExtension == "pack" }.map { ($0.lastPathComponent, try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) })
+        }
+        let large = try #require(try packs().max { $0.value < $1.value }).key
+        for i in 0..<6 {
+            try await world.commitOnServer("small \(i)")
+            try await relay.fetch(in: world.repository)
+        }
+        #expect(try packs().count >= 7)
+        try await store.tidy()
+        #expect(try packs().count <= 4 && packs()[large] != nil)
+        #expect(try await store.hasAll(of: world.server("rev-parse main")))
+
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -31 * 24 * 3600)], ofItemAtPath: store.folder.appending(path: "archipel-packed").path)
+        try await store.tidy()
+        #expect(try packs().count == 1 && packs()[large] == nil)
+    }
+
+    @Test func nobodyWaitsForTheTidying() async throws {
+        let world = try await RelayWorld()
+        let started = Mutex(0), stopped = Mutex(0)
+        let relay = GitRelay(root: world.root, approvals: world.relay.approvals, limits: .init(), environment: world.environment) { _ in
+            started.withLock { $0 += 1 }
+            do { try await Task.sleep(for: .seconds(600)) } catch { stopped.withLock { $0 += 1 } }
+        }
+        try await world.commitOnServer("two")
+        try await relay.fetch(in: world.repository)
+        try await waitForRelay { started.withLock { $0 } == 1 }
+        try await relay.pull(in: world.repository)
+        #expect(stopped.withLock { $0 } == 1)
+        #expect(try await world.counts() == ["0", "0"])
+        try await relay.remove(repository: world.repository)
     }
 
     // MARK: Kinds of repositories

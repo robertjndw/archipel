@@ -6,11 +6,11 @@ import Synchronization
 /// through the app's `GitRelay`. The app sets it once, for every client, since views make their own.
 extension GitClient {
     /// Asks the user whether this Mac may sign in at an address. Nil when nobody could be asked.
-    public typealias AddressQuestion = @Sendable (_ remote: String, _ approval: GitRelayApproval) async -> Bool?
+    public typealias AddressQuestion = @Sendable (_ approval: GitRelayApproval) async -> Bool?
 
     private static let relaying = Mutex<(relay: GitRelay, ask: AddressQuestion)?>(nil)
 
-    public static func relay(through relay: GitRelay?, asking ask: @escaping AddressQuestion = { _, _ in nil }) {
+    public static func relay(through relay: GitRelay?, asking ask: @escaping AddressQuestion = { _ in nil }) {
         relaying.withLock { $0 = relay.map { ($0, ask) } }
     }
 
@@ -27,8 +27,8 @@ extension GitClient {
         for _ in 0..<2 {
             do {
                 return try await work(relay)
-            } catch GitRelayError.addressNotApproved(let remote, let approval) where isAttended {
-                guard let isApproved = await ask(remote, approval) else { throw GitRelayError.addressNotApproved(remote: remote, approval) }
+            } catch GitRelayError.addressNotApproved(let approval) where isAttended {
+                guard let isApproved = await ask(approval) else { throw GitRelayError.addressNotApproved(approval) }
                 guard isApproved else { throw CancellationError() }
                 relay.approve(approval)
             }

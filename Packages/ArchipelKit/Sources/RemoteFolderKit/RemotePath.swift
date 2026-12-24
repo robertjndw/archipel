@@ -13,19 +13,22 @@ public struct RemotePath: Sendable {
     static let scheme = "archipel-remote"
     private static let marker = "/.archipel-remote"
     private static let slash = UInt8(ascii: "/")
+    /// The longest path Linux takes. Paths come from the machine, and one of a megabyte would keep
+    /// everything busy that goes through its folders one by one.
+    private static let limit = 4096
 
     public let machine: UUID
     /// As the other machine spells it, without a trailing slash.
     public let absolutePath: String
 
-    /// Nil for a path that is relative or not in its plainest form. `a/../b` and `a//b` would be
+    /// Nil for a path that is relative, longer than any system allows or not in its plainest form. `a/../b` and `a//b` would be
     /// second names for a folder, and nothing in the app would notice that they are the same one.
     public init?(machine: UUID, absolutePath: String) {
         // Bytes and not characters: a name that starts with a combining mark merges with the slash
         // before it into one character that is no longer a slash.
-        var bytes = Array(absolutePath.utf8)
+        var bytes = Array(absolutePath.utf8.prefix(Self.limit + 2))
         if bytes.count > 1, bytes.last == Self.slash { bytes.removeLast() }
-        guard bytes.first == Self.slash, !bytes.contains(0) else { return nil }
+        guard bytes.first == Self.slash, bytes.count <= Self.limit, !bytes.contains(0) else { return nil }
         let names = bytes.dropFirst().split(separator: Self.slash, omittingEmptySubsequences: false)
         guard bytes.count == 1 || names.allSatisfy({ !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) }) else { return nil }
         self.machine = machine

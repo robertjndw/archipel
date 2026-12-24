@@ -6,14 +6,14 @@ import Testing
 /// The question about an address, as it comes up in the middle of a push.
 struct RelayedOperationTests {
     private let relay = GitRelay(root: URL(filePath: "/nowhere"))
-    private let approval = GitRelayApproval(machine: UUID(), repository: "/home/me/repo", address: try! GitRelayAddress("git@github.com:me/repo.git"))
+    private let approval = GitRelayApproval(machine: UUID(), repository: "/home/me/repo", remote: "origin", address: try! GitRelayAddress("git@github.com:me/repo.git"))
 
     private func run(isAttended: Bool = true, answer: Bool?) async -> (asked: Int, worked: Int, error: (any Error)?) {
         let counts = Mutex((asked: 0, worked: 0))
         var failure: (any Error)?
         do {
-            try await GitClient.relayed(through: relay, asking: { _, _ in counts.withLock { $0.asked += 1 }; return answer }, isAttended: isAttended) { relay in
-                guard relay.approvals.contains(approval) else { throw GitRelayError.addressNotApproved(remote: "origin", approval) }
+            try await GitClient.relayed(through: relay, asking: { _ in counts.withLock { $0.asked += 1 }; return answer }, isAttended: isAttended) { relay in
+                guard relay.approvals.contains(approval) else { throw GitRelayError.addressNotApproved(approval) }
                 counts.withLock { $0.worked += 1 }
             }
         } catch { failure = error }
@@ -35,7 +35,7 @@ struct RelayedOperationTests {
 
     @Test func withNobodyToAskTheReasonIsTheError() async {
         for result in [await run(answer: nil), await run(isAttended: false, answer: true)] {
-            #expect(result.worked == 0 && result.error as? GitRelayError == .addressNotApproved(remote: "origin", approval))
+            #expect(result.worked == 0 && result.error as? GitRelayError == .addressNotApproved(approval))
         }
         #expect(relay.approvals.isEmpty)
     }

@@ -64,6 +64,7 @@ struct WorktreeSheet: View {
     /// among the open ones listed is found, such as an older or closed one.
     @State private var lookedUpIssue: Issue?
     @State private var issueLookupFailure: (id: Issue.ID, error: any Error)?
+    @State private var addressRequest: AddressRequest?
     /// Off only for previews, which fill the sheet themselves and have no repository to ask.
     private var asksGit = true
 
@@ -127,6 +128,7 @@ struct WorktreeSheet: View {
             }
         }
         .sheetButtons()
+        .sheet(item: $addressRequest) { RemoteAddressSheet(request: $0) }
         .task { if asksGit { await load() } }
         // Apart from `load`: issues come over the network and must never hold up the branches.
         .task(id: IssueRequest(id: nil, isReady: issueTracker != nil, attempt: issueAttempt)) { if asksGit { await loadIssues() } }
@@ -312,7 +314,7 @@ struct WorktreeSheet: View {
             return Text("Restores \(name(selected?.title ?? "")) from the archive with its sessions.")
         case .issue(let issue):
             let branch = name(issueBranch(issue, taken: takenIssueBranchNames))
-            guard let agent = model.promptAgent else {
+            guard let agent = model.promptAgent(on: project.folderURL.machineID) else {
                 return Text("Creates \(branch) from \(baseBranch) in a new worktree.")
             }
             return Text("Creates \(branch) from \(baseBranch) and starts \(name(agent.displayName)) on the issue.")
@@ -389,10 +391,21 @@ struct WorktreeSheet: View {
         // Asking again would get the same answer.
         case .unsupportedRepository:
             SheetSearchUnavailable(title: String(localized: "No Issues Here"), symbol: Suggestion.issueSymbol, message: message)
+        case .addressNotApproved(let approval):
+            SheetSearchUnavailable(
+                title: String(localized: "Address Not Approved Yet"), symbol: "arrow.up.arrow.down", message: message,
+                action: (String(localized: "Review Address…"), { review(approval) })
+            )
         case .failed, nil:
             SheetSearchUnavailable(
                 title: String(localized: "Issues Couldn't Be Loaded"), symbol: "exclamationmark.triangle", message: message, action: retry
             )
+        }
+    }
+
+    private func review(_ approval: GitRelayApproval) {
+        Task {
+            if await model.askAboutAddress(approval, show: { addressRequest = $0 }) { retryIssues() }
         }
     }
 
@@ -637,7 +650,7 @@ struct WorktreeSheet: View {
 
     private func issueHelp(_ issue: Issue, taken: Set<String>) -> String {
         let branch = issueBranch(issue, taken: taken)
-        guard let agent = model.promptAgent else {
+        guard let agent = model.promptAgent(on: project.folderURL.machineID) else {
             return String(localized: "Creates \(branch) from \(baseBranch)")
         }
         return String(localized: "Creates \(branch) from \(baseBranch) and starts \(agent.displayName) on the issue")
@@ -1162,6 +1175,16 @@ private let previewIssues = [
         filter: .issues,
         branches: previewBranches,
         issueFailure: .signedOut(help: "Sign in to GitHub to see issues by running “gh auth login” in Terminal.")
+    )
+    .environment(AppModel.preview())
+}
+
+#Preview("Issues filter, address not approved") {
+    WorktreeSheet(
+        previewing: PreviewFixtures.appProject,
+        filter: .issues,
+        branches: previewBranches,
+        issueFailure: .addressNotApproved(.preview("git@github.com:alex/orbit.git"))
     )
     .environment(AppModel.preview())
 }

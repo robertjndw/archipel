@@ -478,8 +478,16 @@ public struct GitClient: Sendable {
     ///
     /// No BatchMode, unlike the unattended fetches: a push is something the user asked for, so an askpass
     /// helper they set up for their key may still show its window.
-    public func push(in folder: URL) async throws {
-        if folder.isRemote { return try await Self.relayed(isAttended: true) { try await $0.push(in: folder) } }
+    ///
+    /// `expected` is what the user was shown. A folder on another machine is not pushed without. Only for
+    /// such a folder is there any `progress`, here and below.
+    public func push(in folder: URL, expecting expected: GitPushExpectation? = nil, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+        if folder.isRemote {
+            guard let expected else {
+                throw GitError(message: String(localized: "Archipel doesn't know yet which branch the machine is on. Try again in a moment."))
+            }
+            return try await Self.relayed(isAttended: true) { try await $0.push(in: folder, expecting: expected, progress: progress) }
+        }
         let summary = try await tracking(in: folder)
         guard summary.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))
@@ -511,8 +519,10 @@ public struct GitClient: Sendable {
     /// `userInitiated`: ssh gets BatchMode so an unknown host key or a locked key fails at once
     /// instead of waiting for a prompt nobody can answer. A fetch the user asked for is treated like
     /// a push, see there. An ssh command the user chose is left alone, see `sshEnvironment`.
-    public func fetch(in folder: URL, userInitiated: Bool = false) async throws {
-        if folder.isRemote { return try await Self.relayed(isAttended: userInitiated) { try await $0.fetch(in: folder, userInitiated: userInitiated) } }
+    public func fetch(in folder: URL, userInitiated: Bool = false, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+        if folder.isRemote {
+            return try await Self.relayed(isAttended: userInitiated) { try await $0.fetch(in: folder, userInitiated: userInitiated, progress: progress) }
+        }
         let result = try await GitProcess.run(
             Self.stallOptions + ["fetch", "--quiet", "--prune"], in: folder, readOnly: false,
             environment: await sshEnvironment(batchMode: !userInitiated, in: folder), lane: .network
@@ -553,8 +563,8 @@ public struct GitClient: Sendable {
 
     /// Fetches, then fast-forwards the branch to its upstream. Never merges or rebases. A diverged
     /// branch is refused with an explanation, since sorting that out needs someone in a terminal.
-    public func pull(in folder: URL) async throws {
-        if folder.isRemote { return try await Self.relayed(isAttended: true) { try await $0.pull(in: folder) } }
+    public func pull(in folder: URL, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
+        if folder.isRemote { return try await Self.relayed(isAttended: true) { try await $0.pull(in: folder, progress: progress) } }
         let before = try await tracking(in: folder)
         guard before.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pulling."))
@@ -753,7 +763,7 @@ public struct GitClient: Sendable {
             let prefix = place.absolutePath == "/" ? "/" : place.absolutePath + "/"
             // Nil for a path no worktree has, such as `../x`, which only a lying machine lists.
             let items = paths.map { RemotePath(machine: place.machine, absolutePath: prefix + $0)?.url(isDirectory: false) }
-            let left = Set(try await RemoteTrash.trash(items.compactMap(\.self), in: top, skipsFolders: true))
+            let left = Set(try await RemoteTrash.trash(items.compactMap(\.self), in: top, skipsFolders: true).map(\.url))
             leftovers.paths = zip(paths, items).compactMap { path, item in item.map(left.contains) ?? true ? path : nil }
             return leftovers
         }

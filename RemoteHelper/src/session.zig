@@ -253,7 +253,7 @@ const Session = struct {
     fn stop(self: *Session) void {
         if (self.quit) return;
         self.quit = true;
-        self.place.remove(self.spec.id);
+        self.place.giveUp(self.spec.id);
         for (self.conns.items) |conn| conn.closing = true;
     }
 
@@ -630,7 +630,7 @@ const Session = struct {
             },
             .ack => {
                 if (self.body != .stdio) return error.TerminalHasNoOffsets;
-                try self.body.stdio.out.ack(try int(u64, f.payload));
+                try self.body.stdio.out.ack(self.gpa, try int(u64, f.payload));
             },
             .report_ack => self.reports.ack(self.gpa, try int(u64, f.payload)),
             .eof => if (self.body == .stdio) {
@@ -841,7 +841,7 @@ pub fn main(gpa: Allocator, dir: []const u8) !void {
     session.run() catch session.end();
     // Only if `stop` has not done it. A slow connection can keep us here for
     // a while after that, and by then the name may belong to a new session.
-    if (!session.quit) session.place.remove(session.spec.id);
+    if (!session.quit) session.place.giveUp(session.spec.id);
 }
 
 var failure: sys.Failure = .{};
@@ -873,9 +873,10 @@ fn start(gpa: Allocator, arena: Allocator, dir: []const u8) !Session {
     // taken must not have run anything yet.
     const listeners = try place.listen(spec.id);
     errdefer {
+        place.giveUp(spec.id);
         sys.close(listeners.session);
         sys.close(listeners.reports);
-        place.remove(spec.id);
+        sys.close(listeners.life);
     }
     const signals = try sys.signals();
 

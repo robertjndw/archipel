@@ -590,6 +590,27 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    /// Taken for gone, it would get a second agent beside it, both at work in the same folder.
+    @Test func anAgentThatDoesNotAnswerIsWaitedFor() async throws {
+        let retry = RemoteChatAgent.busyRetry
+        RemoteChatAgent.busyRetry = .milliseconds(20)
+        defer { RemoteChatAgent.busyRetry = retry }
+        let rig = RemoteChatRig()
+        let first = try await rig.start()
+        first.quit()
+        rig.helper.edit { $0.isStuck = true }
+        let second = rig.launch()
+        let starting = Task { await second.session.start() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(second.session.isAttaching)
+        #expect(rig.helper.edit { $0.ended.isEmpty && $0.sessions.count == 1 })
+        rig.helper.edit { $0.isStuck = false }
+        await starting.value
+        #expect(second.session.phase == .ready && !second.session.isAttaching)
+        #expect(rig.helper.edit { $0.ended.isEmpty && $0.sessions.count == 1 && $0.mostAtOnce == 1 })
+        rig.tearDown()
+    }
+
     @Test func aRecordingIsOnlyUsableWithItsSessionOpen() {
         var past = ChatSession.Past()
         func isUsable(_ unanswered: String...) -> Bool {

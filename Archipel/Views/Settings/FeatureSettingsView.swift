@@ -34,7 +34,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .worktreeBoundaries:
             String(localized: "Agents, shells and scripts can be limited to changing files in their own worktree, for a whole island or a single project. Once this is on, choose it when editing an island or in a project's settings. Experimental, expect bugs.")
         case .remoteMachines:
-            String(localized: "Connect to other Macs and Linux machines over ssh. For now you can add machines and check the connection. Projects on them come later. Experimental, expect bugs.")
+            String(localized: "Keep projects on other Macs and Linux machines you reach over ssh. Terminals and agents run there and go on while this Mac sleeps. Experimental, expect bugs.")
         }
     }
 
