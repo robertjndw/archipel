@@ -143,6 +143,19 @@ public struct SessionActivity: Equatable, Sendable {
         status == .starting || (isUnfinished && !needsUser && !(failedTurn && unread))
     }
 
+    /// What no longer holds the result of a session on another machine back. Neither its processes nor
+    /// its transcript can be looked at from here, so what looks like a server is taken for one, and
+    /// anything else is given up on once nothing was heard of it for as long as of a quiet subagent.
+    /// Showing a result early is the cheaper mistake then: the next turn shows its own.
+    ///
+    /// `listedAt` is when the agent last said what is running.
+    public func tasksToGiveUp(listedAt: Date, now: Date = Date()) -> (servers: Set<String>, ended: Set<String>) {
+        // The agents of a workflow report themselves, and are gone by now if they went quiet.
+        let isLate = now.timeIntervalSince(listedAt) >= SubagentRoster.quietLimit && subagents.count == 0
+        let servers = unsettledCommands.filter { isLate || $0.command.map(BackgroundServer.isServer) == true }
+        return (Set(servers.map(\.id)), isLate ? Set(tasks.lazy.filter { $0.kind == .job }.map(\.id)) : [])
+    }
+
     private mutating func setTasks(_ tasks: [BackgroundTask]) {
         self.tasks = tasks
         servers.formIntersection(tasks.map(\.id))
@@ -217,7 +230,7 @@ public struct SessionActivity: Equatable, Sendable {
             unread = false
         case .activity, .backgroundTaskStarted:
             // Recorded right away, because a turn that fails doesn't list its running tasks.
-            if case .backgroundTaskStarted(let task) = event, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
+            if case .backgroundTaskStarted(let task) = event, tasks.count < SubagentRoster.countLimit, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
             // A request the main agent described was decided without the user if it is calling tools.
             preparedRequests.removeAll { $0.requester == .main }
             completedTurn = false

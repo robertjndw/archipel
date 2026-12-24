@@ -51,6 +51,8 @@ extension AppModel {
 
     /// Records which tasks were started and when they were last listed.
     func noteTasks(_ event: AgentEvent, for id: Session.ID, before: SessionActivity) {
+        // Only the transcript is compared with what was started, and a machine's isn't here.
+        let isHere = !goesOnWithoutThisMac(id)
         switch event {
         case .turnFinished(_, _, .some):
             taskWatches[id, default: BackgroundTaskWatch()].listedAt = .now
@@ -58,9 +60,10 @@ extension AppModel {
         case .launched, .sessionStarted, .agentLeft:
             taskWatches[id]?.started = []
         case .subagentStarted(let subagent):
+            guard isHere else { break }
             taskWatches[id, default: BackgroundTaskWatch()].started.insert(subagent)
         case .backgroundTaskStarted, .backgroundTasksChanged:
-            if case .backgroundTaskStarted(let task) = event {
+            if isHere, case .backgroundTaskStarted(let task) = event {
                 taskWatches[id, default: BackgroundTaskWatch()].started.insert(task.id)
             }
             // Only for the first task. Resetting it later would hide the end of an earlier one.
@@ -138,7 +141,17 @@ extension AppModel {
         }
     }
 
-    private func lookAtTasks(of ids: [Session.ID]) async {
+    /// See `SessionActivity.tasksToGiveUp`.
+    private func giveUpTasks(ofRemote id: Session.ID) {
+        guard let listedAt = taskWatches[id]?.listedAt else { return }
+        let (servers, ended) = activity(for: id).tasksToGiveUp(listedAt: listedAt)
+        if !servers.isEmpty { apply(.backgroundTasksAreServers(servers), to: id) }
+        if !ended.isEmpty { apply(.backgroundTasksEnded(ended), to: id) }
+    }
+
+    private func lookAtTasks(of held: [Session.ID]) async {
+        for id in held where goesOnWithoutThisMac(id) { giveUpTasks(ofRemote: id) }
+        let ids = held.filter { !goesOnWithoutThisMac($0) }
         await findTranscripts(ofChats: ids)
         let looks = ids.compactMap { id -> TaskLook? in
             guard let watch = taskWatches[id] else { return nil }
