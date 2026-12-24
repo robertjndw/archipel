@@ -219,30 +219,30 @@ test validId {
 
 const testing = std.testing;
 
-const TestPlace = struct {
+pub const TestPlace = struct {
     tmp: testing.TmpDir,
     arena: std.heap.ArenaAllocator,
     place: Place,
 
-    fn open(self: *TestPlace) !void {
+    pub fn open(self: *TestPlace) !void {
         self.tmp = testing.tmpDir(.{});
         self.arena = .init(testing.allocator);
         const dir = try std.fmt.allocPrint(self.arena.allocator(), ".zig-cache/tmp/{s}/run", .{self.tmp.sub_path});
         self.place = try .open(self.arena.allocator(), dir);
     }
 
-    fn close(self: *TestPlace) void {
+    pub fn close(self: *TestPlace) void {
         self.arena.deinit();
         self.tmp.cleanup();
     }
 
-    fn has(self: *TestPlace, name: []const u8) !bool {
+    pub fn has(self: *TestPlace, name: []const u8) !bool {
         const path = try std.fmt.allocPrintSentinel(self.arena.allocator(), "{s}/{s}", .{ self.place.dir, name }, 0);
         return c.access(path, 0) == 0;
     }
 
     /// Connects until the session, which accepts nothing, has no more room.
-    fn crowd(self: *TestPlace, id: []const u8) !void {
+    pub fn crowd(self: *TestPlace, id: []const u8) !void {
         for (0..1000) |_| sys.close(self.place.connect(id) catch |err| return testing.expectEqual(error.SessionBusy, err));
         return error.NeverFull;
     }
