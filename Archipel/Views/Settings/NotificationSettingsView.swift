@@ -73,7 +73,7 @@ struct NotificationSettingsView: View {
                 Section {
                     Toggle(isOn: $settings.liveActivityEnabled) {
                         Text("Show a Live Activity while agents are busy")
-                        Text("Appears in the menu bar while agents are working, waiting for you, or have finished something you haven't seen, and disappears once they're done. Lets you allow or deny requests without switching apps.")
+                        Text("Appears in the menu bar while agents are working, waiting for you, or have finished something you haven't seen, and disappears once they're done. Lets you allow or deny requests without switching apps. While it shows, it drops down with the news instead of a notification.")
                     }
                     .accessibilityIdentifier("settings.liveActivity.enabled")
                 } header: {
