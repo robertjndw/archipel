@@ -30,6 +30,11 @@ extension AppModel {
             watchForSharingToEnd()
             return
         }
+        // While the Live Activity shows, it speaks up in place of the notification.
+        if liveActivity.alert(about: subject.id, playsSound: settings.playsNotificationSound) {
+            notifier.clear(sessionID: subject.id)
+            return
+        }
         // A run's banner only opens it. What it waits for is decided in its tab, with the plan in view.
         let category: AttentionNotifier.Category? = switch subject {
         case .session(let session): notificationCategory(for: session, activity: activity)
@@ -39,13 +44,17 @@ extension AppModel {
             sessionID: subject.id,
             title: title,
             subtitle: subtitle,
-            // A request without a summary must not borrow the text of whatever came before it.
-            body: activity.pendingRequest.map(\.summary) ?? attentionLine(for: subject.id, activity: activity) ?? activity.lastMessage,
+            body: notificationBody(for: subject.id, activity: activity),
             playsSound: settings.playsNotificationSound,
             status: activity.status,
             request: activity.pendingRequest,
             category: category
         )
+    }
+
+    func notificationBody(for id: UUID, activity: SessionActivity) -> String? {
+        // A request without a summary must not borrow the text of whatever came before it.
+        activity.pendingRequest.map(\.summary) ?? attentionLine(for: id, activity: activity) ?? activity.lastMessage
     }
 
     /// Buttons only where the app knows how to answer: an agent prompt, not a shell or a script (which
