@@ -183,6 +183,8 @@ struct ActivityHeader: View {
 
 struct ActivityEntryRow: View {
     let entry: WorkspaceActivityState.Entry
+    /// Takes the place of the subtitle: what is asked matters more than where.
+    var message: String?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -194,12 +196,14 @@ struct ActivityEntryRow: View {
                     .font(.callout.weight(.medium))
                     // Said outright: inside a link, text would otherwise take the accent color.
                     .foregroundStyle(.primary)
-                Text(entry.subtitle)
+                    .lineLimit(1)
+                Text(message ?? entry.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .truncationMode(.middle)
+                    .truncationMode(message == nil ? .middle : .tail)
+                    .lineLimit(message == nil ? 1 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .lineLimit(1)
             Spacer(minLength: 8)
             // The symbol already says working or finished. Only what is being asked adds something.
             if entry.phase == .needsYou {
@@ -243,7 +247,7 @@ struct ActivityEntryList<Row: View, Answer: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(state.entries.prefix(limit)) { entry in
-                row(entry, ActivityEntryRow(entry: entry))
+                row(entry, ActivityEntryRow(entry: entry, message: entry.id == state.entries.first?.id ? state.message : nil))
                     .transition(.blurReplace)
                 if let answerable = state.answerable, answerable.sessionID == entry.id {
                     HStack(spacing: 8) {
@@ -266,8 +270,8 @@ struct ActivityEntryList<Row: View, Answer: View>: View {
     }
 }
 
-/// The panel for when a full menu bar has tucked the activity away and macOS shows it below the bar
-/// instead. It is cut off at 160 points, so it lists fewer sessions. No `ViewThatFits`: the system
+/// The panel macOS drops below the menu bar: for an alert, and when a full menu bar has tucked the
+/// activity away. It is cut off at 160 points, so it lists fewer sessions. No `ViewThatFits`: the system
 /// sizes the banner to its content but then offers slightly less, and the largest choice never fits.
 struct ActivityBanner<Row: View, Answer: View>: View {
     let state: WorkspaceActivityState
@@ -275,13 +279,14 @@ struct ActivityBanner<Row: View, Answer: View>: View {
     @ViewBuilder let answer: (WorkspaceActivityState.Answerable, Bool, ActivityAnswerLabel) -> Answer
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             ActivityHeader(state: state)
             if !state.entries.isEmpty {
                 // Allow and Deny take the room of the second session.
                 ActivityEntryList(state: state, limit: state.answerable == nil ? 2 : 1, row: row, answer: answer)
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 }

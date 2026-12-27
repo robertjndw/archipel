@@ -10,10 +10,11 @@ struct WorkspaceActivityStateTests {
     func make(
         _ summary: AttentionSummary,
         entries: [WorkspaceActivityState.Entry] = [],
+        message: String? = nil,
         answerable: WorkspaceActivityState.Answerable? = nil,
         hidesText: Bool = false
     ) -> WorkspaceActivityState? {
-        WorkspaceActivityState.make(summary: summary, entries: entries, answerable: answerable, hidesText: hidesText)
+        WorkspaceActivityState.make(summary: summary, entries: entries, message: message, answerable: answerable, hidesText: hidesText)
     }
 
     @Test func nothingToShowEndsTheActivity() {
@@ -83,6 +84,26 @@ struct WorkspaceActivityStateTests {
         #expect((state.needsYou, state.unread, state.working) == (2, 1, 1))
     }
 
+    @Test func aRequestShownInPartCannotBeAnswered() throws {
+        let top = entry()
+        let answerable = WorkspaceActivityState.Answerable(sessionID: top.id, token: "t")
+        let summary = AttentionSummary(needsAttention: 1)
+        let limit = WorkspaceActivityState.messageLimit
+
+        let whole = try #require(make(summary, entries: [top], message: String(repeating: "x", count: limit), answerable: answerable))
+        #expect(whole.message?.count == limit)
+        #expect(whole.answerable == answerable)
+
+        let cut = try #require(make(summary, entries: [top], message: String(repeating: "x", count: limit + 1), answerable: answerable))
+        #expect(cut.message?.hasSuffix("…") == true)
+        #expect(cut.answerable == nil)
+    }
+
+    @Test func theMessageIsHiddenWithTheEntries() throws {
+        #expect(try #require(make(.init(needsAttention: 1), entries: [entry()], message: "rm -rf build", hidesText: true)).message == nil)
+        #expect(try #require(make(.init(needsAttention: 1), entries: [], message: "rm -rf build")).message == nil)
+    }
+
     @Test func accessibilityLabelReusesSummaryWording() throws {
         let summary = AttentionSummary(needsAttention: 1, unread: 2, working: 3)
         #expect(try #require(make(summary)).accessibilityLabel == summary.accessibilityDescription)
@@ -94,6 +115,7 @@ struct WorkspaceActivityStateTests {
         let state = try #require(make(
             .init(needsAttention: 999_999, unread: 999_999, working: 999_999),
             entries: entries,
+            message: String(text.prefix(WorkspaceActivityState.messageLimit)),
             answerable: .init(sessionID: entries[0].id, token: String(repeating: "k", count: 64))
         ))
         #expect(state.answerable != nil)
@@ -122,6 +144,7 @@ struct WorkspaceActivityStateTests {
         let state = try #require(make(
             .init(needsAttention: 1, unread: 2, working: 3),
             entries: [top],
+            message: "m",
             answerable: .init(sessionID: top.id, token: "t")
         ))
         let decoded = try JSONDecoder().decode(WorkspaceActivityState.self, from: JSONEncoder().encode(state))

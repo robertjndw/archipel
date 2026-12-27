@@ -23,7 +23,11 @@ extension AppModel {
             _ = liveActivity.answerToken(for: nil)
             return nil
         }
-        let menuEntries = menuBarEntries
+        var menuEntries = menuBarEntries
+        // First while its alert is up, so the banner is about the session that caused it.
+        if let index = menuEntries.firstIndex(where: { $0.id == liveActivity.alertedID }) {
+            menuEntries.insert(menuEntries.remove(at: index), at: 0)
+        }
         let entries = menuEntries.map { entry in
             WorkspaceActivityState.Entry(
                 id: entry.id,
@@ -42,9 +46,17 @@ extension AppModel {
         return WorkspaceActivityState.make(
             summary: summary,
             entries: entries,
+            message: menuEntries.first.flatMap(liveActivityMessage(for:)),
             answerable: answerable,
             hidesText: hidesText
         )
+    }
+
+    /// The text of the session's notification. Nothing while it works: the last thing it said is
+    /// about the turn before.
+    private func liveActivityMessage(for entry: MenuBarEntry) -> String? {
+        guard entry.kind != .working else { return nil }
+        return notificationBody(for: entry.id, activity: activity(for: entry.id))
     }
 
     private static func liveActivityPhase(of kind: MenuBarEntry.Kind) -> WorkspaceActivityState.Phase {

@@ -23,6 +23,12 @@ final class LiveActivityController {
     /// begin without any session changing, and the activity must lose its text when it does.
     var watchesScreenSharing: () -> Bool = { false }
 
+    /// The session of the latest alert, for as long as its banner may be up.
+    private(set) var alertedID: UUID?
+    private var alertExpiry: Task<Void, Never>?
+    /// Set only during the evaluation that sends the alert.
+    private var pendingAlert: UUID?
+
     private var lifecycle = WorkspaceActivityLifecycle()
     private var answers = WorkspaceActivityAnswers()
     /// The state last sent to the system. An unchanged one is not sent again.
@@ -48,6 +54,8 @@ final class LiveActivityController {
     /// change within moments anyway, so a second of delay costs nothing and saves the daemon the
     /// burst.
     static let minimumInterval = Duration.seconds(1)
+    /// The system takes the banner down after about seven seconds.
+    static let alertDuration = Duration.seconds(10)
 
     /// Inert until then, so previews, preview models and the UI tests never touch the system.
     func activate() {
@@ -73,6 +81,37 @@ final class LiveActivityController {
         let subject = answers.subject(answeredBy: sessionID, token: token)
         answers.spend(token)
         return subject
+    }
+
+    // MARK: Alerting
+
+    /// Shows the activity as a banner, led by the session. False when it cannot stand in for a
+    /// notification: it is not running, or has nothing to say about this session.
+    func alert(about id: UUID, playsSound: Bool) -> Bool {
+        guard isActive, isEnabled(), lifecycle.isRunning else { return false }
+        alertedID = id
+        pendingAlert = id
+        // At once, so the caller knows whether to post a notification instead.
+        pendingEvaluation?.cancel()
+        pendingEvaluation = nil
+        evaluate()
+        let wasSent = pendingAlert == nil
+        pendingAlert = nil
+        alertExpiry?.cancel()
+        guard wasSent else {
+            alertedID = nil
+            setNeedsEvaluation()
+            return false
+        }
+        // macOS 27.3 plays none of its own, whatever the alert asks for.
+        if playsSound { NSSound.beep() }
+        alertExpiry = Task { [weak self] in
+            try? await Task.sleep(for: Self.alertDuration)
+            guard let self, !Task.isCancelled else { return }
+            self.alertedID = nil
+            self.setNeedsEvaluation()
+        }
+        return true
     }
 
     // MARK: Following the model
@@ -133,7 +172,17 @@ final class LiveActivityController {
         case .start:
             if let desired { start(desired) }
         case .update:
-            if let desired, desired != shown { update(to: desired) }
+            if let desired, let top = desired.entries.first, top.id == pendingAlert, top.phase != .working {
+                pendingAlert = nil
+                update(to: desired, alert: AlertConfiguration(
+                    // Only a watch shows these.
+                    title: "Archipel",
+                    body: "\(desired.accessibilityLabel)",
+                    sound: .default
+                ))
+            } else if let desired, desired != shown {
+                update(to: desired)
+            }
         case .end:
             end()
         }
@@ -207,8 +256,7 @@ final class LiveActivityController {
 
     @available(macOS 27.3, *)
     private func start(_ state: WorkspaceActivityState) {
-        // No alert configuration, ever: it would drop a banner below the menu bar, and Archipel
-        // already posts its own notifications. And no stale date, which showed nothing on macOS.
+        // No stale date, which showed nothing on macOS.
         let content = ActivityContent(state: state, staleDate: nil)
         do {
             let activity = try Activity.request(attributes: WorkspaceActivityAttributes(), content: content, pushType: nil)
@@ -227,12 +275,12 @@ final class LiveActivityController {
     }
 
     @available(macOS 27.3, *)
-    private func update(to state: WorkspaceActivityState) {
+    private func update(to state: WorkspaceActivityState, alert: AlertConfiguration? = nil) {
         guard let activity = current else { return }
         shown = state
         let handle = ActivityHandle(activity: activity)
         let content = ActivityContent(state: state, staleDate: nil)
-        enqueue { await handle.activity.update(content) }
+        enqueue { await handle.activity.update(content, alertConfiguration: alert) }
     }
 
     @available(macOS 27.3, *)
