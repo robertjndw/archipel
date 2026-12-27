@@ -3,7 +3,6 @@ import ArchipelCore
 import EditorUI
 import Foundation
 import Observation
-import RemoteFolderKit
 
 /// One chat with an agent: the process, the conversation and everything its view shows.
 ///
@@ -38,8 +37,10 @@ public final class ChatSession {
     /// Counts requests to put the cursor in the composer. The view focuses its field whenever
     /// this changes, which lets the app ask for focus without knowing the view.
     public internal(set) var composerFocusRequests = 0
-    /// Files to send with the next prompt, as file URLs. Images go as image data when the agent
-    /// accepts images, everything else as links the agent reads itself.
+    /// Files to send with the next prompt, as file URLs or, for ones on the machine of an agent
+    /// elsewhere, remote ones. Images go as image data when the agent accepts images, everything
+    /// else as links the agent reads itself. Add with `addAttachments(_:)`, which knows what an agent on
+    /// another machine cannot be given.
     public var attachments: [URL] = []
     /// The agent's name and version, once it started.
     public internal(set) var agentInfo: Implementation?
@@ -60,6 +61,14 @@ public final class ChatSession {
     public internal(set) var skippedMCPServers: [String] = []
     /// The agent's id for this conversation, once a session is open.
     public internal(set) var agentSessionID: String?
+    /// The chat waits for the agent's machine, which is offline or not attached to yet. Everything
+    /// can still be used; what is sent goes out when the machine is back.
+    public var isWaitingForMachine: Bool { !isMachineReachable || isAttaching }
+    var isMachineReachable = true
+    /// Going on with an agent from an earlier run and not connected to it yet.
+    var isAttaching = false
+    /// Its machine has the agent, which is stuck and can't be attached to.
+    var isAgentSilent = false
     /// Whether `agentSessionID` names a conversation worth resuming: restored, or used by a prompt.
     public internal(set) var isAgentSessionIDConfirmed = false
     /// The agent's name as the user knows it, such as "Claude Code".
@@ -83,8 +92,7 @@ public final class ChatSession {
     /// and survive the views. Nil for previews and for an agent on another machine, whose paths
     /// name nothing on this Mac, or worse, a different file.
     @ObservationIgnored private(set) lazy var pathLinker: MarkdownPathLinker? = configuration.flatMap {
-        RemotePath.isRemote(path: $0.workingDirectory)
-            ? nil : MarkdownPathLinker(base: URL(filePath: $0.workingDirectory, directoryHint: .isDirectory))
+        $0.folder.isRemote ? nil : MarkdownPathLinker(base: $0.folder.url)
     }
     /// The files an @ in the composer can mention. Nil only for a preview session that sets
     /// none, where the composer offers no files.
@@ -119,7 +127,7 @@ public final class ChatSession {
     @ObservationIgnored var isCheckingSignIn = false
     @ObservationIgnored var pendingRetry: PendingRetry?
     /// The prompt of the running turn, kept so a sign-in can resend it.
-    @ObservationIgnored var runningPrompt: [ContentBlock]?
+    @ObservationIgnored var runningPrompt: RunningPrompt?
     /// Counts turns, so work for one turn can tell when a later one replaced it.
     @ObservationIgnored var turnCount = 0
     /// Set while the agent replies to a background task that ended. Reports a finished turn once the
@@ -156,11 +164,27 @@ public final class ChatSession {
     @ObservationIgnored var requestArrivals = 0
     @ObservationIgnored var elicitationWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored var nextElicitationWaiter = 0
-    /// How often a start's deadline came while a question was open and waited for it instead.
-    @ObservationIgnored var startDeadlineHolds = 0
+    /// How often a time limit came and was put off, for a question that is open or a machine that was
+    /// offline.
+    @ObservationIgnored var heldDeadlines = 0
     /// Features left out of what `configuration.features` advertises, for an owner that cannot
     /// show them, such as an orchestrator run that nobody watches.
     @ObservationIgnored var withheldFeatures: ClientFeatures = []
+
+    /// Counts how often the machine went away, for clocks that must not count that time.
+    @ObservationIgnored var outages = 0
+    @ObservationIgnored var reachabilityTask: Task<Void, Never>?
+    /// The agent of an earlier run, until it is attached or given up.
+    @ObservationIgnored var continuation: ChatContinuation?
+    /// Where this chat's agent is recorded, for one that goes on without the app.
+    @ObservationIgnored var journal: ACPJournal?
+    /// Set while a recording is folded, see `ChatSession+Continuing.swift`.
+    @ObservationIgnored var past: Past?
+    @ObservationIgnored var pastWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Set while what the agent said when nobody was there is folded.
+    @ObservationIgnored var catchUp: CatchUp?
+    /// The app is quitting, and an agent that can goes on.
+    @ObservationIgnored var isLeaving = false
 
     enum FollowUpWait {
         /// The rest of the reply.
@@ -174,8 +198,28 @@ public final class ChatSession {
     /// What to do once a sign-in succeeds.
     enum PendingRetry {
         case openSession(restoring: String?)
-        case prompt([ContentBlock])
+        case prompt([ContentBlock], QueuedPrompt?)
     }
+
+    struct RunningPrompt {
+        /// What the composer let go of. Nil when there was nothing to keep.
+        var source: QueuedPrompt?
+        /// Nil until the files in it are read.
+        var blocks: [ContentBlock]?
+        /// The client has it. Stopping the turn before that is up to whoever hands it over.
+        var isSent = false
+        /// It is where the agent runs. Until then an agent on another machine may never get it.
+        var isDelivered = false
+    }
+
+    /// An agent on another machine isn't trusted with this Mac's memory.
+    private static func newTranscript(for configuration: Configuration?) -> ChatTranscript {
+        ChatTranscript(limits: configuration?.folder.isRemote == true ? .remote : nil)
+    }
+
+    func newTranscript() -> ChatTranscript { Self.newTranscript(for: configuration) }
+
+    var clientLimits: ACPLimits { configuration?.folder.isRemote == true ? .remote : .local }
 
     /// The newest notices are the ones that matter; an agent that keeps sending them must not
     /// bury the chat.
@@ -192,9 +236,9 @@ public final class ChatSession {
         self.configuration = configuration
         agentName = configuration.agentName
         phase = .starting(.preparing)
-        transcript = ChatTranscript()
+        transcript = Self.newTranscript(for: configuration)
         fileIndex = WorktreeFileIndex(
-            root: URL(filePath: configuration.workingDirectory, directoryHint: .isDirectory),
+            root: configuration.folder.url,
             list: configuration.listFiles
         )
     }

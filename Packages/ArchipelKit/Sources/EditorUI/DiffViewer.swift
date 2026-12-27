@@ -1,5 +1,6 @@
 import AppKit
 import GitKit
+import RemoteFolderKit
 import SwiftUI
 import UISupport
 
@@ -102,6 +103,9 @@ private struct DiffViewerContent: View {
         }
         .background(Color(nsColor: .textBackgroundColor))
         .refreshing(every: .seconds(3)) { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
+            if RemoteFiles.isAbout(change, model.root) { Task { await model.refresh() } }
+        }
     }
 
     @ViewBuilder
@@ -149,7 +153,7 @@ private struct DiffViewerContent: View {
             } description: {
                 Text("This version of the file is \(size.formatted(.byteCount(style: .file))). Changes to files over \(DiffViewerModel.maximumFileSize.formatted(.byteCount(style: .file))) aren't shown.")
             } actions: {
-                if model.fileExists {
+                if model.fileExists, !model.root.isRemote {
                     // Same rule as the editor's button: a file that would run is only shown.
                     let file = model.root.appending(path: model.path, directoryHint: .notDirectory)
                     Button(ExternalFileOpen.runsCodeWhenOpened(file) ? "Show in Finder" : "Open in Default App") {
@@ -372,6 +376,10 @@ final class DiffViewerModel {
             guard current == generation else { return }
             // Unchanged output leaves the view alone, so scroll position and expanded folds survive the poll.
             if phase.isSettled, diff == self.diff { return }
+            if root.isRemote {
+                await lookForRemoteFile()
+                guard current == generation else { return }
+            }
 
             guard let diff else {
                 settle(on: nil)
@@ -429,8 +437,15 @@ final class DiffViewerModel {
         self.diff = diff
         let renamedFrom = diff?.status == .renamed && diff?.oldPath != path ? diff?.oldPath : nil
         if self.renamedFrom != renamedFrom { self.renamedFrom = renamedFrom }
+        if root.isRemote { return }
         let fileExists = FileManager.default.fileExists(atPath: root.appending(path: path).path(percentEncoded: false))
         if self.fileExists != fileExists { self.fileExists = fileExists }
+    }
+
+    /// Only when the diff changed, since it costs a round trip. Without an answer it stays as it was.
+    private func lookForRemoteFile() async {
+        guard let existing = try? await RemoteFolderListing.existing([root.appending(path: path)]) else { return }
+        if fileExists != !existing.isEmpty { fileExists = !existing.isEmpty }
     }
 
     private func show(_ phase: Phase) {

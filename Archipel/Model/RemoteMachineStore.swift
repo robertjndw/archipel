@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import Foundation
+import GitKit
 import Network
 import Observation
 import RemoteFolderKit
@@ -31,6 +32,11 @@ final class RemoteMachineStore {
     /// agent closed while offline would work on unseen after the app was quit.
     @ObservationIgnored private var ending: [String: [String]] {
         didSet { defaults.set(ending, forKey: Key.ending) }
+    }
+
+    /// Removed machines whose pages may still have cookies and storage here.
+    @ObservationIgnored private(set) var machinesWithWebsitesToRemove: Set<Machine.ID> {
+        didSet { defaults.set(machinesWithWebsitesToRemove.isEmpty ? nil : machinesWithWebsitesToRemove.map(\.uuidString), forKey: Key.websites) }
     }
 
     @ObservationIgnored private var retired: RetiredMachines {
@@ -75,6 +81,8 @@ final class RemoteMachineStore {
         static let retired = "remoteMachines.retired"
         static let ending = "remoteMachines.endingSessions"
         static let lastSeen = "remoteMachines.lastSeen"
+        static let websites = "remoteMachines.websitesToRemove"
+        static let addresses = "remoteMachines.approvedAddresses"
     }
 
     /// Decodes to nothing instead of failing, so one damaged entry does not take the others along.
@@ -90,6 +98,7 @@ final class RemoteMachineStore {
         machines = entries.compactMap(\.machine).filter { ids.insert($0.id).inserted }
         retired = defaults.data(forKey: Key.retired).flatMap { try? JSONDecoder().decode(RetiredMachines.self, from: $0) } ?? .init()
         ending = defaults.dictionary(forKey: Key.ending) as? [String: [String]] ?? [:]
+        machinesWithWebsitesToRemove = Set((defaults.stringArray(forKey: Key.websites) ?? []).compactMap(UUID.init))
         lastSeen = defaults.data(forKey: Key.lastSeen).flatMap { try? JSONDecoder().decode([String: LastSeen].self, from: $0) } ?? [:]
     }
 
@@ -101,6 +110,8 @@ final class RemoteMachineStore {
         connections[machine.id] = connection
         follow(connection)
         watch()
+        // It may have its old id back, and what its pages keep from now on is wanted.
+        machinesWithWebsitesToRemove.remove(machine.id)
         guard isInUse(machine.id) else { return }
         retired.returned(machine.id)
         onMoved(machine.id)
@@ -136,7 +147,20 @@ final class RemoteMachineStore {
         if let machine = machine(id) { retired.retire(machine, isInUse: isInUse) }
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
+        machinesWithWebsitesToRemove.insert(id)
         onRemoved(id)
+    }
+
+    func removedWebsites(of id: Machine.ID) { machinesWithWebsitesToRemove.remove(id) }
+
+    // MARK: Approved addresses
+
+    static func approvedAddresses(in defaults: UserDefaults) -> [GitRelayApproval] {
+        defaults.data(forKey: Key.addresses).flatMap { try? JSONDecoder().decode([GitRelayApproval].self, from: $0) } ?? []
+    }
+
+    func setApprovedAddresses(_ approvals: [GitRelayApproval]) {
+        defaults.set(try? JSONEncoder().encode(approvals), forKey: Key.addresses)
     }
 
     func machine(at destination: SSHDestination, besides id: Machine.ID? = nil) -> Machine? {
@@ -326,6 +350,7 @@ final class RemoteMachineStore {
         machines = connections.map(\.machine)
         retired = .init()
         ending = [:]
+        machinesWithWebsitesToRemove = []
         lastSeen = [:]
         self.connections = Dictionary(uniqueKeysWithValues: connections.map { ($0.machine.id, $0) })
     }

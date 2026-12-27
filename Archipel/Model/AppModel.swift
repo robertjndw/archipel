@@ -114,8 +114,19 @@ final class AppModel {
     /// The machines set up in Settings, and the connections to them. A variable so a preview can
     /// stand in some that are connected.
     var remoteMachines: RemoteMachineStore
+    /// Pushes and pulls for projects on machines, with this Mac's login.
+    let gitRelay: GitRelay
     /// The sessions on other machines that have a terminal here.
     var remoteSessions: [Session.ID: RemoteSessionState] = [:]
+    /// What is known here of chats whose agents run on machines, for going on with them.
+    let remoteChatsDirectory: URL
+    /// The machines looked through for agents of closed tabs since the app started.
+    @ObservationIgnored var sweptMachines: Set<UUID> = []
+    /// Machines whose left over runs were removed since the app started.
+    @ObservationIgnored var sweptRunMachines: Set<UUID> = []
+    /// Set while a look at what an agent there did is planned. Not part of `remoteSessions`, which every
+    /// visible pane observes: an agent reports several times a second.
+    @ObservationIgnored var remoteLooks: [Session.ID: Task<Void, Never>] = [:]
     /// What each agent's chats reported they can do.
     let chatFacts: AgentChatFacts
     /// Builds the generator behind Smart Suggestions. See AppModel+Suggestions. A variable so a preview
@@ -351,6 +362,10 @@ final class AppModel {
         chatFacts = AgentChatFacts(defaults: .standard)
         mcpServers = MCPServerStore(defaults: .standard, secrets: SecretStoreFactory.live(supportDirectory: support))
         remoteMachines = RemoteMachineStore(defaults: .standard)
+        gitRelay = GitRelay(
+            root: support.appending(path: "remote-git", directoryHint: .isDirectory), approvals: RemoteMachineStore.approvedAddresses(in: .standard)
+        )
+        remoteChatsDirectory = support.appending(path: "remote-chats", directoryHint: .isDirectory)
         makeSuggestionGenerator = SuggestionGeneratorFactory.live(for:)
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
@@ -446,7 +461,7 @@ final class AppModel {
         for id in sessionIDsOnScreen { ensureRunning(id) }
         openVisibleWebPages()
         loadOrchestratorRuns()
-        removeOrphanedRuns()
+        removeOrphanedRuns(in: .thisMac(known: Set(remoteMachines.machines.map(\.id))))
         if let id = activeWindow.focusedTab?.id { recentTabs.visit(id) }
         refreshInstalledEditors()
         refreshAgentAvailability()
@@ -459,12 +474,18 @@ final class AppModel {
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
         remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
+        GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress($0) }
+        webPages.machineBehind = { [weak self] in self?.machineBehind($0) }
+        removeWebsitesOfRemovedMachines()
         connectMachinesInUse()
+        if !workspace.allSessionIDs.isEmpty { RemoteChatAgent.removeJournals(in: remoteChatsDirectory, keeping: workspace.allSessionIDs) }
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
         watchSessionInteraction()
         devServers.start(terminals: { [weak self] in self?.terminals ?? [:] },
-                           processIDs: { [weak self] in self?.resources.processIDs ?? [:] })
+                           remote: { [weak self] in self?.remotePlace(of: $0) },
+                           processIDs: { [weak self] in self?.resources.processIDs ?? [:] },
+                           forwardedPorts: { [weak self] in self?.forwardedPorts ?? [] })
         resources.onScan = { [weak self] in self?.reconcileDetectedAgents() }
         resources.start { [weak self] in self?.resourceSources() ?? [:] }
         terminalApp?.acceptsDroppedText = { [weak self] in !(self?.isInternalDragPayload($0) ?? false) }
@@ -514,6 +535,8 @@ final class AppModel {
         chatFacts = AgentChatFacts(defaults: nil)
         mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
         remoteMachines = RemoteMachineStore(defaults: defaults)
+        gitRelay = GitRelay(root: scratch.appending(path: "remote-git"))
+        remoteChatsDirectory = scratch.appending(path: "remote-chats", directoryHint: .isDirectory)
         makeSuggestionGenerator = { _ in FakeGenerator(reply: SuggestionGeneratorFactory.fakeReply) }
         stableHookURL = nil
         userSettingsHooks = Self.makeUserSettingsHooks(
@@ -998,7 +1021,7 @@ final class AppModel {
     /// it in the view's body would change observed state in the middle of a view update.
     private func openVisibleWebPages() {
         for pane in workspace.openWorktreeIDs.flatMap({ workspace.worktree(id: $0)?.panes ?? [] }) {
-            if let tab = pane.selectedTab, case .web(let url) = tab.content { webPages.open(tab.id, url: url) }
+            if let tab = pane.selectedTab, case .web(let url) = tab.content { openWebPage(url, in: tab.id) }
         }
     }
 
@@ -1175,6 +1198,7 @@ final class AppModel {
 
     func removeProject(_ project: Project) {
         changingSelection { $0.removeProject(id: project.id) }
+        forgetRelay(of: project)
     }
 
     /// Switches to the destination island too, so the project doesn't just vanish from the
@@ -1481,14 +1505,15 @@ final class AppModel {
     }
 
     private func fetchFailure(of tracking: (remote: String, branch: String), in project: Project, deadline: Duration? = nil) async -> String? {
-        // A machine has no login for the remote, and never gets one. It starts from what it has.
-        if project.folderURL.isRemote { return nil }
         do {
             if let deadline {
                 try await git.fetch(branch: tracking.branch, from: tracking.remote, in: project.folderURL, timeout: deadline)
             } else {
                 try await git.fetch(branch: tracking.branch, from: tracking.remote, in: project.folderURL)
             }
+            return nil
+        } catch GitRelayError.addressNotApproved where project.folderURL.isRemote {
+            // The first push or pull asks about it. Until then a worktree starts from what is there.
             return nil
         } catch {
             return error.localizedDescription
@@ -1726,8 +1751,7 @@ final class AppModel {
             title: Session.numberedTitle(baseTitle, among: siblings),
             agent: AgentKind(rawValue: agent.id),
             arguments: preset?.arguments,
-            // Chats don't reach other machines yet.
-            interface: worktree.path.isRemote ? .terminal : .forNewSession(
+            interface: .forNewSession(
                 of: agent,
                 preferred: interface ?? settings.interface(for: agent.id),
                 usesPreset: preset != nil
@@ -1773,11 +1797,11 @@ final class AppModel {
     }
 
     /// Opens a web page as a tab, or in the browser when that is the user's choice for web links.
-    /// `alternate` flips that choice.
-    func openWebLink(_ url: URL, alternate: Bool = false, in worktreeID: Worktree.ID? = nil, window: WindowPlace.ID? = nil) {
+    /// `alternate` flips that choice. `session` is the one the link comes from.
+    func openWebLink(_ url: URL, alternate: Bool = false, in worktreeID: Worktree.ID? = nil, window: WindowPlace.ID? = nil, from session: Session.ID? = nil) {
         let destination = alternate ? settings.webLinkDestination.other : settings.webLinkDestination
         guard destination == .archipel else {
-            NSWorkspace.shared.open(url)
+            openInBrowser(url, in: worktreeID ?? window.flatMap { self.window(id: $0) }?.openWorktree?.id ?? activeWindow.openWorktree?.id, for: session)
             return
         }
         open(.web(url), in: worktreeID, window: window, preview: true)
@@ -1791,7 +1815,7 @@ final class AppModel {
         if case .file = link, !canReachFiles(ofWorktree: worktreeID) { return }
         switch link {
         case .web(let url):
-            openWebLink(url, alternate: alternate, in: worktreeID, window: window)
+            openWebLink(url, alternate: alternate, in: worktreeID, window: window, from: sessionID)
         case .file(let url, let position) where !isDirectory(url):
             let destination = alternate ? settings.fileLinkDestination.other : settings.fileLinkDestination
             if destination == .archipel {
@@ -1858,7 +1882,20 @@ final class AppModel {
     }
 
     /// Returns false, with the reason shown, when a file could not be saved.
-    @discardableResult
+    func saveAllDocumentsAndWait() async -> Bool {
+        do {
+            try await documents.saveAllAndWait()
+            return true
+        } catch RemoteFiles.Failure.unconfirmed {
+            problem = String(localized: "The machine didn't confirm that every file was saved. Your edits are still here, and Archipel checks again once it answers.")
+            return false
+        } catch {
+            problem = String(localized: "Not every file could be saved. \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// As above for files of this Mac. Counts one on another machine as not saved.
     func saveAllDocuments() -> Bool {
         do {
             try documents.saveAll()
@@ -2015,6 +2052,9 @@ final class AppModel {
         ensureRunning(id)
     }
 
+    /// For a session that is about to start again although it had ended.
+    func forgetActivity(of id: Session.ID) { activities[id] = nil }
+
     func activity(for id: Session.ID) -> SessionActivity {
         activities[id] ?? SessionActivity()
     }
@@ -2059,7 +2099,7 @@ final class AppModel {
               let worktree = workspace.worktree(containing: id)
         else { return }
         // Before anything is asked or started for it on this Mac, and for chats and scripts as well.
-        if worktree.path.isRemote, terminalApp != nil {
+        if worktree.path.isRemote {
             // Waiting for its machine, maybe without a terminal so far.
             guard remoteSessions[id] == nil else { return }
             if session.agentSessionID != nil { initialPrompts[id] = nil }
@@ -2323,6 +2363,7 @@ final class AppModel {
         terminals.removeValue(forKey: id)?.close()
         // Its chat is going away either way, and a restarted chat asks for a sign-in afresh.
         endSignIn(of: id)
+        dropRemote(id)
         let closedChat = chats.removeValue(forKey: id)
         if let closedChat {
             if restarting {
@@ -2698,6 +2739,7 @@ final class AppModel {
         // A dirty one is kept: the quit prompt is then the last chance to save those edits.
         for url in filesBefore.subtracting(openFileURLs) where !documents.isDirty(url) { documents.close(url) }
         webPages.retain(only: webTabIDs)
+        closeUnusedPorts(webTabs: webTabIDs)
         for run in orchestrator.retain(only: workspace.allOrchestratorRunIDs) {
             activities[run.id] = nil
             notifier.clear(sessionID: run.id)
@@ -2773,7 +2815,6 @@ final class AppModel {
         controlServer?.stop()
         boundedControlServer?.stop()
         stopGitWatching()
-        remoteMachines.disconnectAll()
         for terminal in terminals.values { terminal.close() }
         endClaudesHere()
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
@@ -2785,5 +2826,9 @@ final class AppModel {
         // Chats already let go of, by a restart, a switch or a closed tab, may still be waiting
         // for their agent to exit.
         ChatSession.terminateAllAgents()
+        // Those of a run have to end now, and what was asked for above comes too late on a machine.
+        RemoteChatAgent.endErrandsBeforeQuitting()
+        // Last, or an agent on a machine that is just being ended would never hear of it.
+        remoteMachines.disconnectAll()
     }
 }

@@ -124,9 +124,12 @@ final class ToolImageCache {
             return url
         }
         guard let data = Data(base64Encoded: image.data, options: .ignoreUnknownCharacters) else { return nil }
-        let ext = UTType(mimeType: image.mimeType)?.preferredFilenameExtension ?? "png"
-        let named = image.uri.flatMap(URL.init(string:))?.deletingPathExtension().lastPathComponent
-        let name = named.flatMap { $0.isEmpty ? nil : $0 } ?? "Image"
+        // The agent names the type and the file, and the system decides by them what opens it.
+        let type = UTType(mimeType: image.mimeType).flatMap { $0.conforms(to: .image) ? $0 : nil }
+        let ext = type?.preferredFilenameExtension ?? "png"
+        // An escaped slash in the address is a slash in here.
+        let named = image.uri.flatMap(URL.init(string:))?.deletingPathExtension().lastPathComponent.split(separator: "/").last.map(String.init)
+        let name = named.flatMap { $0.isEmpty || $0.hasPrefix(".") || $0.utf8.count > 200 || $0.contains("\0") ? nil : $0 } ?? "Image"
         // Named after the content, so opening the same image twice reuses its file.
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "ChatImages", directoryHint: .isDirectory)

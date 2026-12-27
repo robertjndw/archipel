@@ -279,10 +279,16 @@ public struct ChatTranscript: Sendable, Equatable {
     private var nextTurnStopNumber = 0
     private var lastAgentMessageIndex: Int?
     private var nextMessageNumber = 0
+    /// Nil keeps everything.
+    public internal(set) var limits: ChatTranscriptLimits?
+    /// The oldest items were dropped to keep to `limits`.
+    public internal(set) var isMissingBeginning = false
+    /// At least what all of it weighs. Only kept with `limits`.
+    var possibleWeight = 0
     /// Set at a turn's end, so the next turn's first chunk never continues the last message.
     var startsNewMessage = false
 
-    public init() {}
+    public init(limits: ChatTranscriptLimits? = nil) { self.limits = limits }
 
     /// The steps of the plan updated most recently among those made of steps. Empty when there is
     /// none.
@@ -428,7 +434,13 @@ public struct ChatTranscript: Sendable, Equatable {
         var message = makeMessage(messageId: nil)
         blocks.forEach { message.append($0) }
         appendItem(.userMessage(message))
+        noteGrowth(blocks.reduce(1024) { $0 + $1.weight })
         dropPromptSuggestions()
+    }
+
+    /// Takes the prompt at the very end out again, as the agent never got it.
+    public mutating func removeLastPrompt() {
+        if case .userMessage = items.last { items.removeLast() }
     }
 
     /// Marks the end of a turn, with its stop reason or nil when the prompt failed.
@@ -548,7 +560,9 @@ public struct ChatTranscript: Sendable, Equatable {
         planRecency.append(plan.id)
     }
 
-    private mutating func removePlan(_ id: String) {
+    var oldestPlan: ChatPlan? { planRecency.first.flatMap { id in plans.first { $0.id == id } } }
+
+    mutating func removePlan(_ id: String) {
         plans.removeAll { $0.id == id }
         planRecency.removeAll { $0 == id }
     }
@@ -572,7 +586,7 @@ public struct ChatTranscript: Sendable, Equatable {
 
     /// Changes the compaction with this id, starting one in progress where the conversation is
     /// now when the id is new. Its place stays where it was first seen.
-    private mutating func modifyCompaction(_ id: String, _ body: (inout ChatCompaction) -> Void) {
+    mutating func modifyCompaction(_ id: String, _ body: (inout ChatCompaction) -> Void) {
         if compactionIndices[id] == nil {
             var compaction = ChatCompaction(compactionId: id)
             compaction.itemScope = itemScope
@@ -667,6 +681,15 @@ public struct ChatTranscript: Sendable, Equatable {
         items.append(item)
         startsNewMessage = false
         if case .agentMessage = item { lastAgentMessageIndex = items.count - 1 }
+    }
+
+    /// Items are found by their index, so what points at one moves along.
+    mutating func removeFirstItems(_ count: Int) {
+        guard count > 0 else { return }
+        items.removeFirst(count)
+        func moved(_ indices: [String: Int]) -> [String: Int] { indices.compactMapValues { $0 < count ? nil : $0 - count } }
+        (toolCallIndices, compactionIndices, questionIndices) = (moved(toolCallIndices), moved(compactionIndices), moved(questionIndices))
+        lastAgentMessageIndex = lastAgentMessageIndex.flatMap { $0 < count ? nil : $0 - count }
     }
 
     private mutating func makeMessage(messageId: String?) -> ChatMessage {

@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 import Testing
 @testable import ArchipelCore
 
@@ -254,6 +255,11 @@ final class FakeWorkspace: RunWorkspace, @unchecked Sendable {
     /// When set, `branch()` and `checkpoint` wait here.
     let branchGate = Guarded<AsyncGate?>(nil)
     let checkpointGate = Guarded<AsyncGate?>(nil)
+    /// For a worktree on another machine: whether that can be reached, and what it says about paths.
+    let machine = AsyncStream.makeStream(of: Bool.self)
+    let placesGate = Guarded<AsyncGate?>(nil)
+    let answer = Guarded<[[String]?]>([])
+    let asked = Guarded<[[String]]>([])
     /// Runs before each checkpoint, for checks against what was saved.
     let onCheckpoint: @Sendable (Int) -> Void
 
@@ -261,6 +267,14 @@ final class FakeWorkspace: RunWorkspace, @unchecked Sendable {
         self.root = root
         self.log = log
         self.onCheckpoint = onCheckpoint
+    }
+
+    func reachability() -> AsyncStream<Bool>? { root.isRemote ? machine.stream : nil }
+
+    func places(of paths: [String]) async -> [[String]?] {
+        asked.withLock { $0.append(paths) }
+        if let gate = placesGate.current { await gate.wait() }
+        return answer.current
     }
 
     func branch() async -> String? {
@@ -271,6 +285,10 @@ final class FakeWorkspace: RunWorkspace, @unchecked Sendable {
     func checkpoint(mode: CheckpointMode, runID: UUID, index: Int, message: String) async throws -> String {
         onCheckpoint(index)
         if let gate = checkpointGate.current { await gate.wait() }
+        if root.isRemote, Task.isCancelled {
+            log.withLock { $0.append("checkpoint \(index) not wanted") }
+            throw CancellationError()
+        }
         log.withLock { $0.append("checkpoint \(index) \(message)") }
         let fail = failures.withLock { count -> Bool in
             guard count > 0 else { return false }
@@ -303,7 +321,8 @@ final class EngineHarness {
         settings: RunSettings = RunSettings(autonomy: .handsOff),
         goal: String = "Build the thing",
         storeRoot: URL? = nil,
-        directory: URL? = nil
+        directory: URL? = nil,
+        root: URL? = nil
     ) throws {
         let directory = directory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("archipel-engine-tests-\(UUID().uuidString)")
@@ -316,7 +335,7 @@ final class EngineHarness {
         let run = OrchestratorRun(goal: goal, settings: settings, createdAt: orchestratorEpoch)
         let runID = run.id
         let checks = checkpointsSavedFirst
-        workspace = FakeWorkspace(root: work.resolvingSymlinksInPath(), log: log) { index in
+        workspace = FakeWorkspace(root: root ?? work.resolvingSymlinksInPath(), log: log) { index in
             let saved = try? store.load(runID)
             checks.withLock { $0.append(saved?.pendingCheckpoint?.index == index) }
         }

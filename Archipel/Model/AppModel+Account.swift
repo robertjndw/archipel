@@ -21,7 +21,8 @@ extension AppModel {
     /// Throws `AccountError` with what to tell the user, or `CancellationError`.
     func signOut(of agent: any AgentAdapter) async throws {
         let openChat = chats.first { id, chat in
-            workspace.session(id: id)?.agent.rawValue == agent.id && chat.canSignOut
+            // One on another machine has a login of its own.
+            workspace.session(id: id)?.agent.rawValue == agent.id && chat.canSignOut && remoteSessions[id] == nil
         }?.value
         if let openChat {
             guard await openChat.signOut() else {

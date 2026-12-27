@@ -212,7 +212,8 @@ extension GitParser {
         var path = raw.hasSuffix("\t") ? String(raw.dropLast()) : raw
         if path == "/dev/null" { return nil }
         path = unquote(path)
-        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+        // By scalar: a name that starts with a combining mark merges with the slash before it.
+        return Substring(path).unicodeScalars.dropPrefix(prefix) ?? path
     }
 
     /// Undoes git's C-style quoting, which it still applies to names with control characters,

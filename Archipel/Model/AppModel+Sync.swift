@@ -59,12 +59,15 @@ extension AppModel {
             window.requestBranchName(for: id, purpose: .publish)
             return
         }
-        Task { await performSync(action, worktree: id) }
+        let expected = gitState(for: id)?.status.map(GitPushExpectation.init)
+        Task { await performSync(action, worktree: id, expecting: expected) }
     }
 
-    /// The push after the name sheet. Past the name check, which has just been answered.
+    /// The push after the name sheet. Past the name check, which has just been answered. The status can
+    /// still be the one from before the new name.
     func publishBranch(of id: Worktree.ID) {
-        Task { await performSync(.push, worktree: id) }
+        let expected = GitPushExpectation(branch: workspace.worktree(id: id)?.branch, upstream: nil)
+        Task { await performSync(.push, worktree: id, expecting: expected) }
     }
 
     /// Whether a batch over several worktrees includes this one. A batch never opens sheets, so a
@@ -78,24 +81,28 @@ extension AppModel {
     func sync(_ action: SyncAction, worktrees ids: [Worktree.ID]) {
         let ids = ids.filter { canSyncInBatch(action, $0) }
         guard !ids.isEmpty else { return }
+        // As they are now. The last ones may wait for a while.
+        let expected = ids.map { gitState(for: $0)?.status.map(GitPushExpectation.init) }
         Task {
-            for id in ids { await performSync(action, worktree: id, namingIt: true) }
+            for (id, expected) in zip(ids, expected) { await performSync(action, worktree: id, expecting: expected, namingIt: true) }
         }
     }
 
-    private func performSync(_ action: SyncAction, worktree id: Worktree.ID, namingIt: Bool = false) async {
+    private func performSync(_ action: SyncAction, worktree id: Worktree.ID, expecting expected: GitPushExpectation?, namingIt: Bool = false) async {
         guard let worktree = workspace.worktree(id: id), isGitAvailable, let state = gitState(for: id),
               state.begin(action.operation)
         else { return }
         var failure: String?
         do {
-            switch action {
-            case .push: try await git.push(in: worktree.path)
-            case .pull: try await git.pull(in: worktree.path)
-            case .fetch: try await git.fetch(in: worktree.path, userInitiated: true)
+            try await state.runTransfer { [git, path = worktree.path] progress in
+                switch action {
+                case .push: try await git.push(in: path, expecting: expected, progress: progress)
+                case .pull: try await git.pull(in: path, progress: progress)
+                case .fetch: try await git.fetch(in: path, userInitiated: true, progress: progress)
+                }
             }
         } catch is CancellationError {
-            // Nobody is waiting for an answer any more.
+            // Stopped, or a no to the question whether to sign in at an address.
         } catch {
             failure = error.localizedDescription
         }

@@ -470,10 +470,11 @@ enum NewSessionButtons {
             entries.append(.submenu(title: String(localized: "New Session with Preset"), symbol: "rectangle.stack", entries: items))
         }
         if model.settings.orchestratorEnabled {
+            let canStart = model.canStartOrchestrator(on: model.machineID(ofWorktree: worktree))
             entries.append(.divider)
             entries.append(.button(SidebarMenuButton(
-                title: String(localized: "New Orchestrator Run"), symbol: OrchestratorTab.symbolName, isEnabled: model.canStartOrchestrator,
-                help: model.canStartOrchestrator ? nil : OrchestratorTab.unavailableHint
+                title: String(localized: "New Orchestrator Run"), symbol: OrchestratorTab.symbolName, isEnabled: canStart,
+                help: canStart ? nil : OrchestratorTab.unavailableHint
             ) {
                 model.newOrchestratorRun(in: worktree)
             }))

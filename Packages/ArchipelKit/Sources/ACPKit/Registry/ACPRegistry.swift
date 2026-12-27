@@ -104,8 +104,8 @@ public struct ACPRegistryDistribution: Codable, Sendable, Equatable {
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // Platforms we never run on (windows, linux) may be malformed without mattering, so each
-        // platform entry is decoded on its own.
+        // Platforms we never run on (windows) may be malformed without mattering, so each platform
+        // entry is decoded on its own.
         let platforms = (try? container.decodeIfPresent([String: Lossy<ACPRegistryBinary>].self, forKey: .binary)) ?? nil
         binary = (platforms ?? [:]).compactMapValues(\.value)
         npx = (try? container.decodeIfPresent(ACPRegistryPackage.self, forKey: .npx)) ?? nil
@@ -194,6 +194,27 @@ public struct ACPPlatform: Sendable, Equatable, Hashable {
 
     public static let darwinArm64 = ACPPlatform("darwin-aarch64")
     public static let darwinX64 = ACPPlatform("darwin-x86_64")
+
+    /// Another machine's platform from what its `uname -s` and `uname -m` print and the C library
+    /// its programs are linked with. Nil for a system no agent is built for.
+    ///
+    /// A library that is neither gives a name nothing is listed under: a downloaded program would not
+    /// start there, and an npm package still can.
+    public init?(system: String, architecture: String, library: String) {
+        let arch: String
+        switch architecture {
+        case "arm64", "aarch64": arch = "aarch64"
+        case "x86_64", "amd64": arch = "x86_64"
+        default: return nil
+        }
+        switch (system, library) {
+        case ("Darwin", _): self.init("darwin-\(arch)")
+        case ("Linux", "glibc"): self.init("linux-\(arch)")
+        case ("Linux", "musl"): self.init("linux-\(arch)-musl")
+        case ("Linux", _): self.init("linux-\(arch)-unknown")
+        default: return nil
+        }
+    }
 
     /// Asks the kernel at run time rather than trusting the compile-time architecture.
     public static var current: ACPPlatform {

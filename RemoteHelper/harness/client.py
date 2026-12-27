@@ -5,8 +5,8 @@ import json, os, queue, random, shlex, signal, struct, subprocess, sys, threadin
 ROOT = os.environ.get("RIG_DIR", f"/private/tmp/archipel-rig-{os.getuid()}")
 HELPER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREAMBLE = b"\x00ARCHIPEL-REMOTE\x01\n"
-T = dict(hello=1, hello_ok=2, ping=3, pong=4, err=5, list=6, list_ok=7,
-         create=0x10, create_ok=0x11, attach=0x12, attach_ok=0x13, exec=0x14, exec_ok=0x15, kill=0x16,
+T = dict(hello=1, hello_ok=2, ping=3, pong=4, err=5, list=6, list_ok=7, ports=8, ports_ok=9,
+         create=0x10, create_ok=0x11, attach=0x12, attach_ok=0x13, exec=0x14, exec_ok=0x15, kill=0x16, dial=0x17, dial_ok=0x18,
          data=0x20, data_at=0x21, ack=0x22, window=0x23, eof=0x24, resize=0x25, signal=0x26, exit=0x27, stderr_tail=0x28, report=0x29, report_ack=0x2a,
          detach=0x30, detached=0x31, close=0x32)
 NAME = {v: k for k, v in T.items()}

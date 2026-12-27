@@ -1,6 +1,7 @@
 import ACPKit
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 import UniformTypeIdentifiers
 
 extension ChatSession {
@@ -11,14 +12,23 @@ extension ChatSession {
     /// changing nothing, when neither `canSend` nor `canQueue` is true.
     ///
     /// Images are read off the main actor, so the prompt goes out a moment after the bubble shows.
+    ///
+    /// Also false, with `notice` saying why, when an attachment can't reach an agent on another machine.
+    /// It may have been added before the agent said what it takes, or have changed since.
     @discardableResult
     public func send() -> Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments
+        if canSend || canQueue, let problem = undeliverable(among: files) {
+            notice = problem.message
+            return false
+        }
         if canQueue {
-            queuedPrompts.append(QueuedPrompt(text: text, attachments: files))
+            let prompt = QueuedPrompt(text: text, attachments: files)
+            queuedPrompts.append(prompt)
+            keep(prompt)
         } else {
-            guard canSend, submit(text: text, files: files) else { return false }
+            guard canSend, submit(QueuedPrompt(text: text, attachments: files)) else { return false }
         }
         draft = ""
         attachments = []
@@ -29,12 +39,14 @@ extension ChatSession {
     @discardableResult
     public func removeQueuedPrompt(_ id: QueuedPrompt.ID) -> QueuedPrompt? {
         guard let index = queuedPrompts.firstIndex(where: { $0.id == id }) else { return nil }
+        forget(queuedPrompts[index])
         return queuedPrompts.remove(at: index)
     }
 
     /// Puts the newest queued prompt back into the empty composer, to change it before it goes out.
     public func editLastQueuedPrompt() {
         guard draft.isEmpty, attachments.isEmpty, let prompt = queuedPrompts.popLast() else { return }
+        forget(prompt)
         draft = prompt.text
         attachments = prompt.attachments
     }
@@ -42,7 +54,7 @@ extension ChatSession {
     /// Sends the oldest queued prompt, once nothing runs. False when there was none to send.
     @discardableResult
     func sendNextQueuedPrompt() -> Bool {
-        guard canAcceptPrompt, let prompt = queuedPrompts.first, submit(text: prompt.text, files: prompt.attachments) else { return false }
+        guard canAcceptPrompt, let prompt = queuedPrompts.first, submit(prompt) else { return false }
         queuedPrompts.removeFirst()
         return true
     }
@@ -56,18 +68,21 @@ extension ChatSession {
         let files = queuedPrompts.flatMap(\.attachments) + attachments
         attachments = []
         addAttachments(files)
+        queuedPrompts.forEach(forget)
         queuedPrompts = []
     }
 
-    private func submit(text: String, files: [URL]) -> Bool {
+    private func submit(_ prompt: QueuedPrompt) -> Bool {
+        let (text, files) = (prompt.text, prompt.attachments)
         // The bubble names the files; it never needs their data.
-        var bubble: [ContentBlock] = text.isEmpty ? [] : [.text(text)]
-        bubble += files.map { Self.linkBlock(for: $0) }
+        var bubble: [ContentBlock] = text.isEmpty ? [] : [.text(prompt.displayedAs ?? text)]
+        let folder = configuration?.folder ?? ChatFolder("/")
+        bubble += files.map { Self.linkBlock(for: $0, in: folder) }
         let acceptsImages = promptCapabilities.image
         let embedsText = promptCapabilities.embeddedContext
-        return submit(showing: bubble) {
+        return submit(showing: bubble, source: prompt, isKept: true) {
             await Task.detached(priority: .userInitiated) {
-                Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText)
+                Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText, in: folder)
             }.value
         }
     }
@@ -81,7 +96,7 @@ extension ChatSession {
     @discardableResult
     public func continueTurn() -> Bool {
         guard canAcceptPrompt, transcript.lastStopReason == .maxTokens || transcript.lastStopReason == .maxTurnRequests else { return false }
-        return submit([.text(Self.continuePrompt)], showsBubble: true)
+        return submit(QueuedPrompt(text: Self.continuePrompt))
     }
 
     /// Sends `text` as a prompt on the app's behalf, such as review comments or a reply from a
@@ -90,7 +105,7 @@ extension ChatSession {
     public func send(text: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAcceptPrompt, !text.isEmpty else { return false }
-        return submit([.text(text)], showsBubble: true)
+        return submit(QueuedPrompt(text: text))
     }
 
     /// Sends `text` while the transcript shows `line` in its place. An orchestrator's prompt to a
@@ -99,18 +114,24 @@ extension ChatSession {
     public func send(text: String, displayedAs line: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAcceptPrompt, !text.isEmpty else { return false }
-        return submit(showing: [.text(line)]) { [.text(text)] }
+        var prompt = QueuedPrompt(text: text)
+        prompt.displayedAs = line
+        return submit(prompt)
     }
 
+    /// Sends a prompt that was refused for want of a sign-in once more. It is in the transcript.
     @discardableResult
-    func submit(_ blocks: [ContentBlock], showsBubble: Bool) -> Bool {
-        submit(showing: showsBubble ? blocks : nil) { blocks }
+    func resubmit(_ blocks: [ContentBlock], from source: QueuedPrompt?) -> Bool {
+        submit(showing: nil, source: source, isKept: false) { blocks }
     }
 
     /// Starts a turn at once and sends the prompt `makeBlocks` builds. Until the prompt is out the
-    /// turn already counts as running, so no second prompt can overtake it.
-    private func submit(showing bubble: [ContentBlock]?, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
+    /// turn already counts as running, so no second prompt can overtake it. `isKept` is for a prompt that
+    /// nothing else would bring back in the next run.
+    private func submit(showing bubble: [ContentBlock]?, source prompt: QueuedPrompt?, isKept: Bool, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
         guard let client, let sessionID = agentSessionID, canAcceptPrompt else { return false }
+        // Before anything is awaited: from here on the composer no longer has it.
+        if isKept, let prompt { keep(prompt) }
         if let bubble { transcript.appendUserPrompt(bubble) }
         transcript.dropPromptSuggestions()
         turnError = nil
@@ -120,6 +141,7 @@ extension ChatSession {
         mayFollowUp = !transcript.backgroundWork.isEmpty
         isTurnRunning = true
         isCancelling = false
+        runningPrompt = RunningPrompt(source: prompt)
         turnCount += 1
         let turn = turnCount
         // The first update of every turn is reported, however close to the last turn's.
@@ -131,23 +153,32 @@ extension ChatSession {
             // Stopped, or the agent lost, while the prompt was being put together.
             guard isCurrent(launchID), self.client === client, isTurnRunning, turnCount == turn else { return }
             if isCancelling {
+                // The stop is done with, and nothing about it has to reach the agent.
+                journal?.setNote(nil, for: Self.stopKey)
+                if isAttaching { return endWithdrawnTurn() }
+                prompt.map(forget)
                 transcript.endTurn(.cancelled)
                 endTurnState()
                 emit(.agent(.turnFinished(message: nil)))
                 return
             }
-            runningPrompt = blocks
+            runningPrompt?.blocks = blocks
             do {
-                try await client.prompt(sessionId: sessionID, blocks: blocks)
+                try await client.prompt(sessionId: sessionID, blocks: blocks, note: journal == nil ? nil : Self.note(showing: bubble, of: prompt))
             } catch {
                 // Only a closed connection gets here, and `.closed` ends the turn with its reason.
                 // A client replaced meanwhile is not this turn's business either.
                 guard isCurrent(launchID), self.client === client, isTurnRunning, closeReason == nil else { return }
+                prompt.map(forget)
                 transcript.endTurn(nil)
                 endTurnState()
                 turnError = Self.readableTurnError((error as? ACPError) ?? .encodingFailed(error.localizedDescription))
                 emit(.agent(.turnFailed(message: turnError)))
+                return
             }
+            guard isCurrent(launchID), self.client === client, isTurnRunning, turnCount == turn else { return }
+            runningPrompt?.isSent = true
+            if isCancelling { await stopTurn(turn, of: client, in: sessionID) }
         }
         return true
     }
@@ -169,29 +200,38 @@ extension ChatSession {
 
     /// Reads image and text files, so call it off the main actor. A file that cannot be read goes
     /// as a link. `embedsText` is whether the agent takes file contents in a prompt.
-    nonisolated static func promptBlocks(text: String, attachments: [URL], acceptsImages: Bool, embedsText: Bool = false) -> [ContentBlock] {
+    ///
+    /// An agent on another machine gets its own files as links under their names there. Of a file on
+    /// this Mac it only ever gets the contents and the name: the path would mean another file there.
+    nonisolated static func promptBlocks(
+        text: String, attachments: [URL], acceptsImages: Bool, embedsText: Bool = false, in folder: ChatFolder = ChatFolder("/")
+    ) -> [ContentBlock] {
         var blocks: [ContentBlock] = []
         if !text.isEmpty { blocks.append(.text(text)) }
         var embeddedBytes = 0
         for url in attachments {
-            blocks.append(block(for: url, acceptsImages: acceptsImages, embedsText: embedsText, embeddedBytes: &embeddedBytes))
+            blocks.append(block(for: url, acceptsImages: acceptsImages, embedsText: embedsText, in: folder, embeddedBytes: &embeddedBytes))
         }
         return blocks
     }
 
-    private nonisolated static func block(for url: URL, acceptsImages: Bool, embedsText: Bool, embeddedBytes: inout Int) -> ContentBlock {
+    private nonisolated static func block(for url: URL, acceptsImages: Bool, embedsText: Bool, in folder: ChatFolder, embeddedBytes: inout Int) -> ContentBlock {
+        guard url.isFileURL, !url.isRemote else { return linkBlock(for: url, in: folder) }
+        let uri = attachmentURI(of: url, in: folder)
         let type = UTType(filenameExtension: url.pathExtension)
         if acceptsImages, let type, inlineImageTypes.contains(type), let mimeType = type.preferredMIMEType,
            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= maximumInlineImageBytes,
            let data = try? Data(contentsOf: url)
         {
-            return .image(data: data.base64EncodedString(), mimeType: mimeType, uri: url.absoluteString)
+            return .image(data: data.base64EncodedString(), mimeType: mimeType, uri: uri)
         }
         if embedsText, let text = embeddableText(of: url, type: type, limit: min(maximumEmbeddedFileBytes, maximumEmbeddedPromptBytes - embeddedBytes)) {
             embeddedBytes += text.utf8.count
-            return .resource(EmbeddedResource(uri: url.absoluteString, mimeType: type?.preferredMIMEType, contents: .text(text)))
+            return .resource(EmbeddedResource(uri: uri, mimeType: type?.preferredMIMEType, contents: .text(text)))
         }
-        return linkBlock(for: url)
+        // It could be sent a moment ago. The agent should not go looking for it.
+        if folder.isRemote { return .text(String(localized: "(The attached file \(url.lastPathComponent) couldn't be read.)")) }
+        return linkBlock(for: url, in: folder)
     }
 
     /// The file's text, when it is text and at most `limit` bytes. A type the system does not know
@@ -207,15 +247,93 @@ extension ChatSession {
         return String(bytes: data, encoding: .utf8)
     }
 
-    nonisolated static func linkBlock(for url: URL) -> ContentBlock {
-        .resourceLink(ResourceLink(uri: url.absoluteString, name: url.lastPathComponent, mimeType: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType))
+    /// What the agent is told a file is called: its own address, or only the name for a file it has
+    /// no way to.
+    private nonisolated static func attachmentURI(of url: URL, in folder: ChatFolder) -> String {
+        if let uri = folder.agentURI(of: url) { return uri }
+        return "attachment:///" + (url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(["-", ".", "_"])) ?? "file")
     }
 
-    /// Adds files to the next prompt, skipping ones already there.
+    nonisolated static func linkBlock(for url: URL, in folder: ChatFolder = ChatFolder("/")) -> ContentBlock {
+        .resourceLink(ResourceLink(uri: attachmentURI(of: url, in: folder), name: url.lastPathComponent, mimeType: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType))
+    }
+
+    /// All images of one prompt to another machine. As base64 they grow by a third, and the connection
+    /// takes no message over 32 MB.
+    private static let maximumRemoteImageBytes = 20 << 20
+
+    /// Adds files to the next prompt, skipping ones already there. Leaves out those that can't reach
+    /// an agent on another machine, and says so in `notice`.
     public func addAttachments(_ urls: [URL]) {
+        var refused: Undeliverable?
         for url in urls where !attachments.contains(url) {
-            attachments.append(url)
+            if let problem = undeliverable(among: attachments + [url]) {
+                refused = refused ?? problem
+            } else {
+                attachments.append(url)
+            }
         }
+        if let refused { notice = refused.message }
+    }
+
+    /// Why a file can't go to an agent on another machine. There a link to a file of this Mac leads
+    /// nowhere, or to another file, so only what fits into the prompt itself can go along.
+    enum Undeliverable: Equatable {
+        case kind(file: String, agentName: String)
+        case tooLarge(file: String, megabytes: Int)
+        case tooMuch
+        case elsewhere(file: String, agentName: String)
+
+        var message: String {
+            switch self {
+            case let .kind(file, agentName):
+                String(localized: "\(file) is on this Mac, where \(agentName) can't open it. Copy it to the machine to use it there. Images and text files can be attached.")
+            case let .tooLarge(file, 0):
+                String(localized: "\(file) is too large to send to the other machine. Text files can have up to 128 KB. Copy it to the machine to use it there.")
+            case let .tooLarge(file, megabytes):
+                String(localized: "\(file) is too large to send to the other machine. Images can have up to \(megabytes) MB.")
+            case .tooMuch:
+                String(localized: "The attached files are too large together to send to the other machine. Copy some of them there to use them.")
+            case let .elsewhere(file, agentName):
+                String(localized: "\(file) is on another machine than \(agentName).")
+            }
+        }
+    }
+
+    /// The first of `files` that can't be delivered as they are now. Before the agent has said what it
+    /// takes only the files themselves are judged.
+    private func undeliverable(among files: [URL]) -> Undeliverable? {
+        guard let folder = configuration?.folder else { return nil }
+        guard folder.isRemote else {
+            return files.first(where: \.isRemote).map { .elsewhere(file: $0.lastPathComponent, agentName: agentName) }
+        }
+        let accepts = connectedCapabilities?.promptCapabilities
+        var budget = Self.maximumEmbeddedPromptBytes
+        var imageBudget = Self.maximumRemoteImageBytes
+        for url in files {
+            let name = url.lastPathComponent
+            if url.isRemote || !url.isFileURL {
+                if folder.agentURI(of: url) == nil { return .elsewhere(file: name, agentName: agentName) }
+                continue
+            }
+            let type = UTType(filenameExtension: url.pathExtension)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            if let type, Self.inlineImageTypes.contains(type) {
+                if accepts?.image == false { return .kind(file: name, agentName: agentName) }
+                if size > Self.maximumInlineImageBytes { return .tooLarge(file: name, megabytes: Self.maximumInlineImageBytes >> 20) }
+                imageBudget -= size
+                if imageBudget < 0 { return .tooMuch }
+                continue
+            }
+            if accepts?.embeddedContext == false { return .kind(file: name, agentName: agentName) }
+            guard let text = Self.embeddableText(of: url, type: type, limit: Self.maximumEmbeddedFileBytes) else {
+                let isText = type.map { $0.conforms(to: .text) } ?? false
+                return isText && size > Self.maximumEmbeddedFileBytes ? .tooLarge(file: name, megabytes: 0) : .kind(file: name, agentName: agentName)
+            }
+            budget -= text.utf8.count
+            if budget < 0 { return .tooMuch }
+        }
+        return nil
     }
 
     public func removeAttachment(_ url: URL) {
@@ -243,23 +361,67 @@ extension ChatSession {
         permissionRequests.removeAll { $0.subagentID == nil }
         // `client.cancel` answers them; only the ones tied to the chat's own requests stay.
         dropElicitations(where: { $0.sessionId != nil && $0.subagentID == nil }, transcript: &transcript)
-        let turn = turnCount
-        let grace = configuration.timing.cancelGrace
-        cancelGraceTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: grace)
-            } catch {
-                return
-            }
-            guard let self, self.isTurnRunning, self.isCancelling, self.turnCount == turn else { return }
-            self.isCancelIgnored = true
+        startCancelGrace(configuration.timing.cancelGrace)
+        // Quitting before it is on its way must not lose it.
+        journal?.setNote(Data(), for: Self.stopKey)
+        // Too early for a prompt that is still being put together: that is stopped where it is sent.
+        if runningPrompt?.isSent == true { await stopTurn(turnCount, of: client, in: agentSessionID) }
+    }
+
+    private func stopTurn(_ turn: Int, of client: ACPClient, in sessionID: String) async {
+        // The agent isn't there yet, and doesn't have to hear of a prompt that was stopped before it was.
+        if isAttaching, await client.withdrawPrompt(sessionId: sessionID) {
+            guard self.client === client, isTurnRunning, turnCount == turn else { return }
+            return endWithdrawnTurn()
         }
-        await client.cancel(sessionId: agentSessionID)
+        await client.cancel(sessionId: sessionID, note: journal == nil ? nil : ACPNote(clears: Self.stopKey))
+    }
+
+    /// Ends a turn whose prompt never left, which goes back to the composer.
+    private func endWithdrawnTurn() {
+        journal?.setNote(nil, for: Self.stopKey)
+        takeBackUndeliveredPrompt(transcript: &transcript)
+        transcript.endTurn(.cancelled)
+        endTurnState()
+        emit(.agent(.turnFinished(message: nil)))
+    }
+
+    func startCancelGrace(_ grace: Duration) {
+        let turn = turnCount
+        cancelGraceTask = Task { [weak self] in
+            while true {
+                let outages = self?.outages
+                do {
+                    try await Task.sleep(for: grace)
+                } catch {
+                    return
+                }
+                guard let self, self.isTurnRunning, self.isCancelling, self.turnCount == turn else { return }
+                // An agent that couldn't hear the cancel hasn't ignored it.
+                guard self.hadOutage(since: outages), !self.isAgentSilent else {
+                    self.isCancelIgnored = true
+                    return
+                }
+                self.heldDeadlines += 1
+                await self.waitUntilReachable()
+            }
+        }
     }
 
     private func stopUnresponsiveAgent() {
         let client = self.client
         let connection = self.connection
+        agentProcesses.markEnding(connection)
+        if isAttaching {
+            // It may still answer, and must not come back then.
+            generation += 1
+            startTask?.cancel()
+            startTask = nil
+            catchUp = nil
+            notice = nil
+        }
+        endContinuation()
+        endPast()
         // Nothing more from this agent is wanted, not even its exit.
         inbox = nil
         self.client = nil
@@ -283,6 +445,12 @@ extension ChatSession {
     public func respond(to request: ChatPermissionRequest, optionId: String) async {
         guard let index = permissionRequests.firstIndex(where: { $0.id == request.id }) else { return }
         permissionRequests.remove(at: index)
+        markIfRefused(request, optionId: optionId, transcript: &transcript)
+        announceNextRequest()
+        await client?.respond(toPermission: request.id, with: .selected(optionId: optionId))
+    }
+
+    func markIfRefused(_ request: ChatPermissionRequest, optionId: String, transcript: inout ChatTranscript) {
         switch request.options.first(where: { $0.optionId == optionId })?.kind {
         case .rejectOnce, .rejectAlways:
             // Agents need not report a refused call (Codex never does), and the status line
@@ -291,8 +459,6 @@ extension ChatSession {
         default:
             break
         }
-        announceNextRequest()
-        await client?.respond(toPermission: request.id, with: .selected(optionId: optionId))
     }
 
     // MARK: Settings
@@ -382,14 +548,7 @@ extension ChatSession {
             } else {
                 let options = try await client.setConfigOption(sessionId: agentSessionID, configId: controlID, value: value)
                 guard isStillCurrent() else { return false }
-                if options.isEmpty {
-                    // An agent that answers `{}` still made the change.
-                    var updated = transcript.configOptions
-                    if let index = updated.firstIndex(where: { $0.id == controlID }) { updated[index].currentValue = value }
-                    transcript.setConfigOptions(updated)
-                } else {
-                    transcript.setConfigOptions(options)
-                }
+                transcript.setConfigOption(controlID, to: value, answer: options)
             }
             return true
         } catch {
@@ -414,5 +573,18 @@ extension ChatSession {
     /// Asks the chat view to put the cursor in the composer.
     public func requestComposerFocus() {
         composerFocusRequests += 1
+    }
+}
+
+extension ChatTranscript {
+    /// Takes over a changed setting, with the agent's `answer`: all its options as they are now.
+    mutating func setConfigOption(_ id: String, to value: JSONValue, answer: [SessionConfigOption]) {
+        var updated = answer
+        if answer.isEmpty {
+            // An agent that answers `{}` still made the change.
+            updated = configOptions
+            if let index = updated.firstIndex(where: { $0.id == id }) { updated[index].currentValue = value }
+        }
+        setConfigOptions(updated)
     }
 }

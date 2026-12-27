@@ -21,7 +21,7 @@ extension GitClient {
         // Without the `--`, a file or folder named HEAD makes the revision ambiguous and git refuses.
         let output = try await run(
             ["diff", "--numstat", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--"],
-            in: folder
+            in: folder, reach: .anyMachine
         )
         return GitParser.numstat(output)
     }

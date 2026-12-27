@@ -31,11 +31,15 @@ public enum IssueSourceError: LocalizedError, Equatable, Sendable {
     case signedOut(help: String)
     /// The repository is not one this tracker knows, or it has issues turned off.
     case unsupportedRepository(help: String)
+    /// The repository is on another machine, and this Mac has not been allowed yet to sign in where it says
+    /// that its remote is.
+    case addressNotApproved(GitRelayApproval)
     /// Anything else, with the message to show.
     case failed(String)
 
     public var errorDescription: String? {
         switch self {
+        case let .addressNotApproved(approval): GitRelayError.addressNotApproved(approval).errorDescription
         case let .toolMissing(help), let .signedOut(help), let .unsupportedRepository(help), let .failed(help): help
         }
     }

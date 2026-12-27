@@ -3,7 +3,9 @@ import Foundation
 /// The kinds of frames, as in RemoteHelper/src/frame.zig, which describes each of them.
 enum FrameType: UInt8, Sendable {
     case hello = 0x01, helloOK = 0x02, ping = 0x03, pong = 0x04, err = 0x05, list = 0x06, listOK = 0x07
+    case ports = 0x08, portsOK = 0x09
     case create = 0x10, createOK = 0x11, attach = 0x12, attachOK = 0x13, exec = 0x14, execOK = 0x15, kill = 0x16
+    case dial = 0x17, dialOK = 0x18
     case data = 0x20, dataAt = 0x21, ack = 0x22, window = 0x23, eof = 0x24, resize = 0x25, signal = 0x26, exit = 0x27, stderrTail = 0x28
     case report = 0x29, reportAck = 0x2A
     case detach = 0x30, detached = 0x31, close = 0x32
@@ -11,6 +13,8 @@ enum FrameType: UInt8, Sendable {
 
 /// Header, 12 bytes, little endian: u8 type, u8 flags, u16 reserved, u32 channel, u32 payload length.
 struct Frame: Sendable, Equatable {
+    /// `flags` of data for a forwarded connection, which counts against `ForwardingCredit`.
+    static let dialed: UInt8 = 1
     static let headerLength = 12
     static let maxPayload = 256 * 1024
     /// Data is cut far below the limit: while one frame is on the wire no other channel can speak.

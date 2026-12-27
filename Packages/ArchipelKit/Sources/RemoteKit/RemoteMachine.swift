@@ -1,3 +1,4 @@
+import ACPKit
 import Foundation
 import Observation
 
@@ -20,12 +21,17 @@ public final class RemoteMachine {
     }
 
     public private(set) var phase = Phase.idle {
-        didSet { follow(from: oldValue) }
+        didSet {
+            follow(from: oldValue)
+            tellPorts()
+        }
     }
     /// The phase as the user should see it.
     public var reach: MachineReach { MachineReach(phase, after: history) }
     private var history = MachineReach.History()
     public nonisolated let machine: Machine
+    /// Servers on the machine, made reachable here. Closed by `disconnect()`.
+    public nonisolated let ports = PortForwarder()
 
     /// How long to wait before the nth try in a row.
     struct Timing: Sendable {
@@ -268,7 +274,18 @@ public final class RemoteMachine {
         phase = .connected(system)
     }
 
-    private func liveLink() throws(RemoteError) -> Link {
+    private func tellPorts() {
+        switch phase {
+        case let .connected(system): if let link { ports.connected(link, system) }
+        case .connecting, .installing, .waiting: ports.disconnected(isComingBack: true)
+        case .failed: ports.disconnected(isComingBack: false)
+        case .idle:
+            ports.disconnected(isComingBack: false)
+            ports.closeAll()
+        }
+    }
+
+    func liveLink() throws(RemoteError) -> Link {
         guard let link, !link.isClosed else { throw .notConnected }
         return link
     }
@@ -281,7 +298,8 @@ public final class RemoteMachine {
     ///
     /// With `onOutput` the output goes there piece by piece, and the program waits while one is
     /// handled. Otherwise it is collected, and the command is stopped if there is more than
-    /// `outputLimit`. Cancelling the task stops the command and everything it started.
+    /// `outputLimit`. `window` is how much of it may be on its way at once: more is faster over a long
+    /// distance, and on a slow line everything else waits behind it. Cancelling the task stops the command and everything it started.
     ///
     /// A command does not survive a lost connection. It fails, and may or may not have done its work.
     public func run(
@@ -289,11 +307,13 @@ public final class RemoteMachine {
         in folder: String? = nil,
         environment: [String: String?] = [:],
         stdin: Data = Data(),
+        window: Int = 256 << 10,
         outputLimit: Int = 64 << 20,
         onOutput: (@Sendable (RemoteOutputStream, Data) async -> Void)? = nil
     ) async throws -> RemoteOutput {
         try await CommandChannel.run(
-            argv, on: try liveLink(), folder: folder, environment: environment, stdin: stdin, outputLimit: outputLimit, onOutput: onOutput
+            argv, on: try liveLink(), folder: folder, environment: environment, stdin: stdin, window: window, outputLimit: outputLimit,
+            onOutput: onOutput
         )
     }
 
@@ -347,14 +367,37 @@ public final class RemoteMachine {
     }
 
     /// The same as a transport for `ACPKit`. Closing it ends the agent.
-    public func attachAgent(_ id: String, window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
+    ///
+    /// The larger `window` is for loading a long conversation from a machine that is far away, which
+    /// gets no further than one window in each round trip. A terminal's is small so that Ctrl-C is quick.
+    public func attachAgent(_ id: String, window: Int = 1 << 20) async throws -> RemoteStdioTransport {
         let stdio = try await attachStdio(id, window: window)
         return RemoteStdioTransport(stdio) { [weak self] in _ = try? await self?.endSession(id) }
     }
 
+    /// Goes on with the agent `journal` is about at the byte where `recording`, its content, ends,
+    /// and keeps recording. The agent gets what was recorded as sent and never reached it.
+    ///
+    /// Throws `refused` when that isn't possible because the agent is gone or has said or heard
+    /// something the journal doesn't have. Trying again won't help then.
+    public func attachAgent(recordedIn journal: ACPJournal, after recording: ACPRecording = ACPRecording(), window: Int = 1 << 20) async throws -> RemoteStdioTransport {
+        let id = journal.agent
+        let start = recording.receivedEnd
+        guard let session = try await session(id), session.kind == .stdio else {
+            throw RemoteError.refused(code: "NoSuchSession", message: "")
+        }
+        guard session.oldestOutput <= start, start <= session.outputEnd else { throw RemoteError.refused(code: "OutOfStep", message: "") }
+        let stdio = RemoteStdio(id: id, from: start, window: window, knownInput: (recording.sentStart, recording.sentBytes))
+        try await attach(stdio.channel)
+        // The session can't hold more than this. A larger number would only put off the end of the past.
+        let backlog = min(session.outputEnd - start, UInt64(RemoteSession.outputLimit))
+        return RemoteStdioTransport(stdio, journal: journal, backlog: Int(backlog)) { [weak self] in _ = try? await self?.endSession(id) }
+    }
+
     private func attach(_ channel: SessionChannel) async throws {
         let link = try liveLink()
-        channels.removeAll { $0.end != nil }
+        // The ones held are for `endSession` to let go of.
+        channels.removeAll { $0.end != nil && !$0.isHeldAfterExit }
         channels.append(channel)
         channel.attach(to: link, busyRetry: timing.busy)
         do {
@@ -377,6 +420,7 @@ public final class RemoteMachine {
             doomed.remove(id)
             let exit = try Wording.decode(ExitMessage.self, from: answer).exit
             attached.forEach { $0.finish(.exited(exit)) }
+            forget(attached)
         } catch let error as RemoteError {
             // Tried again on the next connection if the machine never answered, and on this one if
             // the session didn't.
@@ -384,8 +428,14 @@ public final class RemoteMachine {
             guard case let .refused(code, _) = error, !error.isBusySession else { throw error }
             doomed.remove(id)
             attached.forEach { $0.finish(.lost(error)) }
+            forget(attached)
             guard ["NoSuchSession", "SessionDied"].contains(code) else { throw error }
         }
+    }
+
+    private func forget(_ ended: [SessionChannel]) {
+        ended.forEach { $0.release() }
+        channels.removeAll { channel in ended.contains { $0 === channel } }
     }
 
     private func endDoomedLater() {
@@ -398,6 +448,25 @@ public final class RemoteMachine {
             guard link != nil else { return }
             for id in doomed { Task { try? await self.endSession(id) } }
         }
+    }
+
+    /// Ends sessions when the app quits, where nothing asynchronous gets to run any more. Blocks until
+    /// the machine has confirmed it, for up to `limit`. Without a connection nothing happens.
+    public func endSessionsBlocking(_ ids: [String], limit: Duration) {
+        guard let link, !link.isClosed, !ids.isEmpty else { return }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await withTaskGroup { group in
+                for id in ids {
+                    group.addTask {
+                        guard let request = try? Wording.encode(SessionName(id: id)) else { return }
+                        _ = try? await link.ask(.kill, request, expecting: .exit, limit: limit)
+                    }
+                }
+            }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + limit / .seconds(1))
     }
 
     // MARK: Leaving

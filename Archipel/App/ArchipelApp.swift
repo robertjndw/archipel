@@ -1,4 +1,6 @@
 import ArchipelCore
+import EditorUI
+import RemoteFolderKit
 import SwiftUI
 import TipKit
 
@@ -188,7 +190,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
-        if !model.documents.dirtyURLs.isEmpty {
+        let documents = model.documents
+        if !documents.dirtyURLs.isEmpty {
+            // Nothing to ask about files that only wait for their machine to say that it has them.
+            if documents.savingURLs == documents.dirtyURLs { return quitOnceSaved(model, sender) }
             // Named, because a file with edits can outlive its tab and would otherwise be a count
             // with nothing in the window to match it to.
             let names = model.documents.dirtyURLs.map(\.lastPathComponent).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -205,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: String(localized: "Discard Changes")).hasDestructiveAction = true
             switch alert.runModal() {
             case .alertFirstButtonReturn:
+                if documents.dirtyURLs.contains(where: \.isRemote) { return quitOnceSaved(model, sender) }
                 guard model.saveAllDocuments() else { return .terminateCancel }
             case .alertSecondButtonReturn:
                 return .terminateCancel
@@ -212,16 +218,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 break
             }
         }
+        return confirmsQuit(model) ? .terminateNow : .terminateCancel
+    }
+
+    /// Saving on another machine takes a moment, and until it has confirmed, the text here is the only
+    /// copy.
+    private func quitOnceSaved(_ model: AppModel, _ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            let isSaved = await model.saveAllDocumentsAndWait()
+            sender.reply(toApplicationShouldTerminate: isSaved && confirmsQuit(model))
+        }
+        return .terminateLater
+    }
+
+    private func confirmsQuit(_ model: AppModel) -> Bool {
         // The same sessions closing a tab asks about: an agent waiting for an answer or a dev server
         // in a shell is lost to a quit just like an agent in the middle of a turn.
         let busy = model.settings.confirmsQuitWhileWorking ? model.sessionsWithWorkInFlight : 0
-        guard busy > 0 else { return .terminateNow }
+        guard busy > 0 else { return true }
         let alert = NSAlert()
         alert.messageText = busy == 1 ? String(localized: "Quit Archipel while a session is busy?") : String(localized: "Quit Archipel while \(busy) sessions are busy?")
         alert.informativeText = String(localized: "Agents that are working or waiting for you will be stopped, and so will commands running in a terminal. Agent conversations are kept and resume the next time you open the session.")
         alert.addButton(withTitle: String(localized: "Quit"))
         alert.addButton(withTitle: String(localized: "Cancel"))
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// The first few names, then how many more there are, so the alert stays a readable size.

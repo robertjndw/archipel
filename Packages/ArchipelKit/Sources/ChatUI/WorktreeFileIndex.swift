@@ -1,5 +1,6 @@
 import Foundation
 import GitKit
+import RemoteFolderKit
 
 /// The files of a session's worktree, for @ mentions in the composer.
 ///
@@ -12,7 +13,8 @@ actor WorktreeFileIndex {
     /// folder is no repository.
     typealias Lister = @Sendable (_ folder: URL) async throws -> [String]
 
-    /// git's own answer: tracked files and untracked ones that are not ignored.
+    /// git's own answer: tracked files and untracked ones that are not ignored. For a folder on another
+    /// machine it is the git over there.
     static let gitFiles: Lister = { folder in try await GitClient().listFiles(in: folder) }
 
     nonisolated let root: URL
@@ -74,10 +76,10 @@ actor WorktreeFileIndex {
             var paths: [String]
             do {
                 paths = try await list(root)
-                Self.markSubmodules(in: &paths, root: root)
+                await Self.markSubmodules(in: &paths, root: root)
             } catch {
                 // Not a repository, or git is not there: walk the folder instead.
-                paths = Self.walk(root, limit: Self.maximumWalkedFiles)
+                paths = root.isRemote ? (try? await RemoteFiles.walk(root, limit: Self.maximumWalkedFiles)) ?? [] : Self.walk(root, limit: Self.maximumWalkedFiles)
             }
             return FileMentions.candidates(fromFiles: paths)
         }
@@ -92,11 +94,18 @@ actor WorktreeFileIndex {
     /// git lists a submodule as one entry that looks like a file. With the slash a nested
     /// repository's entry has, it becomes the folder it is. Only looked for in a listing that
     /// has a `.gitmodules` at its top, which is read once per listing.
-    static func markSubmodules(in paths: inout [String], root: URL) {
+    static func markSubmodules(in paths: inout [String], root: URL) async {
         let name = ".gitmodules"
-        guard paths.contains(name),
-              let text = try? String(contentsOf: root.appending(path: name, directoryHint: .notDirectory), encoding: .utf8)
-        else { return }
+        guard paths.contains(name) else { return }
+        let file = FileMention(path: name).url(in: root)
+        let text: String
+        if file.isRemote {
+            guard case let .contents(data, _)? = try? await RemoteFiles.read(file, limit: 1 << 20) else { return }
+            text = String(decoding: data, as: UTF8.self)
+        } else {
+            guard let local = try? String(contentsOf: file, encoding: .utf8) else { return }
+            text = local
+        }
         let submodules = FileMentions.submodulePaths(inGitmodules: text)
         guard !submodules.isEmpty else { return }
         for index in paths.indices where submodules.contains(paths[index]) {

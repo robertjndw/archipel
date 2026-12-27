@@ -276,7 +276,7 @@ struct ClaudeLocationPicker: View {
     private var explanation: String {
         switch selection {
         case .machine: String(localized: "Keeps working while your Mac sleeps. Your Claude login is stored on the machine.")
-        case .thisMac: [String(localized: "Your Claude login stays on this Mac. Claude pauses when your Mac sleeps."), ignored].compactMap(\.self).joined(separator: " ")
+        case .thisMac: [String(localized: "Your Claude login stays on this Mac. Claude pauses when your Mac sleeps, and works in terminals only, not in chats or runs."), ignored].compactMap(\.self).joined(separator: " ")
         }
     }
 

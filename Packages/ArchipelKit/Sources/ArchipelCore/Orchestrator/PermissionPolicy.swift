@@ -71,6 +71,44 @@ public enum PermissionPolicy {
         autonomy: RunAutonomy,
         worktree: URL
     ) -> PermissionDecision {
+        decide(ask, role: role, taskKind: taskKind, autonomy: autonomy) { path, allowingGitDirectory, allowingRoot in
+            isInside(path, worktree: worktree, allowingGitDirectory: allowingGitDirectory, allowingRoot: allowingRoot)
+        }
+    }
+
+    /// Whether the answer depends on where `ask.paths` lead.
+    static func dependsOnPlaces(_ ask: PermissionAsk, autonomy: RunAutonomy) -> Bool {
+        guard autonomy != .askEverything, !ask.paths.isEmpty else { return false }
+        return switch ask.toolKind {
+        case .read, .search, .edit, .delete, .move: true
+        case .execute, .think, .fetch, .switchMode, .other: false
+        }
+    }
+
+    /// For a worktree on another machine. Only that machine can say where a path leads, so `places` has
+    /// what it said about the root and then each of `ask.paths`, nil for one it couldn't follow. Empty
+    /// when it wasn't asked.
+    public static func decide(
+        _ ask: PermissionAsk,
+        role: RunRole,
+        taskKind: TaskKind?,
+        autonomy: RunAutonomy,
+        places: [[String]?]
+    ) -> PermissionDecision {
+        let known = places.count == ask.paths.count + 1 ? Dictionary(zip(ask.paths, places.dropFirst())) { first, _ in first } : [:]
+        return decide(ask, role: role, taskKind: taskKind, autonomy: autonomy) { path, allowingGitDirectory, allowingRoot in
+            guard let root = places.first ?? nil, let target = known[path] ?? nil else { return false }
+            return isInside(target, root: root, allowingGitDirectory: allowingGitDirectory, allowingRoot: allowingRoot)
+        }
+    }
+
+    private static func decide(
+        _ ask: PermissionAsk,
+        role: RunRole,
+        taskKind: TaskKind?,
+        autonomy: RunAutonomy,
+        isInside: (_ path: String, _ allowingGitDirectory: Bool, _ allowingRoot: Bool) -> Bool
+    ) -> PermissionDecision {
         // The user asked to see everything, so nothing is answered on their behalf.
         guard autonomy != .askEverything else { return .askUser }
 
@@ -93,7 +131,7 @@ public enum PermissionPolicy {
             // keys and tokens, is the user's call. So is a read that does not say what it reads:
             // with no path there is nothing to have checked.
             guard !ask.paths.isEmpty,
-                  ask.paths.allSatisfy({ isInside($0, worktree: worktree, allowingGitDirectory: true, allowingRoot: true) })
+                  ask.paths.allSatisfy({ isInside($0, true, true) })
             else { return .askUser }
             return answer(ask, with: .allowOnce)
 
@@ -103,7 +141,7 @@ public enum PermissionPolicy {
                 return answer(ask, with: .rejectOnce)
             }
             // Empty paths mean the agent did not say what it touches, so there is nothing to verify.
-            guard !ask.paths.isEmpty, ask.paths.allSatisfy({ isInside($0, worktree: worktree) }) else {
+            guard !ask.paths.isEmpty, ask.paths.allSatisfy({ isInside($0, false, false) }) else {
                 return .askUser
             }
             // A move has two ends. With one reported, the other could be anywhere.
@@ -134,7 +172,10 @@ public enum PermissionPolicy {
               let root = resolve(worktree.path),
               let target = resolve(path)
         else { return false }
+        return isInside(target, root: root, allowingGitDirectory: allowingGitDirectory, allowingRoot: allowingRoot)
+    }
 
+    private static func isInside(_ target: [String], root: [String], allowingGitDirectory: Bool, allowingRoot: Bool) -> Bool {
         guard target.count >= root.count, Array(target.prefix(root.count)) == root else { return false }
         let rest = target.dropFirst(root.count)
         if rest.isEmpty, !allowingRoot { return false }

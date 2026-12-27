@@ -22,7 +22,7 @@ struct RunGoalView: View {
     private static let maximumFieldHeight: CGFloat = 220
 
     var body: some View {
-        let canStart = model.canStartOrchestrator
+        let canStart = model.canStartOrchestrator(on: engine.run.workspaceRoot?.machineID)
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             VStack(spacing: 14) {
@@ -167,7 +167,7 @@ struct RunGoalView: View {
 
     private func submit() {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, model.canStartOrchestrator else { return }
+        guard !text.isEmpty, model.canStartOrchestrator(on: engine.run.workspaceRoot?.machineID) else { return }
         engine.submitGoal(text)
     }
 }

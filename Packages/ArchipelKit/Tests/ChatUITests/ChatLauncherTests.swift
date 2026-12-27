@@ -315,7 +315,7 @@ struct ChatLauncherTests {
             _ = try await box.launcher(support: Self.registrySupport).resolve()
             Issue.record("expected a failure")
         } catch let error {
-            guard case let .installFailed(agentName, reason) = error else {
+            guard case let .installFailed(agentName, reason, nil) = error else {
                 Issue.record("expected installFailed, got \(error)")
                 return
             }

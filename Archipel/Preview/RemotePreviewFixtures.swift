@@ -26,7 +26,7 @@ enum RemotePreview {
     private struct Runner: RemoteCommandRunner {
         var deniesAll = false
 
-        func run(_ command: RemoteCommand) async throws -> RemoteCommandOutput {
+        func run(_ command: RemoteCommand, onStdout _: (@Sendable @concurrent (Data) async throws -> Void)?) async throws -> RemoteCommandOutput {
             guard command.argv.count > 5 else { throw RemoteCommandError.unexpectedAnswer }
             let path = command.argv[5].isEmpty ? "/home/alex" : command.argv[5]
             var fields: [String]

@@ -54,6 +54,11 @@ fn run(init: std.process.Init.Minimal) !u8 {
     const verb = args.next() orelse "";
     var dir: ?[]const u8 = null;
     while (args.next()) |arg| {
+        // Only there to be read from outside. See ports.zig.
+        if (std.mem.eql(u8, arg, "--id")) {
+            _ = args.next();
+            continue;
+        }
         if (!std.mem.eql(u8, arg, "--dir")) return error.UnknownOption;
         dir = args.next() orelse return error.FolderMissing;
     }

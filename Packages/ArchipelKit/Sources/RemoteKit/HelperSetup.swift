@@ -174,12 +174,25 @@ struct HelperSetup: Sendable {
         }
     }
 
-    /// Removes what the script and the helper put there, by name. Whatever else is in the folder
-    /// stays, and then so does the folder: `rmdir` only takes empty ones.
+    /// Removes what the script and the helper put there, by name, and the chat adapters, which
+    /// `ACPRemoteInstaller` keeps in `agents`. Other Macs can have chats there that go on, and the
+    /// adapters those run stay. Whatever else is in the folder stays too, and then so does the folder:
+    /// `rmdir` only takes empty ones.
     static func removal(folder: String?) -> String {
         """
         \(assignFolder(folder))
         rm -f "${d:?}/archipel-remote" "${d:?}/archipel-hook" "${d:?}"/upload-* "${d:?}/run/.lock" || exit 1
+        if [ -L "${d:?}/agents" ]; then rm -f "${d:?}/agents"; fi
+        for a in "${d:?}"/agents/*/* "${d:?}"/agents/*/.[!.]*; do
+          [ -d "$a" ] || continue
+          for p in "$a"/.running/*; do
+            [ -e "$p" ] || continue
+            if kill -0 "${p##*/}" 2>/dev/null; then continue 2; fi
+          done
+          rm -rf "$a"
+        done
+        rm -rf "${d:?}/agents/.scratch"
+        rmdir "${d:?}"/agents/* "${d:?}/agents" 2>/dev/null
         rmdir "${d:?}/run" 2>/dev/null
         rmdir "${d:?}" 2>/dev/null
         [ ! -e "${d:?}/archipel-remote" ]

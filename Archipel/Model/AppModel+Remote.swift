@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import Foundation
+import GitKit
 import RemoteClaudeKit
 import RemoteFolderKit
 import RemoteKit
@@ -18,6 +19,8 @@ struct RemoteSessionState {
     }
 
     let machine: Machine.ID
+    /// A chat has neither relay nor terminal, and its `ChatSession` knows its stage.
+    var isChat = false
     var stage = Stage.connecting
     var relay: RemoteTerminalRelay?
     var terminal: RemoteTerminal?
@@ -54,6 +57,10 @@ extension AppModel {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
         refreshGitStatus(of: worktrees.map(\.id), lookingUpPullRequests: false)
         refreshWorktreeDiscovery()
+        RemoteFiles.changed(on: id)
+        machineHasChats(id)
+        if sweptRunMachines.insert(id).inserted { removeOrphanedRuns(in: .machine(id)) }
+        reopenPorts(of: id)
         refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
@@ -77,6 +84,9 @@ extension AppModel {
     /// The machine is reached at another address from now on, or was added again. Either way over a
     /// new connection. What was attached to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
+        reopenRuns(on: id)
+        // Agents of runs are still at work there. The next connection ends them.
+        sweptMachines.remove(id)
         // It may be another one altogether.
         agentAvailability.onMachines[id] = nil
         // Some may have failed only because the machine wasn't in the list.
@@ -92,28 +102,78 @@ extension AppModel {
         // The user is right there, in Settings, and can answer.
         remoteMachines.connect(machine)
         for session in sessions {
-            // What is on screen of one that has ended is all there is of it.
-            if case .exited? = activities[session]?.status { continue }
+            if case .exited? = activities[session]?.status {
+                // What is on screen of one that has ended is all there is of it. A chat can be loaded
+                // again, and would try to over the old connection.
+                guard remoteSessions[session]?.isChat == true else { continue }
+                forgetActivity(of: session)
+            }
             letGoOfRemoteSession(session)
             // The others follow once it is connected.
             if sessionIDsOnScreen.contains(session) { ensureRunning(session) }
         }
     }
 
-    /// Without ending it.
+    /// Without ending it. A chat goes on from its journal when it is opened again.
     private func letGoOfRemoteSession(_ id: Session.ID) {
         dropRemote(id)
+        endSignIn(of: id)
+        chats.removeValue(forKey: id)?.terminateNow()
         eventTasks.removeValue(forKey: id)?.cancel()
         terminals.removeValue(forKey: id)?.close()
     }
 
-    /// Without its machine a Claude on this Mac has nothing to work on, and one that waits for the
-    /// connection would wait forever.
     func machineRemoved(_ id: Machine.ID) {
-        for (session, state) in remoteSessions where state.machine == id && (state.claude != nil || state.stage == .connecting) {
+        // Without its machine a Claude on this Mac has nothing to work on, and one that waits for the
+        // connection would wait forever. A chat stays, with what was said in it still to be read.
+        for (session, state) in remoteSessions
+        where state.machine == id && !state.isChat && (state.claude != nil || state.stage == .connecting) {
             letGoOfRemoteSession(session)
             failRemotely(session, String(localized: "The machine of this project is no longer in Settings."))
         }
+        try? gitRelay.remove(machine: id)
+        remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        removeWebsitesOfRemovedMachines()
+        reopenRuns(on: id)
+    }
+
+    /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.
+    func forgetRelay(of project: Project) {
+        guard project.folderURL.isRemote, !workspace.islands.flatMap(\.projects).contains(where: { $0.folderURL == project.folderURL }) else { return }
+        Task {
+            try? await gitRelay.remove(repository: project.folderURL)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        }
+    }
+
+    /// The machine says where its remote is, and this Mac would sign in there. Nil when there is no
+    /// window to ask in.
+    func askAboutAddress(_ approval: GitRelayApproval) async -> Bool? {
+        let window = activeWindow
+        // The sheet that led here, to name the branch for example, may still be closing.
+        for _ in 0..<20 where !window.readyForSheet() { try? await Task.sleep(for: .milliseconds(100)) }
+        guard window.nsWindow != nil, window.readyForSheet(), window.addressRequest == nil else { return nil }
+        return await askAboutAddress(approval) { window.addressRequest = $0 }
+    }
+
+    /// For a sheet that asks by itself, over its own content. `show` presents the request.
+    func askAboutAddress(_ approval: GitRelayApproval, show: (AddressRequest) -> Void) async -> Bool {
+        let machine = remoteMachines.machine(approval.machine)?.name ?? String(localized: "the machine")
+        let isApproved = await withCheckedContinuation { continuation in
+            show(AddressRequest(
+                approval: approval, earlier: gitRelay.earlierAddress(than: approval), machineName: machine, answer: AddressRequest.Answer(continuation)
+            ))
+        }
+        if isApproved {
+            gitRelay.approve(approval)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        }
+        return isApproved
+    }
+
+    func forgetAddress(_ approval: GitRelayApproval) {
+        gitRelay.revoke(approval)
+        remoteMachines.setApprovedAddresses(gitRelay.approvals)
     }
 
     /// The names of the sessions whose Claude runs on this Mac and works on the machine.
@@ -127,15 +187,16 @@ extension AppModel {
     /// The counterpart of the local launch in `ensureRunning`: shows the program that is still running
     /// for this session, or starts one.
     func launchRemotely(_ id: Session.ID, in worktree: Worktree, launch: Int?) {
-        guard let place = RemotePath(worktree.path), let session = workspace.session(id: id), let terminalApp else { return }
+        guard let place = RemotePath(worktree.path), let session = workspace.session(id: id) else { return }
         guard settings.remoteMachinesEnabled else {
             return failRemotely(id, String(localized: "Remote Machines is turned off in Settings."))
         }
         guard let machine = remoteMachines.machine(place.machine) else {
             return failRemotely(id, String(localized: "The machine of this project is no longer in Settings."))
         }
-        guard session.effectiveInterface == .terminal else {
-            return failRemotely(id, String(localized: "Chats don't work on another machine yet. Start this agent in a terminal instead."))
+        if session.effectiveInterface == .acp { return launchRemoteChat(id, on: machine, in: worktree, launch: launch) }
+        guard let terminalApp else {
+            return failRemotely(id, String(localized: "The terminal engine failed to start, so this session can't run."))
         }
         if runsClaudeHere(session, on: machine) { return launchClaudeHere(id, on: machine, at: place, launch: launch) }
         let relay: RemoteTerminalRelay
@@ -155,13 +216,16 @@ extension AppModel {
         observe(terminal, for: id)
         var state = RemoteSessionState(machine: machine.id, relay: relay)
         state.launch = Task { [weak self] in
+            // A switch from a chat resumes its conversation, which its agent may still be at.
+            await self?.waitForStoppingChat(of: id)
+            guard !Task.isCancelled else { return }
             await self?.show(id, on: machine, at: place, through: relay, launch: launch)
         }
         remoteSessions[id] = state
         remoteMachines.connect(machine, asking: false)
     }
 
-    private func failRemotely(_ id: Session.ID, _ message: String) {
+    func failRemotely(_ id: Session.ID, _ message: String) {
         launchFailures[id] = message
         apply(.processExited(code: 1), to: id)
     }
@@ -278,7 +342,7 @@ extension AppModel {
         return agentCommand(for: session, adapter: session.agent.adapter, context: context).adding(location)
     }
 
-    private var terminalTheme: TerminalTheme? {
+    var terminalTheme: TerminalTheme? {
         guard let colors = terminalColors else { return nil }
         func bytes(_ color: TerminalColors.RGB) -> [UInt8] {
             [color.red, color.green, color.blue].map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
@@ -317,7 +381,14 @@ extension AppModel {
     }
 
     private func runsClaudeHere(_ session: Session, on machine: Machine) -> Bool {
-        guard session.agent == .claude, scriptSessions[session.id] == nil, session.remoteID == nil else { return false }
+        guard scriptSessions[session.id] == nil, session.remoteID == nil else { return false }
+        return keepsClaudeHere(session, on: machine)
+    }
+
+    /// Whether the session's conversation belongs to a Claude on this Mac. Only a terminal can show
+    /// that one. A chat's agent would run on the machine and need a login there.
+    func keepsClaudeHere(_ session: Session, on machine: Machine) -> Bool {
+        guard session.agent == .claude else { return false }
         if session.agentSessionID != nil, let known = session.runsOnThisMac { return known }
         return machine.claudeRunsOn == .thisMac
     }
@@ -400,6 +471,7 @@ extension AppModel {
             if let message = await HookMessage.read(fromMachine: id, source: report.source, payload: report.payload) {
                 guard !Task.isCancelled else { return }
                 cost = ContinuousClock().measure { receive(message) }
+                if message.decoded.event != nil { lookSoon(afterReportOf: id) }
             }
             // An agent sends a few a second at most. A machine that floods us must not take the main
             // thread with it, whatever its reports cost.
@@ -407,9 +479,24 @@ extension AppModel {
         }
     }
 
+    /// No file events come from another machine, but an agent that reports has probably just done
+    /// something. Several reports in a row lead to one look.
+    func lookSoon(afterReportOf id: Session.ID) {
+        guard remoteLooks[id] == nil else { return }
+        remoteLooks[id] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            remoteLooks[id] = nil
+            guard let worktree = workspace.worktree(containing: id), let machine = worktree.path.machineID else { return }
+            RemoteFiles.changed(on: machine)
+            if gitStatusTargets.contains(worktree.id) { refreshGitStatus(of: [worktree.id], lookingUpPullRequests: false) }
+        }
+    }
+
     /// Whether what a session or a run does carries on while this Mac is asleep or off.
     func goesOnWithoutThisMac(_ id: UUID) -> Bool {
-        workspace.worktree(containing: id)?.path.isRemote == true && workspace.session(id: id)?.runsOnThisMac != true
+        if let engine = orchestrator.engine(for: id) { return engine.isWaitingForMachine }
+        return workspace.worktree(containing: id)?.path.isRemote == true && workspace.session(id: id)?.runsOnThisMac != true
     }
 
     /// What the program of a session that isn't shown was last seen doing. Nobody knows whether it
@@ -433,6 +520,7 @@ extension AppModel {
 
     /// Whether what a session on a machine reports would get here now.
     func isHeard(_ id: Session.ID) -> Bool {
+        if let chat = chats[id] { return !chat.isWaitingForMachine }
         guard let state = remoteSessions[id], state.stage == .shown else { return false }
         return remoteMachines.connections[state.machine]?.system != nil
     }
@@ -520,10 +608,11 @@ extension AppModel {
         dropRemote(id)
     }
 
-    private func dropRemote(_ id: Session.ID) {
+    func dropRemote(_ id: Session.ID) {
         guard let state = remoteSessions.removeValue(forKey: id) else { return }
         state.launch?.cancel()
         state.reports?.cancel()
+        remoteLooks.removeValue(forKey: id)?.cancel()
         state.relay?.stop()
         if let claude = state.claude {
             claude.server.stop()

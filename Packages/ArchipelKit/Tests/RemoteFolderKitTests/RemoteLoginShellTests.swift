@@ -48,6 +48,34 @@ struct RemoteLoginShellTests {
         #expect(try await run(["/nowhere/tool"], on: machine).status == 127)
     }
 
+    /// The first message of an agent must not start with someone's greeting, nor lose a line to a
+    /// startup file that asks something.
+    @Test(arguments: shells) func aPipedProgramHasItsInputAndOutputToItself(_ shell: String) async throws {
+        let machine = try await machine(shell)
+        try await machine.sh(#"""
+            for f in .profile .zshrc .bashrc; do echo 'read -r stolen; echo "got $stolen"' >> $f; done
+            echo 'read stolen; echo "got $stolen"' >> .config/fish/config.fish
+            for f in .profile .zshrc .bashrc; do echo "cd /; ODD=\"it's
+            \\\$x\"; export ODD" >> $f; done
+            printf '#!/bin/sh\nprintf "%%s|" "$@"; echo "$ODD in $PWD, $(pwd)" >&2; cat; exit 7\n' > tools/pipe
+            chmod +x tools/pipe
+            """#)
+        let input = Data("first\nsecond\n".utf8)
+        let output = try await RemoteCommandRunners.run(
+            RemoteCommand(RemoteLoginShell.pipedArgv(["pipe"] + Self.nasty), environment: ["TERM": "dumb"], stdin: input, timeout: nil), on: machine.id
+        )
+        #expect(output.status == 7, "\(String(decoding: output.stderr, as: UTF8.self))")
+        // As text: starting a process on this Mac takes accents apart.
+        #expect(String(decoding: output.stdout, as: UTF8.self) == Self.nasty.map { $0 + "|" }.joined() + String(decoding: input, as: UTF8.self))
+        let said = String(decoding: output.stderr, as: UTF8.self)
+        #expect(said.split(separator: "\n").count <= 2, "\(said)")
+        #expect(said.contains(" in \(machine.home), \(machine.home)\n"), "\(said)")
+        let variables = try await RemoteCommandRunners.run(RemoteCommand(RemoteLoginShell.pipedArgv(["env"]), timeout: nil), on: machine.id).stdout
+        #expect(String(decoding: variables, as: UTF8.self).split(separator: "\n").contains("PWD=\(machine.home)"))
+        // The other two have no such file.
+        if !shell.hasSuffix("csh"), !shell.hasSuffix("fish") { #expect(said.contains("it's\n$x in "), "\(said)") }
+    }
+
     @Test(arguments: shells) func locatesPrograms(_ shell: String) async throws {
         let machine = try await machine(shell)
         // Not a program, though found on the PATH.

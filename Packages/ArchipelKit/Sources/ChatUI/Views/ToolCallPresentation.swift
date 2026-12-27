@@ -77,7 +77,7 @@ extension ToolCall {
     /// OpenCode titles a call with the bare tool name ("read") and only says what it touches in
     /// the locations or the raw input, so such a title is rebuilt from those.
     func displayTitle(relativeTo workingDirectory: String? = nil) -> String {
-        let firstLine = title.split(whereSeparator: \.isNewline).first.map(String.init)?
+        let firstLine = title.split(whereSeparator: \.isNewline).first.map(LineDiff.shown)?
             .trimmingCharacters(in: .whitespaces) ?? ""
         // A lone lowercase identifier is a tool's name, not a description of the call.
         let isBareToolName = !firstLine.isEmpty && firstLine.allSatisfy { $0.isLowercase || $0 == "_" }
@@ -89,7 +89,7 @@ extension ToolCall {
                 .joined(separator: " ")
         }
         if kind == .execute, let line = command?.split(whereSeparator: \.isNewline).first {
-            return String(line).trimmingCharacters(in: .whitespaces)
+            return LineDiff.shown(line).trimmingCharacters(in: .whitespaces)
         }
         if let path = locations.first?.path, !path.isEmpty {
             return "\(kind.fallbackTitle) \((path as NSString).lastPathComponent)"
@@ -202,7 +202,10 @@ extension ToolCall {
 }
 
 extension ToolCallLocation {
-    var url: URL { URL(fileURLWithPath: path) }
+    /// The file, on the machine of the agent that named it. Nil when the path names none there.
+    func url(in workingDirectory: String?) -> URL? {
+        ChatFolder(workingDirectory ?? "/").url(ofAgentPath: path)
+    }
 
     /// "LoginViewModel.swift:18".
     var displayName: String {

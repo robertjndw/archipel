@@ -1,6 +1,7 @@
 import ACPKit
 import AgentKit
 import Foundation
+import RemoteFolderKit
 
 /// Turns "this agent, for this purpose" into a chat configuration or an agent service.
 ///
@@ -13,6 +14,10 @@ import Foundation
 /// - Side work runs in a folder of its own under `scratchRoot`, never in a user's project: an
 ///   agent reads the instructions and settings of where it starts, and none of the user's
 ///   projects should be opened for a question about models or a sign-out.
+/// - An agent only starts on the machine its folder is on. Model lists and suggestions are for this
+///   Mac's agents alone, whatever folder they are about, which is why they take a `ChatLauncher`.
+/// - An agent on another machine is given none of the user's MCP servers. They are set up for this
+///   Mac: their commands name programs here, and their secrets were entered for use here.
 /// - Subagents are advertised only to a conversation, and only when the agent's adapter is known
 ///   to expose them (`ACPSupport.exposesSubagents`).
 /// - A session nobody looks at (`modelProbe`, `suggestion`) and a service advertise no optional
@@ -40,17 +45,17 @@ public struct ChatOpener: Sendable {
     public var clientInfo: Implementation
     /// Where side work gets its folders. The owner's; created on demand.
     public var scratchRoot: URL
-    /// Lists a folder's files for @ mentions in conversations and runs; asks git when the init
-    /// is given nil. See `ChatSession.Configuration.listFiles`.
+    /// Lists a folder's files for @ mentions in conversations and runs on this Mac; asks git when the
+    /// init is given nil. On another machine git there is always asked. See `ChatSession.Configuration.listFiles`.
     public var listFiles: @Sendable (_ folder: URL) async throws -> [String]
     /// Starts the process. Tests swap it for a scripted agent.
-    public var connect: @Sendable (ChatLaunch, _ workingDirectory: String) throws -> ChatAgentConnection
+    public var connect: ChatAgentConnector
 
     public init(
         clientInfo: Implementation,
         scratchRoot: URL,
         listFiles: (@Sendable (_ folder: URL) async throws -> [String])? = nil,
-        connect: @escaping @Sendable (ChatLaunch, _ workingDirectory: String) throws -> ChatAgentConnection = ChatAgentConnection.spawn
+        connect: @escaping ChatAgentConnector = ChatAgentConnection.spawn
     ) {
         self.clientInfo = clientInfo
         self.scratchRoot = scratchRoot
@@ -62,7 +67,7 @@ public struct ChatOpener: Sendable {
 
     /// A chat the user or a run will talk to. Synchronous, so an owner can build it between its
     /// last staleness check and storing the chat without a suspension in between.
-    public func configuration(for purpose: Purpose, launcher: ChatLauncher) -> ChatSession.Configuration {
+    public func configuration(for purpose: Purpose, launcher: some ChatLaunching) -> ChatSession.Configuration {
         let folder: String, resuming: String?, mcpServers: @Sendable () async -> [MCPServer], features: ClientFeatures
         switch purpose {
         case let .conversation(conversationFolder, conversationID, servers):
@@ -78,8 +83,10 @@ public struct ChatOpener: Sendable {
         }
         var configuration = sessionConfiguration(launcher: launcher, folder: folder, resuming: resuming, installsAdapter: true)
         configuration.features = features
-        configuration.mcpServers = mcpServers
-        configuration.listFiles = listFiles
+        if !configuration.folder.isRemote {
+            configuration.mcpServers = mcpServers
+            configuration.listFiles = listFiles
+        }
         return configuration
     }
 
@@ -132,6 +139,16 @@ public struct ChatOpener: Sendable {
         return ChatAgentService(configuration: sessionConfiguration(launcher: launcher, folder: folder, resuming: nil, installsAdapter: false))
     }
 
+    /// The same on another machine: its conversations, its sign-in. Throws `ChatLaunchError`.
+    public func service(for errand: Errand, launcher: RemoteChatLauncher) async throws -> ChatAgentService {
+        let name = switch errand {
+        case .history: "history"
+        case .account: "account"
+        }
+        let folder = try await launcher.scratchFolder(name)
+        return ChatAgentService(configuration: sessionConfiguration(launcher: launcher, folder: folder, resuming: nil, installsAdapter: false))
+    }
+
     // MARK: What the agent's support allows
 
     /// Whether a chat of the agent runs the user's own CLI, directly or through its adapter. Only
@@ -153,13 +170,17 @@ public struct ChatOpener: Sendable {
 
     /// With `installsAdapter` false an adapter that is not installed yet is not installed either,
     /// and starting fails with `ChatLaunchError.adapterNotInstalled`.
-    private func sessionConfiguration(launcher: ChatLauncher, folder: String, resuming: String?, installsAdapter: Bool) -> ChatSession.Configuration {
+    private func sessionConfiguration(launcher: some ChatLaunching, folder: String, resuming: String?, installsAdapter: Bool) -> ChatSession.Configuration {
         var configuration = ChatSession.Configuration(
             agentName: launcher.agentName,
             workingDirectory: folder,
             existingAgentSessionID: resuming,
             clientInfo: clientInfo,
-            resolveLaunch: { progress in try await launcher.resolve(installing: installsAdapter, progress: progress) },
+            resolveLaunch: { progress in
+                let place = ChatFolder(folder)
+                guard place.isRemote == (launcher.machine != nil), place.machine == launcher.machine else { throw RemoteFolderError() }
+                return try await launcher.resolve(installing: installsAdapter, progress: progress)
+            },
             connect: connect
         )
         configuration.rendersTerminalOutput = launcher.support.rendersTerminalOutput

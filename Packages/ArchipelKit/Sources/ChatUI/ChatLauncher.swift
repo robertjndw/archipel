@@ -6,20 +6,28 @@ import Foundation
 public struct ChatLaunch: Sendable, Equatable {
     public var executable: URL
     public var arguments: [String]
-    /// Variables to set on top of the inherited environment. Always holds `PATH`.
+    /// Variables to set on top of the inherited environment. Always holds `PATH` on this Mac.
     public var environment: [String: String]
     /// Sent as `_meta` with every request that sets up the chat's session. Nil unless the launch
     /// was bounded by an agent that asks for one (`ACPSupport.boundedSessionMeta`).
     public var sessionMeta: JSONValue?
     /// True once `wrapped(profile:)` put the launch in the app's sandbox.
     public var isBounded: Bool
+    /// Set when the process is to run on another machine. `executable` is then a remote URL, the
+    /// arguments are in that machine's words, and `environment` holds only what the agent's adapter
+    /// asks for: no `PATH` and nothing of this Mac's. See `machineArguments`.
+    public var place: ChatLaunchPlace?
 
-    public init(executable: URL, arguments: [String] = [], environment: [String: String] = [:], sessionMeta: JSONValue? = nil, isBounded: Bool = false) {
+    public init(
+        executable: URL, arguments: [String] = [], environment: [String: String] = [:], sessionMeta: JSONValue? = nil, isBounded: Bool = false,
+        place: ChatLaunchPlace? = nil
+    ) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
         self.sessionMeta = sessionMeta
         self.isBounded = isBounded
+        self.place = place
     }
 
     /// The command for a terminal-type sign-in method: this launch with the method's `args`
@@ -79,42 +87,59 @@ public struct ChatLaunch: Sendable, Equatable {
 }
 
 /// Why an agent could not be prepared for a chat. Every case reads as a sentence for the user.
+/// `machine` is the name of the machine the chat runs on, nil for this Mac.
 public enum ChatLaunchError: Error, Equatable, Sendable, LocalizedError {
     /// The agent runs through its own CLI, and the app did not find it.
-    case cliNotInstalled(agentName: String)
+    case cliNotInstalled(agentName: String, machine: String? = nil)
     /// The registry has no entry for the agent.
     case notInRegistry(agentName: String)
-    /// The registry offers nothing that runs on this Mac (only uvx, or another platform).
-    case unsupportedDistribution(agentName: String)
+    /// The registry offers nothing that runs there (only uvx, or another platform).
+    case unsupportedDistribution(agentName: String, machine: String? = nil)
     /// The agent is an npm package and `node` or `npm` is not on the login PATH.
-    case nodeMissing(agentName: String)
+    case nodeMissing(agentName: String, machine: String? = nil)
     /// A command the launch names could not be found on the login PATH.
-    case commandNotFound(agentName: String, command: String)
+    case commandNotFound(agentName: String, command: String, machine: String? = nil)
     /// Downloading or installing failed; `reason` is already readable.
-    case installFailed(agentName: String, reason: String)
+    case installFailed(agentName: String, reason: String, machine: String? = nil)
     /// Checking for an update needs the registry itself, and it could not be reached.
     case registryUnreachable
     /// The caller asked not to install anything, and no version of the adapter is installed.
-    case adapterNotInstalled(agentName: String)
+    case adapterNotInstalled(agentName: String, machine: String? = nil)
+    /// Another machine could not be asked, or not to the end. Worth another try once it is connected.
+    case machineFailed(machine: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
-        case let .cliNotInstalled(agentName):
+        case let .cliNotInstalled(agentName, machine?):
+            String(localized: "\(agentName) isn't installed on \(machine).")
+        case let .cliNotInstalled(agentName, nil):
             String(localized: "\(agentName) isn't installed.")
         case let .notInRegistry(agentName):
             String(localized: "\(agentName) isn't available as a chat right now.")
-        case let .unsupportedDistribution(agentName):
+        case let .unsupportedDistribution(agentName, machine?):
+            String(localized: "\(agentName) can't run as a chat on \(machine).")
+        case let .unsupportedDistribution(agentName, nil):
             String(localized: "\(agentName) can't run as a chat on this Mac.")
-        case let .nodeMissing(agentName):
+        case let .nodeMissing(agentName, machine?):
+            String(localized: "Node.js is required on \(machine) to run \(agentName) as a chat.")
+        case let .nodeMissing(agentName, nil):
             String(localized: "Node.js is required to run \(agentName) as a chat.")
-        case let .commandNotFound(agentName, command):
+        case let .commandNotFound(agentName, command, machine?):
+            String(localized: "\(agentName) needs \"\(command)\" to run as a chat, but it wasn't found on \(machine).")
+        case let .commandNotFound(agentName, command, nil):
             String(localized: "\(agentName) needs \"\(command)\" to run as a chat, but it wasn't found.")
-        case let .installFailed(agentName, reason):
+        case let .installFailed(agentName, reason, machine?):
+            String(localized: "Couldn't install \(agentName) on \(machine). \(reason)")
+        case let .installFailed(agentName, reason, nil):
             String(localized: "Couldn't install \(agentName). \(reason)")
         case .registryUnreachable:
             String(localized: "Couldn't reach the registry.")
-        case let .adapterNotInstalled(agentName):
+        case let .adapterNotInstalled(agentName, machine?):
+            String(localized: "The chat adapter for \(agentName) isn't installed on \(machine) yet.")
+        case let .adapterNotInstalled(agentName, nil):
             String(localized: "The chat adapter for \(agentName) isn't installed yet.")
+        case let .machineFailed(machine, reason):
+            String(localized: "Couldn't start the chat on \(machine). \(reason)")
         }
     }
 }
@@ -163,7 +188,7 @@ public struct ChatInstalledAdapter: Sendable, Equatable {
 /// Every input is injected, so tests run it against a file-URL registry and fake tools. Once some
 /// version is installed, `resolve` launches the newest installed one without touching the network;
 /// updating is an explicit step (`checkForUpdate`, `update`) for a Settings button.
-public struct ChatLauncher: Sendable {
+public struct ChatLauncher: ChatLaunching {
     /// What `resolve` and `update` are doing, for a progress display.
     public enum Progress: Sendable, Equatable {
         case checkingRegistry
@@ -282,24 +307,16 @@ public struct ChatLauncher: Sendable {
             progress(.done)
             return installed
         }
-        let installed = try await install(entry, version: entry.version, distribution: try distribution(of: entry), progress: progress)
+        let installed = try await install(entry, version: entry.version, distribution: try distribution(of: entry, for: platform), progress: progress)
         await installer.removeOtherVersions(of: support.registryID, keeping: installed.version)
         progress(.done)
         return installed.version
     }
 
-    /// The index fresh from the registry. A cached or bundled copy is no answer to "is there
-    /// something newer", and could even name an older version than the one installed.
-    private func currentIndex() async throws(ChatLaunchError) -> ACPRegistryIndex {
-        let result = await registry.index(maxAge: 0)
-        guard result.source == .network else { throw .registryUnreachable }
-        return result.index
-    }
-
     private func installedOrInstall(installing: Bool, progress: @escaping @Sendable (Progress) -> Void) async throws(ChatLaunchError) -> ACPInstalledAgent {
         if let version = await installedVersion(),
            let entry = try? entry(in: await registry.offlineIndex().index),
-           let distribution = try? distribution(of: entry),
+           let distribution = try? distribution(of: entry, for: platform),
            let pinned = Self.pin(distribution, from: entry.version, to: version),
            // Already on disk, so the installer returns it without any download or npm run. No
            // progress is passed on: "Installing" must not flash up on every start. A failure
@@ -316,7 +333,7 @@ public struct ChatLauncher: Sendable {
         progress(.checkingRegistry)
         let entry = try entry(in: await registry.index().index)
         let installed = try await install(
-            entry, version: entry.version, distribution: try distribution(of: entry), forLaunch: true, progress: progress
+            entry, version: entry.version, distribution: try distribution(of: entry, for: platform), forLaunch: true, progress: progress
         )
         progress(.done)
         return installed
@@ -388,16 +405,6 @@ public struct ChatLauncher: Sendable {
         environment.merge(sessionEnvironment) { _, session in session }
         environment["PATH"] = sessionPATHPrefix.map { "\($0):\(loginPATH)" } ?? loginPATH
         return environment
-    }
-
-    private func entry(in index: ACPRegistryIndex) throws(ChatLaunchError) -> ACPRegistryAgent {
-        guard let entry = index.agent(id: support.registryID) else { throw .notInRegistry(agentName: agentName) }
-        return entry
-    }
-
-    private func distribution(of entry: ACPRegistryAgent) throws(ChatLaunchError) -> ACPDistribution {
-        guard let distribution = entry.distribution(for: platform) else { throw .unsupportedDistribution(agentName: agentName) }
-        return distribution
     }
 
     // MARK: Versions

@@ -91,7 +91,7 @@ struct PaneTabBar: View {
     private var subtitles: [ArchipelCore.Tab.ID: String] {
         let paths: [(id: ArchipelCore.Tab.ID, path: String, staged: Bool?)] = pane.tabs.compactMap { tab in
             switch tab.content {
-            case .file(let url): (tab.id, url.path, nil)
+            case .file(let url): (tab.id, url.pathOnItsMachine, nil)
             case .diff(let path, let staged): (tab.id, path, staged)
             case .session, .web, .orchestrator: nil
             }
@@ -344,8 +344,10 @@ struct PaneTabBar: View {
         if case .diff(let path, _) = tab.content {
             let url = worktree.path.appending(path: path)
             Divider()
-            // The editor only opens files of this Mac so far.
-            if !url.isRemote {
+            if url.isRemote {
+                // Whether it was deleted only its machine knows, and the editor says so.
+                Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
+            } else {
                 Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
                     // A deleted file has nothing to open or reveal.
                     .disabled(!FileManager.default.fileExists(atPath: url.path))
@@ -356,8 +358,8 @@ struct PaneTabBar: View {
         }
         if case .web(let url) = tab.content {
             Divider()
-            Button("Open in Browser", systemImage: "safari") { NSWorkspace.shared.open(url) }
-            Button("Copy URL", systemImage: "document.on.document") { model.copyToPasteboard(url.absoluteString) }
+            Button("Open in Browser", systemImage: "safari") { model.openInBrowser(url, in: worktree.id, for: tab.id) }
+            Button("Copy URL", systemImage: "document.on.document") { model.copyWebAddress(url, in: worktree.id, for: tab.id) }
         }
         if case .orchestrator(let runID) = tab.content, let engine = model.orchestrator.engine(for: runID) {
             Divider()
@@ -503,7 +505,7 @@ private struct TabButton: View {
             return TabLabel(
                 title: model.runTitle(runID),
                 symbol: OrchestratorTab.symbolName,
-                detail: OrchestratorTab.tooltip(for: model.orchestrator.engine(for: runID)?.run),
+                detail: OrchestratorTab.tooltip(for: model.orchestrator.engine(for: runID)?.run, waitingFor: model.machineAwaited(byRun: runID)),
                 activity: model.activity(for: runID),
                 kindName: OrchestratorTab.kindName
             )
@@ -625,8 +627,8 @@ private struct TabButtonContent: View, Equatable {
             // A narrow tab keeps only the status glyph. The counts and the dev server link would
             // take all of its room; the sidebar row and VoiceOver still report them.
             if width >= Self.badgeWidth {
-                if !label.devServers.isEmpty {
-                    DevServerPill(links: label.devServers)
+                if !label.devServers.isEmpty, case .session(let sessionID) = tab.content {
+                    DevServerPill(links: label.devServers, sessionID: sessionID)
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                 }
                 BackgroundTaskBadge(count: label.activity?.backgroundTasks ?? 0)
@@ -1070,14 +1072,15 @@ private struct NewSessionMenu: View {
         }
         if model.settings.orchestratorEnabled {
             menu.addItem(.separator())
-            let run = actions.item(String(localized: "New Orchestrator Run"), enabled: model.canStartOrchestrator) {
+            let canStart = model.canStartOrchestrator(on: model.machineID(ofWorktree: worktree))
+            let run = actions.item(String(localized: "New Orchestrator Run"), enabled: canStart) {
                 model.newOrchestratorRun(in: worktree)
             }
             run.identifier = NSUserInterfaceItemIdentifier("pane.newSession.orchestrator")
-            if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
+            if !canStart { run.toolTip = OrchestratorTab.unavailableHint }
             menu.addItem(run)
         }
-        if !model.historyAgents.isEmpty {
+        if !model.historyAgents(on: model.machineID(ofWorktree: worktree)).isEmpty {
             menu.addItem(.separator())
             let history = actions.item(String(localized: "History…")) { [window] in window.showHistory() }
             history.identifier = NSUserInterfaceItemIdentifier("pane.newSession.history")

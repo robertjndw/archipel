@@ -12,7 +12,7 @@ jobs:
     # The tests drive the app through its real window, so the runner needs a logged-in desktop
     # session. The xcode-27 image has one.
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash

@@ -8,11 +8,14 @@ public struct BranchConflicts: Equatable, Sendable {
     public var branch: String
     /// Paths that conflict, relative to the repository's top. Empty when the checkout merges cleanly.
     public var files: [String]
+    /// False when the base branch could not be fetched first, so `files` may be about an older one.
+    public var isCurrent: Bool
 
-    public init(remote: String, branch: String, files: [String]) {
+    public init(remote: String, branch: String, files: [String], isCurrent: Bool = true) {
         self.remote = remote
         self.branch = branch
         self.files = files
+        self.isCurrent = isCurrent
     }
 
     /// The remote-tracking branch, such as `origin/main`.
@@ -27,21 +30,32 @@ extension GitClient {
     /// out, after fetching that branch. Hosts say that a change request conflicts but not where,
     /// and their answer is about the pushed head, so this is the checkout's own answer: commits not
     /// pushed yet count, which is what an agent working here will meet.
+    ///
+    /// On another machine the fetch may fail, as its address may not be approved. The answer is then
+    /// about the base branch as the repository there last saw it.
     public func conflicts(withBase branch: String, in folder: URL) async throws -> BranchConflicts {
-        try folder.requireLocal()
         guard let remote = await baseRemote(in: folder) else {
             throw GitError(message: String(localized: "This repository has no remote to fetch \(branch) from."))
         }
-        try await fetch(branch: branch, from: remote, in: folder, timeout: Self.conflictFetchTimeout)
+        var isCurrent = true
+        do {
+            try await fetch(branch: branch, from: remote, in: folder, timeout: Self.conflictFetchTimeout)
+        } catch where folder.isRemote && !(error is CancellationError) {
+            isCurrent = false
+        }
         let files = try await conflictingFiles(merging: "refs/remotes/\(remote)/\(branch)", in: folder)
-        return BranchConflicts(remote: remote, branch: branch, files: files)
+        return BranchConflicts(remote: remote, branch: branch, files: files, isCurrent: isCurrent)
     }
 
     /// The files that conflict when `ref` is merged into HEAD. Nothing is checked out, staged or
     /// committed: git merges in memory, so this is safe while an agent works in the folder.
     public func conflictingFiles(merging ref: String, in folder: URL) async throws -> [String] {
         let arguments = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", ref]
-        let result = try await GitProcess.run(arguments, in: folder, readOnly: true)
+        let result = try await GitProcess.run(arguments, in: folder, readOnly: true, reach: .anyMachine)
+        // Git before 2.38 prints its usage, which explains nothing.
+        if folder.isRemote, result.status == 129 {
+            throw GitError(message: String(localized: "Git on the machine is too old to look for conflicts. It takes version 2.38 or newer."))
+        }
         guard let files = Self.conflictingFiles(status: result.status, output: result.stdout) else {
             throw GitError(command: "git merge-tree", output: result)
         }
@@ -70,7 +84,7 @@ extension GitClient {
     /// repository a fork sends its pull requests to, and otherwise it is `origin`.
     func baseRemote(in folder: URL) async -> String? {
         let remotes = await remoteNames(in: folder)
-        let resolved = (try? await run(["config", "--get-regexp", #"^remote\..*\.gh-resolved$"#], in: folder, acceptedExitCodes: [0, 1])) ?? ""
+        let resolved = (try? await run(["config", "--get-regexp", #"^remote\..*\.gh-resolved$"#], in: folder, acceptedExitCodes: [0, 1], reach: .anyMachine)) ?? ""
         return Self.baseRemote(among: remotes, ghResolved: resolved)
     }
 

@@ -1,6 +1,7 @@
 import ArchipelCore
 import EditorUI
 import InspectorUI
+import RemoteFolderKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -112,6 +113,7 @@ struct RootView: View {
             }
         }
         .machineQuestions(window: window, store: model.remoteMachines)
+        .sheet(item: $window.addressRequest) { RemoteAddressSheet(request: $0) }
         .sheet(item: $window.cloneRequest) { request in
             CloneRepositorySheet(prefill: request.prefill)
         }
@@ -290,6 +292,7 @@ struct RootView: View {
                     await model.suggestCommitMessage(root: root, staged: staged)
                 } : nil,
                 onTrash: { urls in window.closeFileTabs(under: urls) },
+                onTrashRemotely: { try await RemoteTrash.trash($0, in: $1) },
                 onProblem: { message in model.problem = message },
                 pullRequestActions: window.openWorktree.map(pullRequestActions(for:))
             )
