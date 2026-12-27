@@ -3,8 +3,6 @@ import Testing
 @testable import ArchipelCore
 
 struct WorkspaceActivityStateTests {
-    let now = Date(timeIntervalSince1970: 1_000_000)
-
     func entry(_ n: Int = 0, phase: WorkspaceActivityState.Phase = .needsYou, title: String = "t", subtitle: String = "s", detail: String = "d") -> WorkspaceActivityState.Entry {
         .init(id: UUID(), phase: phase, title: title, subtitle: subtitle, detail: detail)
     }
@@ -13,10 +11,9 @@ struct WorkspaceActivityStateTests {
         _ summary: AttentionSummary,
         entries: [WorkspaceActivityState.Entry] = [],
         answerable: WorkspaceActivityState.Answerable? = nil,
-        hidesText: Bool = false,
-        previous: WorkspaceActivityState? = nil
+        hidesText: Bool = false
     ) -> WorkspaceActivityState? {
-        WorkspaceActivityState.make(summary: summary, entries: entries, answerable: answerable, hidesText: hidesText, previous: previous, now: now)
+        WorkspaceActivityState.make(summary: summary, entries: entries, answerable: answerable, hidesText: hidesText)
     }
 
     @Test func nothingToShowEndsTheActivity() {
@@ -86,25 +83,6 @@ struct WorkspaceActivityStateTests {
         #expect((state.needsYou, state.unread, state.working) == (2, 1, 1))
     }
 
-    @Test func workingClockStartsOnceAndRestartsAfterAPause() throws {
-        let started = try #require(make(.init(working: 1)))
-        #expect(started.workingSince == now)
-
-        let later = now.addingTimeInterval(60)
-        let carried = try #require(WorkspaceActivityState.make(
-            summary: .init(working: 2), entries: [], answerable: nil, hidesText: false, previous: started, now: later
-        ))
-        #expect(carried.workingSince == now)
-
-        let paused = try #require(make(.init(unread: 1), previous: carried))
-        #expect(paused.workingSince == nil)
-
-        let restarted = try #require(WorkspaceActivityState.make(
-            summary: .init(working: 1), entries: [], answerable: nil, hidesText: false, previous: paused, now: later
-        ))
-        #expect(restarted.workingSince == later)
-    }
-
     @Test func accessibilityLabelReusesSummaryWording() throws {
         let summary = AttentionSummary(needsAttention: 1, unread: 2, working: 3)
         #expect(try #require(make(summary)).accessibilityLabel == summary.accessibilityDescription)
@@ -116,8 +94,7 @@ struct WorkspaceActivityStateTests {
         let state = try #require(make(
             .init(needsAttention: 999_999, unread: 999_999, working: 999_999),
             entries: entries,
-            answerable: .init(sessionID: entries[0].id, token: String(repeating: "k", count: 64)),
-            previous: nil
+            answerable: .init(sessionID: entries[0].id, token: String(repeating: "k", count: 64))
         ))
         #expect(state.answerable != nil)
         #expect(state.entries.count == 3)

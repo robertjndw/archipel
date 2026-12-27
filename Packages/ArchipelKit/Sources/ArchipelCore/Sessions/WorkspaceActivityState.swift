@@ -43,7 +43,6 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
     public var failed: Int
     public var unread: Int
     public var entries: [Entry]
-    public var workingSince: Date?
     public var answerable: Answerable?
 
     public init(
@@ -53,7 +52,6 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         failed: Int = 0,
         unread: Int,
         entries: [Entry],
-        workingSince: Date?,
         answerable: Answerable?
     ) {
         self.phase = phase
@@ -62,7 +60,6 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         self.failed = failed
         self.unread = unread
         self.entries = entries
-        self.workingSince = workingSince
         self.answerable = answerable
     }
 
@@ -81,9 +78,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         summary: AttentionSummary,
         entries: [Entry],
         answerable: Answerable?,
-        hidesText: Bool,
-        previous: WorkspaceActivityState?,
-        now: Date
+        hidesText: Bool
     ) -> WorkspaceActivityState? {
         guard let dominant = summary.dominant else { return nil }
 
@@ -103,10 +98,6 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
             phase == .needsYou && shown.first?.id == candidate.sessionID ? candidate : nil
         }
 
-        // Keeping the previous start stops the elapsed clock from resetting on every update; it
-        // restarts only after an update with nothing working.
-        let since: Date? = summary.working == 0 ? nil : (previous?.workingSince ?? now)
-
         var state = WorkspaceActivityState(
             phase: phase,
             needsYou: summary.needsAttention,
@@ -114,7 +105,6 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
             failed: summary.failed,
             unread: summary.unread,
             entries: shown,
-            workingSince: since,
             answerable: answer
         )
         // From the end, so what stays is the most pressing. An activity that says less beats one
@@ -147,7 +137,6 @@ extension WorkspaceActivityState {
             failed: container.decodeIfPresent(Int.self, forKey: .failed) ?? 0,
             unread: container.decode(Int.self, forKey: .unread),
             entries: container.decode([Entry].self, forKey: .entries),
-            workingSince: container.decodeIfPresent(Date.self, forKey: .workingSince),
             answerable: container.decodeIfPresent(Answerable.self, forKey: .answerable)
         )
     }

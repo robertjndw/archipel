@@ -71,36 +71,6 @@ struct ActivityGlyph: View {
     }
 }
 
-/// Time since work began. The system counts it up by itself, so it stays live between updates.
-struct ActivityTimer: View {
-    let since: Date
-    var now = Date.now
-
-    var body: some View {
-        // A timer text asks for all the width it could ever need and then jumps as digits change.
-        // A hidden template of the final width holds its place instead.
-        Text(verbatim: Self.template(for: now.timeIntervalSince(since)))
-            .hidden()
-            .overlay(alignment: .trailing) {
-                Text(timerInterval: since...Date.distantFuture, countsDown: false)
-                    .multilineTextAlignment(.trailing)
-                    .minimumScaleFactor(0.8)
-            }
-            .monospacedDigit()
-            .lineLimit(1)
-    }
-
-    /// As wide as the timer gets before the next update is likely: a view drawn at nine minutes
-    /// is still on screen at ten.
-    private static func template(for elapsed: TimeInterval) -> String {
-        switch elapsed {
-        case ..<300: "0:00"
-        case ..<3300: "00:00"
-        default: "0:00:00"
-        }
-    }
-}
-
 /// A filled circle in the phase's color with its mark knocked out dark, like the count badge.
 struct ActivityStatusSymbol: View {
     let phase: WorkspaceActivityState.Phase
@@ -154,12 +124,11 @@ struct ActivityCompactTrailing: View {
             case .needsYou:
                 ActivityCountBadge(count: state.needsYou, tint: state.phase.tint)
             case .working:
-                if let since = state.workingSince {
-                    ActivityTimer(since: since)
-                        .foregroundStyle(state.phase.tint)
-                } else {
-                    ActivityStatusSymbol(phase: state.phase)
-                }
+                // Plain, so it can't be mistaken for the filled badge that counts waiting sessions.
+                Text(state.working, format: .number)
+                    .monospacedDigit()
+                    .foregroundStyle(state.phase.tint)
+                    .contentTransition(.numericText(value: Double(state.working)))
             case .failed, .unread:
                 ActivityStatusSymbol(phase: state.phase)
             }
@@ -208,12 +177,6 @@ struct ActivityHeader: View {
             }
             .lineLimit(1)
             Spacer(minLength: 8)
-            if let since = state.workingSince {
-                ActivityTimer(since: since)
-                    .font(.system(.callout, design: .rounded).weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Working for")
-            }
         }
     }
 }

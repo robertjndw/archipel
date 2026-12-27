@@ -5,7 +5,7 @@ extension AppModel {
     /// Only from the real model's init: previews and the UI tests leave the controller inert.
     func startLiveActivity() {
         liveActivity.isEnabled = { [weak self] in self?.settings.liveActivityEnabled ?? false }
-        liveActivity.desiredState = { [weak self] previous in self?.liveActivityState(previous: previous) }
+        liveActivity.desiredState = { [weak self] in self?.liveActivityState() }
         liveActivity.watchesScreenSharing = { [weak self] in self?.settings.holdsNotificationsWhileSharingScreen ?? false }
         if #available(macOS 27.3, *) {
             AnswerWorkspaceActivityIntent.answer = { [weak self] sessionID, token, allow in
@@ -16,7 +16,7 @@ extension AppModel {
     }
 
     /// Made from the menu bar panel's entries, so the activity and the panel cannot disagree.
-    private func liveActivityState(previous: WorkspaceActivityState?) -> WorkspaceActivityState? {
+    private func liveActivityState() -> WorkspaceActivityState? {
         let summary = workspaceAttention
         // Most updates of a quiet workspace end here, before the entries are walked.
         guard summary.dominant != nil else {
@@ -43,9 +43,7 @@ extension AppModel {
             summary: summary,
             entries: entries,
             answerable: answerable,
-            hidesText: hidesText,
-            previous: previous,
-            now: .now
+            hidesText: hidesText
         )
     }
 

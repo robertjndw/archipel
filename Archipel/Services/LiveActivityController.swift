@@ -16,17 +16,16 @@ import ActivityKit
 final class LiveActivityController {
     /// Whether the feature is on. Read under observation, so turning it off ends the activity.
     var isEnabled: () -> Bool = { false }
-    /// What the activity should show given what it showed last, nil for nothing. Read under
+    /// What the activity should show, nil for nothing. Read under
     /// observation: whatever it reads, the activity follows.
-    var desiredState: (_ previous: WorkspaceActivityState?) -> WorkspaceActivityState? = { _ in nil }
+    var desiredState: () -> WorkspaceActivityState? = { nil }
     /// Whether to look for screen sharing every few seconds while the activity shows. Sharing can
     /// begin without any session changing, and the activity must lose its text when it does.
     var watchesScreenSharing: () -> Bool = { false }
 
     private var lifecycle = WorkspaceActivityLifecycle()
     private var answers = WorkspaceActivityAnswers()
-    /// The state the system has, or was last sent. It is also `previous` for the next state, which
-    /// keeps the elapsed clock from restarting.
+    /// The state last sent to the system. An unchanged one is not sent again.
     private(set) var shown: WorkspaceActivityState?
     private var pendingEvaluation: Task<Void, Never>?
     private var lastEvaluation: ContinuousClock.Instant?
@@ -109,7 +108,7 @@ final class LiveActivityController {
         var enabled = false
         withObservationTracking {
             enabled = isEnabled()
-            desired = enabled ? desiredState(shown) : nil
+            desired = enabled ? desiredState() : nil
         } onChange: { [weak self] in
             Task { @MainActor in self?.setNeedsEvaluation() }
         }
@@ -160,7 +159,7 @@ final class LiveActivityController {
     // MARK: Quitting
 
     /// For `applicationWillTerminate`, after which the process exits: the end has to have reached
-    /// the daemon before this returns, or the activity outlives the app with its clock running.
+    /// the daemon before this returns, or the activity outlives the app.
     /// Bounded, since the next launch ends leftovers anyway, and waiting off the main actor, so an
     /// end that needs the main thread cannot deadlock the quit.
     func endBeforeQuitting() {
@@ -190,7 +189,7 @@ final class LiveActivityController {
         system as? Activity<WorkspaceActivityAttributes>
     }
 
-    /// A run that died leaves its activity on screen, its clock still ticking.
+    /// A run that died leaves its activity on screen.
     @available(macOS 27.3, *)
     private func cleanUpLeftovers() {
         let leftovers = Activity<WorkspaceActivityAttributes>.activities.map(ActivityHandle.init)
