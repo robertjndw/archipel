@@ -225,7 +225,7 @@ struct ActivityAnswerLabel: View {
             .foregroundStyle(allows ? AnyShapeStyle(.black.opacity(0.85)) : AnyShapeStyle(.primary))
             .frame(maxWidth: .infinity)
             .frame(height: 30)
-            .background(allows ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.white.opacity(0.16)), in: .capsule)
+            .background(allows ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.16)), in: .capsule)
             .contentShape(.capsule)
     }
 }
@@ -235,12 +235,14 @@ struct ActivityAnswerLabel: View {
 /// that needs WidgetKit and App Intents.
 struct ActivityEntryList<Row: View, Answer: View>: View {
     let state: WorkspaceActivityState
+    /// Fewer than there are leaves out the line about the rest too; the header has the counts.
+    var limit = WorkspaceActivityState.entryLimit
     @ViewBuilder let row: (WorkspaceActivityState.Entry, ActivityEntryRow) -> Row
     @ViewBuilder let answer: (WorkspaceActivityState.Answerable, Bool, ActivityAnswerLabel) -> Answer
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(state.entries) { entry in
+            ForEach(state.entries.prefix(limit)) { entry in
                 row(entry, ActivityEntryRow(entry: entry))
                     .transition(.blurReplace)
                 if let answerable = state.answerable, answerable.sessionID == entry.id {
@@ -253,7 +255,7 @@ struct ActivityEntryList<Row: View, Answer: View>: View {
                     .transition(.blurReplace)
                 }
             }
-            if state.hiddenEntryCount > 0 {
+            if state.hiddenEntryCount > 0, limit >= WorkspaceActivityState.entryLimit {
                 Text("\(state.hiddenEntryCount) more in Archipel")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -264,23 +266,22 @@ struct ActivityEntryList<Row: View, Answer: View>: View {
     }
 }
 
-/// What the system shows as a banner under the menu bar. One line: it is 48 points high.
-struct ActivityBanner: View {
+/// The panel for when a full menu bar has tucked the activity away and macOS shows it below the bar
+/// instead. It is cut off at 160 points, so it lists fewer sessions. No `ViewThatFits`: the system
+/// sizes the banner to its content but then offers slightly less, and the largest choice never fits.
+struct ActivityBanner<Row: View, Answer: View>: View {
     let state: WorkspaceActivityState
+    @ViewBuilder let row: (WorkspaceActivityState.Entry, ActivityEntryRow) -> Row
+    @ViewBuilder let answer: (WorkspaceActivityState.Answerable, Bool, ActivityAnswerLabel) -> Answer
 
     var body: some View {
-        HStack(spacing: 10) {
-            ActivityGlyph(phase: state.phase)
-                .font(.title3)
-            Text(state.entries.first?.title ?? state.headline)
-                .font(.callout.weight(.semibold))
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(state.entries.first?.detail ?? state.subline ?? "")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 12) {
+            ActivityHeader(state: state)
+            if !state.entries.isEmpty {
+                // Allow and Deny take the room of the second session.
+                ActivityEntryList(state: state, limit: state.answerable == nil ? 2 : 1, row: row, answer: answer)
+            }
         }
-        .padding(.horizontal, 14)
+        .padding(14)
     }
 }
