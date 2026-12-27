@@ -71,36 +71,6 @@ struct ActivityGlyph: View {
     }
 }
 
-/// Time since work began. The system counts it up by itself, so it stays live between updates.
-struct ActivityTimer: View {
-    let since: Date
-    var now = Date.now
-
-    var body: some View {
-        // A timer text asks for all the width it could ever need and then jumps as digits change.
-        // A hidden template of the final width holds its place instead.
-        Text(verbatim: Self.template(for: now.timeIntervalSince(since)))
-            .hidden()
-            .overlay(alignment: .trailing) {
-                Text(timerInterval: since...Date.distantFuture, countsDown: false)
-                    .multilineTextAlignment(.trailing)
-                    .minimumScaleFactor(0.8)
-            }
-            .monospacedDigit()
-            .lineLimit(1)
-    }
-
-    /// As wide as the timer gets before the next update is likely: a view drawn at nine minutes
-    /// is still on screen at ten.
-    private static func template(for elapsed: TimeInterval) -> String {
-        switch elapsed {
-        case ..<300: "0:00"
-        case ..<3300: "00:00"
-        default: "0:00:00"
-        }
-    }
-}
-
 /// A filled circle in the phase's color with its mark knocked out dark, like the count badge.
 struct ActivityStatusSymbol: View {
     let phase: WorkspaceActivityState.Phase
@@ -154,12 +124,11 @@ struct ActivityCompactTrailing: View {
             case .needsYou:
                 ActivityCountBadge(count: state.needsYou, tint: state.phase.tint)
             case .working:
-                if let since = state.workingSince {
-                    ActivityTimer(since: since)
-                        .foregroundStyle(state.phase.tint)
-                } else {
-                    ActivityStatusSymbol(phase: state.phase)
-                }
+                // Plain, so it can't be mistaken for the filled badge that counts waiting sessions.
+                Text(state.working, format: .number)
+                    .monospacedDigit()
+                    .foregroundStyle(state.phase.tint)
+                    .contentTransition(.numericText(value: Double(state.working)))
             case .failed, .unread:
                 ActivityStatusSymbol(phase: state.phase)
             }
@@ -208,18 +177,14 @@ struct ActivityHeader: View {
             }
             .lineLimit(1)
             Spacer(minLength: 8)
-            if let since = state.workingSince {
-                ActivityTimer(since: since)
-                    .font(.system(.callout, design: .rounded).weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Working for")
-            }
         }
     }
 }
 
 struct ActivityEntryRow: View {
     let entry: WorkspaceActivityState.Entry
+    /// Takes the place of the subtitle: what is asked matters more than where.
+    var message: String?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -231,12 +196,14 @@ struct ActivityEntryRow: View {
                     .font(.callout.weight(.medium))
                     // Said outright: inside a link, text would otherwise take the accent color.
                     .foregroundStyle(.primary)
-                Text(entry.subtitle)
+                    .lineLimit(1)
+                Text(message ?? entry.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .truncationMode(.middle)
+                    .truncationMode(message == nil ? .middle : .tail)
+                    .lineLimit(message == nil ? 1 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .lineLimit(1)
             Spacer(minLength: 8)
             // The symbol already says working or finished. Only what is being asked adds something.
             if entry.phase == .needsYou {
@@ -262,7 +229,7 @@ struct ActivityAnswerLabel: View {
             .foregroundStyle(allows ? AnyShapeStyle(.black.opacity(0.85)) : AnyShapeStyle(.primary))
             .frame(maxWidth: .infinity)
             .frame(height: 30)
-            .background(allows ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.white.opacity(0.16)), in: .capsule)
+            .background(allows ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.16)), in: .capsule)
             .contentShape(.capsule)
     }
 }
@@ -272,13 +239,15 @@ struct ActivityAnswerLabel: View {
 /// that needs WidgetKit and App Intents.
 struct ActivityEntryList<Row: View, Answer: View>: View {
     let state: WorkspaceActivityState
+    /// Fewer than there are leaves out the line about the rest too; the header has the counts.
+    var limit = WorkspaceActivityState.entryLimit
     @ViewBuilder let row: (WorkspaceActivityState.Entry, ActivityEntryRow) -> Row
     @ViewBuilder let answer: (WorkspaceActivityState.Answerable, Bool, ActivityAnswerLabel) -> Answer
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(state.entries) { entry in
-                row(entry, ActivityEntryRow(entry: entry))
+            ForEach(state.entries.prefix(limit)) { entry in
+                row(entry, ActivityEntryRow(entry: entry, message: entry.id == state.entries.first?.id ? state.message : nil))
                     .transition(.blurReplace)
                 if let answerable = state.answerable, answerable.sessionID == entry.id {
                     HStack(spacing: 8) {
@@ -290,7 +259,7 @@ struct ActivityEntryList<Row: View, Answer: View>: View {
                     .transition(.blurReplace)
                 }
             }
-            if state.hiddenEntryCount > 0 {
+            if state.hiddenEntryCount > 0, limit >= WorkspaceActivityState.entryLimit {
                 Text("\(state.hiddenEntryCount) more in Archipel")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -301,23 +270,23 @@ struct ActivityEntryList<Row: View, Answer: View>: View {
     }
 }
 
-/// What the system shows as a banner under the menu bar. One line: it is 48 points high.
-struct ActivityBanner: View {
+/// The panel macOS drops below the menu bar: for an alert, and when a full menu bar has tucked the
+/// activity away. It is cut off at 160 points, so it lists fewer sessions. No `ViewThatFits`: the system
+/// sizes the banner to its content but then offers slightly less, and the largest choice never fits.
+struct ActivityBanner<Row: View, Answer: View>: View {
     let state: WorkspaceActivityState
+    @ViewBuilder let row: (WorkspaceActivityState.Entry, ActivityEntryRow) -> Row
+    @ViewBuilder let answer: (WorkspaceActivityState.Answerable, Bool, ActivityAnswerLabel) -> Answer
 
     var body: some View {
-        HStack(spacing: 10) {
-            ActivityGlyph(phase: state.phase)
-                .font(.title3)
-            Text(state.entries.first?.title ?? state.headline)
-                .font(.callout.weight(.semibold))
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(state.entries.first?.detail ?? state.subline ?? "")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 10) {
+            ActivityHeader(state: state)
+            if !state.entries.isEmpty {
+                // Allow and Deny take the room of the second session.
+                ActivityEntryList(state: state, limit: state.answerable == nil ? 2 : 1, row: row, answer: answer)
+            }
         }
         .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 }

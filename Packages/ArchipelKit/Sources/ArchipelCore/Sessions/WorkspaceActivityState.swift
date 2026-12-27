@@ -43,7 +43,8 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
     public var failed: Int
     public var unread: Int
     public var entries: [Entry]
-    public var workingSince: Date?
+    /// What the first entry asks for or last said, as its notification would put it.
+    public var message: String?
     public var answerable: Answerable?
 
     public init(
@@ -53,7 +54,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         failed: Int = 0,
         unread: Int,
         entries: [Entry],
-        workingSince: Date?,
+        message: String? = nil,
         answerable: Answerable?
     ) {
         self.phase = phase
@@ -62,7 +63,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         self.failed = failed
         self.unread = unread
         self.entries = entries
-        self.workingSince = workingSince
+        self.message = message
         self.answerable = answerable
     }
 
@@ -71,6 +72,8 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
     public static let titleLimit = 40
     public static let subtitleLimit = 60
     public static let detailLimit = 80
+    /// About what fits the two lines it gets.
+    public static let messageLimit = 100
     /// ActivityKit refuses attributes plus state beyond 4 KB. The character limits above keep
     /// ordinary text far below that, but one `Character` can be dozens of bytes (a family emoji,
     /// stacked combining marks), so the encoded size is what is checked in the end.
@@ -80,10 +83,9 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
     public static func make(
         summary: AttentionSummary,
         entries: [Entry],
+        message: String? = nil,
         answerable: Answerable?,
-        hidesText: Bool,
-        previous: WorkspaceActivityState?,
-        now: Date
+        hidesText: Bool
     ) -> WorkspaceActivityState? {
         guard let dominant = summary.dominant else { return nil }
 
@@ -97,15 +99,15 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
         // Shared screens get counts only: titles and branches can name private work.
         let shown = hidesText ? [] : entries.prefix(entryLimit).map(\.clipped)
 
+        let shownMessage = shown.isEmpty ? nil : message.map { clip($0, to: messageLimit) }
+        // Never offer to allow something that is only shown in part.
+        let isCut = message.map { flatten($0).count > messageLimit } ?? false
+
         // The buttons answer whatever is on top, so a request that is not the top entry must not
         // be answerable, or a tap could approve something the user cannot see.
         let answer = answerable.flatMap { candidate in
-            phase == .needsYou && shown.first?.id == candidate.sessionID ? candidate : nil
+            phase == .needsYou && !isCut && shown.first?.id == candidate.sessionID ? candidate : nil
         }
-
-        // Keeping the previous start stops the elapsed clock from resetting on every update; it
-        // restarts only after an update with nothing working.
-        let since: Date? = summary.working == 0 ? nil : (previous?.workingSince ?? now)
 
         var state = WorkspaceActivityState(
             phase: phase,
@@ -114,14 +116,17 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
             failed: summary.failed,
             unread: summary.unread,
             entries: shown,
-            workingSince: since,
+            message: shownMessage,
             answerable: answer
         )
         // From the end, so what stays is the most pressing. An activity that says less beats one
         // the system refuses to update.
         while !state.entries.isEmpty, state.encodedSize > byteBudget {
             state.entries.removeLast()
-            if state.entries.isEmpty { state.answerable = nil }
+            if state.entries.isEmpty {
+                state.message = nil
+                state.answerable = nil
+            }
         }
         return state
     }
@@ -147,7 +152,7 @@ extension WorkspaceActivityState {
             failed: container.decodeIfPresent(Int.self, forKey: .failed) ?? 0,
             unread: container.decode(Int.self, forKey: .unread),
             entries: container.decode([Entry].self, forKey: .entries),
-            workingSince: container.decodeIfPresent(Date.self, forKey: .workingSince),
+            message: container.decodeIfPresent(String.self, forKey: .message),
             answerable: container.decodeIfPresent(Answerable.self, forKey: .answerable)
         )
     }
@@ -164,9 +169,13 @@ extension WorkspaceActivityState.Entry {
 }
 
 private func clip(_ text: String, to limit: Int) -> String {
-    // Split on newlines rather than replacing them so "\r\n", which Swift counts as one
-    // Character, collapses to one space like the rest.
-    let flat = text.components(separatedBy: .newlines).filter { !$0.isEmpty }.joined(separator: " ")
+    let flat = flatten(text)
     guard flat.count > limit else { return flat }
     return String(flat.prefix(limit - 1)) + "…"
+}
+
+private func flatten(_ text: String) -> String {
+    // Split on newlines rather than replacing them so "\r\n", which Swift counts as one
+    // Character, collapses to one space like the rest.
+    text.components(separatedBy: .newlines).filter { !$0.isEmpty }.joined(separator: " ")
 }
