@@ -6,9 +6,7 @@ import WidgetKit
 struct WorkspaceLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: WorkspaceActivityAttributes.self) { context in
-            // On the Mac this is the banner the system drops below the menu bar for an update that
-            // asks for attention. Archipel never sends one, but the system requires the view.
-            ActivityBanner(state: context.state)
+            ActivityBanner(state: context.state, row: Self.link, answer: Self.button)
                 .widgetURL(Self.topLink(of: context.state))
         } dynamicIsland: { context in
             let state = context.state
@@ -19,14 +17,7 @@ struct WorkspaceLiveActivity: Widget {
                     VStack(alignment: .leading, spacing: 12) {
                         ActivityHeader(state: state)
                         if !state.entries.isEmpty {
-                            ActivityEntryList(state: state) { entry, row in
-                                Link(destination: WorkspaceActivityLink.url(for: entry.id)) { row }
-                            } answer: { answerable, allows, label in
-                                Button(intent: AnswerWorkspaceActivityIntent(
-                                    sessionID: answerable.sessionID, token: answerable.token, allow: allows
-                                )) { label }
-                                    .buttonStyle(.plain)
-                            }
+                            ActivityEntryList(state: state, row: Self.link, answer: Self.button)
                         }
                     }
                 }
@@ -40,6 +31,19 @@ struct WorkspaceLiveActivity: Widget {
             .widgetURL(Self.topLink(of: state))
             .keylineTint(state.phase.tint)
         }
+    }
+
+    private static func link(to entry: WorkspaceActivityState.Entry, row: ActivityEntryRow) -> some View {
+        Link(destination: WorkspaceActivityLink.url(for: entry.id)) { row }
+    }
+
+    private static func button(
+        for answerable: WorkspaceActivityState.Answerable, allows: Bool, label: ActivityAnswerLabel
+    ) -> some View {
+        Button(intent: AnswerWorkspaceActivityIntent(
+            sessionID: answerable.sessionID, token: answerable.token, allow: allows
+        )) { label }
+            .buttonStyle(.plain)
     }
 
     /// Where a click on the pill leads: whatever is most pressing. Nil when names are hidden, and

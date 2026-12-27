@@ -14,6 +14,21 @@
 	<!-- Without this the system refuses to start a Live Activity. Its views are in the ArchipelLiveActivity extension. -->
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<!-- For the links in the Live Activity. The menu bar is sandboxed, so it can only open URLs in
+	     apps that declare the scheme. Keep in sync with WorkspaceActivityLink.scheme. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>de.jandow.archipel.session</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>archipel</string>
+			</array>
+		</dict>
+	</array>
 	<!-- A tab being dragged between panes, a project being reordered in the sidebar and an island in the switcher. See TabDragItem. -->
 	<key>UTExportedTypeDeclarations</key>
 	<array>

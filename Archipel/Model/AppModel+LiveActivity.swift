@@ -5,7 +5,7 @@ extension AppModel {
     /// Only from the real model's init: previews and the UI tests leave the controller inert.
     func startLiveActivity() {
         liveActivity.isEnabled = { [weak self] in self?.settings.liveActivityEnabled ?? false }
-        liveActivity.desiredState = { [weak self] previous in self?.liveActivityState(previous: previous) }
+        liveActivity.desiredState = { [weak self] in self?.liveActivityState() }
         liveActivity.watchesScreenSharing = { [weak self] in self?.settings.holdsNotificationsWhileSharingScreen ?? false }
         if #available(macOS 27.3, *) {
             AnswerWorkspaceActivityIntent.answer = { [weak self] sessionID, token, allow in
@@ -16,14 +16,18 @@ extension AppModel {
     }
 
     /// Made from the menu bar panel's entries, so the activity and the panel cannot disagree.
-    private func liveActivityState(previous: WorkspaceActivityState?) -> WorkspaceActivityState? {
+    private func liveActivityState() -> WorkspaceActivityState? {
         let summary = workspaceAttention
         // Most updates of a quiet workspace end here, before the entries are walked.
         guard summary.dominant != nil else {
             _ = liveActivity.answerToken(for: nil)
             return nil
         }
-        let menuEntries = menuBarEntries
+        var menuEntries = menuBarEntries
+        // First while its alert is up, so the banner is about the session that caused it.
+        if let index = menuEntries.firstIndex(where: { $0.id == liveActivity.alertedID }) {
+            menuEntries.insert(menuEntries.remove(at: index), at: 0)
+        }
         let entries = menuEntries.map { entry in
             WorkspaceActivityState.Entry(
                 id: entry.id,
@@ -42,11 +46,17 @@ extension AppModel {
         return WorkspaceActivityState.make(
             summary: summary,
             entries: entries,
+            message: menuEntries.first.flatMap(liveActivityMessage(for:)),
             answerable: answerable,
-            hidesText: hidesText,
-            previous: previous,
-            now: .now
+            hidesText: hidesText
         )
+    }
+
+    /// The text of the session's notification. Nothing while it works: the last thing it said is
+    /// about the turn before.
+    private func liveActivityMessage(for entry: MenuBarEntry) -> String? {
+        guard entry.kind != .working else { return nil }
+        return notificationBody(for: entry.id, activity: activity(for: entry.id))
     }
 
     private static func liveActivityPhase(of kind: MenuBarEntry.Kind) -> WorkspaceActivityState.Phase {
