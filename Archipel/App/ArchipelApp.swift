@@ -149,16 +149,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.applyAppearance()
         // Taken over from SwiftUI before launch delivers any: SwiftUI answers a URL by opening a
         // window, and a window made for no place flashes up before StrayWindowCloser closes it.
-        // The scheme is not registered either, so a click in a Debug build's Live Activity cannot
-        // open the installed app; the system hands the URL to the app that owns the activity.
-        if #available(macOS 27.3, *) {
-            NSAppleEventManager.shared().setEventHandler(
-                self,
-                andSelector: #selector(handleGetURL(_:withReplyEvent:)),
-                forEventClass: AEEventClass(kInternetEventClass),
-                andEventID: AEEventID(kAEGetURL)
-            )
-        }
+        // Not limited to 27.3 like the Live Activity, since other apps can open our URLs too.
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleGetURL(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
     }
 
     @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
