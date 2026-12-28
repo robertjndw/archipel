@@ -49,7 +49,7 @@ struct ChatTranscriptView: View {
         let rows = placedRows(openFolds: expanded)
         // A compaction under way says so in its own line, which would otherwise sit right above
         // a second line saying the same.
-        let showsWorking = WorkingStatus.isShown(isTurnRunning: session.isTurnRunning, isAwaitingUser: session.isAwaitingUser)
+        let showsWorking = WorkingStatus.isShown(isAgentReplying: session.isAgentReplying, isAwaitingUser: session.isAwaitingUser)
             && !(rows.last?.row.isCompactionInProgress ?? false)
         let continuableStopID = continuableStopID(in: items)
         let find = session.viewState.find
@@ -269,7 +269,7 @@ struct ChatTranscriptView: View {
     private func placedRows(openFolds: Set<String>) -> [PlacedRow] {
         PlacedRow.place(
             ChatRow.rows(
-                for: session.transcript, isTurnRunning: session.isTurnRunning, openFolds: openFolds, closedFolds: closedFolds,
+                for: session.transcript, isTurnRunning: session.isAgentReplying, openFolds: openFolds, closedFolds: closedFolds,
                 awaiting: session.subagentsAwaitingUser
             ),
             heights: scrolled.heights,

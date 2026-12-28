@@ -9,6 +9,8 @@ import UniformTypeIdentifiers
 /// `doCommandBy`, after the input method had its turn, and the view grows with its text up to
 /// `maximumLines` and scrolls from there.
 struct ComposerTextView: NSViewRepresentable {
+    /// Whose draft `text` is. Chats that share a pane take turns with one text view.
+    let draftID: ObjectIdentifier
     @Binding var text: String
     /// The height the text wants, between one line and `maximumLines`.
     @Binding var height: CGFloat
@@ -105,6 +107,7 @@ struct ComposerTextView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         let coordinator = context.coordinator
+        if coordinator.parent.draftID != draftID { coordinator.commitMarkedText() }
         coordinator.parent = self
         guard let textView = coordinator.textView else { return }
         textView.setAccessibilityLabel(accessibilityLabel)
@@ -133,6 +136,7 @@ struct ComposerTextView: NSViewRepresentable {
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
+        coordinator.commitMarkedText()
     }
 
     @MainActor
@@ -172,8 +176,19 @@ struct ComposerTextView: NSViewRepresentable {
             parent.onSelectionChange(selection)
         }
 
+        /// Ends a composition where the text view is about to leave its draft, which gets the text as
+        /// it stands. Runs inside a SwiftUI update, so the draft hears of it a step later.
+        func commitMarkedText() {
+            guard let textView, textView.hasMarkedText() else { return }
+            isUpdatingView = true
+            textView.commitMarkedText()
+            isUpdatingView = false
+            let (draft, text) = (parent.$text, textView.string)
+            Task { @MainActor in draft.wrappedValue = text }
+        }
+
         func textDidChange(_ notification: Notification) {
-            guard let textView else { return }
+            guard let textView, !isUpdatingView else { return }
             if parent.text != textView.string { parent.text = textView.string }
             updateHeight()
         }
@@ -282,7 +297,10 @@ struct ComposerTextView: NSViewRepresentable {
 /// cursor at the end and drops the undo history.
 @MainActor
 final class ComposerEditor {
-    fileprivate(set) weak var textView: ComposerNSTextView?
+    weak var textView: ComposerNSTextView?
+
+    /// Takes what an input method is composing into the draft, as it stands.
+    func commitMarkedText() { textView?.commitMarkedText() }
 
     /// See `ComposerNSTextView.replaceAsTyped`. False as well before the text view exists.
     @discardableResult
@@ -353,6 +371,15 @@ final class ComposerNSTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { pendingClaim?() }
+    }
+
+    /// Ends the input method's composition and keeps its text, as clicking elsewhere in a text does.
+    func commitMarkedText() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+        // Unmarking alone need not say that the text changed.
+        didChangeText()
     }
 
     /// Puts in text the app chose, such as the empty draft after a send or a slash command, with

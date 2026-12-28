@@ -103,7 +103,7 @@ enum ChatFindSearch {
         if let terminal = call.terminalOutput { output(terminal) }
         for diff in call.diffs {
             // A field per line, as the diff draws them: each line marks its own hits.
-            for line in LineDiff.analysis(old: diff.oldText, new: diff.newText).lines where line.kind != .gap {
+            for line in LineDiff.analysis(of: diff).lines where line.kind != .gap {
                 detail(line.text)
             }
         }

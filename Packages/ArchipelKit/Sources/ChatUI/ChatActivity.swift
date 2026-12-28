@@ -1,7 +1,7 @@
 import ACPKit
 import Foundation
 
-/// What the status line at the end of the transcript says while a turn runs.
+/// What the status line at the end of the transcript says while the agent works on a reply.
 ///
 /// The rows above it are the record ("Read ChatView.swift"); the line is the present tense
 /// ("Reading"). It is there for the whole turn, so the end of the transcript does not jump each
@@ -37,8 +37,8 @@ enum WorkingStatus {
 
     /// Whether the line shows at all. A permission card or a question asks the user, and until
     /// it is answered nobody is working.
-    static func isShown(isTurnRunning: Bool, isAwaitingUser: Bool) -> Bool {
-        isTurnRunning && !isAwaitingUser
+    static func isShown(isAgentReplying: Bool, isAwaitingUser: Bool) -> Bool {
+        isAgentReplying && !isAwaitingUser
     }
 }
 
@@ -121,7 +121,7 @@ enum ElapsedTime {
 /// The time on the status line answers "is the agent stuck?", so minutes a permission card sat
 /// unanswered must not count against it.
 struct TurnClock: Equatable, Sendable {
-    /// The turn being timed, by the session's turn count. Nil while none runs.
+    /// The turn being timed, by a number the session gives each. Nil while none runs.
     private(set) var turn: Int?
     private var startedAt: Date?
     private var pausedAt: Date?

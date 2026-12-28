@@ -1,6 +1,7 @@
 import ACPKit
 import ArchipelCore
 import ChatUI
+import EditorUI
 import SwiftUI
 
 /// A session shown as a chat. The chat only knows its conversation; this gives it the app around
@@ -50,8 +51,8 @@ struct ChatSessionContent: View, Equatable {
             signInInTerminal = { method in model.startTerminalSignIn(method, for: sessionID) }
         }
         return ChatViewActions(
-            // The editor has no way to be told a line yet, so the file opens at its top.
-            openFile: { url, _ in
+            openFile: { url, line in
+                if let line { EditorReveal.request(url, line: line, column: nil) }
                 model.openFile(url, in: model.workspace.worktree(containing: sessionID)?.id, preview: false)
             },
             openLink: { model.openChatLink($0, from: sessionID) },

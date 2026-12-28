@@ -1,3 +1,4 @@
+import ACPKit
 import EditorUI
 import SwiftUI
 import UISupport
@@ -7,8 +8,8 @@ import UISupport
 /// The diff comes from the chat's `DiffCache`; until it is ready, a placeholder of a few lines
 /// stands in.
 struct InlineDiffView: View, Equatable {
-    let oldText: String?
-    let newText: String
+    let oldText: HeldText?
+    let newText: HeldText
     var maximumHeight: CGFloat = 240
     /// Off where the diff already sits on a surface of its own, such as the permission card:
     /// a gray block on gray glass would be one layer too many.
@@ -174,7 +175,7 @@ struct DiffStatsBadge: View, Equatable {
 
     var body: some View {
         let cache = cache ?? .fallback
-        let analyses = diffs.map { cache.entry(for: DiffCache.Key(oldText: $0.oldText, newText: $0.newText)).analysis }
+        let analyses = diffs.map { cache.entry(for: $0.texts).analysis }
         if !analyses.isEmpty, analyses.allSatisfy({ $0 != nil }) {
             let ready = analyses.compactMap(\.self)
             if ready.contains(where: \.isApproximate) {

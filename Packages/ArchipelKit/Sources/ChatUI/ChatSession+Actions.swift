@@ -93,15 +93,19 @@ extension ChatSession {
         return prompt.isEmpty ? nil : prompt
     }
 
+    /// A prompt as the transcript shows it. It names the files; it never needs their data.
+    func bubble(for prompt: QueuedPrompt) -> [ContentBlock] {
+        let folder = configuration?.folder ?? ChatFolder("/")
+        return (prompt.text.isEmpty ? [] : [.text(prompt.displayedAs ?? prompt.text)])
+            + prompt.attachments.map { Self.linkBlock(for: $0, in: folder) }
+    }
+
     private func submit(_ prompt: QueuedPrompt) -> Bool {
         let (text, files) = (prompt.text, prompt.attachments)
-        // The bubble names the files; it never needs their data.
-        var bubble: [ContentBlock] = text.isEmpty ? [] : [.text(prompt.displayedAs ?? text)]
         let folder = configuration?.folder ?? ChatFolder("/")
-        bubble += files.map { Self.linkBlock(for: $0, in: folder) }
         let acceptsImages = promptCapabilities.image
         let embedsText = promptCapabilities.embeddedContext
-        return submit(showing: bubble, source: prompt, isKept: true) {
+        return submit(showing: bubble(for: prompt), source: prompt, isKept: true) {
             await Task.detached(priority: .userInitiated) {
                 Self.promptBlocks(text: text, attachments: files, acceptsImages: acceptsImages, embedsText: embedsText, in: folder)
             }.value
@@ -145,10 +149,27 @@ extension ChatSession {
         return submit(prompt)
     }
 
-    /// Sends a prompt that was refused for want of a sign-in once more. It is in the transcript.
+    /// Sends a prompt that was refused for want of a sign-in once more. `isShown` is whether the
+    /// transcript still has it.
     @discardableResult
-    func resubmit(_ blocks: [ContentBlock], from source: QueuedPrompt?) -> Bool {
-        submit(showing: nil, source: source, isKept: false) { blocks }
+    func resubmit(_ blocks: [ContentBlock], from source: QueuedPrompt?, isShown: Bool = true) -> Bool {
+        let bubble = isShown ? nil : source.map(bubble(for:)) ?? Self.bubble(for: blocks)
+        return submit(showing: bubble, source: source, isKept: false) { blocks }
+    }
+
+    /// Whether a conversation loaded again still has the refused prompt that `former` ended with. Not
+    /// every agent keeps one it refused. Counted, since the same words can have been sent before.
+    static func hasRefusedPrompt(_ blocks: [ContentBlock], from source: QueuedPrompt?, in loaded: ChatTranscript, formerly former: ChatTranscript) -> Bool {
+        let sent = source?.text ?? blocks.compactMap { if case let .text(text) = $0 { text } else { nil } }.joined()
+        // A replay has what the agent was sent, and not the line shown in its place.
+        let texts = [sent, source?.displayedAs].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        func count(in transcript: ChatTranscript) -> Int {
+            transcript.items.count { item in
+                guard case let .userMessage(message) = item else { return false }
+                return texts.contains { $0.isEmpty ? !message.attachments.isEmpty : message.text.contains($0) }
+            }
+        }
+        return count(in: loaded) >= count(in: former)
     }
 
     /// Starts a turn at once and sends the prompt `makeBlocks` builds. Until the prompt is out the
@@ -370,8 +391,9 @@ extension ChatSession {
 
     // MARK: Stopping a turn
 
-    /// Asks the agent to stop the running turn. Open permission requests and the session's
-    /// questions are answered as cancelled. The turn goes on showing updates until the agent confirms it ended.
+    /// Asks the agent to stop the running turn, or the reply it is giving on its own. Open permission
+    /// requests and the session's questions are answered as cancelled. A turn goes on showing updates
+    /// until the agent confirms it ended, a reply without a prompt until the agent goes quiet.
     ///
     /// A subagent's requests stay: the protocol leaves them to the user until that subagent
     /// reports it was cancelled too, and one that keeps running keeps them.
@@ -380,7 +402,7 @@ extension ChatSession {
     /// this again then stops the agent and ends the chat: it can no longer be trusted to be in
     /// any particular state, and a turn that goes on in the background would be worse.
     public func cancel() async {
-        guard isTurnRunning, let client, let agentSessionID, let configuration else { return }
+        guard isAgentReplying, let client, let agentSessionID, let configuration else { return }
         if isCancelling {
             if isCancelIgnored { stopUnresponsiveAgent() }
             return
@@ -392,6 +414,11 @@ extension ChatSession {
         dropElicitations(where: { $0.sessionId != nil && $0.subagentID == nil }, transcript: &transcript)
         if pendingRequestCount != open { announceNextRequest() }
         startCancelGrace(configuration.timing.cancelGrace)
+        guard isTurnRunning else {
+            // The agent never confirms the end of a reply nobody asked for.
+            scheduleFollowUpEnd()
+            return await client.cancel(sessionId: agentSessionID)
+        }
         // Quitting before it is on its way must not lose it.
         journal?.setNote(Data(), for: Self.stopKey)
         // Too early for a prompt that is still being put together: that is stopped where it is sent.
@@ -416,7 +443,7 @@ extension ChatSession {
         reportInterruption()
     }
 
-    private func reportInterruption() {
+    func reportInterruption() {
         var effects: [Event] = [.agent(.turnInterrupted)]
         effects += BackgroundWork(transcript).subagentsStillRunning
         announceArrival(effects: &effects)
@@ -433,7 +460,7 @@ extension ChatSession {
                 } catch {
                     return
                 }
-                guard let self, self.isTurnRunning, self.isCancelling, self.turnCount == turn else { return }
+                guard let self, self.isAgentReplying, self.isCancelling, self.turnCount == turn else { return }
                 // An agent that couldn't hear the cancel hasn't ignored it.
                 guard self.hadOutage(since: outages), !self.isAgentSilent else {
                     self.isCancelIgnored = true
@@ -459,6 +486,7 @@ extension ChatSession {
         }
         endContinuation()
         endPast()
+        endFollowUp()
         // Nothing more from this agent is wanted, not even its exit.
         inbox = nil
         self.client = nil

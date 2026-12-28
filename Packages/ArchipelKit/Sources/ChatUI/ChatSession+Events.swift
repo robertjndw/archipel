@@ -122,6 +122,8 @@ extension ChatSession {
         if effects.contains(.agent(.turnInterrupted)) { effects += work.subagentsStillRunning }
         transcript = working
         if transcript.isMissingBeginning, !isHistoryUnavailable { isHistoryUnavailable = true }
+        for case let .sessionUpdate(notification) in events { toolCallWeight += notification.update.toolCallWeight }
+        storeOldContents()
         refreshPermissionToolCalls()
         reportTitleAndUsage(into: &effects)
         emit(effects)
@@ -235,6 +237,8 @@ extension ChatSession {
         if reportsReply, afterTurn { effects.append(.agent(.activity)) }
 
         guard !isTurnRunning, begins || followUpTask != nil else { return }
+        // A subagent that goes on must not put off the end of a reply that was stopped.
+        if isCancelling, !followUp.goesOn, !followUp.isDone { return }
         if followUp.goesOn { followUpWait = followUp.isUncertain ? .pickup : .reply }
         if followUp.isDone {
             followUpWait = .settle
@@ -243,10 +247,12 @@ extension ChatSession {
         scheduleFollowUpEnd()
     }
 
-    private func scheduleFollowUpEnd() {
+    func scheduleFollowUpEnd() {
         followUpTask?.cancel()
         let timing = configuration?.timing ?? Timing()
         let delay = switch followUpWait {
+        // A stopped agent has nothing left to think about, so a short silence is enough.
+        case _ where isCancelling: timing.followUpSettle
         case .reply: timing.followUpQuiet
         case .pickup: timing.followUpPickup
         case .settle: timing.followUpSettle
@@ -261,8 +267,13 @@ extension ChatSession {
                     await self.waitUntilReachable()
                     guard !Task.isCancelled else { return }
                 } else if !self.isMidFollowUp {
+                    let wasStopped = self.isCancelling
                     self.endFollowUp()
                     self.record(.reported)
+                    if wasStopped {
+                        self.transcript.endTurn(.cancelled)
+                        return self.reportInterruption()
+                    }
                     self.emit(.agent(.turnFinished(message: self.transcript.lastAgentTextOfTurn)))
                     return
                 }
@@ -285,13 +296,16 @@ extension ChatSession {
     }
 
     private var isMidFollowUp: Bool {
-        transcript.hasUnfinishedToolCall || !permissionRequests.isEmpty || !elicitations.isEmpty
+        if transcript.hasUnfinishedToolCall { return true }
+        // Stop leaves a subagent's requests open, and they can outlast the reply.
+        return !isCancelling && (!permissionRequests.isEmpty || !elicitations.isEmpty)
     }
 
     func endFollowUp() {
         followUpTask?.cancel()
         followUpTask = nil
         followUpWait = .reply
+        if !isTurnRunning { endCancel() }
     }
 
     private func fold(
@@ -457,10 +471,10 @@ extension ChatSession {
             isCheckingSignIn = false
             confirmSessionID(into: &effects)
             transcript.endTurn(response.stopReason)
-            // Only a turn that ran to its end is followed by what was typed ahead. The owner then
-            // hears nothing yet: to whoever waits for a notification, the agent is done when the
-            // last queued prompt is.
-            let continues = response.stopReason == .endTurn && !queuedPrompts.isEmpty
+            // Only a turn that ran to its end is followed by what was typed ahead, and not if Stop
+            // was pressed just as it did. The owner then hears nothing yet: to whoever waits for a
+            // notification, the agent is done when the last queued prompt is.
+            let continues = response.stopReason == .endTurn && !isCancelling && !queuedPrompts.isEmpty
             endTurnState(continuesWithQueue: continues, transcript: &transcript)
             if response.stopReason == .cancelled {
                 effects.append(.agent(.turnInterrupted))
@@ -531,10 +545,7 @@ extension ChatSession {
             returnQueueToDraft()
         }
         isTurnRunning = false
-        isCancelling = false
-        isCancelIgnored = false
-        cancelGraceTask?.cancel()
-        cancelGraceTask = nil
+        endCancel()
         runningPrompt = nil
         // A request still open after its turn can never be answered usefully, and the agent may
         // still be waiting on it: it is told, as for a cancel. Questions tied to one of the chat's
@@ -548,6 +559,13 @@ extension ChatSession {
                 for id in unanswered { await client.answerAsCancelled(id) }
             }
         }
+    }
+
+    private func endCancel() {
+        isCancelling = false
+        isCancelIgnored = false
+        cancelGraceTask?.cancel()
+        cancelGraceTask = nil
     }
 
     /// Ends every request and question, subagents' too, for when the agent is gone or let go:

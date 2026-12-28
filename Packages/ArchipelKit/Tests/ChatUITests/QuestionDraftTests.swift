@@ -622,7 +622,7 @@ import Testing
     }
 
     @Test func withADraftTheKeysKeepTheirMeaning() {
-        let typed: (inout ComposerKeyContext) -> Void = { $0.isDraftEmpty = false; $0.canSend = true; $0.isTurnRunning = true }
+        let typed: (inout ComposerKeyContext) -> Void = { $0.isDraftEmpty = false; $0.canSend = true; $0.isAgentReplying = true }
         #expect(action(.digit(1), typed) == .passThrough)
         #expect(action(.space, typed) == .passThrough)
         #expect(action(.left, typed) == .passThrough)
@@ -632,7 +632,7 @@ import Testing
     }
 
     @Test func aCardThatJustOpenedTakesNoAnswerYet() {
-        let fresh: (inout ComposerKeyContext) -> Void = { $0.isAskSettled = false; $0.isTurnRunning = true }
+        let fresh: (inout ComposerKeyContext) -> Void = { $0.isAskSettled = false; $0.isAgentReplying = true }
         #expect(action(.newline(modified: false), fresh) == .swallow)
         #expect(action(.space, fresh) == .swallow)
         #expect(action(.escape, fresh) == .swallow)
@@ -643,7 +643,7 @@ import Testing
     }
 
     @Test func aHeldKeyMovesButDoesNotAnswer() {
-        let held: (inout ComposerKeyContext) -> Void = { $0.isRepeat = true; $0.isTurnRunning = true }
+        let held: (inout ComposerKeyContext) -> Void = { $0.isRepeat = true; $0.isAgentReplying = true }
         #expect(action(.newline(modified: false), held) == .swallow)
         #expect(action(.escape, held) == .swallow)
         #expect(action(.down, held) == .answerQuestion(.down))

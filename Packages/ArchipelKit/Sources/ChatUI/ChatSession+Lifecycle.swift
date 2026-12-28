@@ -261,6 +261,7 @@ extension ChatSession {
         guard isCurrent(launchID) else { return }
         let (servers, skipped) = MCPServer.supported(offered, by: agentCapabilities.mcpCapabilities)
         skippedMCPServers = skipped.compactMap(\.name)
+        var hasRefusedPrompt = true
         do {
             var restored = false
             if let existingID, agentCapabilities.loadSession {
@@ -282,6 +283,9 @@ extension ChatSession {
                     guard isCurrent(launchID) else { return }
                     transcriptBeforeLoad = nil
                     transcript.apply(setup)
+                    if case let .prompt(blocks, source) = pendingRetry {
+                        hasRefusedPrompt = Self.hasRefusedPrompt(blocks, from: source, in: transcript, formerly: previous)
+                    }
                     isHistoryUnavailable = transcript.isMissingBeginning
                     restored = true
                 } catch {
@@ -345,7 +349,7 @@ extension ChatSession {
         emit(effects)
         if case let .prompt(blocks, source) = pendingRetry {
             pendingRetry = nil
-            resubmit(blocks, from: source)
+            resubmit(blocks, from: source, isShown: hasRefusedPrompt)
         }
     }
 
@@ -473,7 +477,7 @@ extension ChatSession {
         isShuttingDown = true
         let client = self.client
         let connection = self.connection
-        let runningSession = isTurnRunning ? agentSessionID : nil
+        let runningSession = isAgentReplying ? agentSessionID : nil
         let closableSession = closingSession && agentCapabilities.sessionCapabilities.close && closeReason == nil
             ? openAgentSessionID
             : nil

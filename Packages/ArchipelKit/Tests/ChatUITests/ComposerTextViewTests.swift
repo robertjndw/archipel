@@ -2,6 +2,7 @@ import AppKit
 @testable import ChatUI
 import SwiftUI
 import Testing
+import TestSupport
 
 /// Hosts the composer's text view in an offscreen window, which is what gives it an undo manager.
 @MainActor
@@ -170,7 +171,17 @@ import Testing
     /// the composer has.
     private func makeComposer(_ draft: Draft, zoom: CGFloat = 1) throws -> (NSWindow, ComposerEditor, ComposerNSTextView) {
         let editor = ComposerEditor()
-        let view = ComposerTextView(
+        let view = composerView(draft, editor: editor, zoom: zoom)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        let host = NSHostingView(rootView: view)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return (window, editor, try #require(editor.textView))
+    }
+
+    private func composerView(_ draft: Draft, editor: ComposerEditor, zoom: CGFloat = 1) -> ComposerTextView {
+        ComposerTextView(
+            draftID: ObjectIdentifier(draft),
             text: Binding(get: { draft.text }, set: { draft.text = $0 }),
             height: .constant(ComposerTextView.lineHeight(zoom: zoom)),
             focusRequests: 0,
@@ -181,11 +192,35 @@ import Testing
             onFiles: { _ in },
             zoom: zoom
         )
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
-        let host = NSHostingView(rootView: view)
-        window.contentView = host
+    }
+
+    private func compose(_ text: String, in textView: NSTextView) {
+        textView.setMarkedText(text, selectedRange: NSRange(location: (text as NSString).length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    @Test func sendingTakesWhatAnInputMethodIsComposingAlong() throws {
+        let draft = Draft("")
+        let (window, editor, textView) = try makeComposer(draft)
+        type("hello ", into: textView)
+        compose("にほん", in: textView)
+        #expect(textView.hasMarkedText())
+        editor.commitMarkedText()
+        #expect(!textView.hasMarkedText())
+        #expect(draft.text == "hello にほん")
+        _ = window
+    }
+
+    @Test func whatIsBeingComposedStaysWithItsChat() async throws {
+        let (first, second) = (Draft(""), Draft("other"))
+        let (window, editor, textView) = try makeComposer(first)
+        type("hello ", into: textView)
+        compose("にほん", in: textView)
+        let host = try #require(window.contentView as? NSHostingView<ComposerTextView>)
+        host.rootView = composerView(second, editor: editor)
         host.layoutSubtreeIfNeeded()
-        return (window, editor, try #require(editor.textView))
+        try await waitUntil("the first chat has its text") { first.text == "hello にほん" }
+        #expect(textView.string == "other")
+        #expect(second.text == "other")
     }
 
     @Test func typingReportsTheTextAndTheCursorTogether() throws {

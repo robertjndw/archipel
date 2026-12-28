@@ -29,7 +29,7 @@ struct SubagentRow: View, Equatable {
     }
 
     private var hasDetails: Bool {
-        status.description != nil || !steps.isEmpty || call.subagentReply != nil
+        status.description != nil || !steps.isEmpty || call.hasTextContent
     }
 
     private var stop: (() -> Void)? {

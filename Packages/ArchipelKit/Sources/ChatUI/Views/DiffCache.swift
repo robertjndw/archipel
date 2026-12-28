@@ -1,3 +1,4 @@
+import ACPKit
 import Foundation
 import Observation
 
@@ -24,8 +25,8 @@ final class DiffCache {
     /// The texts themselves: an edit sent twice, as a permission card and then as a tool call,
     /// is one entry. Equal strings usually share storage, so comparing them is cheap.
     struct Key: Hashable, Sendable {
-        var oldText: String?
-        var newText: String
+        var oldText: HeldText?
+        var newText: HeldText
     }
 
     /// One edit's analysis, nil until it is ready. Observed on its own, so a finished diff only
@@ -45,7 +46,7 @@ final class DiffCache {
     /// How many analyses were started, for tests.
     private(set) var analysesStarted = 0
 
-    init(capacity: Int = 64, analyze: @escaping @Sendable (Key) -> DiffAnalysis = { LineDiff.analysis(old: $0.oldText, new: $0.newText) }) {
+    init(capacity: Int = 64, analyze: @escaping @Sendable (Key) -> DiffAnalysis = { LineDiff.analysis(old: $0.oldText?.load(), new: $0.newText.load() ?? "") }) {
         self.capacity = capacity
         self.analyze = analyze
     }
@@ -73,13 +74,29 @@ final class DiffCache {
         return entry
     }
 
+    /// Lets go of an edit's texts once they are on disk. A view that shows it goes on with the
+    /// analysis it has.
+    func rename(_ old: Key, to new: Key) {
+        if let entry = entries.removeValue(forKey: old) { entries[new] = entry }
+    }
+
     var count: Int { entries.count }
 
     /// For views that are shown without a chat, such as a lone diff in a preview.
     static let fallback = DiffCache()
 }
 
+extension DiffCache.Key {
+    init(oldText: String?, newText: String) {
+        self.init(oldText: oldText.map(HeldText.whole), newText: .whole(newText))
+    }
+}
+
 extension LineDiff {
+    static func analysis(of diff: ToolCallDiff) -> DiffAnalysis {
+        analysis(old: diff.oldText?.load(), new: diff.newText.load() ?? "")
+    }
+
     /// Lines past this are summed up in one line. A view per line is fine for an edit, not for a
     /// whole generated file.
     static let maximumShownLines = 600

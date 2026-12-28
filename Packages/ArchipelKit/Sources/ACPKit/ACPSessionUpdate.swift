@@ -247,6 +247,8 @@ public enum ToolCallContent: Sendable, Hashable, Codable {
     /// A display-only reference to another session, such as a subagent the call started. It
     /// grants no control over that session.
     case session(sessionId: String)
+    /// One of the above that a chat moved to disk. Never comes from an agent.
+    case stored(StoredContent)
     case unknown(JSONValue)
 
     private enum CodingKeys: String, CodingKey {
@@ -277,6 +279,9 @@ public enum ToolCallContent: Sendable, Hashable, Codable {
         if case let .unknown(raw) = self {
             return try raw.encode(to: encoder)
         }
+        if case let .stored(content) = self {
+            return try (content.load() ?? .content(.text(""))).encode(to: encoder)
+        }
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
         case let .content(block):
@@ -293,7 +298,7 @@ public enum ToolCallContent: Sendable, Hashable, Codable {
         case let .session(sessionId):
             try container.encode("session", forKey: .type)
             try container.encode(sessionId, forKey: .sessionId)
-        case .unknown:
+        case .stored, .unknown:
             break
         }
     }
