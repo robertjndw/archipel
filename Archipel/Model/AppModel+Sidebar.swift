@@ -108,19 +108,21 @@ extension AppModel {
         let removed = island.projects.count == 1
             ? String(localized: "Its project is removed from Archipel and its sessions are closed. Nothing is deleted from disk.")
             : String(localized: "Its \(island.projects.count) projects are removed from Archipel and their sessions are closed. Nothing is deleted from disk.")
-        return removed + Self.forgottenArchiveNote(count: island.projects.reduce(0) { $0 + $1.archivedWorktrees.count })
+        return Self.withStopWarning(removed, for: ongoingWork(in: island.projects.flatMap(\.worktrees)))
+            + Self.forgottenArchiveNote(count: island.projects.reduce(0) { $0 + $1.archivedWorktrees.count })
     }
 
     func removalMessage(for project: Project) -> String {
         let sessions = project.worktrees.flatMap(\.sessions)
-        let working = project.worktrees.flatMap(\.attentionIDs).count { activity(for: $0).hasWorkInFlight }
-        let closing = switch working {
-        case 0: sessions.isEmpty ? "" : String(localized: " and its sessions are closed")
-        case 1: String(localized: " and its sessions are closed, including an agent that is still running")
-        default: String(localized: " and its sessions are closed, including \(working) agents that are still running")
-        }
-        return String(localized: "The project is removed from Archipel\(closing). Nothing is deleted from disk.")
+        let removed = sessions.isEmpty
+            ? String(localized: "The project is removed from Archipel. Nothing is deleted from disk.")
+            : String(localized: "The project is removed from Archipel and its sessions are closed. Nothing is deleted from disk.")
+        return Self.withStopWarning(removed, for: ongoingWork(in: project.worktrees))
             + Self.forgottenArchiveNote(count: project.archivedWorktrees.count)
+    }
+
+    private static func withStopWarning(_ message: String, for work: OngoingWork) -> String {
+        [message, work.stopWarning].compactMap(\.self).joined(separator: " ")
     }
 
     /// Archived worktrees live on their project and go with it. What git holds for them stays.

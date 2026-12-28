@@ -79,12 +79,14 @@ struct RemoveMachineSheet: View {
         .task { await countSessions() }
     }
 
-    // Return never removes anything: a destructive button does not take it.
+    // Return never removes anything. SwiftUI gives it to whatever button confirms, a destructive one
+    // included, unless told otherwise.
     @ViewBuilder
     private var confirmButton: some View {
         switch step {
         case .confirming, .removing:
             Button("Remove", role: .destructive, action: remove)
+                .keyboardShortcut(nil)
                 .disabled(step == .removing)
                 .accessibilityIdentifier("settings.remoteMachines.remove.confirm")
         case .connecting:
@@ -94,6 +96,7 @@ struct RemoveMachineSheet: View {
                 store.remove(machine.id)
                 dismiss()
             }
+            .keyboardShortcut(nil)
             .accessibilityIdentifier("settings.remoteMachines.remove.listOnly")
         }
     }

@@ -84,8 +84,8 @@ struct ProjectSettingsSheet: View {
             }
             .formStyle(.grouped)
         }
+        .sheetTitle("\(project.name) Settings")
         .frame(width: SheetLayout.wideWidth, height: 600)
-        .navigationTitle("\(project.name) Settings")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") {

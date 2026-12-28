@@ -18,6 +18,14 @@ struct RemoveWorktreeSheet: View {
     @State private var branchChoice: Bool?
     /// Stands in for the count the store has, in previews of folders that do not exist.
     @State private var previewChangeCount: Int?
+    /// Nil until git has answered.
+    @State private var survey: GitRemovalSurvey?
+    /// Taken when the sheet opens. Finding a command in a shell reads the process table, which
+    /// SwiftUI can't observe: one that exits must not tick the boxes unseen.
+    @State private var work: OngoingWork?
+    /// What the sheet said when the removal began. The worktree has left the sidebar while git
+    /// deletes the folder, and the lines about it would go one by one.
+    @State private var confirmed: (warnings: [String], changeCount: Int?)?
     @State private var isWorking = false
     @State private var failure: String?
     @State private var outcome: AppModel.BranchRemoval?
@@ -26,7 +34,7 @@ struct RemoveWorktreeSheet: View {
         self.worktree = worktree
     }
 
-    private var defaults: WorktreeRemovalDefaults { model.removalDefaults(for: worktree) }
+    private var defaults: WorktreeRemovalDefaults { model.removalDefaults(for: worktree, isBusy: work?.isEmpty != true) }
     private var deleteFolder: Bool { folderChoice ?? defaults.deleteFolder }
     private var deleteBranch: Bool { branchChoice ?? defaults.deleteBranch }
     private var mergedPullRequest: PullRequestBadge? {
@@ -42,23 +50,26 @@ struct RemoveWorktreeSheet: View {
     /// The count the sidebar row shows, from the same state; `loadStatus()` brings it up to date.
     private var changeCount: Int? {
         if let previewChangeCount { return previewChangeCount }
+        if let confirmed { return confirmed.changeCount }
         guard !isMissing else { return nil }
         return model.gitState(for: worktree.id)?.summary?.changedFiles
+    }
+
+    private var isLocked: Bool { deletesFromDisk && survey?.isLocked == true }
+    private var ignoredFiles: String? {
+        guard deletesFromDisk, let survey else { return nil }
+        return AppModel.describe([worktree.id: survey.ignoredFiles], of: [worktree])
     }
 
     /// Removing closes the worktree's sessions and tabs whether or not the folder is deleted.
     private var warnings: [String] {
         var warnings: [String] = []
-        let busy = model.busySessionCount(in: worktree.id)
-        if busy > 0 {
-            warnings.append(busy == 1
-                ? String(localized: "An agent is working in this worktree. Removing it stops that agent.")
-                : String(localized: "\(busy) agents are working in this worktree. Removing it stops them."))
-        }
-        let idle = worktree.sessions.count - busy
+        let work = work ?? OngoingWork()
+        if let stops = work.stopWarning { warnings.append(stops) }
+        let idle = worktree.sessions.count - work.sessions.count
         if idle > 0 {
             // "Other" only reads right after the line about the busy ones.
-            let other = busy > 0 ? String(localized: "other ") : ""
+            let other = work.sessions.isEmpty ? "" : String(localized: "other ")
             warnings.append(idle == 1 ? String(localized: "Its \(other)session is closed too.") : String(localized: "Its \(idle) \(other)sessions are closed too."))
         }
         if deletesFromDisk, worktree.branch == nil {
@@ -88,6 +99,7 @@ struct RemoveWorktreeSheet: View {
                 Label(note, systemImage: "info.circle")
             } else {
                 options
+                let warnings = confirmed?.warnings ?? warnings
                 if !warnings.isEmpty {
                     Section {
                         ForEach(warnings, id: \.self) { warning in
@@ -99,8 +111,8 @@ struct RemoveWorktreeSheet: View {
             }
         }
         .formStyle(.grouped)
+        .sheetTitle(note == nil ? "Remove the worktree \(worktree.displayName)?" : "Removed \(worktree.displayName)")
         .frame(width: SheetLayout.width)
-        .navigationTitle("Remove \(worktree.displayName)")
         .toolbar {
             if note != nil {
                 ToolbarItem(placement: .confirmationAction) {
@@ -129,6 +141,7 @@ struct RemoveWorktreeSheet: View {
         .sheetButtons()
         // Closing mid-removal would lose the outcome, such as a branch that was kept.
         .interactiveDismissDisabled(isWorking)
+        .onChange(of: model.idsAtWork(in: [worktree]), initial: true) { work = model.ongoingWork(in: worktree) }
         .task { await loadStatus() }
     }
 
@@ -170,6 +183,15 @@ struct RemoveWorktreeSheet: View {
                     )
                     .foregroundStyle(.red)
                 }
+                if let ignoredFiles {
+                    Label("Ignored files will be lost: \(ignoredFiles)", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+                if deletesFromDisk, survey?.hasSubmodules == true {
+                    Label("Submodules are deleted too, with any commits in them that aren't pushed", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+                if isLocked { lockRow }
             } footer: {
                 if let failure {
                     SheetFailureLabel(failure)
@@ -186,14 +208,33 @@ struct RemoveWorktreeSheet: View {
         }
     }
 
-    // Return only ever takes the safe path: the default action is dropped once the button deletes.
+    private var lockRow: some View {
+        LabeledContent {
+            Button("Unlock") { Task { await unlock() } }
+                .disabled(isWorking)
+                .accessibilityIdentifier("removeWorktree.unlock")
+        } label: {
+            Label {
+                Text("This worktree is locked, so it can't be deleted")
+                if let reason = survey?.lockReason { Text(verbatim: reason) }
+            } icon: {
+                Image(systemName: "lock")
+            }
+        }
+    }
+
+    // Return only ever takes the safe path. SwiftUI gives it to whatever button confirms, a
+    // destructive one included, unless told otherwise.
     @ViewBuilder
     private var confirmButton: some View {
+        // Read here, so that the button does what the boxes showed when it was drawn.
+        let (deleteFolder, deleteBranch) = (deleteFolder, deleteBranch)
         if deletesFromDisk {
-            Button("Delete", role: .destructive) { Task { await remove() } }
-                .disabled(isWorking)
+            Button("Delete", role: .destructive) { Task { await remove(deletingFolder: deleteFolder, deletingBranch: deleteBranch) } }
+                .keyboardShortcut(nil)
+                .disabled(isWorking || isLocked)
         } else {
-            Button("Remove") { Task { await remove() } }
+            Button("Remove") { Task { await remove(deletingFolder: deleteFolder, deletingBranch: deleteBranch) } }
                 .keyboardShortcut(.defaultAction)
                 .disabled(isWorking)
         }
@@ -215,6 +256,7 @@ struct RemoveWorktreeSheet: View {
         isUnavailable = isMissing && !AppModel.isDeletedWorktree(worktree.path)
         // Without git there is nothing to count, and asking would bring up the system's offer to install it.
         guard !isMissing, model.isGitAvailable else { return }
+        if previewChangeCount == nil { survey = await model.removalSurvey(of: worktree) }
         // The sidebar's answer can be minutes old, and a pull request merged since then changes
         // the defaults.
         await model.gitState(for: worktree.id)?.refresh(GitRefreshRequest(pullRequestAge: Self.pullRequestAge))
@@ -222,19 +264,29 @@ struct RemoveWorktreeSheet: View {
 
     static let pullRequestAge = Duration.seconds(10)
 
-    private func remove() async {
+    private func remove(deletingFolder: Bool, deletingBranch: Bool) async {
         // Pinned: the defaults are read from state that the removal itself takes away.
-        folderChoice = deleteFolder
-        branchChoice = deleteBranch
+        folderChoice = deletingFolder
+        branchChoice = deletingBranch
+        confirmed = (warnings, changeCount)
         isWorking = true
         failure = nil
         defer { isWorking = false }
+        // Delete was pressed before git answered. Only what the user has read may be lost.
+        if deletesFromDisk, survey == nil, let found = await model.removalSurvey(of: worktree) {
+            survey = found
+            guard found == GitRemovalSurvey() else {
+                confirmed = nil
+                return
+            }
+        }
         do {
             let result = try await model.removeWorktree(
                 worktree.id,
                 deleteFolder: deletesFromDisk,
                 deleteBranch: deletesFromDisk && deleteBranch ? worktree.branch : nil,
-                force: lostChanges > 0
+                force: lostChanges > 0,
+                includingSubmodules: survey?.hasSubmodules == true
             )
             switch result {
             case .keptUnmerged, .failed: outcome = result
@@ -242,7 +294,21 @@ struct RemoveWorktreeSheet: View {
             }
         } catch {
             failure = error.localizedDescription
+            confirmed = nil
+            work = model.ongoingWork(in: worktree)
+            // What stood in the way may be something the sheet did not know of yet.
+            await loadStatus()
         }
+    }
+
+    private func unlock() async {
+        failure = nil
+        do {
+            try await model.unlock(worktree)
+        } catch {
+            failure = error.localizedDescription
+        }
+        survey = await model.removalSurvey(of: worktree)
     }
 }
 
@@ -254,12 +320,14 @@ extension RemoveWorktreeSheet {
         deleteFolder: Bool = false,
         deleteBranch: Bool = false,
         changeCount: Int? = nil,
+        survey: GitRemovalSurvey? = nil,
         outcome: AppModel.BranchRemoval? = nil
     ) {
         self.worktree = worktree
         _folderChoice = State(initialValue: deleteFolder)
         _branchChoice = State(initialValue: deleteBranch)
         _previewChangeCount = State(initialValue: changeCount)
+        _survey = State(initialValue: survey)
         _outcome = State(initialValue: outcome)
     }
 }
@@ -277,6 +345,22 @@ extension RemoveWorktreeSheet {
 #Preview("Delete folder, uncommitted changes") {
     RemoveWorktreeSheet(previewing: PreviewFixtures.featureWorktree, deleteFolder: true, changeCount: 7)
         .environment(AppModel.preview())
+}
+
+#Preview("Delete folder, ignored files and submodules") {
+    RemoveWorktreeSheet(
+        previewing: PreviewFixtures.featureWorktree, deleteFolder: true, changeCount: 0,
+        survey: GitRemovalSurvey(hasSubmodules: true, ignoredFiles: [".env.local", "data/dev.sqlite"])
+    )
+    .environment(AppModel.preview())
+}
+
+#Preview("Delete folder, locked") {
+    RemoveWorktreeSheet(
+        previewing: PreviewFixtures.featureWorktree, deleteFolder: true, changeCount: 0,
+        survey: GitRemovalSurvey(isLocked: true, lockReason: "Benchmark is running until Friday")
+    )
+    .environment(AppModel.preview())
 }
 
 #Preview("Folder already gone") {

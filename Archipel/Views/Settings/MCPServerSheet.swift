@@ -101,9 +101,9 @@ struct MCPServerSheet: View {
             }
         }
         .formStyle(.grouped)
+        .sheetTitle(isNew ? "Add Server" : "Edit Server")
         .frame(width: SheetLayout.width)
         .fixedSize(horizontal: false, vertical: true)
-        .navigationTitle(isNew ? "Add Server" : "Edit Server")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }

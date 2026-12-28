@@ -152,7 +152,10 @@ extension AppModel {
     /// Worktrees worth offering in the sidebar: on disk, not tracked yet, not dismissed.
     func suggestedWorktrees(for project: Project) -> [GitWorktreeEntry] {
         Self.untracked(gitWorktrees[project.id] ?? [], in: project)
-            .filter { !project.dismissedWorktreePaths.contains(Project.worktreeKey($0.path)) }
+            .filter {
+                let key = Project.worktreeKey($0.path)
+                return !project.dismissedWorktreePaths.contains(key) && !removingWorktreePaths.contains(key)
+            }
     }
 
     func addExistingWorktrees(_ entries: [GitWorktreeEntry], to project: Project.ID) {

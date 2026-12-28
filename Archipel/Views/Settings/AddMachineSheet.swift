@@ -173,7 +173,7 @@ struct AddMachineSheet: View {
         ZStack {
             switch step {
             case .form:
-                NewMachineForm(attempt: attempt).transition(.opacity)
+                NewMachineForm(attempt: attempt).sheetTitle("Add Machine").transition(.opacity)
             case .connecting, .asking:
                 if let connection = attempt.connection {
                     MachineConnectingSteps(connection: connection, name: attempt.name, secret: $attempt.secret)
@@ -326,9 +326,9 @@ struct EditMachineSheet: View {
             }
         }
         .formStyle(.grouped)
+        .sheetTitle("Edit Machine")
         .frame(width: SheetLayout.width)
         .fixedSize(horizontal: false, vertical: true)
-        .navigationTitle("Edit Machine")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }

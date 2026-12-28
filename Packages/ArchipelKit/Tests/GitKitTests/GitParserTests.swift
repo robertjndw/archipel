@@ -108,7 +108,7 @@ struct GitParserTests {
             GitWorktreeEntry(path: URL(filePath: "/repo/wt with space", directoryHint: .isDirectory), branch: nil, isMain: false),
             GitWorktreeEntry(path: URL(filePath: "/repo/feature", directoryHint: .isDirectory), branch: "feature/x", isMain: false, isLocked: true),
             GitWorktreeEntry(path: URL(filePath: "/repo/gone", directoryHint: .isDirectory), branch: "gone", isMain: false, isPrunable: true),
-            GitWorktreeEntry(path: URL(filePath: "/repo/held", directoryHint: .isDirectory), branch: nil, isMain: false, isLocked: true, isPrunable: true),
+            GitWorktreeEntry(path: URL(filePath: "/repo/held", directoryHint: .isDirectory), branch: nil, isMain: false, isLocked: true, lockReason: "in use by CI", isPrunable: true),
         ])
     }
 }

@@ -157,10 +157,33 @@ final class WorktreeTests: ArchipelUITestCase {
         deleteFolder.click()
         sheet.buttons["Delete"].click()
         assertGone(sidebarWorktree("feature"), "The worktree should leave the sidebar.")
+        assertGone(sheet, "The sheet should close once git is done.")
 
         app.menuBars.menuBarItems["Edit"].click()
         XCTAssertFalse(menuItem("Edit", "Undo").isEnabled, "A deleted folder cannot be brought back by undo.")
         app.typeKey(.escape, modifierFlags: [])
+    }
+
+    func testReturnDoesNotDeleteAWorktreesFolder() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        try launch(with: repository.workspace(linkedWorktrees: [feature]))
+
+        sidebarWorktree("feature").click()
+        chooseMenu("Project", "Remove Worktree…")
+        assertExists(sheet.staticTexts["Remove the worktree feature?"], "The sheet should name what it removes.")
+        let deleteFolder = sheet.switches.element(boundBy: 0)
+        assertExists(deleteFolder, "The sheet should offer to delete the folder.")
+        deleteFolder.click()
+        assertExists(sheet.buttons["Delete"], "With the folder checked the button should say Delete.")
+        app.typeKey(.return, modifierFlags: [])
+
+        // Escape is handled after Return, so by then a removal would have begun.
+        app.typeKey(.escape, modifierFlags: [])
+        assertGone(sheet, "Escape should close the sheet.")
+        XCTAssertTrue(sidebarWorktree("feature").exists, "Return must not remove the worktree.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: feature.path.path), "Return must not delete the folder.")
+        XCTAssertEqual(try repository.worktreePaths, [repository.url.path, feature.path.path])
     }
 
     func testRemovingAWorktreeWithItsFolderAndBranch() throws {
@@ -579,6 +602,24 @@ final class WorktreeTests: ArchipelUITestCase {
         XCTAssertEqual(try repository.worktreePaths, [repository.url.path, feature.path.path])
         waitUntil("nothing is left under refs/archipel") { try repository.git("for-each-ref", "refs/archipel").isEmpty }
         waitUntil("the entry is gone from the saved workspace") { try savedArchivedBranches().isEmpty }
+    }
+
+    func testArchivingAsksBeforeAnIgnoredFileIsLost() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try repository.commit(".gitignore", ".env.local\n", message: "ignore local settings")
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        try FixtureRepository(url: feature.path, home: repository.home).write(".env.local", "KEY=1\n")
+        try launch(with: repository.workspace(linkedWorktrees: [feature]))
+
+        sidebarWorktree("feature").click()
+        chooseMenu("Project", "Archive Worktree")
+        let named = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", ".env.local", ".env.local")).element(boundBy: 0)
+        assertExists(named, "The question should name the file.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: feature.path.path), "Nothing may be deleted before the answer.")
+        dialogButton("Archive Worktree").click()
+
+        assertGone(sidebarWorktree("feature"), "An archived worktree should leave the sidebar.")
+        waitUntil("the folder is deleted") { !FileManager.default.fileExists(atPath: feature.path.path) }
     }
 
     func testUndoBringsBackAnArchivedWorktree() throws {

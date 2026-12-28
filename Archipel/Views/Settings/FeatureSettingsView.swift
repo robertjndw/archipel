@@ -236,8 +236,8 @@ private struct FeatureOptionsSheet: View {
 
     var body: some View {
         feature.options
+            .sheetTitle("\(feature.title) Options")
             .frame(width: SheetLayout.wideWidth, height: 480)
-            .navigationTitle("\(feature.title) Options")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

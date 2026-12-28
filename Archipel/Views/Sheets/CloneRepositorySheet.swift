@@ -59,9 +59,9 @@ struct CloneRepositorySheet: View {
         .animation(reduceMotion ? nil : Motion.disclosure, value: failure != nil)
         .formStyle(.grouped)
         .scrollDisabled(true)
+        .sheetTitle("Clone Repository")
         .frame(width: SheetLayout.wideWidth)
         .fixedSize(horizontal: false, vertical: true)
-        .navigationTitle("Clone Repository")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") {

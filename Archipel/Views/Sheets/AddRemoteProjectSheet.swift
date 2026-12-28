@@ -81,9 +81,9 @@ struct AddRemoteProjectSheet: View {
         ZStack {
             switch step {
             case .machines:
-                machineList.transition(.opacity)
+                machineList.sheetTitle("Add Remote Project").transition(.opacity)
             case .form:
-                NewMachineForm(attempt: attempt).transition(.opacity)
+                NewMachineForm(attempt: attempt).sheetTitle("Add Machine").transition(.opacity)
             case .connecting:
                 connectingStep.transition(.opacity)
             case .failed:
@@ -91,6 +91,7 @@ struct AddRemoteProjectSheet: View {
             case .folders:
                 if let browser, let machine {
                     RemoteFolderBrowserView(browser: browser, machineName: machine.name, reach: reach) { store.connect(machine, from: .sheet) }
+                        .sheetTitle("Add Remote Project")
                         .transition(.opacity)
                 }
             }

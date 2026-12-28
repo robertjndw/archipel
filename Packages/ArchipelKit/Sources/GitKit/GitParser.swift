@@ -84,6 +84,7 @@ enum GitParser {
         var path: String?
         var branch: String?
         var isLocked = false
+        var lockReason: String?
         var isPrunable = false
         var isBare = false
 
@@ -94,6 +95,7 @@ enum GitParser {
                     branch: branch,
                     isMain: isFirst,
                     isLocked: isLocked,
+                    lockReason: lockReason,
                     isPrunable: isPrunable,
                     isBare: isBare
                 ))
@@ -102,6 +104,7 @@ enum GitParser {
             path = nil
             branch = nil
             isLocked = false
+            lockReason = nil
             isPrunable = false
             isBare = false
         }
@@ -114,8 +117,11 @@ enum GitParser {
                 path = value
             } else if let ref = line.dropPrefix("branch ") {
                 branch = ref.hasPrefix("refs/heads/") ? String(ref.dropFirst("refs/heads/".count)) : ref
-            } else if line.elementsEqual("locked".unicodeScalars) || line.dropPrefix("locked ") != nil {
+            } else if line.elementsEqual("locked".unicodeScalars) {
                 isLocked = true
+            } else if let reason = line.dropPrefix("locked ") {
+                isLocked = true
+                lockReason = reason
             } else if line.elementsEqual("prunable".unicodeScalars) || line.dropPrefix("prunable ") != nil {
                 isPrunable = true
             } else if line.elementsEqual("bare".unicodeScalars) {
