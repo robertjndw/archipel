@@ -41,6 +41,11 @@ struct ToolArguments: Sendable {
         }
     }
 
+    init(_ value: JSONValue?, for tool: RemoteTool) throws(ToolFailure) {
+        let known = tool.definition(machine: "", folder: "")["inputSchema"]?["properties"]?.objectValue?.keys
+        try self.init(value, known: Set(known ?? [:].keys))
+    }
+
     func string(_ name: String) throws(ToolFailure) -> String {
         guard let text = try optionalString(name) else { throw ToolFailure("\(name) is missing.") }
         return text
@@ -87,14 +92,16 @@ final class RemoteTools: Sendable {
         background = BackgroundCommands(commands)
     }
 
+    /// The ids of the commands that run in the background, with every change.
+    var backgroundCommands: AsyncStream<[String]> { background.running }
+
     func stop() { background.stopAll() }
 
     /// `onProgress` gets the last line of a running command now and then.
     func call(_ name: String, _ arguments: JSONValue?, onProgress: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> ToolResult {
         guard let tool = RemoteTool(rawValue: name) else { return ToolResult(text: "There is no tool \(ToolText.line(name, limit: 40)).", isError: true) }
         do {
-            let known = tool.definition(machine: "", folder: "")["inputSchema"]?["properties"]?.objectValue?.keys
-            let arguments = try ToolArguments(arguments, known: Set(known ?? [:].keys))
+            let arguments = try ToolArguments(arguments, for: tool)
             switch tool {
             case .bash: return try await bash(arguments, onProgress)
             case .read: return try await read(arguments)
@@ -126,6 +133,56 @@ final class RemoteTools: Sendable {
         return (folder == "/" ? "" : folder) + "/" + text
     }
 
+    /// Whether the call only concerns what is in the project folder, going by the path as it is written.
+    /// Where links lead only the machine knows, and the scripts look at that.
+    func staysInProject(_ tool: RemoteTool, _ arguments: JSONValue?) -> Bool {
+        guard let arguments = try? ToolArguments(arguments, for: tool) else { return false }
+        let place: String?
+        switch tool {
+        case .read, .edit, .write: place = try? path(arguments.string("file_path"))
+        case .glob: place = try? globPlace(arguments).folder
+        case .grep, .list: place = try? path(arguments.optionalString("path") ?? ".")
+        case .taskOutput: return true
+        case .bash, .taskStop: return false
+        }
+        return place.map(isInProject) ?? false
+    }
+
+    private func isInProject(_ path: String) -> Bool {
+        // `~` can be anywhere.
+        path.hasPrefix("/") && Self.parts(path).starts(with: Self.parts(folder))
+    }
+
+    private static func parts(_ path: String) -> [Substring] {
+        path.split(separator: "/").reduce(into: []) { parts, name in
+            switch name {
+            case ".": break
+            case "..": _ = parts.popLast()
+            default: parts.append(name)
+            }
+        }
+    }
+
+    /// Whether an edit is in a place where it could make other programs run something, which Claude's own
+    /// tools ask about in every mode.
+    func touchesProtectedPlace(_ tool: RemoteTool, _ arguments: JSONValue?) -> Bool {
+        guard let path = try? path(ToolArguments(arguments, for: tool).string("file_path")) else { return false }
+        return isProtected(path)
+    }
+
+    private func isProtected(_ path: String) -> Bool {
+        // A worktree can be in `.claude` itself.
+        let names = Self.parts(path).dropFirst(isInProject(path) ? Self.parts(folder).count : 0)
+        return names.contains { name in
+            // A Mac takes `.GIT` for `.git`, and some other letters for those of ASCII, too.
+            ToolScripts.protectedNames.contains(name.lowercased()) || name.hasPrefix(".") && !name.utf8.allSatisfy { $0 < 0x80 }
+        }
+    }
+
+    /// The folder a script must not be led out of by a link, or nothing when the path itself says that it
+    /// leads elsewhere.
+    private func confinement(of path: String) -> String { isInProject(path) ? folder : "" }
+
     private func run(_ script: String, _ arguments: [String], stdin: Data = Data(), limit: Int) async throws -> (status: Int32, stdout: Data, stderr: String) {
         let output = Mutex((stdout: Data(), stderr: Data()))
         let status = try await commands.run(ToolScripts.argv(script, arguments), stdin: stdin) { stream, bytes in
@@ -151,6 +208,8 @@ final class RemoteTools: Sendable {
         case .denied: ToolFailure("Permission denied: \(name)")
         case .unread: ToolFailure("\(name) already exists and has not been read yet. Read it first.")
         case .changed: ToolFailure("\(name) has changed since it was read. Read it again.")
+        case .outside: ToolFailure("\(name) is a link, or behind one, that leads out of the project to \(stderr). Nothing was done. Give that path if you need it.")
+        case .protected: ToolFailure("\(name) is a link, or behind one, that leads to \(stderr), where the user is asked about every change. Nothing was done. Give that path if you need it.")
         case .incomplete: ToolFailure("The content did not arrive completely, so \(name) was left as it was.")
         default: ToolFailure(stderr.isEmpty ? "Failed with exit code \(status): \(name)" : stderr)
         }
@@ -201,7 +260,7 @@ final class RemoteTools: Sendable {
         if Self.imageExtensions.contains((path as NSString).pathExtension.lowercased()) { return try await image(path) }
         let first = max(try arguments.int("offset") ?? 1, 1)
         let count = min(max(try arguments.int("limit") ?? 2000, 1), 2000)
-        let answer = try await run(ToolScripts.read, [path, String(first), String(count), String(Self.readLimit + 1)], limit: Self.readLimit + 1)
+        let answer = try await run(ToolScripts.read, [confinement(of: path), path, String(first), String(count), String(Self.readLimit + 1)], limit: Self.readLimit + 1)
         guard answer.status == 0 else { throw failure(answer.status, answer.stderr, path) }
         var (state, total, content) = try Self.header(answer.stdout)
         guard !content.contains(0) else { throw ToolFailure("\(ToolText.name(Data(path.utf8))) is a binary file. Look at it with a command that knows its format.") }
@@ -323,7 +382,7 @@ final class RemoteTools: Sendable {
     }
 
     private func fetch(_ path: String, limit: Int) async throws -> (state: String, content: Data) {
-        let answer = try await run(ToolScripts.fetch, [path, String(limit)], limit: limit)
+        let answer = try await run(ToolScripts.fetch, [confinement(of: path), path, String(limit)], limit: limit)
         guard answer.status == 0 else { throw failure(answer.status, answer.stderr, path) }
         let (state, _, content) = try Self.header(answer.stdout)
         guard let size = state.split(separator: " ").last.flatMap({ Int($0) }), size <= limit else {
@@ -337,7 +396,7 @@ final class RemoteTools: Sendable {
     private func store(_ content: Data, at path: String, over state: String?) async throws {
         guard content.count <= Self.fileLimit else { throw ToolFailure("The content is larger than \(Self.fileLimit >> 20) MB.") }
         guard !path.hasSuffix("/") else { throw ToolFailure("The path names a folder.") }
-        let answer = try await run(ToolScripts.store, [path, String(content.count), state ?? "absent"], stdin: content, limit: 100)
+        let answer = try await run(ToolScripts.store, [confinement(of: path), path, String(content.count), state ?? "absent", isProtected(path) ? "" : "guarded"], stdin: content, limit: 100)
         guard answer.status == 0 else {
             if answer.status == ToolScripts.Exit.changed.rawValue { seen.withLock { $0[path] = nil } }
             throw failure(answer.status, answer.stderr, path)
@@ -363,7 +422,7 @@ final class RemoteTools: Sendable {
     private func list(_ arguments: ToolArguments) async throws -> ToolResult {
         let path = try path(try arguments.optionalString("path") ?? ".")
         let limit = 1 << 20
-        let answer = try await run(ToolScripts.list, [path], limit: limit)
+        let answer = try await run(ToolScripts.list, [confinement(of: path), path], limit: limit)
         guard answer.status == 0 else { throw failure(answer.status, answer.stderr, path) }
         let entries = answer.stdout.split(separator: 0)
         guard !entries.isEmpty else { return ToolResult(text: "The folder is empty.") }
@@ -382,21 +441,22 @@ final class RemoteTools: Sendable {
 
     /// Relative to `path`. Nil when that is a file.
     private func files(below path: String) async throws -> (names: [Data], isCut: Bool)? {
-        let answer = try await run(ToolScripts.files, [path, String(Self.listLimit)], limit: Self.listLimit)
+        let answer = try await run(ToolScripts.files, [confinement(of: path), path, String(Self.listLimit)], limit: Self.listLimit)
         if answer.status == ToolScripts.Exit.special.rawValue { return nil }
         guard answer.status == 0 else { throw failure(answer.status, answer.stderr, path) }
         let isCut = answer.stdout.count >= Self.listLimit
         var names = answer.stdout.split(separator: 0)
         if isCut { _ = names.popLast() }
-        // During a merge git lists a file once for every side.
-        var known = Set<Data>()
+        // During a merge git lists a file once for every side. A repository inside of this one it lists as
+        // if it were a file, and the script again with a slash.
+        var known = Set(names.filter { $0.last == UInt8(ascii: "/") }.flatMap { [Data($0), Data($0.dropLast())] })
         return (names.compactMap { name in
             let name = Data(name.starts(with: "./".utf8) ? name.dropFirst(2) : name)
             return known.insert(name).inserted ? name : nil
         }, isCut)
     }
 
-    private func glob(_ arguments: ToolArguments) async throws -> ToolResult {
+    private func globPlace(_ arguments: ToolArguments) throws(ToolFailure) -> (folder: String, pattern: String) {
         var pattern = try arguments.string("pattern")
         var folder = try path(try arguments.optionalString("path") ?? ".")
         if pattern.hasPrefix("/") || pattern.hasPrefix("~/") {
@@ -406,6 +466,11 @@ final class RemoteTools: Sendable {
             folder = fixed == [""] ? "/" : fixed.joined(separator: "/")
             pattern = "/" + parts[fixed.count...].joined(separator: "/")
         }
+        return (folder, pattern)
+    }
+
+    private func glob(_ arguments: ToolArguments) async throws -> ToolResult {
+        let (folder, pattern) = try globPlace(arguments)
         guard let glob = Glob(pattern) else { throw ToolFailure("The pattern has too many alternatives.") }
         guard let files = try await files(below: folder) else { throw ToolFailure("\(ToolText.name(Data(folder.utf8))) is a file. Give the folder to search.") }
         var found = files.names.filter { glob.matches(String(decoding: $0, as: UTF8.self)) }
@@ -456,18 +521,20 @@ final class RemoteTools: Sendable {
         }
         options += ["-e", pattern.text]
 
-        var globs: [Glob] = []
+        var globs: [GlobList] = []
         if let text = try arguments.optionalString("glob") {
-            guard let glob = Glob(text) else { throw ToolFailure("The glob has too many alternatives.") }
+            guard let glob = GlobList(text) else { throw ToolFailure("The glob has too many alternatives.") }
             globs.append(glob)
         }
         if let type = try arguments.optionalString("type") {
-            guard let text = FileType.globs[type], let glob = Glob(text) else { throw ToolFailure("The type \(ToolText.line(type, limit: 40)) is not known. Use glob instead.") }
+            guard let text = FileType.globs[type], let glob = GlobList(text) else { throw ToolFailure("The type \(ToolText.line(type, limit: 40)) is not known. Use glob instead.") }
             globs.append(glob)
         }
 
         let limit = 4 << 20
-        guard let (results, folder, isCut) = try await search(place, options, globs, limit: limit) else { return ToolResult(text: "There are no files to search.") }
+        guard let (results, folder, isCut) = try await search(place, options, globs, limit: limit) else {
+            return ToolResult(text: globs.isEmpty ? "There are no files to search." : "No files match the glob or type, so nothing was searched.")
+        }
         let prefix = prefix(for: folder)
         // The last line may then be a part of one. When it is the only one it still is a match.
         let isFull = results.count >= limit
@@ -502,7 +569,7 @@ final class RemoteTools: Sendable {
     ///
     /// The names only come here when they have to be filtered. In a large project they are megabytes,
     /// each way, and Claude searches all the time.
-    private func search(_ place: String, _ options: [String], _ globs: [Glob], limit: Int) async throws -> (results: Data, folder: String, isCut: Bool)? {
+    private func search(_ place: String, _ options: [String], _ globs: [GlobList], limit: Int) async throws -> (results: Data, folder: String, isCut: Bool)? {
         func check(_ answer: (status: Int32, stdout: Data, stderr: String)) throws(ToolFailure) {
             guard answer.status != 0 else { return }
             if answer.status == ToolScripts.Exit.badPattern.rawValue { throw ToolFailure("The pattern was not understood: \(answer.stderr)") }
@@ -510,7 +577,7 @@ final class RemoteTools: Sendable {
         }
         var isFile = false
         if globs.isEmpty {
-            let answer = try await run(ToolScripts.searchAll, [place, String(Self.listLimit), String(limit)] + options, limit: limit)
+            let answer = try await run(ToolScripts.searchAll, [confinement(of: place), place, String(Self.listLimit), String(limit)] + options, limit: limit)
             isFile = answer.status == ToolScripts.Exit.special.rawValue
             if !isFile, answer.status != ToolScripts.Exit.unmerged.rawValue {
                 try check(answer)
@@ -524,6 +591,7 @@ final class RemoteTools: Sendable {
         let folder: String
         var names: [Data]
         var isCut = false
+        var links = ""
         if !isFile, let files = try await files(below: place) {
             folder = place
             isCut = files.isCut
@@ -533,10 +601,11 @@ final class RemoteTools: Sendable {
             let end = place.lastIndex(of: "/")!
             folder = end == place.startIndex ? "/" : String(place[..<end])
             names = [Data(place[place.index(after: end)...].utf8)]
+            links = "all"
         }
         guard !names.isEmpty else { return nil }
         names = names.map { $0 + [0] }
-        let answer = try await run(ToolScripts.search, [folder, String(limit)] + options, stdin: Data(names.joined()), limit: limit)
+        let answer = try await run(ToolScripts.search, [folder, String(limit), links] + options, stdin: Data(names.joined()), limit: limit)
         try check(answer)
         return (answer.stdout, folder, isCut)
     }

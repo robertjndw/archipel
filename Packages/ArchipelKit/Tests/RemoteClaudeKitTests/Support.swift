@@ -11,15 +11,19 @@ import TestSupport
 final class LocalCommands: RemoteCommands {
     private let prefix: [String]
     private let environment: [String: String]
+    private let path: String?
     /// Every program that was started, with its arguments.
     let calls = Mutex<[[String]]>([])
     /// Bytes that went to them.
     let sent = Mutex(0)
 
-    init(prefix: [String] = [], environment: [String: String] = [:]) {
+    init(prefix: [String] = [], environment: [String: String] = [:], path: String? = nil) {
         self.prefix = prefix
+        self.path = path
         self.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/empty", "SHELL": "/bin/zsh", "LANG": "en_US.UTF-8"].merging(environment) { $1 }
     }
+
+    func searchPATH() async -> String? { path }
 
     func run(_ argv: [String], stdin: Data, onOutput: @escaping @Sendable (RemoteCommandStream, Data) async -> Void) async throws -> Int32 {
         calls.withLock { $0.append(argv) }
@@ -95,11 +99,21 @@ final class GroupProcess: Sendable {
             close(input)
         }.start()
 
+        let child = pid.withLock { $0.pid }
+        var status: Int32 = 0
+        var end: ContinuousClock.Instant?
         var open: [(fd: Int32, stream: RemoteCommandStream)] = [(pipes.stdout[0], .stdout), (pipes.stderr[0], .stderr)]
         var buffer = [UInt8](repeating: 0, count: 1 << 16)
         while !open.isEmpty {
+            // Like the helper, which gives output a second once the program itself is over. Something it
+            // left behind can hold on to the pipes for good.
+            if end == nil, waitpid(child, &status, WNOHANG) == child {
+                pid.withLock { $0.pid = 0 }
+                end = .now + .seconds(1)
+            }
+            if let end, end < .now { break }
             var waiting = open.map { pollfd(fd: $0.fd, events: Int16(POLLIN), revents: 0) }
-            poll(&waiting, nfds_t(waiting.count), -1)
+            poll(&waiting, nfds_t(waiting.count), 50)
             for (index, item) in waiting.enumerated().reversed() where item.revents != 0 {
                 let count = Darwin.read(item.fd, &buffer, buffer.count)
                 if count > 0 {
@@ -110,10 +124,11 @@ final class GroupProcess: Sendable {
                 }
             }
         }
-        var status: Int32 = 0
-        let child = pid.withLock { $0.pid }
-        while waitpid(child, &status, 0) < 0, errno == EINTR {}
-        pid.withLock { $0.pid = 0 }
+        for item in open { close(item.fd) }
+        if end == nil {
+            while waitpid(child, &status, 0) < 0, errno == EINTR {}
+            pid.withLock { $0.pid = 0 }
+        }
         return status & 0x7F == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F)
     }
 }

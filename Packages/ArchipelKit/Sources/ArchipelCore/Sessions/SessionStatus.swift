@@ -105,4 +105,11 @@ public enum AgentEvent: Equatable, Sendable {
     /// still has running, or nil when the agent does not say. `reportsBack` means the main
     /// agent will pick up the result, starting a new turn if none is running.
     case subagentFinished(id: String, runningTasks: [String]? = nil, reportsBack: Bool = false)
+
+    /// Adds what the app knows to be running to the list a turn ended with. The agent leaves out what it
+    /// doesn't know of, which would otherwise count as ended.
+    public func listing(_ others: [BackgroundTask]) -> AgentEvent {
+        guard case .turnFinished(let message, let subagents, let tasks?) = self, !others.isEmpty else { return self }
+        return .turnFinished(message: message, subagents: subagents, tasks: tasks + others)
+    }
 }

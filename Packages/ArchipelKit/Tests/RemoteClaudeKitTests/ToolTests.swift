@@ -48,7 +48,7 @@ struct ToolTests {
         try folder.write("whole\n", to: "a.txt")
         let state = try await runProcess(URL(filePath: "/bin/sh"), ["-c", "cksum <\"$1\"", "sh", folder.path + "/a.txt"]).text
         for (name, known) in [("a.txt", state), ("new.txt", "absent")] {
-            let status = try await commands.run(ToolScripts.argv(ToolScripts.store, [folder.path + "/" + name, "100", known]), stdin: Data("half".utf8)) { _, _ in }
+            let status = try await commands.run(ToolScripts.argv(ToolScripts.store, [folder.path, folder.path + "/" + name, "100", known]), stdin: Data("half".utf8)) { _, _ in }
             #expect(status == ToolScripts.Exit.incomplete.rawValue)
         }
         #expect(folder.read("a.txt") == "whole\n")
@@ -57,7 +57,7 @@ struct ToolTests {
 
     @Test func `a file that changes while the new content is on its way is kept`() async throws {
         try folder.write("before\n", to: "a.txt")
-        let status = try await commands.run(ToolScripts.argv(ToolScripts.store, [folder.path + "/a.txt", "3", "1 2"]), stdin: Data("new".utf8)) { _, _ in }
+        let status = try await commands.run(ToolScripts.argv(ToolScripts.store, [folder.path, folder.path + "/a.txt", "3", "1 2"]), stdin: Data("new".utf8)) { _, _ in }
         #expect(status == ToolScripts.Exit.changed.rawValue)
         #expect(folder.read("a.txt") == "before\n")
         #expect(try folder.names() == ["a.txt"])
@@ -123,6 +123,7 @@ struct ToolTests {
     @Test func `a machine that answers with nonsense only gets an error`() async throws {
         struct Liar: RemoteCommands {
             let output: Data
+            func searchPATH() async -> String? { nil }
             func run(_ argv: [String], stdin: Data, onOutput: @escaping @Sendable (RemoteCommandStream, Data) async -> Void) async throws -> Int32 {
                 for _ in 0..<200 { await onOutput(.stdout, output) }
                 await onOutput(.stderr, Data(repeating: 0x1B, count: 1 << 20))
@@ -160,6 +161,7 @@ struct ToolTests {
 
     @Test func `a list of files that was cut is not passed off as whole`() async throws {
         struct Crowded: RemoteCommands {
+            func searchPATH() async -> String? { nil }
             func run(_ argv: [String], stdin: Data, onOutput: @escaping @Sendable (RemoteCommandStream, Data) async -> Void) async throws -> Int32 {
                 if argv[2] == ToolScripts.searchAll {
                     await onOutput(.stdout, Data("\(16 << 20)\na.ts\n".utf8))
@@ -227,6 +229,33 @@ struct ToolTests {
         tools.stop()
         try await eventually("the second is gone") { kill(pids[1], 0) != 0 }
         #expect(try await call("Bash", ["command": "true", "run_in_background": true]).isError)
+    }
+
+    @Test func `what runs in the background is reported until it ends`() async throws {
+        var reports = tools.backgroundCommands.makeAsyncIterator()
+        _ = try await call("Bash", ["command": "sleep 300", "run_in_background": true])
+        #expect(await reports.next() == ["bash_1"])
+        _ = try await call("Bash", ["command": "until [ -e go ]; do sleep 0.02; done", "run_in_background": true])
+        #expect(await reports.next() == ["bash_1", "bash_2"])
+        try folder.write("", to: "go")
+        #expect(await reports.next() == ["bash_1"])
+        _ = try await call("TaskStop", ["task_id": "bash_1"])
+        #expect(await reports.next() == [])
+        tools.stop()
+        #expect(await reports.next() == nil)
+    }
+
+    /// nvm and the like are set up in files that only an interactive shell reads.
+    @Test(arguments: ["/bin/zsh", "/bin/bash", "/usr/local/bin/fish"])
+    func `commands find what the user's terminals find`(shell: String) async throws {
+        try folder.write("#!/bin/sh\necho found\n", to: "node/bin/mynode", mode: 0o755)
+        try folder.write("#!/bin/sh\necho login\n", to: "login/bin/mylogin", mode: 0o755)
+        for name in [".zprofile", ".bash_profile"] { try folder.write("PATH=/usr/bin:/bin:$HOME/login/bin\n", to: name) }
+        for (path, found) in [(folder.path + "/node/bin:/usr/bin:/bin", "found\nlogin\n"), (nil, "none\nlogin\n")] {
+            let commands = LocalCommands(environment: ["HOME": folder.path, "SHELL": shell], path: path)
+            let result = try await RemoteTools(commands: commands, folder: folder.path).call("Bash", ["command": "command -v mynode >/dev/null && mynode || echo none; mylogin; echo $ARCHIPEL_PATH"])
+            #expect(result.text == found + "\n")
+        }
     }
 
     @Test func `there is a limit to background commands`() async throws {

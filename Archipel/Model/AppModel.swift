@@ -2492,6 +2492,8 @@ final class AppModel {
         let effects = hookIntake.receive(message, session: facts)
         syncHookedSessions()
         let id = message.sessionID
+        // What this one does happens on the machine all the same.
+        if message.decoded.event != nil, remoteSessions[id]?.claude != nil { lookSoon(afterReportOf: id) }
         for effect in effects {
             switch effect {
             case .recordUsage(let reading):
@@ -2559,7 +2561,7 @@ final class AppModel {
         var activity = activities[id] ?? SessionActivity()
         let before = activity
         let viewed = isBeingViewed(id)
-        let event = addingUnhandledEnds(to: event, of: id)
+        let event = addingUnhandledEnds(to: event, of: id).listing(remoteSessions[id]?.claudeTasks ?? [])
         activity.apply(event, isBeingViewed: viewed)
         noteTasks(event, for: id, before: before)
         let isOver = if case .backgroundTasksEnded = event { true } else { false }

@@ -48,7 +48,7 @@ struct LaunchTests {
         #expect(command[5...8] == ["--restricted", "--tools", "", "--strict-mcp-config"])
         #expect(command.suffix(4) == ["--permission-mode=manual", "--session-id=0b0f7a3e-1b1c-4a4e-9d39-0a8f3c2f7a11", "--", "--help me"])
         let allowed = try #require(command.firstIndex(of: "--allowedTools"))
-        #expect(command[allowed + 1] == "mcp__remote__Read,mcp__remote__Glob,mcp__remote__Grep,mcp__remote__LS,mcp__remote__TaskOutput")
+        #expect(command[allowed + 1] == "mcp__remote__TaskOutput")
         // An option with several values would otherwise go on.
         #expect(command[allowed + 2].hasPrefix("--"))
         #expect(!launch.arguments.contains { $0.contains("TOKEN") })
@@ -140,6 +140,8 @@ struct LaunchTests {
         let handler = settings["hooks"]?["PermissionRequest"]?[0]?["hooks"]?[0]
         #expect(handler?["command"] == .string(root.path + "/hook"))
         #expect(handler?["args"] == ["event", "claude"])
+        let approval = settings["hooks"]?["PreToolUse"]?[1]
+        #expect(approval?["matcher"] == "mcp__remote__.*" && approval?["hooks"]?[0]?["url"] == "http://127.0.0.1:4711/approval")
         #expect(settings["statusLine"] == nil)
         #expect(variables(launch)["ARCHIPEL_SESSION_ID"] == session.uuidString)
         #expect(variables(launch)["ARCHIPEL_SOCKET"] == root.path + "/hook.sock")

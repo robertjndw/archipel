@@ -15,7 +15,7 @@ struct EnclosureTests {
     init() throws {
         root = try Folder("Enclosure")
         hooks = try HookListener()
-        for name in ["work", "tmp", "home/.claude/sessions", "home/.claude/session-env"] {
+        for name in ["work/.claude", "tmp", "home/.claude/sessions", "home/.claude/session-env"] {
             try FileManager.default.createDirectory(atPath: root.path + "/" + name, withIntermediateDirectories: true)
         }
         for name in [
@@ -28,7 +28,7 @@ struct EnclosureTests {
 
     func run(_ program: String, _ arguments: String..., account: ClaudeAccount = .trial(key: "", port: 1), toolPort: UInt16 = 1, environment: [String: String] = [:]) async throws -> ProcessOutput {
         let enclosure = ClaudeEnclosure(
-            claude: program, home: ClaudeHome(home: root.url.appending(path: "home"), environment: environment), account: account, workingFolder: root.path + "/work",
+            claude: program, home: ClaudeHome(home: root.url.appending(path: "home"), environment: environment), account: account, workingFolder: root.path + "/work", approvals: root.path + "/work/.claude/settings.local.json",
             temporaryFolder: root.path + "/tmp", toolConfiguration: root.path + "/tools.json", toolPort: toolPort, hook: ("/usr/bin/nc", hooks.path)
         )
         let profile = try ClosedSandboxProfile(allowances: enclosure.allowances()).write(to: root.url, name: UUID().uuidString)
@@ -120,11 +120,11 @@ struct EnclosureTests {
     }
 
     @Test func `only what Claude keeps can be written`() async throws {
-        for name in [own + "/new", "tmp/new", "home/.claude/sessions/new", "home/.claude.json", "home/.claude.json.tmp.1.ab", "home/.claude/.credentials.json", "home/.claude/.oauth_refresh.lock"] {
+        for name in [own + "/new", "tmp/new", "work/.claude/settings.local.json", "home/.claude/sessions/new", "home/.claude.json", "home/.claude.json.tmp.1.ab", "home/.claude/.credentials.json", "home/.claude/.oauth_refresh.lock"] {
             #expect(try await run("/usr/bin/touch", root.path + "/" + name).status == 0, "\(name)")
         }
         for name in [
-            "work/new", "work/.claude", "home/new", "home/.claude/settings.json", "home/.claude/new", "home/.claude/projects/-other/new", "tools.json", "claude.sb", "home/.zshrc",
+            "work/new", "work/.claude/new", "work/.claude/settings.json", "home/new", "home/.claude/settings.json", "home/.claude/new", "home/.claude/projects/-other/new", "tools.json", "claude.sb", "home/.zshrc",
             "home/Library/Keychains/login.keychain-db",
         ] { #expect(try await run("/usr/bin/touch", root.path + "/" + name).status != 0, "\(name)") }
         #expect(try await run("/usr/bin/touch", root.path + "/home/Library/Keychains/login.keychain-db", account: .login).status == 0)
