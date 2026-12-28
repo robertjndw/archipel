@@ -105,7 +105,7 @@ struct OrchestratorModelTests {
         """
         let run = try decode(OrchestratorRun.self, json)
         #expect(run.id == id)
-        #expect(run.formatVersion == OrchestratorRun.currentFormatVersion)
+        #expect(run.formatVersion == OrchestratorRun.baseFormatVersion)
         #expect(run.phase == .executing)
         #expect(run.hold == nil)
         #expect(run.revisions.isEmpty && run.reviews.isEmpty && run.agentSessions.isEmpty && run.notes.isEmpty)

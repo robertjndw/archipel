@@ -1,5 +1,6 @@
 import ACPKit
 import Foundation
+import RemoteFolderKit
 
 /// A started agent: the pipe to it, plus what a chat needs from the process behind it.
 public struct ChatAgentConnection: Sendable {
@@ -35,6 +36,7 @@ public struct ChatAgentConnection: Sendable {
     /// Starts `launch` as a child process in `workingDirectory`, with the app's environment plus
     /// the launch's variables.
     public static func spawn(_ launch: ChatLaunch, workingDirectory: String) throws -> ChatAgentConnection {
+        try RemotePath.requireLocal(path: workingDirectory)
         var environment = inheritedEnvironment(ProcessInfo.processInfo.environment)
         environment.merge(launch.environment) { _, launch in launch }
         let transport = try StdioTransport(

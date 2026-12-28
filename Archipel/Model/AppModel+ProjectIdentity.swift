@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import GitKit
+import RemoteFolderKit
 
 extension AppModel {
     func updateProject(_ id: Project.ID, _ change: (inout Project) -> Void) {
@@ -161,6 +162,8 @@ nonisolated enum ProjectIconFinder {
 
     private static func findIcon(in root: URL, remembered: ProjectIconCache.Answer?, usingGit: Bool) async -> Found {
         var found = Found()
+        // Not searched, so that no lasting "nothing found" is remembered for it.
+        guard !root.isRemote else { return found }
         // A remembered file that is gone or no longer an image means the repository changed.
         if case .file(let file) = remembered, let image = thumbnail(of: file) {
             return Found(image: image, file: file)

@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 public enum CloneLocation {
     /// The folder to suggest as the parent of a new clone into `island`.
@@ -10,13 +11,15 @@ public enum CloneLocation {
         worktreesRoot: URL,
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
-        if let explicit = island.cloneDirectory { return directory(explicit) }
+        if let explicit = island.cloneDirectory, !explicit.isRemote { return directory(explicit) }
 
         let homePath = home.standardizedFileURL.path
         let rootPath = worktreesRoot.standardizedFileURL.path
 
         func parents(of projects: [Project]) -> [String] {
             projects.compactMap { project in
+                // Clones go on this Mac, where a folder of another machine has no counterpart.
+                guard !project.folderURL.isRemote else { return nil }
                 let folder = project.folderURL.standardizedFileURL
                 // A worktree-root path is a managed checkout, not somewhere the user keeps repositories.
                 guard !isInside(folder.path, rootPath) else { return nil }

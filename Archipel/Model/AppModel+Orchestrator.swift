@@ -4,6 +4,7 @@ import ArchipelCore
 import ChatUI
 import Foundation
 import GitKit
+import RemoteFolderKit
 
 /// Orchestrator runs: a tab that takes a goal, plans it with an agent and works through the plan in
 /// agent sessions of its own. The run's logic is `RunEngine`; this is what ties one to its tab, to
@@ -121,6 +122,9 @@ extension AppModel {
                 // The run's snapshots go with it. They hold every file the run saw, and nothing
                 // else would ever remove them from the repository.
                 if let root = (try? store.load(id))?.workspaceRoot {
+                    // Nothing else says where they are once the file is gone, and they can't be
+                    // removed on another machine yet.
+                    if root.isRemote { continue }
                     try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: root)
                 }
                 try? store.delete(id)

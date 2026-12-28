@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// Persists each run in its own file, `<root>/<run-id>/run.json`.
 ///
@@ -43,7 +44,9 @@ public struct RunStore: Sendable {
             // Decoding it anyway would drop whatever the newer version added, and the next save
             // would make that loss permanent.
             if version > OrchestratorRun.currentFormatVersion { throw LoadError.newerFormat(version) }
-            return try decoder.decode(OrchestratorRun.self, from: data)
+            var run = try decoder.decode(OrchestratorRun.self, from: data)
+            run.formatVersion = OrchestratorRun.baseFormatVersion
+            return run
         } catch is DecodingError {
             throw LoadError.damaged(backup: try quarantine(url))
         }
@@ -54,6 +57,9 @@ public struct RunStore: Sendable {
     }
 
     public func save(_ run: OrchestratorRun) throws {
+        var run = run
+        // Decided at each save rather than stored, as with the workspace's.
+        if run.workspaceRoot?.isRemote == true { run.formatVersion = max(run.formatVersion, OrchestratorRun.remoteFormatVersion) }
         let dir = directory(for: run.id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Self.makeEncoder().encode(run).write(to: fileURL(for: run.id), options: .atomic)
