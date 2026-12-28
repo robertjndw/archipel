@@ -103,7 +103,7 @@ public struct SubagentRoster: Equatable, Sendable {
                 return left.isEmpty ? nil : left
             }
             forgetGone()
-        case .launched, .sessionStarted, .processExited, .agentLeft:
+        case .launched, .sessionStarted, .startFailed, .processExited, .agentLeft:
             self = SubagentRoster()
         case .turnInterrupted:
             // An interrupt stops the subagents the turn was waiting on, and their stops are not

@@ -62,9 +62,9 @@ public enum RunAttention {
         case .userPaused, .interrupted:
             // The user paused it, or will see it when they come back to it. Neither is news.
             return .idle
-        case .plannerNeedsUser(let question):
-            // While planning this is the planner's turn of the conversation. Mid-run it stops the run.
-            if case .planning = run.phase { return .replied(question) }
+        case .plannerNeedsUser(let question) where run.phase == .planning && !question.isEmpty:
+            // While planning this is the whole of the planner's reply, not always a question.
+            return .waiting(.question, question)
         default:
             break
         }
@@ -82,6 +82,13 @@ public enum RunAttention {
         return String(localized: "\(done) \(done == 1 ? String(localized: "task") : String(localized: "tasks")) done")
     }
 
+    /// The activity of a run that was already over when it was loaded, as read: its end was announced when
+    /// it happened. Nil for any other run, whose state goes through `events`.
+    public static func activity(reopening state: RunAttentionState) -> SessionActivity? {
+        guard case .finished(let message) = state else { return nil }
+        return SessionActivity(status: .finished, lastMessage: message, completedTurn: true)
+    }
+
     /// The events that take a status from `old` to `new`. Empty when nothing changed.
     public static func events(from old: RunAttentionState, to new: RunAttentionState) -> [AgentEvent] {
         guard old != new else { return [] }
@@ -91,8 +98,8 @@ public enum RunAttention {
         case .waiting(let reason, let message):
             return [.attentionRequested(reason, message: message)]
         case .replied(let message), .finished(let message):
-            // Only a result that follows work is marked unread, so one that arrives from rest,
-            // as a run restored at launch does, is told as work that just ended.
+            // Only a result that follows work is marked unread, so one that arrives from rest is told
+            // as work that just ended.
             return old == .working ? [.turnFinished(message: message)] : [.promptSubmitted, .turnFinished(message: message)]
         case .idle:
             switch old {

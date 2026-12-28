@@ -107,6 +107,12 @@ extension AppModel {
             let entry = makeEntry(for: run, in: worktree)
             orchestrator.add(entry, for: id)
             entry.engine.relaunched()
+            // Before the first look at its attention, to which everything is news.
+            let state = attention(of: entry)
+            if let activity = RunAttention.activity(reopening: state) {
+                entry.attention = state
+                restoreEnded(id, as: activity)
+            }
         } catch RunStore.LoadError.missing {
             orchestrator.markUnavailable(id, reason: String(localized: "This run's file is gone."))
         } catch RunStore.LoadError.newerFormat {

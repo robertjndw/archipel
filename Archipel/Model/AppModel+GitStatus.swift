@@ -151,10 +151,10 @@ extension AppModel {
             showsPullRequests: settings.showsPullRequests,
             showsMessages: settings.showsAgentMessagesInSidebar
         )
-        let pressing = mostPressing(of: worktree.attentionIDs, activities: activities)
-        let activity = pressing.flatMap { activities[$0] }
+        let subject = rowSubject(of: worktree.attentionIDs, activities: activities)
+        let activity = subject.flatMap { activities[$0] }
         var line = AttentionLines.Display.raw
-        if let pressing, let activity { line = attentionLineDisplay(for: pressing, activity: activity) }
+        if let subject, let activity { line = attentionLineDisplay(for: subject, activity: activity) }
         return WorktreeRowContent(
             worktree: worktree,
             activity: activity,

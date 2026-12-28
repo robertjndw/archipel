@@ -29,7 +29,11 @@ extension ChatSession {
     public func retry(afterSignIn: Bool = false) async {
         guard let configuration, hasStarted, !isShuttingDown else { return }
         switch phase {
-        case .failed, .ended: break
+        case .failed(let failure):
+            // The request to sign in stays up until a start works.
+            if case .signInRequired = failure.reason { break }
+            emit(.agent(.launched))
+        case .ended: break
         case .starting, .ready: return
         }
         isCheckingSignIn = afterSignIn
@@ -76,21 +80,23 @@ extension ChatSession {
         if step == .signingIn {
             cancelSignIn()
         } else {
-            abandonStart(message: String(localized: "Starting \(agentName) was canceled."))
+            abandonStart(message: String(localized: "Starting \(agentName) was canceled."), reason: .canceled)
         }
     }
 
     /// Gives up on the start under way: whatever it was waiting for is cancelled or fails, since
     /// the agent is stopped, and the chat shows a failure with Try Again. The start's own code
     /// finds itself out of date after its await and returns without reporting anything.
-    func abandonStart(message: String) {
+    func abandonStart(message: String, reason: ChatFailure.Reason = .couldNotStart) {
         let details = stderrTail()
         generation += 1
         signInAttempt += 1
         startTask?.cancel()
         startTask = nil
         discardClient()
-        fail(.couldNotStart(agentName: agentName, message: message, details: details))
+        var failure = ChatFailure.couldNotStart(agentName: agentName, message: message, details: details)
+        failure.reason = reason
+        fail(failure)
     }
 
     /// Gives the agent `limit` to answer `request`, a step of the start. When it does not, the

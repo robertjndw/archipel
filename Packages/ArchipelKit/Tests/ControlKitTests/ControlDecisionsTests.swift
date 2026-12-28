@@ -13,6 +13,7 @@ import Testing
         #expect(State(SessionActivity(status: .needsAttention(.permission))) == .needsInput)
         #expect(State(SessionActivity(status: .finished)) == .idle)
         #expect(State(SessionActivity(status: .exited(code: 0))) == .exited)
+        #expect(State(SessionActivity(status: .exited(code: 1))) == .failed)
     }
 
     @Test func aWorkingSubagentKeepsTheSessionWorking() {

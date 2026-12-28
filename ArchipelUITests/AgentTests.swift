@@ -62,7 +62,7 @@ final class AgentTests: ArchipelUITestCase {
         }
 
         try sendHook(["hook_event_name": "Stop", "session_id": conversation, "last_assistant_message": "Done."], hook: hook, launch: launch)
-        waitUntil("the finished turn is unread") { self.agentsStatus == "1 unread" }
+        waitUntil("the finished turn is unread") { self.agentsStatus == "1 finished" }
         // Drawn as a dot, which is no image to the accessibility tree.
         assertExists(mainWindow.descendants(matching: .any)["Finished, unread"].firstMatch, "The sidebar row should show that a result is there.")
 

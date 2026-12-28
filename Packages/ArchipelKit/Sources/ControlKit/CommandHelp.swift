@@ -103,8 +103,8 @@ public enum CommandHelp {
 
         Lists the sessions of the current worktree, of the one named by --worktree, or of every
         worktree with --all, with each one's state: not-started, starting, working, needs-input,
-        failed, idle or exited. A session is failed when its last turn ended in an error, and
-        working for as long as something it started still runs in the background.
+        failed, idle or exited. A session is failed when its last turn or its process ended in an
+        error, and working for as long as something it started still runs in the background.
 
           --worktree <worktree>   A worktree's id, path, branch or name
           --all                   Every worktree (not together with --worktree)

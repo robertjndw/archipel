@@ -37,6 +37,13 @@ struct HeldNotificationsTests {
         #expect(summary.text == "1 agent finished, 1 stopped by an error")
     }
 
+    @Test func aCrashIsCountedAsAnError() throws {
+        var held = HeldNotifications()
+        held.hold(a.id)
+        let summary = try #require(held.summary(activities: [a.id: SessionActivity(status: .exited(code: 1), unread: true)]))
+        #expect(summary.text == "1 stopped by an error")
+    }
+
     @Test func aSessionWithWorkLeftRunningIsNotCountedAsFinished() {
         var held = HeldNotifications()
         held.hold(a.id)
@@ -53,7 +60,7 @@ struct HeldNotificationsTests {
         held.hold(a.id)
         #expect(held.sessionIDs == [b.id, a.id])
         let summary = try #require(held.summary(activities: [
-            a.id: SessionActivity(status: .exited(code: 1), unread: true),
+            a.id: SessionActivity(status: .exited(code: 0), unread: true),
             b.id: SessionActivity(status: .finished, unread: true),
         ]))
         #expect(summary.sessionID == a.id)

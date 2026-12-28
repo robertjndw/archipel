@@ -171,8 +171,12 @@ private struct SwitcherCard: View {
         .contentShape(.rect(cornerRadius: SwitcherMetrics.cardRadius))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(label.title))
-        .accessibilityValue(Text(label.place))
+        .accessibilityValue(label.spokenState)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        // The keyboard stays in the pane underneath, so VoiceOver would not follow the selection.
+        .onChange(of: isSelected, initial: true) {
+            if isSelected { CommandPaletteModel.announce("\(label.title), \(label.spokenState)") }
+        }
     }
 
     private struct Label {
@@ -185,6 +189,11 @@ private struct SwitcherCard: View {
         /// The file a file or diff tab is about, for the placeholder's Finder icon.
         var file: URL?
         var isDiff = false
+
+        var spokenState: String {
+            [activity?.statusDescription, isDirty ? String(localized: "Unsaved changes") : nil, place.isEmpty ? nil : place]
+                .compactMap(\.self).joined(separator: ", ")
+        }
     }
 
     /// The same names and symbols the tab row uses, so a card is recognizable as its tab.

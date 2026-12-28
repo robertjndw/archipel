@@ -679,6 +679,7 @@ private struct TabButtonContent: View, Equatable {
         let tasks = label.activity?.backgroundTasks ?? 0
         let subagents = label.activity?.subagents.count ?? 0
         return [
+            label.activity?.statusDescription,
             label.isChat ? SessionInterface.acp.title : label.kindName,
             label.isBoundedBySession ? Boundary.boundedDescription : nil,
             tasks > 0 ? BackgroundTaskBadge.description(tasks) : nil,

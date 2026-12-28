@@ -84,7 +84,7 @@ final class NeedsMeTests: ArchipelUITestCase {
             try sendHook(["hook_event_name": "PermissionRequest", "session_id": conversation, "tool_name": "Bash"],
                          hook: hookHelper.path, sessionID: session.id.uuidString, socket: hookSocket)
         }
-        waitUntil("both requests have arrived") { self.filterButton.value as? String == "Off, 2 waiting" }
+        waitUntil("both requests have arrived") { self.filterButton.value as? String == "Off, 2 waiting for you" }
 
         // Turning the filter on jumps to one of the waiting worktrees, which one is not the point here.
         filterButton.click()

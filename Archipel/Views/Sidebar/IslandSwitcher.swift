@@ -362,10 +362,10 @@ private struct IslandButton: View {
 }
 
 /// What is going on inside an island, as a dot on the corner of its icon: orange while something
-/// waits for you, green for a result you have not seen, the colors the sidebar uses for the same
-/// states. No count: at this size a number covers the icon, and the tooltip, VoiceOver and the Dock
-/// badge carry it. The ring is cut out in the surface's color so the dot sits on the icon instead of
-/// running into its strokes.
+/// waits for you, red for a failure, green for a result you have not seen, the colors the sidebar uses
+/// for the same states. No count: at this size a number covers the icon, and the tooltip, VoiceOver
+/// and the Dock badge carry it. The ring is cut out in the surface's color so the dot sits on the
+/// icon instead of running into its strokes.
 struct StatusDot: View {
     let summary: AttentionSummary
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -374,15 +374,11 @@ struct StatusDot: View {
     var body: some View {
         ZStack {
             if let color {
-                // A square for waiting when color alone must not tell the two states apart.
-                let shape = differentiateWithoutColor && isWaiting
-                    ? AnyShape(.rect(cornerRadius: 1.5))
-                    : AnyShape(.circle)
-                shape
+                StatusDotShape(state: summary.next, differs: differentiateWithoutColor)
                     .fill(color)
                     .frame(width: 6, height: 6)
                     .background {
-                        shape
+                        StatusDotShape(state: summary.next, differs: differentiateWithoutColor)
                             .fill(Chrome.windowSurface)
                             .padding(-1.5)
                     }
@@ -393,14 +389,38 @@ struct StatusDot: View {
         .accessibilityHidden(true)
     }
 
-    private var isWaiting: Bool { summary.needsAttention > 0 }
-
     /// Not `dominant`: the dot has no way to say "working", and an unread result should not go
     /// unmarked because something else is still running.
     private var color: Color? {
-        if isWaiting { return StatusPulse.needsInput.color }
-        if summary.failed > 0 { return StatusPulse.failed.color }
-        return summary.unread > 0 ? StatusPulse.finished.color : nil
+        switch summary.next {
+        case .needsUser: StatusPulse.needsInput.color
+        case .failed: StatusPulse.failed.color
+        case .unread: StatusPulse.finished.color
+        case .working, nil: nil
+        }
+    }
+}
+
+/// A circle, or a shape for each state when color alone must not tell them apart: a square for waiting
+/// and a triangle for a failure.
+struct StatusDotShape: Shape {
+    let state: SessionActivity.Attention?
+    let differs: Bool
+
+    nonisolated func path(in rect: CGRect) -> Path {
+        switch state {
+        case .needsUser where differs:
+            return Path(roundedRect: rect, cornerRadius: 1.5)
+        case .failed where differs:
+            return Path { path in
+                path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+                path.closeSubpath()
+            }
+        default:
+            return Path(ellipseIn: rect)
+        }
     }
 }
 
@@ -730,6 +750,23 @@ private func previewIslandSwitchers() -> some View {
         previewIslandSwitchers()
             .environment(\.colorScheme, .dark)
     }
+}
+
+#Preview("Status Dots") {
+    Grid(horizontalSpacing: 20, verticalSpacing: 12) {
+        GridRow {
+            ForEach(["Waiting", "Error", "Finished"], id: \.self) { Text($0).font(.caption) }
+        }
+        ForEach([false, true], id: \.self) { differs in
+            GridRow {
+                StatusDotShape(state: .needsUser, differs: differs).fill(StatusPulse.needsInput.color).frame(width: 6, height: 6)
+                StatusDotShape(state: .failed, differs: differs).fill(StatusPulse.failed.color).frame(width: 6, height: 6)
+                StatusDotShape(state: .unread, differs: differs).fill(StatusPulse.finished.color).frame(width: 6, height: 6)
+            }
+        }
+    }
+    .scaleEffect(2)
+    .frame(width: 360, height: 140)
 }
 
 #Preview("New Island") {

@@ -292,6 +292,15 @@ struct StatusPulseTests {
         #expect(pulse(&activity, .turnFinished(message: nil, subagents: [], tasks: []), at: 4) == .finished)
     }
 
+    @Test func aStartThatFailsAgainGlowsAgainOnceTheFirstWasSeen() {
+        var activity = SessionActivity(status: .starting)
+        #expect(pulse(&activity, .startFailed(message: "Can't Start Claude Code")) == .failed)
+        #expect(pulse(&activity, .startFailed(message: "Can't Start Claude Code"), at: 1) == nil)
+        activity.markViewed()
+        #expect(pulse(&activity, .startFailed(message: "Can't Start Claude Code"), at: 2) == .failed)
+        #expect(pulse(&activity, .sessionStarted, at: 3) == nil)
+    }
+
     @Test func aTeammateAtWorkHoldsTheResult() {
         var activity = working(subagents: ["mate"])
         let team = [BackgroundTask(id: "t", kind: .standing)]

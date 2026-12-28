@@ -58,6 +58,9 @@ running. It starts another turn when that work ends. Until then the session keep
 showing progress, and the "Finished" notification comes after the last turn. If you stop
 the work yourself, the turn counts as finished shortly after.
 
+The notification is about one session, so it comes even while another one in the same worktree
+is still working. The worktree's row lights up once all of them are done.
+
 Servers are an exception, since they never end. A background command counts as a server
 when it listens on a port and looks like one, for example `npm run dev`. A file watcher
 does not, so a session with one running keeps showing progress. Any other command, such as
@@ -72,7 +75,8 @@ machine can't be read, so there the `Interrupt` hook reports it. Claude has that
 turn you stop there keeps showing as working until the next one ends.
 
 If a turn ends in an error such as a rate limit, the session shows a red warning and the
-notification says "Stopped by an error".
+notification says "Stopped by an error". A process that crashes and a chat that can't start count
+as errors too.
 
 Codex has no hook for errors, so they are read from its session log, once its hooks are
 trusted and only on this Mac. It doesn't report background tasks. A Claude you start in a

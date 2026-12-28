@@ -8,21 +8,27 @@ extension SessionActivity {
     public enum Attention: Comparable, Sendable {
         /// Blocked on an answer.
         case needsUser
-        /// The last turn failed and the user hasn't looked yet.
+        /// The last turn failed, or the process crashed, and the user hasn't looked yet.
         case failed
         /// Starting up, in the middle of a turn, or waiting on what it left running in the background.
         case working
-        /// Something the user has not looked at: a finished turn, an exit, a bell. Only once the
+        /// Something the user has not looked at: a finished turn, a clean exit, a bell. Only once the
         /// session is no longer working, the way a result's glow waits for the worktree to settle.
         case unread
     }
 
     public var attention: Attention? {
         if needsUser { return .needsUser }
-        if failedTurn, unread { return .failed }
+        if hasFailed, unread { return .failed }
         if showsProgress { return .working }
         if unread { return .unread }
         return nil
+    }
+
+    /// The process ended in an error, or the last turn did if it still runs.
+    public var hasFailed: Bool {
+        if case .exited(let code) = status { return code != 0 }
+        return failedTurn
     }
 
     /// What the jump to the next session lands on and the "Needs Me" filter lists. Only the jump
@@ -76,12 +82,22 @@ public struct AttentionSummary: Equatable, Sendable {
         case working
     }
 
+    /// The kind of session `nextSessionNeedingAttention` lands on, nil when there is none to go to.
+    public var next: SessionActivity.Attention? {
+        if needsAttention > 0 { return .needsUser }
+        if failed > 0 { return .failed }
+        return unread > 0 ? .unread : nil
+    }
+
+    /// The number on the Dock icon: only what is blocked until the user answers.
+    public var dockBadge: Int { needsAttention }
+
     /// For VoiceOver; empty when there is nothing to report.
     public var accessibilityDescription: String {
         var parts: [String] = []
         if needsAttention > 0 { parts.append(String(localized: "\(needsAttention) waiting for you")) }
         if failed > 0 { parts.append(String(localized: "\(failed) stopped by an error")) }
-        if unread > 0 { parts.append(String(localized: "\(unread) unread")) }
+        if unread > 0 { parts.append(String(localized: "\(unread) finished")) }
         if working > 0 { parts.append(working == 1 ? String(localized: "1 agent working") : String(localized: "\(working) agents working")) }
         return parts.joined(separator: ", ")
     }
@@ -136,6 +152,14 @@ public func mostPressing(of ids: [UUID], activities: [Session.ID: SessionActivit
         if best.map({ attention < $0.attention }) ?? true { best = (id, attention) }
     }
     return best?.id
+}
+
+/// Whose state a worktree's row shows. An only session has no row of its own, so the worktree's keeps
+/// showing how its last turn ended after it was read.
+public func rowSubject(of ids: [UUID], activities: [Session.ID: SessionActivity]) -> UUID? {
+    if let id = mostPressing(of: ids, activities: activities) { return id }
+    guard ids.count == 1, activities[ids[0]]?.statusDescription != nil else { return nil }
+    return ids[0]
 }
 
 /// Walks sessions and runs in sidebar order starting after `current`, wrapping around (and ending

@@ -125,6 +125,13 @@ extension Worktree {
         sessions.map(\.id) + orchestratorRunIDs
     }
 
+    /// The same in the order of the tab bars.
+    var attentionIDsInTabOrder: [UUID] {
+        let shown = panes.flatMap(\.tabs).compactMap(\.content.statusID)
+        // As in `sessionsInTabOrder`.
+        return shown + sessions.map(\.id).filter { !shown.contains($0) }
+    }
+
     mutating func addSession(_ session: Session, pane paneID: Pane.ID?, select selects: Bool = true) {
         sessions.append(session)
         let p = paneID.flatMap(paneIndex(id:)) ?? focusedPaneIndex ?? 0

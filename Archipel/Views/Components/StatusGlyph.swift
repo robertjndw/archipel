@@ -2,33 +2,11 @@ import ArchipelCore
 import SwiftUI
 import UISupport
 
-extension SessionStatus {
-    /// How a session's state is worded wherever it is spelled out: tooltips, the peek, notifications.
-    var label: String {
-        switch self {
-        case .notStarted: String(localized: "Not running")
-        case .starting: String(localized: "Starting")
-        case .working: String(localized: "Working")
-        case .needsAttention(.permission): String(localized: "Needs your approval")
-        case .needsAttention: String(localized: "Waiting for you")
-        case .finished: String(localized: "Finished")
-        case .exited(let code): code == 0 ? String(localized: "Ended") : String(localized: "Exited with code \(code)")
-        }
-    }
-}
-
-extension SessionActivity {
-    /// Like `status.label`, but a finished turn can also have failed or still have work running.
-    var label: String {
-        guard status == .finished else { return status.label }
-        if failedTurn, !showsProgress { return String(localized: "Stopped by an error") }
-        return showsProgress ? SessionStatus.working.label : status.label
-    }
-}
-
 /// The trailing indicator on a session row.
 struct StatusGlyph: View {
     let activity: SessionActivity
+    /// The counts of what runs in the background are shown next to it, and VoiceOver reads them there.
+    var isBesideBadges = false
 
     /// Whether the glyph for `activity` is a spinner: the same test that counts a session as
     /// working in the status bar and the menu bar, so a spinner never disagrees with those counts.
@@ -51,7 +29,7 @@ struct StatusGlyph: View {
                 }
                 OrbitIndicator()
                     .controlSize(.small)
-                    .accessibilityLabel(label)
+                    .accessibilityLabel(isBesideBadges ? SessionStatus.working.label : label)
                     .help(label)
             } else {
                 settled
@@ -61,6 +39,8 @@ struct StatusGlyph: View {
         // Opacity only: scaling a spinner by a fractional amount crashes AppKit's layout, see `statusGlowLanding`.
         .transition(.opacity)
     }
+
+    private var description: String { activity.statusDescription ?? "" }
 
     @ViewBuilder
     private var settled: some View {
@@ -81,20 +61,20 @@ struct StatusGlyph: View {
                 Circle()
                     .fill(StatusPulse.finished.color)
                     .frame(width: 8, height: 8)
-                    .accessibilityLabel("Finished, unread")
-                    .help("Finished, unread")
+                    .accessibilityLabel(description)
+                    .help(description)
             } else if activity.completedTurn {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.tertiary)
-                    .accessibilityLabel("Finished")
-                    .help("Finished")
+                    .accessibilityLabel(description)
+                    .help(description)
             }
         case .exited(let code):
             Image(systemName: code == 0 ? "stop.circle" : "exclamationmark.triangle.fill")
                 .foregroundStyle(code == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.red))
-                .accessibilityLabel(code == 0 ? "Ended" : "Exited with an error")
-                .help(activity.status.label)
+                .accessibilityLabel(description)
+                .help(description)
         case .notStarted, .starting, .working:
             // Nothing for a session that has not started yet: that is the normal state of most
             // of them, and a glyph on every one of them says nothing. Selecting it starts it.

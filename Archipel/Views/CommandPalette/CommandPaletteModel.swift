@@ -462,6 +462,10 @@ struct PaletteRow: Identifiable {
     let activity: SessionActivity?
     let shortcutHint: String?
     var refocusesTab = true
+    /// Everything the row shows but the shortcut, for VoiceOver.
+    var spokenLabel: String {
+        [title, activity?.statusDescription, subtitle, trailingText].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: ", ")
+    }
     /// Quiet text at the trailing edge, such as when a conversation last changed.
     var trailingText: String? = nil
     var accessibilityIdentifier = "palette.row"
@@ -622,7 +626,7 @@ final class CommandPaletteModel {
         if self.mode == .archive { leaveArchive() }
         self.app = app
         self.commands = commands
-        destinations = app.workspace.destinationEntries()
+        destinations = app.workspace.destinationEntries(runTitle: app.runTitle)
         self.mode = mode
         query = ""
         selection = 0
@@ -774,9 +778,10 @@ final class CommandPaletteModel {
             var rest: [PaletteRow] = []
             for entry in destinations.prefix(Self.destinationLimit) {
                 let row = row(for: entry, matches: nil, app: app)
-                if case .session(let id) = entry.destination, app.activity(for: id).needsUser {
+                switch entry.destination {
+                case .session(let id) where app.activity(for: id).needsUser, .run(let id) where app.activity(for: id).needsUser:
                     attention.append(row)
-                } else {
+                default:
                     rest.append(row)
                 }
             }
@@ -840,6 +845,12 @@ final class CommandPaletteModel {
             symbol = (app.effectiveAgent(for: sessionID)?.adapter ?? ShellAdapter()).symbolName
             activity = app.activity(for: sessionID)
             perform = { [weak self] in self?.window?.select(session: sessionID) }
+        case .run(let runID):
+            id = "run:\(runID)"
+            symbol = OrchestratorTab.symbolName
+            activity = app.activity(for: runID)
+            // Finds the tab of a run as well.
+            perform = { [weak self] in self?.window?.select(session: runID) }
         }
         return PaletteRow(
             id: id,

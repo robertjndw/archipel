@@ -101,7 +101,7 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   to get notifications, with Reply, again.
 - The bell in the sidebar header (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>U</kbd>) narrows the
   sidebar to the worktrees that need you, from every island, and jumps to the next
-  one. It gets a dot when something is waiting.
+  one. It gets a dot when something is waiting, stopped by an error or has finished.
 - Claude sessions show how many subagents they are running.
 
 ## Reviewing and committing

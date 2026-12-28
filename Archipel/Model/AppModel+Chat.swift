@@ -186,9 +186,8 @@ extension AppModel {
                 // Starting after a sign-in is what answers it, and `apply` would leave a request
                 // in place when the session starts.
                 resolveAttention(of: id, to: .finished)
-            } else {
-                apply(event, to: id)
             }
+            apply(event, to: id)
             // The chat's agent writes the same logs as the CLI.
             switch event {
             case .turnFinished, .turnFailed, .turnInterrupted: if !isRemote { refreshUsage(of: session.agent.adapter) }
@@ -228,11 +227,10 @@ extension AppModel {
             break
 
         case .failed(let failure):
-            if case .signInRequired = failure.reason {
-                apply(.attentionRequested(.question, message: failure.title), to: id)
+            if let event = failure.statusEvent {
+                apply(event, to: id)
             } else {
-                // The chat shows what went wrong and offers to try again. Exited would refuse the
-                // events of that retry, and starting would spin in the sidebar for good.
+                // The user canceled the start. Leaving it at starting would spin in the sidebar for good.
                 resolveAttention(of: id, to: .notStarted)
             }
         }
