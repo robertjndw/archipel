@@ -6,10 +6,13 @@ public struct MachinePrograms: Equatable, Sendable {
     /// Adapter ids. A shell is always among them.
     public var agents: Set<String>
     public var hasGit: Bool
+    /// Nil when there is no Claude, or it did not say.
+    public var claudeVersion: String?
 
-    public init(agents: Set<String>, hasGit: Bool) {
+    public init(agents: Set<String>, hasGit: Bool, claudeVersion: String? = nil) {
         self.agents = agents
         self.hasGit = hasGit
+        self.claudeVersion = claudeVersion
     }
 }
 
@@ -31,13 +34,24 @@ public struct AgentAvailability: Equatable, Sendable {
 }
 
 extension AgentRegistry {
-    /// Looks for the agents, and git, the way a session there would find them. One round trip.
+    /// Looks for the agents, and git, the way a session there would find them. One round trip, and
+    /// another to ask Claude for its version, which decides what its settings may name.
     public func programs(on machine: UUID) async throws -> MachinePrograms {
         let agents = adapters.filter { !($0 is ShellAdapter) }
         let found = try await RemoteLoginShell.locate(["git"] + agents.map(\.executableName), on: machine).programs
         return MachinePrograms(
             agents: Set(agents.filter { found[$0.executableName] != nil }.map(\.id)).union(adapters.filter { $0 is ShellAdapter }.map(\.id)),
-            hasGit: found["git"] != nil
+            hasGit: found["git"] != nil,
+            claudeVersion: found["claude"] == nil ? nil : await claudeVersion(on: machine)
         )
+    }
+
+    private func claudeVersion(on machine: UUID) async -> String? {
+        let command = RemoteCommand(RemoteLoginShell.pipedArgv(["claude", "--version"]), environment: ["TERM": "dumb"], timeout: .seconds(10))
+        guard let output = try? await RemoteCommandRunners.run(command, on: machine), output.status == 0,
+              let version = String(decoding: output.stdout, as: UTF8.self).split(whereSeparator: \.isWhitespace).first,
+              version.wholeMatch(of: /\d+(\.\d+)+/) != nil
+        else { return nil }
+        return String(version)
     }
 }

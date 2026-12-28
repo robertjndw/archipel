@@ -58,6 +58,13 @@ struct StatusPulseTests {
         let done = SessionActivity(status: .finished, unread: true, completedTurn: true)
         var activity = working()
         #expect(pulse(&activity, .turnInterrupted, siblings: [done]) == nil)
+        // The same with a request on screen, and for an agent that quits in the middle of a turn.
+        for event in [AgentEvent.turnInterrupted, .agentLeft] {
+            for status in [SessionStatus.working, .needsAttention(.permission)] {
+                var activity = SessionActivity(status: status)
+                #expect(pulse(&activity, event, siblings: [done]) == nil)
+            }
+        }
     }
 
     @Test func aStoppedTurnReleasesTheResultItHeldBack() {

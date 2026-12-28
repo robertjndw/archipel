@@ -133,10 +133,7 @@ public struct HookIntake: Sendable {
         if decoded.conversationMayHaveChanged { effects.append(.checkConversation) }
         // An agent that has only started has no conversation on disk yet, and
         // resuming that id would fail. Wait for proof of a first turn.
-        let hasConversation = switch decoded.event {
-        case .promptSubmitted, .activity, .backgroundTaskStarted, .attentionRequested, .attentionReminder, .attentionPrepared, .turnFinished, .turnFailed: true
-        default: false
-        }
+        let hasConversation = Self.isOfMainConversation(decoded.event)
         // The workspace file outlives this check, and the id becomes a word on the agent's
         // command line at the next resume.
         if hasConversation, let agentSessionID = decoded.agentSessionID, session.agentSessionID != agentSessionID,
@@ -152,6 +149,15 @@ public struct HookIntake: Sendable {
             effects.append(.usageMayHaveChanged(agent: session.agent))
         }
         return effects
+    }
+
+    /// Whether the event is the main agent at work on a conversation.
+    public static func isOfMainConversation(_ event: AgentEvent?) -> Bool {
+        switch event {
+        case .promptSubmitted, .activity, .toolFinished, .backgroundTaskStarted, .attentionRequested, .attentionReminder, .attentionPrepared,
+             .turnFinished, .turnFailed: true
+        default: false
+        }
     }
 
     /// Whether `reading` holds numbers its agent learned since `previous`. An agent keeps the limits

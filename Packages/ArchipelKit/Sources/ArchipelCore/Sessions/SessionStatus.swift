@@ -40,11 +40,15 @@ public enum AgentEvent: Equatable, Sendable {
     case promptSubmitted
     /// Tool use or other proof that the agent is busy.
     case activity
+    /// A tool call of the main agent ended. Calls run side by side, so this only answers a request
+    /// for that very call. `call` is what `attentionRequested` would have said to ask for it.
+    case toolFinished(call: String)
     /// `subagent` is the id of the subagent that asked, or nil when the main agent did.
     /// `isPartial` says the message leaves out some of what is being asked, so reading it is not
     /// enough to decide on the request. `request` is the agent's id for it, from an agent that can be
-    /// answered by id.
-    case attentionRequested(AttentionReason, message: String?, subagent: String? = nil, isPartial: Bool = false, request: String? = nil)
+    /// answered by id. `namesCall` is false when the message is not about a tool call that will be
+    /// reported by the same words once it ends.
+    case attentionRequested(AttentionReason, message: String?, subagent: String? = nil, isPartial: Bool = false, request: String? = nil, namesCall: Bool = true)
     /// Nothing waits for an answer any more, and no turn is running that would go on with one. A
     /// request answered during a turn is followed by `activity` instead.
     case attentionSettled
@@ -61,8 +65,9 @@ public enum AgentEvent: Equatable, Sendable {
     /// `subagents` are the ids of those still running when the turn ends, and `tasks` the shells,
     /// workflows and the like the agent left running. Either is nil when the agent does not say.
     case turnFinished(message: String?, subagents: [String]? = nil, tasks: [BackgroundTask]? = nil)
-    /// The main agent started a background task. Also counts as `activity`.
-    case backgroundTaskStarted(BackgroundTask)
+    /// The main agent started a background task, with a call that ended by doing so; see
+    /// `toolFinished`. Without one it counts as `activity`.
+    case backgroundTaskStarted(BackgroundTask, call: String? = nil)
     /// The turn ended in an error, such as a rate limit, and the agent is back at its prompt.
     /// `message` is the error text.
     case turnFailed(message: String?)
@@ -87,8 +92,9 @@ public enum AgentEvent: Equatable, Sendable {
     /// Claude started a subagent. Ids are Claude's `agent_id`.
     case subagentStarted(id: String)
     /// A hook fired from inside a subagent, such as one of its tool calls. `startedTask` is the id
-    /// of the shell or the like that call left running in the background, if it did.
-    case subagentActivity(id: String, startedTask: String? = nil)
+    /// of the shell or the like that call left running in the background, if it did. `finishedCall`
+    /// is set when the call ended, as in `toolFinished`.
+    case subagentActivity(id: String, startedTask: String? = nil, finishedCall: String? = nil)
     /// The subagent stopped responding. That is not always its end: one that stops while a task
     /// it started is still running is only waiting for it, and Claude resumes it under the same
     /// id when the task ends. `runningTasks` are the ids of the shells and the like the session

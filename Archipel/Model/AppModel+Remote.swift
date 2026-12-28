@@ -75,10 +75,14 @@ extension AppModel {
 
     /// Asks the machine which agents it has. Without an answer the last one stays.
     func refreshAgentAvailability(on id: Machine.ID) {
-        Task {
-            guard let programs = try? await agentRegistry.programs(on: id), agentAvailability.onMachines[id] != programs else { return }
-            agentAvailability.onMachines[id] = programs
-        }
+        Task { await askForPrograms(on: id) }
+    }
+
+    @discardableResult
+    private func askForPrograms(on id: Machine.ID) async -> MachinePrograms? {
+        guard let programs = try? await agentRegistry.programs(on: id) else { return nil }
+        if agentAvailability.onMachines[id] != programs { agentAvailability.onMachines[id] = programs }
+        return programs
     }
 
     /// The machine is reached at another address from now on, or was added again. Either way over a
@@ -276,8 +280,9 @@ extension AppModel {
             apply(.launched, to: id)
             apply(.sessionStarted, to: id)
             if let reason = last?.asks {
-                // Partial, so that nobody approves from a notification what they can't see in full.
-                apply(.attentionRequested(reason, message: last?.message, isPartial: true), to: id)
+                // Partial, so that nobody approves from a notification what they can't see in full. And
+                // what was saved does not say whether the message names a call.
+                apply(.attentionRequested(reason, message: last?.message, isPartial: true, namesCall: false), to: id)
             } else if last?.isWorking == true {
                 apply(.activity, to: id)
             }
@@ -290,7 +295,13 @@ extension AppModel {
             }
             return known
         }
-        let command = try remoteCommand(for: session, system: system, at: place)
+        // Only right after connecting is there no answer yet.
+        var claudeVersion: String?
+        if session.agent == .claude {
+            let known = agentAvailability.onMachines[place.machine]
+            claudeVersion = if let known { known.claudeVersion } else { await askForPrograms(on: place.machine)?.claudeVersion }
+        }
+        let command = try remoteCommand(for: session, system: system, at: place, agentVersion: claudeVersion)
         try Task.checkCancellation()
         // Saved before it exists over there. If the answer gets lost, the next try finds it by this.
         let started = UUID().uuidString.lowercased()
@@ -325,7 +336,7 @@ extension AppModel {
         }
     }
 
-    private func remoteCommand(for session: Session, system: RemoteSystem, at place: RemotePath) throws -> LaunchCommand {
+    private func remoteCommand(for session: Session, system: RemoteSystem, at place: RemotePath, agentVersion: String?) throws -> LaunchCommand {
         // Without its hook program an agent still runs. The path then names nothing, and hooks that
         // can't be started do no harm.
         guard let home = RemotePath(machine: place.machine, absolutePath: system.home),
@@ -338,7 +349,7 @@ extension AppModel {
             branch: workspace.worktree(containing: session.id)?.branch
         )
         func context(_ agentSessionID: String?) -> LaunchContext {
-            LaunchContext(archipelSessionID: session.id, agentSessionID: agentSessionID, onMachine: hook, home: home)
+            LaunchContext(archipelSessionID: session.id, agentSessionID: agentSessionID, onMachine: hook, home: home, agentVersion: agentVersion)
         }
         if let script = scriptSessions[session.id] {
             return ScriptLaunch.command(script: script.command, context: context(nil), worktree: location)

@@ -41,8 +41,8 @@ struct ClaudeTranscript: TranscriptReader {
         "[Request interrupted by user for tool use]",
     ]
 
-    /// Claude runs no hook when the user stops a turn, but it does write a line of its own to the
-    /// transcript. Its `uuid` is the interruption's id.
+    /// Claude only has a hook for a stopped turn in newer versions, but every version writes a line of
+    /// its own to the transcript. Its `uuid` is the interruption's id.
     static func interruption(inTail data: Data) -> TranscriptInterruption? {
         // Newest first. A read can start mid-line; that line fails to parse and is skipped.
         for line in data.split(separator: UInt8(ascii: "\n")).reversed() {

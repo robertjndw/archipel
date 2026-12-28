@@ -8,6 +8,33 @@ public enum PromptKey: Equatable, Sendable {
     case character(Character)
 }
 
+/// What a key the user presses in an agent's terminal can do to the prompt that is up.
+public enum PromptKeyEffect: Equatable, Sendable {
+    case answers
+    case dismisses
+    /// Moves the cursor, or only covers the prompt, as Control-O does in Claude. A prompt that is not
+    /// on the screen after such a key can still be waiting.
+    case none
+
+    /// `characters` are those of the key without its modifiers, Shift aside.
+    public init(characters: String?, hasControl: Bool, hasOption: Bool) {
+        guard let key = characters?.unicodeScalars.first, !hasOption else {
+            self = .none
+            return
+        }
+        switch key {
+        case "\u{1B}": self = .dismisses
+        case "c" where hasControl: self = .dismisses
+        case _ where hasControl: self = .none
+        // Return, Enter on the number pad, and Shift-Tab, which accepts all edits in Claude.
+        case "\r", "\u{3}", "\u{19}": self = .answers
+        // Where AppKit puts the arrow and function keys.
+        case "\u{F700}"..."\u{F8FF}": self = .none
+        default: self = key.properties.generalCategory == .control ? .none : .answers
+        }
+    }
+}
+
 /// The yes/no approval menu Claude Code or Codex draws when it wants permission, read back from
 /// the terminal screen so an answer is only typed when that menu is really what the agent shows.
 ///
@@ -70,12 +97,20 @@ public struct ApprovalPrompt: Equatable, Sendable {
         scanTrailingMenu(in: screen)?.options
     }
 
+    /// Whether `menu`, which was up before, has left the screen. The same rows without a cursor still
+    /// count as up, since the cursor can be on a button below them. Other rows without one are a list
+    /// the agent wrote, which moves to the bottom of the screen when the menu goes.
+    public static func hasLeft(_ menu: [Option], screen: String) -> Bool {
+        guard let options = scanTrailingMenu(in: screen, needsCursor: false)?.options else { return true }
+        return !options.contains(where: \.isFocused) && options.map(\.label) != menu.map(\.label)
+    }
+
     private struct Scan {
         var options: [Option]
         var hasStrayText: Bool
     }
 
-    private static func scanTrailingMenu(in screen: String) -> Scan? {
+    private static func scanTrailingMenu(in screen: String, needsCursor: Bool = true) -> Scan? {
         var menu: [Option] = []
         // The raw text of the last row so far, its wrapped lines joined; parsed once it is complete
         // so a shortcut hint that wrapped to the next line is still found at the end.
@@ -130,7 +165,7 @@ public struct ApprovalPrompt: Equatable, Sendable {
         }
         closeRow()
         guard menu.count >= 2, linesSinceMenu <= maximumLinesBelowMenu,
-              menu.contains(where: \.isFocused)
+              !needsCursor || menu.contains(where: \.isFocused)
         else { return nil }
         return Scan(options: menu, hasStrayText: hasStrayText)
     }

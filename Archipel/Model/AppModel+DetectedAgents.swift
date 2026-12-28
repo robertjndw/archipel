@@ -208,7 +208,11 @@ extension AppModel {
             var accepted = false
             updateRuntimeAgent(id) { accepted = $0.hookEvent(kind: agent, agentSessionID: message.agentSessionID, sender: sender) }
             guard accepted else { return }
-            if let path = message.decoded.transcriptPath { noteTranscript(path, for: id) }
+            if let path = message.decoded.transcriptPath {
+                interruptionWatches[id, default: InterruptionWatch()].transcriptPath = path
+                noteTranscript(path, for: id)
+            }
+            if HookIntake.isOfMainConversation(event) { interruptionWatches[id, default: InterruptionWatch()].lastEventAt = .now }
             if let sender { updateRuntimeAgent(id) { $0.attach(sender) } }
             // The conversation id is not saved. The session is a shell, and resuming the
             // conversation on the next launch would start the agent where the user asked for a shell.

@@ -42,6 +42,37 @@ struct ApprovalPromptTests {
        4. No, keep planning
     """
 
+    @Test func aMenuStaysUpWhileItsRowsOrACursorAreThere() throws {
+        let menu = try #require(ApprovalPrompt.trailingMenu(in: Self.claudeBash))
+        // The next prompt counts as well: its own hook reports it.
+        for screen in [Self.claudeBash, Self.codexCommand, Self.claudePlan] { #expect(!ApprovalPrompt.hasLeft(menu, screen: screen)) }
+        // The cursor went to the button under the choices.
+        let choices = try #require(ApprovalPrompt.trailingMenu(in: "❯ 1. Tests\n  2. Docs\n\n  Submit\n"))
+        #expect(!ApprovalPrompt.hasLeft(choices, screen: "  1. Tests\n  2. Docs\n\n❯ Submit\n"))
+    }
+
+    @Test(arguments: ["", "1. Add the parser\n2. Add tests\n\n"])
+    func aMenuHasLeftWhateverTheAgentListedAbove(list: String) throws {
+        let menu = try #require(ApprovalPrompt.trailingMenu(in: list + Self.claudeBash))
+        #expect(ApprovalPrompt.hasLeft(menu, screen: list + "● Bash(npm test)\n  ⎿  Running…\n\n✻ Working… (3s)\n\n❯ \n  esc to interrupt\n"))
+    }
+
+    @Test func onlySomeKeysCanAnswerAPrompt() {
+        func effect(_ characters: String?, control: Bool = false, option: Bool = false) -> PromptKeyEffect {
+            PromptKeyEffect(characters: characters, hasControl: control, hasOption: option)
+        }
+        // The last two are Enter on the number pad and Shift-Tab.
+        for key in ["1", "y", "Y", "\r", "\u{3}", "\u{19}"] { #expect(effect(key) == .answers, "\(key.debugDescription)") }
+        #expect(effect("\u{1B}") == .dismisses)
+        #expect(effect("c", control: true) == .dismisses)
+        // Claude's transcript and Codex's full screen view cover the prompt.
+        #expect(effect("o", control: true) == .none)
+        #expect(effect("A", control: true) == .none)
+        #expect(effect("y", option: true) == .none)
+        // Up, F1, Tab, Delete, and a dead key.
+        for key in ["\u{F700}", "\u{F704}", "\t", "\u{7F}", "", nil] { #expect(effect(key) == .none, "\(key.debugDescription)") }
+    }
+
     @Test func claudeAllowsWithTheDigitOfPlainYes() throws {
         let prompt = try #require(ApprovalPrompt.parse(screen: Self.claudeBash))
         #expect(prompt.options.map(\.number) == [1, 2, 3])

@@ -2369,9 +2369,14 @@ final class AppModel {
         guard let reason = agent.adapter.attentionReason(forTerminalNotification: body) else { return }
         // With hooks the approval was described already, and the notification only says that
         // the user is asked about it.
-        let event: AgentEvent = hooked && reason == .permission
-            ? .attentionConfirmed(reason, message: body)
-            : .attentionRequested(reason, message: body)
+        let event: AgentEvent = if hooked, reason == .permission {
+            .attentionConfirmed(reason, message: body)
+        } else if activity(for: id).pendingRequest.map({ $0.reason == reason && $0.summary == nil }) == true {
+            // Its cleared progress already showed that it asks something, and this says what.
+            .attentionReminder(reason, message: body)
+        } else {
+            .attentionRequested(reason, message: body)
+        }
         apply(event, to: id)
     }
 
@@ -2657,6 +2662,16 @@ final class AppModel {
         if activity.status != before.status { sessionStatusChanged(id, from: before.status, to: activity.status) }
     }
 
+    /// See `SessionActivity.promptLeftScreen(isDismissal:)`.
+    func promptLeftScreen(of id: Session.ID, isDismissal: Bool) {
+        guard let before = activities[id] else { return }
+        var activity = before
+        activity.promptLeftScreen(isDismissal: isDismissal)
+        store(activity, replacing: before, of: id)
+        notifier.clear(sessionID: id)
+        if activity.status != before.status { sessionStatusChanged(id, from: before.status, to: activity.status) }
+    }
+
     /// Independent of the banner settings: it is its own opt-in. Held back while sharing the screen
     /// for the same reason banners are.
     private func bounceDock() {
@@ -2737,13 +2752,17 @@ final class AppModel {
                 self.setActiveWindow(window.id)
             }
             // Runs on every key press. Skip the view walk when nothing is unread or waiting, unless
-            // the key is the one that sends a prompt off.
+            // the key is the one that sends a prompt off or stops a turn.
             let submits = Self.submitsInput(event)
-            if let self, submits || self.activities.values.contains(where: { $0.unread || $0.needsUser }),
+            let effect = Self.promptKeyEffect(of: event)
+            let interrupts = effect == .dismisses
+            if let self, submits || interrupts || self.activities.values.contains(where: { $0.unread || $0.needsUser }),
                let responder = event.window?.firstResponder as? NSView,
                let id = self.terminals.first(where: { responder.isDescendant(of: $0.value.view) })?.key {
                 self.acknowledge(id)
                 if submits { self.noteSubmittedInput(to: id) }
+                if interrupts { self.checkForInterruptionSoon(id) }
+                if let effect { self.checkForAnswerSoon(id, after: effect) }
             }
             return event
         }
@@ -2760,6 +2779,16 @@ final class AppModel {
     /// shortcut of the app or of Ghostty.
     private static func submitsInput(_ event: NSEvent) -> Bool {
         (event.keyCode == 36 || event.keyCode == 76) && !event.modifierFlags.contains(.command)
+    }
+
+    /// Nil with Command, which never reaches the agent. A key that dismisses a prompt also stops a turn.
+    private static func promptKeyEffect(of event: NSEvent) -> PromptKeyEffect? {
+        guard !event.modifierFlags.contains(.command) else { return nil }
+        return PromptKeyEffect(
+            characters: event.charactersIgnoringModifiers,
+            hasControl: event.modifierFlags.contains(.control),
+            hasOption: event.modifierFlags.contains(.option)
+        )
     }
 
     /// An agent whose hooks do not report its turns never says that one began. What the user sends

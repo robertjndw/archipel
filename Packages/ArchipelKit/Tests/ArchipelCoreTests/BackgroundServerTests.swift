@@ -15,6 +15,21 @@ struct BackgroundServerTests {
         #expect(!BackgroundServer.isServer(command: command))
     }
 
+    static let unnamedServers = ["python app.py", "go run .", "cargo run", "bin/rails s", "dotnet run", "php -S localhost:8000", "node index.js", "./gradlew bootRun", "make run"]
+
+    @Test(arguments: unnamedServers)
+    func aCommandThatKeepsAPortOpenServes(command: String) {
+        #expect(BackgroundServer.canServe(command: command))
+        #expect(!BackgroundServer.isServer(command: command, openFor: 30))
+        #expect(BackgroundServer.isServer(command: command, openFor: 60))
+    }
+
+    @Test(arguments: ["npx playwright test", "python train.py", "torchrun train.py", "jupyter nbconvert --execute nb.ipynb", "npm start & npx playwright test"])
+    func aJobIsNoServerHoweverLongItsPortIsOpen(command: String) {
+        #expect(!BackgroundServer.canServe(command: command))
+        #expect(!BackgroundServer.isServer(command: command, openFor: 3600))
+    }
+
     private func entry(_ pid: Int32, parent: Int32) -> ProcessEntry {
         ProcessEntry(identity: ProcessIdentity(pid: pid, startTime: 0), parentPID: parent, unixSessionID: 1)
     }

@@ -55,8 +55,24 @@ struct CodexHookDecodingTests {
     @Test func toolUseIsActivity() throws {
         for name in ["PreToolUse", "PostToolUse"] {
             let result = try decodeHooks(#"{\#(common), "hook_event_name": "\#(name)", "turn_id": "t1", "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "u1"}"#)
-            #expect(result.event == .activity)
+            #expect(result.event == (name == "PreToolUse" ? .activity : .toolFinished(call: "Bash: ls")))
         }
+    }
+
+    /// Codex hands a subagent its instructions through the hooks of a prompt.
+    @Test func aSubagentsPromptIsNotTheUsers() throws {
+        let result = try decodeHooks(#"{\#(common), "hook_event_name": "UserPromptSubmit", "agent_id": "a1", "agent_type": "worker", "prompt": "Look for callers"}"#)
+        #expect(result.event == .subagentActivity(id: "a1"))
+        #expect(result.prompt == nil)
+        #expect(result.transcriptPath == nil)
+        #expect(try decodeHooks(#"{\#(common), "hook_event_name": "SessionStart", "agent_id": "a1"}"#).event == .subagentActivity(id: "a1"))
+        #expect(try decodeHooks(#"{\#(common), "hook_event_name": "Stop", "agent_id": "a1"}"#).event == .subagentFinished(id: "a1"))
+    }
+
+    @Test func anInterruptionEndsTheTurn() throws {
+        let result = try decodeHooks(#"{\#(common), "hook_event_name": "Interrupt", "turn_id": "t1"}"#)
+        #expect(result.event == .turnInterrupted)
+        #expect(result.transcriptPath == "/t.jsonl")
     }
 
     @Test func permissionRequestNamesTheTool() throws {

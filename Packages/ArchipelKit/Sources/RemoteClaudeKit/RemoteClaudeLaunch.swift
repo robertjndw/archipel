@@ -269,10 +269,11 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         ]]]
     }
 
-    /// The events of `ClaudeAdapter.hookEvents`, which has the reasons for each.
+    /// The events of `ClaudeAdapter.hookEvents`, which has the reasons for each. Interrupt is among
+    /// them because `VerifiedClaude.minimumVersion` has it.
     private static let hookEvents = [
-        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
-        "Notification", "Stop", "StopFailure", "SessionEnd", "SubagentStart", "SubagentStop",
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
+        "Notification", "Stop", "StopFailure", "SessionEnd", "SubagentStart", "SubagentStop", "Interrupt",
     ]
 
     private static func settings(hook: String?, toolPort: UInt16) -> String {

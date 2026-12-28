@@ -2,7 +2,7 @@ import AgentKit
 import ArchipelCore
 import Foundation
 
-/// What is known about the turns of one session that the user may have interrupted.
+/// What is known about the turns of one session that may have ended without a hook saying so.
 struct InterruptionWatch {
     /// When the main agent's hooks last reported something.
     var lastEventAt: Date?
@@ -12,6 +12,7 @@ struct InterruptionWatch {
     /// A cue came in while `check` was running, too late for the looks it had left to be sure
     /// of seeing what the cue was about.
     var cueDuringCheck = false
+    var promptCheck: PromptCheck?
     /// Where the agent writes the conversation, from the first hook or status line that says so.
     /// Kept apart from the context window, which is unknown until the first reply.
     var transcriptPath: String?
@@ -20,11 +21,21 @@ struct InterruptionWatch {
     var lastLook: (path: String, stamp: TranscriptStamp)?
 }
 
-/// Claude runs no hook when the user stops a turn with Esc or dismisses a permission prompt, so
-/// nothing would ever take the session out of "working" or "waiting for you": Stay Awake stays on,
-/// quitting asks, and the worktree's other results are held back. Claude does end the conversation
-/// on a line of its own in the transcript then, and it redraws its status line, retitles the
-/// terminal and clears its progress around that moment. Those are the cue to read the transcript.
+/// A look at the terminal shortly after a key was pressed while a prompt was up.
+struct PromptCheck {
+    /// The prompt's choices before the first key.
+    var menu: [ApprovalPrompt.Option]
+    /// One of the keys was Esc or Control-C.
+    var isDismissal: Bool
+    var task: Task<Void, Never>
+}
+
+/// No hook that can be relied on runs when the user stops a turn with Esc or dismisses a permission
+/// prompt, nor when a turn of Codex ends in an error, so nothing would ever take the session out of
+/// "working" or "waiting for you": Stay Awake stays on, quitting asks, and the worktree's other
+/// results are held back. Both agents do write how the turn ended to their transcript then, and they
+/// redraw the status line, retitle the terminal or clear its progress around that moment. Those, and
+/// the key that stops a turn, are the cue to read the transcript.
 /// Nothing is polled: the only timer is the few seconds of looks that follow a cue. And a turn
 /// is never given up on for being quiet, since a long tool call writes no such line.
 extension AppModel {
@@ -68,11 +79,54 @@ extension AppModel {
     }
 
     func forgetInterruptions(of id: Session.ID) {
-        interruptionWatches.removeValue(forKey: id)?.check?.cancel()
+        let watch = interruptionWatches.removeValue(forKey: id)
+        watch?.check?.cancel()
+        watch?.promptCheck?.task.cancel()
     }
 
-    /// Only an agent the app launched, with a transcript the app can read: its hooks and status
-    /// line are what tell the app where the transcript is.
+    /// Agents redraw within a frame or two of a key. A prompt that follows the answered one may take
+    /// longer, but its own hook announces it.
+    private static let promptCheckDelay: Duration = .milliseconds(500)
+    /// From another machine the new screen first has to get here.
+    private static let remotePromptCheckDelay: Duration = .seconds(1)
+
+    /// The user pressed a key in the session's terminal. No hook says that a request was approved:
+    /// the next one comes when the command has ended, which can be a long build. So the screen is read
+    /// before the first and after the last of a row of keys, to see whether the prompt is gone. One
+    /// that could not be made out before the key says nothing by not being there after it.
+    func checkForAnswerSoon(_ id: Session.ID, after key: PromptKeyEffect) {
+        let running = interruptionWatches[id]?.promptCheck
+        running?.task.cancel()
+        interruptionWatches[id]?.promptCheck = nil
+        guard key != .none, isAskingInTerminal(id), let terminal = terminals[id],
+              let menu = running?.menu ?? terminal.readActiveScreenText().flatMap(ApprovalPrompt.trailingMenu)
+        else { return }
+        // Esc drops the turn, and the text typed right after it doesn't bring it back.
+        let isDismissal = key == .dismisses || running?.isDismissal == true
+        let delay = terminal.isRemote ? Self.remotePromptCheckDelay : Self.promptCheckDelay
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.interruptionWatches[id]?.promptCheck = nil
+            guard self.isAskingInTerminal(id), self.terminals[id] === terminal, let screen = terminal.readActiveScreenText(),
+                  ApprovalPrompt.hasLeft(menu, screen: screen)
+            else { return }
+            self.promptLeftScreen(of: id, isDismissal: isDismissal)
+            // A denial can end the turn, which only the transcript says.
+            self.checkForInterruptionSoon(id)
+        }
+        interruptionWatches[id, default: InterruptionWatch()].promptCheck = PromptCheck(menu: menu, isDismissal: isDismissal, task: task)
+    }
+
+    /// Only for an agent that draws its approvals as a menu the app can read. Without hooks, looking
+    /// at the request already counts as dealing with it.
+    private func isAskingInTerminal(_ id: Session.ID) -> Bool {
+        guard activity(for: id).status == .needsAttention(.permission), chats[id] == nil, let agent = effectiveAgent(for: id) else { return false }
+        return agent.reportsLifecycleThroughHooks && agent.adapter.capabilities.answersApprovalsInTerminal
+    }
+
+    /// Only an agent with a transcript the app can read: its hooks and status line are what tell the
+    /// app where the transcript is.
     private func mayBeInterrupted(_ id: Session.ID) -> Bool {
         guard transcriptReader(for: id) != nil, interruptionWatches[id]?.transcriptPath != nil else { return false }
         return activity(for: id).status.isMidTurn
@@ -100,7 +154,7 @@ extension AppModel {
               found.date >= lastEvent.addingTimeInterval(-Self.interruptionTolerance)
         else { return false }
         interruptionWatches[id, default: InterruptionWatch()].handledID = found.id
-        apply(.turnInterrupted, to: id)
+        apply(found.event, to: id)
         return true
     }
 }

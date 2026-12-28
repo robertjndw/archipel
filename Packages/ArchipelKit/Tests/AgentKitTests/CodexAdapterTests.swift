@@ -1,5 +1,6 @@
 import AgentKit
 import Foundation
+import RemoteFolderKit
 import Testing
 
 struct CodexAdapterTests {
@@ -46,6 +47,17 @@ struct CodexAdapterTests {
         #expect(events == Self.hookEvents)
     }
 
+    /// Every event is one more for the user to trust. The session log on this Mac says when a turn was
+    /// interrupted; a machine's cannot be read.
+    @Test func onlyAMachinesCodexIsAskedForInterruptions() throws {
+        let machine = UUID()
+        let hook = try #require(RemotePath(machine: machine, absolutePath: "/home/me/archipel-hook"))
+        let home = try #require(RemotePath(machine: machine, absolutePath: "/home/me"))
+        let command = codex.launchCommand(for: LaunchContext(archipelSessionID: LaunchFixture.sessionID, agentSessionID: nil, onMachine: hook, home: home))
+        let events = command.arguments.filter { $0.hasPrefix("hooks.") }.map { String($0.dropFirst("hooks.".count).prefix { $0 != "=" }) }
+        #expect(events == Self.hookEvents + ["Interrupt"])
+    }
+
     @Test func hookCommandIgnoresTheBundlePath() {
         let command = codex.launchCommand(for: LaunchFixture.context(agentSessionID: nil))
         #expect(!command.arguments.filter { $0.hasPrefix("hooks.") }.contains { $0.contains("Archipel's Copy") })
@@ -86,7 +98,7 @@ struct CodexAdapterTests {
         #expect(capabilities.usage?.name == "Codex")
         #expect(capabilities.usage?.refresh != nil)
         #expect(!capabilities.reportsContextInTerminal)
-        #expect(codex.transcriptReader == nil)
+        #expect(codex.transcriptReader != nil)
         #expect(capabilities.presetPlaceholder == "--model gpt-5")
         #expect(capabilities.settingsSections.map(\.rows.count) == [1])
         #expect(capabilities.settingsSections.first?.footer == nil)

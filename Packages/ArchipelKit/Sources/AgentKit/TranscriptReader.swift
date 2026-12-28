@@ -26,16 +26,23 @@ extension TranscriptReader {
     }
 }
 
-/// Where the user stopped a turn, as the transcript records it.
+/// Where a turn ended without a result, as the transcript records it: the user stopped it, or an
+/// error did.
 public struct TranscriptInterruption: Equatable, Sendable {
     /// The transcript entry's id, so the same interruption is not acted on twice.
     public var id: String
     public var date: Date
+    /// The error's text, nil when the user stopped the turn. Only from an agent that has no hook for
+    /// errors.
+    public var error: String?
 
-    public init(id: String, date: Date) {
+    public init(id: String, date: Date, error: String? = nil) {
         self.id = id
         self.date = date
+        self.error = error
     }
+
+    public var event: AgentEvent { error.map { .turnFailed(message: $0) } ?? .turnInterrupted }
 }
 
 /// What a transcript file looked like from outside at one look. Transcripts are only appended to,

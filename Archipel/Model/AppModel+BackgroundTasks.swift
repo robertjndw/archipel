@@ -17,9 +17,9 @@ struct BackgroundTaskWatch {
     /// Ends already applied. A subagent can be resumed under the same id while its old end is still
     /// in the transcript.
     var handled: Set<TaskEnd> = []
-    /// Tasks that had a port open at the last look. Two looks in a row have to agree, since a
-    /// command can open a port briefly.
-    var serving: Set<String> = []
+    /// Tasks that had a port open at the last look, and since when every look found one. Two looks in
+    /// a row have to agree, since a command can open a port briefly.
+    var serving: [String: Date] = [:]
     /// Of a session on another machine: the last look, and the last one at which nothing could be heard
     /// from it.
     var checkedAt: Date?
@@ -71,7 +71,7 @@ extension AppModel {
             guard isHere else { break }
             taskWatches[id, default: BackgroundTaskWatch()].started.insert(subagent)
         case .backgroundTaskStarted, .backgroundTasksChanged:
-            if isHere, case .backgroundTaskStarted(let task) = event {
+            if isHere, case .backgroundTaskStarted(let task, _) = event {
                 taskWatches[id, default: BackgroundTaskWatch()].started.insert(task.id)
             }
             // Only for the first task. Resetting it later would hide the end of an earlier one.
@@ -179,7 +179,7 @@ extension AppModel {
             guard let watch = taskWatches[id] else { return nil }
             return TaskLook(
                 id: id,
-                commands: activity(for: id).unsettledCommands.filter { $0.command.map(BackgroundServer.isServer) == true },
+                commands: activity(for: id).unsettledCommands.filter { $0.command.map(BackgroundServer.canServe) == true },
                 roots: agentProcesses(of: id),
                 transcript: watch.transcriptPath.map { URL(fileURLWithPath: $0) },
                 reader: effectiveAgent(for: id)?.adapter.transcriptReader,
@@ -194,8 +194,13 @@ extension AppModel {
             guard let finding = findings[look.id], taskWatches[look.id]?.listedAt == look.listedAt,
                   activity(for: look.id).status == .finished
             else { continue }
-            let servers = finding.serving.intersection(taskWatches[look.id]?.serving ?? [])
-            taskWatches[look.id]?.serving = finding.serving
+            let now = Date()
+            let known = taskWatches[look.id]?.serving ?? [:]
+            taskWatches[look.id]?.serving = Dictionary(uniqueKeysWithValues: finding.serving.map { ($0, known[$0] ?? now) })
+            let servers = Set(look.commands.filter { task in
+                guard finding.serving.contains(task.id), let since = known[task.id], let command = task.command else { return false }
+                return BackgroundServer.isServer(command: command, openFor: now.timeIntervalSince(since))
+            }.map(\.id))
             taskWatches[look.id]?.lastLook = finding.lastLook
             if !servers.isEmpty { apply(.backgroundTasksAreServers(servers), to: look.id) }
             let ended = finding.lastLook?.ended ?? []
@@ -203,7 +208,6 @@ extension AppModel {
                 chat.backgroundTasksEnded(ended)
                 continue
             }
-            let now = Date()
             let over = Set(ended.filter { $0.isOver(at: now) }).subtracting(taskWatches[look.id]?.handled ?? [])
             guard !over.isEmpty else { continue }
             taskWatches[look.id]?.handled.formUnion(over)

@@ -33,10 +33,10 @@ extension AppModel {
         }
     }
 
-    /// The reader for the transcript of the agent the session was started with. Only that agent's
-    /// hooks are admitted, and they are what name the transcript.
+    /// The reader for the transcript of the agent the session runs, one started by hand included. Only
+    /// that agent's hooks are admitted, and they are what name the transcript.
     func transcriptReader(for id: Session.ID) -> (any TranscriptReader)? {
-        workspace.session(id: id)?.agent.adapter.transcriptReader
+        effectiveAgent(for: id)?.adapter.transcriptReader
     }
 
     /// The model the session runs on. A chat knows it from its agent. A terminal has what Claude's

@@ -5,8 +5,15 @@ public struct SessionActivity: Equatable, Sendable {
     /// Requests only exist while the session waits for the user, so a status written from
     /// outside `apply` cannot leave one behind.
     public var status: SessionStatus {
-        didSet { if !status.needsUser { pendingRequests = [] } }
+        didSet {
+            guard !status.needsUser else { return }
+            pendingRequests = []
+            isTurnRunning = status == .working
+        }
     }
+    /// The main agent is in a turn, which a pending request alone does not say: a subagent can ask
+    /// after the turn it was started in has ended. This is where an answer leaves the session.
+    private var isTurnRunning: Bool
     /// Something happened that the user has not looked at yet.
     public var unread: Bool
     public var lastMessage: String?
@@ -16,6 +23,9 @@ public struct SessionActivity: Equatable, Sendable {
     /// The last turn ended in an error. The status is still `.finished`, since the agent is back at
     /// its prompt, but this must not be shown as a result.
     public private(set) var failedTurn = false
+    /// What the last turn ended with, a result or an error. A subagent that asks after it takes over
+    /// `lastMessage` until it has its answer.
+    private var turnMessage: String?
     /// Subagents the agent has running, for the "+3" next to its status.
     public var subagents = SubagentRoster()
     /// Shells, workflows and other tasks running in the background. A terminal session only gets a
@@ -37,6 +47,7 @@ public struct SessionActivity: Equatable, Sendable {
 
     public init(status: SessionStatus = .notStarted, unread: Bool = false, lastMessage: String? = nil, completedTurn: Bool = false) {
         self.status = status
+        isTurnRunning = status == .working || (status.needsUser && !completedTurn)
         self.unread = unread
         self.lastMessage = Self.displayed(lastMessage)
         self.completedTurn = completedTurn
@@ -62,13 +73,37 @@ public struct SessionActivity: Equatable, Sendable {
         public var isPartial: Bool
         /// The agent's id for the request, when it can be answered by id.
         public var id: String?
+        /// `summary` is how the end of the tool call it is about will be reported.
+        public var namesCall: Bool
 
-        public init(reason: AttentionReason, summary: String?, requester: Requester, isPartial: Bool = false, id: String? = nil) {
+        public init(reason: AttentionReason, summary: String?, requester: Requester, isPartial: Bool = false, id: String? = nil, namesCall: Bool = true) {
             self.reason = reason
             self.summary = summary
             self.requester = requester
             self.isPartial = isPartial
             self.id = id
+            self.namesCall = namesCall
+        }
+
+        /// Whether the end of the tool call `call` shows that the user has answered. Nil is a sign that
+        /// does not name one, and a request that does not say what it is for takes any call as its own.
+        fileprivate func isAnswered(byEndOf call: String?) -> Bool {
+            guard let call, let summary, namesCall, requester != .unknown else { return true }
+            return SessionActivity.displayed(call) == summary
+        }
+
+        /// Whether both can be waiting at once, though the same agent asks. Only tool calls run side by
+        /// side, and a request with an id is kept track of by the agent, which reports the one that is up.
+        fileprivate func waitsBeside(_ other: PendingRequest) -> Bool {
+            guard id == nil, other.id == nil, namesCall, other.namesCall, reason == other.reason, let summary, let next = other.summary else { return false }
+            return summary != next
+        }
+
+        /// Whether both describe the same prompt, of which one report may have said less.
+        public func isSame(as other: PendingRequest) -> Bool {
+            var other = other
+            if summary == nil || other.summary == nil { other.summary = summary }
+            return self == other
         }
     }
 
@@ -88,7 +123,12 @@ public struct SessionActivity: Equatable, Sendable {
     /// one taking its place while the status stays the same. Either is news, and what was said
     /// about the earlier one (a banner, its buttons) no longer describes what is waiting.
     public func asksSomethingNew(since before: SessionActivity) -> Bool {
-        needsUser && (status != before.status || pendingRequest != before.pendingRequest)
+        needsUser && (status != before.status || !Self.isSame(pendingRequest, before.pendingRequest))
+    }
+
+    private static func isSame(_ request: PendingRequest?, _ other: PendingRequest?) -> Bool {
+        guard let request, let other else { return request == other }
+        return request.isSame(as: other)
     }
 
     /// Longer than a banner or a row ever shows, short enough that a runaway message costs nothing.
@@ -221,15 +261,15 @@ public struct SessionActivity: Equatable, Sendable {
             // request with it.
             settleRequests { $0 == .subagent(id) }
             preparedRequests.removeAll { $0.requester == .subagent(id) }
-        case .subagentActivity(let id, _):
+        case .subagentActivity(let id, _, let call):
             // A background subagent keeps calling tools after the main turn has ended, and that
             // must not reopen the turn. The one status it does change is its own request: a
             // subagent's permission prompt is reported as the session's, and that subagent's next
             // tool call means the user answered it. A tool call from any other subagent says
             // nothing about a request someone else is known to have made. One nobody claimed is
             // taken as answered by whoever acts next.
-            settleRequests { $0 == .subagent(id) || $0 == .unknown }
-            preparedRequests.removeAll { $0.requester == .subagent(id) }
+            settleRequests(for: call) { $0 == .subagent(id) || $0 == .unknown }
+            preparedRequests.removeAll { $0.requester == .subagent(id) && $0.isAnswered(byEndOf: call) }
         case .promptSubmitted:
             preparedRequests = []
             completedTurn = false
@@ -237,26 +277,31 @@ public struct SessionActivity: Equatable, Sendable {
             status = .working
             // Typing the next prompt is the clearest sign the last result was seen.
             unread = false
-        case .activity, .backgroundTaskStarted:
+        case .activity, .toolFinished, .backgroundTaskStarted:
             // Recorded right away, because a turn that fails doesn't list its running tasks.
-            if case .backgroundTaskStarted(let task) = event, tasks.count < Self.taskLimit, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
+            if case .backgroundTaskStarted(let task, _) = event, tasks.count < Self.taskLimit, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
+            let call: String? = switch event {
+            case .toolFinished(let call), .backgroundTaskStarted(_, let call?): call
+            default: nil
+            }
             // A request the main agent described was decided without the user if it is calling tools.
-            preparedRequests.removeAll { $0.requester == .main }
+            preparedRequests.removeAll { $0.requester == .main && $0.isAnswered(byEndOf: call) }
             completedTurn = false
             failedTurn = false
             // The main agent can go on calling tools while one of its subagents waits for an
             // answer, and the session is still blocked on that.
             if status.needsUser {
-                settleRequests { $0 == .main || $0 == .unknown }
+                isTurnRunning = true
+                settleRequests(for: call) { $0 == .main || $0 == .unknown }
             } else {
                 status = .working
             }
-        case .attentionRequested(let reason, let message, let subagent, let isPartial, let request):
+        case .attentionRequested(let reason, let message, let subagent, let isPartial, let request, let namesCall):
             let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
-            ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial, id: request))
+            ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial, id: request, namesCall: namesCall))
         case .attentionSettled:
             guard status.needsUser else { return }
-            status = .finished
+            leaveRequests(for: .finished)
             // What is left unread is how the turn before the request ended, if it did.
             unread = unread && (completedTurn || failedTurn)
             return
@@ -278,30 +323,33 @@ public struct SessionActivity: Equatable, Sendable {
             }
         case .attentionReminder(let reason, let message):
             // The request itself said what is being asked and by whom, and this must not replace
-            // either. It stands in for the request only when the agent sent none.
-            if !status.needsUser {
-                let message = Self.displayed(message)
+            // either. It stands in for the request only when the agent sent none, or fills in what
+            // is being asked when nothing said so yet.
+            let message = Self.displayed(message)
+            if let message, status.needsUser, let request = pendingRequests.last, request.summary == nil {
+                pendingRequests[pendingRequests.count - 1].summary = message
+                lastMessage = message
+            } else if !status.needsUser {
                 pendingRequests = [PendingRequest(reason: reason, summary: message, requester: .unknown)]
                 status = .needsAttention(reason)
                 lastMessage = message ?? lastMessage
             }
         case .turnFinished(let message, _, let tasks):
-            preparedRequests = []
-            status = .finished
             completedTurn = true
             failedTurn = false
             awaitsTurnEnd = false
             // An older message belongs to an earlier turn or a request.
             lastMessage = Self.displayed(message)
+            turnMessage = lastMessage
             if let tasks { setTasks(tasks) }
+            endTurnKeepingSubagentRequests()
         case .turnFailed(let message):
-            preparedRequests = []
-            pendingRequests = []
-            status = .finished
             completedTurn = false
             failedTurn = true
             awaitsTurnEnd = false
             lastMessage = Self.displayed(message) ?? lastMessage
+            turnMessage = lastMessage
+            endTurnKeepingSubagentRequests()
             // Shown even while other work is running, which may well fail the same way.
             unread = true
             return
@@ -348,50 +396,80 @@ public struct SessionActivity: Equatable, Sendable {
 
         markUnreadIfSettled(from: previous, wasUnfinished: wasUnfinished)
         // A request that takes another's place is as much news as the first one was.
-        if needsUser, pendingRequest != previousRequest { unread = true }
+        if needsUser, !Self.isSame(pendingRequest, previousRequest) { unread = true }
+    }
+
+    /// The end of the main agent's turn says nothing about a subagent that goes on in the background
+    /// and waits for an answer.
+    private mutating func endTurnKeepingSubagentRequests() {
+        func goesOn(_ request: PendingRequest) -> Bool {
+            if case .subagent(let id) = request.requester { subagents.ids.contains(id) } else { false }
+        }
+        isTurnRunning = false
+        preparedRequests.removeAll { !goesOn($0) }
+        pendingRequests.removeAll { !goesOn($0) }
+        showNextRequest(orSettleTo: .finished)
     }
 
     private mutating func ask(_ request: PendingRequest) {
+        if request.requester == .main { isTurnRunning = true }
         // An agent shows one prompt at a time, so a second request from the same one replaces
-        // its first. A stand-in is for a request that has now arrived itself.
-        pendingRequests.removeAll { $0.requester == request.requester || $0.requester == .unknown }
+        // its first, unless both are for calls it runs side by side: those wait in line, and
+        // which of them the prompt is about is not known. A stand-in is for a request that has now
+        // arrived itself.
+        pendingRequests.removeAll {
+            $0.requester == .unknown || ($0.requester == request.requester && !$0.waitsBeside(request))
+        }
         pendingRequests = pendingRequests.suffix(SubagentRoster.countLimit) + [request]
         status = .needsAttention(request.reason)
         lastMessage = request.summary ?? lastMessage
     }
 
-    /// Takes the requests of the matching askers as answered.
-    private mutating func settleRequests(from answered: (PendingRequest.Requester) -> Bool) {
+    /// Takes the requests of the matching askers as answered. When all that is known is that `call`
+    /// ended, only those for that call.
+    private mutating func settleRequests(for call: String? = nil, from answered: (PendingRequest.Requester) -> Bool) {
         guard status.needsUser else { return }
         if pendingRequests.isEmpty {
             guard answered(.unknown) else { return }
         } else {
-            let waiting = pendingRequests.filter { !answered($0.requester) }
+            let waiting = pendingRequests.filter { !answered($0.requester) || !$0.isAnswered(byEndOf: call) }
             guard waiting.count != pendingRequests.count else { return }
             pendingRequests = waiting
         }
-        // Back to where the session was before the request: a subagent can ask after the main
-        // turn has ended.
-        showNextRequest(orSettleTo: completedTurn || failedTurn ? .finished : .working)
+        showNextRequest(orSettleTo: isTurnRunning ? .working : .finished)
     }
 
     private mutating func showNextRequest(orSettleTo settled: SessionStatus) {
-        guard let next = pendingRequests.last else {
-            status = settled
-            return
-        }
+        guard let next = pendingRequests.last else { return leaveRequests(for: settled) }
         status = .needsAttention(next.reason)
         lastMessage = next.summary ?? lastMessage
+    }
+
+    private mutating func leaveRequests(for settled: SessionStatus) {
+        if needsUser, settled == .finished, completedTurn || failedTurn { lastMessage = turnMessage }
+        status = settled
     }
 
     /// For an answer the app gave itself, such as from a notification's button. No hook reports
     /// it back, or not reliably: Claude sends nothing when a request is denied. `settled` is where
     /// that leaves the session, unless another request is still waiting behind the answered one;
-    /// that one then becomes the session's unread request.
+    /// that one then becomes the session's unread request. An answer to a subagent does not set
+    /// the main agent to work again after its turn has ended.
     public mutating func resolveRequest(to settled: SessionStatus) {
+        let settled = needsUser && settled == .working && !isTurnRunning ? .finished : settled
         if needsUser, !pendingRequests.isEmpty { pendingRequests.removeLast() }
         showNextRequest(orSettleTo: settled)
         unread = needsUser
+    }
+
+    /// The user pressed a key in the agent's terminal, and no prompt is on its screen any more. That
+    /// answers everything asked so far, since an agent shows the next prompt in place of the last.
+    /// `isDismissal` is for Esc, with which the main agent drops its turn as well.
+    public mutating func promptLeftScreen(isDismissal: Bool) {
+        guard needsUser else { return }
+        let dropsTurn = isDismissal && pendingRequests.allSatisfy { $0.requester == .main }
+        leaveRequests(for: isTurnRunning && !dropsTurn ? .working : .finished)
+        unread = false
     }
 
     /// Drops subagents that went quiet for too long. Nothing else may arrive to do it, so the app

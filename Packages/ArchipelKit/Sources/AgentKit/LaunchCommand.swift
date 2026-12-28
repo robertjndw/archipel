@@ -22,6 +22,8 @@ public struct LaunchContext: Sendable {
     /// Empty when the app has none to offer.
     public var environment: [String: String]
     public var homeDirectory: URL
+    /// The version of the agent that will run, where the app knows it.
+    public var agentVersion: String?
 
     public init(
         archipelSessionID: UUID,
@@ -46,7 +48,8 @@ public struct LaunchContext: Sendable {
     /// For a session on another machine, where the helper is at `hook` and the user's home folder is
     /// `home`. Every folder in it is a remote URL, so an adapter that looked for one on this Mac
     /// would find nothing. There is no support directory, socket or environment to go along.
-    public init(archipelSessionID: UUID, agentSessionID: String?, onMachine hook: RemotePath, home: RemotePath) {
+    public init(archipelSessionID: UUID, agentSessionID: String?, onMachine hook: RemotePath, home: RemotePath, agentVersion: String? = nil) {
+        self.agentVersion = agentVersion
         self.archipelSessionID = archipelSessionID
         self.agentSessionID = agentSessionID
         hookExecutableURL = hook.url(isDirectory: false)

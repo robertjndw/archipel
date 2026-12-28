@@ -101,6 +101,16 @@ struct HookIntakeTests {
         #expect(intake.receive(message("live", decoded, origin: .userSettings, session: UUID()), session: facts(.shell)) == [.recordUsage(reading)])
     }
 
+    /// What the date of an interruption in the transcript is held against.
+    @Test func onlyTheMainAgentAtWorkIsTheConversation() {
+        for event in [AgentEvent.promptSubmitted, .activity, .toolFinished(call: "Bash: ls"), .turnFailed(message: nil)] {
+            #expect(HookIntake.isOfMainConversation(event), "\(event)")
+        }
+        for event in [AgentEvent?.none, .sessionStarted, .turnInterrupted, .subagentActivity(id: "a"), .subagentStarted(id: "a")] {
+            #expect(!HookIntake.isOfMainConversation(event))
+        }
+    }
+
     // MARK: Limits
 
     private func limits(_ windows: UsageWindow...) -> ProviderUsage {

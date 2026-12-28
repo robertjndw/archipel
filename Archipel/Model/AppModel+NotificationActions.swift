@@ -72,9 +72,7 @@ extension AppModel {
                 return Self.allowAndDeny(request) == nil ? nil : .permission
             }
             // An agent whose prompt we cannot read gets a notification that only opens the session.
-            guard agent.adapter.capabilities.answersApprovalsInTerminal else { return nil }
-            // Claude asks its multiple choice questions through the permission hook; they have no Yes and No.
-            return activity.lastMessage?.hasPrefix("AskUserQuestion") == true ? nil : .permission
+            return agent.adapter.capabilities.answersApprovalsInTerminal ? .permission : nil
         case .needsAttention(.question):
             // A chat takes no prompt while it asks something, so a reply has to be an answer. Signing in
             // and pages to open are questions as well, and have none.
@@ -110,7 +108,7 @@ extension AppModel {
               AttentionNotifier.statusKey(status) == response.status,
               // The banner named one request. Another may have taken its place without the status
               // changing, and the key would then answer something the user never read.
-              request == current.pendingRequest,
+              request.map({ current.pendingRequest?.isSame(as: $0) == true }) ?? (current.pendingRequest == nil),
               !current.needsUser || current.canAnswerUnseen
         else { return bringForward(insteadOf: response) }
         if let chat = chats[id] { return answer(response, in: chat, about: request) }
