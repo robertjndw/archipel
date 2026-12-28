@@ -90,18 +90,25 @@ extension AppModel {
 
     // MARK: Agents nobody waits for
 
+    /// Every session there is, for telling which chats are left over. Nil when the workspace may be
+    /// missing some: an empty one probably could not be read, one that can't be saved stands in for the
+    /// real one, and a damaged one that was set aside may still be put back.
+    var everyKnownChat: Set<Session.ID>? {
+        let known = workspace.allSessionIDs
+        return known.isEmpty || !canSave || store.hasRecentBackup() ? nil : known
+    }
+
     /// Takes up the chats whose agents went on working, on screen or not, so that their rows say how far
     /// they are. Then ends agents of tabs that were closed while the machine was offline.
     func machineHasChats(_ id: Machine.ID) {
         let sessions = workspace.allWorktrees.filter { $0.path.machineID == id }.flatMap(\.sessions)
         for session in sessions where RemoteChatAgent.hasJournal(of: session.id, in: remoteChatsDirectory) { ensureRunning(session.id) }
-        // An empty workspace is more likely one that could not be read than one without tabs. What the
-        // agents of a run were doing ended with the app either way.
-        let known = workspace.allSessionIDs
+        // What the agents of a run were doing ended with the app either way.
+        let known = everyKnownChat
         guard !sweptMachines.contains(id), let machine = remoteMachines.machine(id), let remote = remoteMachines.connection(to: machine).remote else { return }
         sweptMachines.insert(id)
         Task {
-            do { try await RemoteChatAgent.endStrays(on: remote, keeping: known.isEmpty ? nil : known) } catch { sweptMachines.remove(id) }
+            do { try await RemoteChatAgent.endStrays(on: remote, keeping: known) } catch { sweptMachines.remove(id) }
         }
     }
 

@@ -60,7 +60,7 @@ public final class UnixSocketListener: @unchecked Sendable {
         )
         // A previous run that crashed leaves the socket file behind and bind would fail. One that is
         // still running answers, though, and taking the path from it would silence its agents.
-        guard !isAnswering(path: path) else { throw UnixSocketError.socketInUse(path: path) }
+        guard listeningProcess(path: path) == nil else { throw UnixSocketError.socketInUse(path: path) }
         unlink(path)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -89,22 +89,28 @@ public final class UnixSocketListener: @unchecked Sendable {
         }
     }
 
-    private static func isAnswering(path: String) -> Bool {
+    /// The process listening on `path`, 0 when one is but it can't be told which, and nil when nobody is.
+    static func listeningProcess(path: String) -> pid_t? {
+        guard path.utf8.count <= maxPathLength else { return nil }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else { return nil }
         defer { close(fd) }
         // A leftover file refuses at once, and so does anything that is not a socket. A listener
         // accepts from its backlog even while its process is busy, so this never waits on it.
-        return withUnsafePointer(to: &address) {
+        let isAnswering = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         } == 0
+        guard isAnswering else { return nil }
+        var process: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        return getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &process, &size) == 0 ? process : 0
     }
 
     private static func acceptPending(on listener: Int32, accept handOver: (Int32) -> Void) {

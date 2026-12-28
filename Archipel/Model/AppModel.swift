@@ -269,7 +269,7 @@ final class AppModel {
     @ObservationIgnored private var branchRefresh = (inFlight: false, queued: false)
     @ObservationIgnored var gitRefresh = GitRefreshState()
     @ObservationIgnored var gitWatch = GitWatchState()
-    private let store: WorkspaceStore
+    let store: WorkspaceStore
     /// Internal for the sign-in terminals of AppModel+SignIn, which are not sessions of their own.
     let terminalApp: TerminalApp?
     /// False when Ghostty failed to start; chats still work then, terminals do not.
@@ -486,7 +486,7 @@ final class AppModel {
         webPages.machineBehind = { [weak self] in self?.machineBehind($0) }
         removeWebsitesOfRemovedMachines()
         connectMachinesInUse()
-        if !workspace.allSessionIDs.isEmpty { RemoteChatAgent.removeJournals(in: remoteChatsDirectory, keeping: workspace.allSessionIDs) }
+        if let known = everyKnownChat { RemoteChatAgent.removeJournals(in: remoteChatsDirectory, keeping: known) }
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
         watchSessionInteraction()
