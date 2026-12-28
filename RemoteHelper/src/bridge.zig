@@ -165,6 +165,8 @@ const Bridge = struct {
     channels: std.ArrayList(*Channel) = .empty,
     /// Killed, but not gone yet, and without a channel.
     abandoned: std.ArrayList(sys.pid_t) = .empty,
+    /// Cancelled and gone, but maybe not everything they started.
+    leftovers: std.ArrayList(Leftover) = .empty,
     /// Where the round robin goes on.
     turn: usize = 0,
     greeted: bool = false,
@@ -178,6 +180,9 @@ const Bridge = struct {
     dial_window: flow.Window = .init(forward_mod.shared_window),
     idle_timeout: i64 = 10_000,
     last_heard: i64,
+
+    /// The leader is not reaped before `kill_at`, so the group keeps its number.
+    const Leftover = struct { pid: sys.pid_t, kill_at: i64 };
 
     const Source = union(enum) { stdin, stdout, signals, create: *Channel, link: *Channel, exec_start: *Channel, exec_in: *Channel, exec_out: *Channel, exec_err: *Channel, dial: *Channel };
 
@@ -234,6 +239,7 @@ const Bridge = struct {
                 }
             }
             const now = sys.now();
+            self.stopLeftovers(now);
             if (now - self.last_heard >= self.idle_timeout) return error.ClientSilent;
             for (self.channels.items) |ch| if (!ch.done) switch (ch.body) {
                 .create => |*n| if (now >= n.deadline) ch.fail(self, "SessionTimeout"),
@@ -253,6 +259,7 @@ const Bridge = struct {
     fn timeout(self: *Bridge) i64 {
         const now = sys.now();
         var next = self.last_heard + self.idle_timeout;
+        for (self.leftovers.items) |left| next = @min(next, left.kill_at);
         for (self.channels.items) |ch| if (!ch.done) switch (ch.body) {
             .create => |*n| next = @min(next, n.deadline),
             .exec => |*e| {
@@ -781,8 +788,13 @@ const Bridge = struct {
             if (ch.done or ch.body != .exec) continue;
             const e = &ch.body.exec;
             if (e.exit != null) continue;
-            e.exit = sys.reap(e.child.pid) orelse continue;
+            e.exit = sys.hasExited(e.child.pid) orelse continue;
             e.endings = @splat(.at(sys.now()));
+            if (e.kill_at) |t| {
+                e.kill_at = null;
+                if (self.leftovers.append(self.gpa, .{ .pid = e.child.pid, .kill_at = t })) continue else |_| {}
+            }
+            _ = sys.reap(e.child.pid);
         }
         var i: usize = 0;
         while (i < self.abandoned.items.len) {
@@ -790,20 +802,45 @@ const Bridge = struct {
         }
     }
 
+    fn stopLeftovers(self: *Bridge, now: i64) void {
+        var i: usize = 0;
+        while (i < self.leftovers.items.len) {
+            const left = self.leftovers.items[i];
+            if (now >= left.kill_at) {
+                sys.killGroup(left.pid, 9);
+                _ = sys.reap(left.pid);
+                _ = self.leftovers.swapRemove(i);
+            } else i += 1;
+        }
+    }
+
     /// Commands belong to the connection, unlike sessions. A git nobody is
     /// waiting for should not hold its lock.
     fn stopCommands(self: *Bridge) void {
-        var running = false;
+        const deadline = sys.now() + 500;
         for (self.channels.items) |ch| if (!ch.done and ch.body == .exec and ch.body.exec.exit == null) {
-            sys.killChild(ch.body.exec.child.pid, 15);
-            running = true;
+            const pid = ch.body.exec.child.pid;
+            sys.killChild(pid, 15);
+            // Nobody is told any more.
+            ch.body.exec.exit = .{ .signal = 15 };
+            self.leftovers.append(self.gpa, .{ .pid = pid, .kill_at = deadline }) catch self.abandon(pid);
         };
-        if (!running) return;
-        sys.sleepMs(500);
-        for (self.channels.items) |ch| if (!ch.done and ch.body == .exec and ch.body.exec.exit == null) {
-            ch.body.exec.exit = sys.reap(ch.body.exec.child.pid);
-            if (ch.body.exec.exit == null) sys.killChild(ch.body.exec.child.pid, 9);
-        };
+        // A hook git started can take longer than git itself, so it is the groups
+        // that have to be gone.
+        const left = &self.leftovers;
+        while (left.items.len > 0) {
+            var i: usize = 0;
+            while (i < left.items.len) {
+                const pid = left.items[i].pid;
+                const is_reaped = sys.reap(pid) != null or std.c.kill(pid, @fromBackingInt(0)) != 0;
+                if (is_reaped and !sys.hasGroup(pid)) _ = left.swapRemove(i) else i += 1;
+            }
+            const now = sys.now();
+            if (now >= deadline) break;
+            if (left.items.len > 0) sys.sleepMs(@min(20, deadline - now));
+        }
+        for (left.items) |rest| sys.killChild(rest.pid, 9);
+        left.clearRetainingCapacity();
     }
 };
 
@@ -928,6 +965,7 @@ const TestBridge = struct {
         }
         b.channels.deinit(b.gpa);
         b.abandoned.deinit(b.gpa);
+        b.leftovers.deinit(b.gpa);
         b.wire.deinit(b.gpa);
         b.decoder.deinit(b.gpa);
         for ([_]sys.fd_t{ b.in, b.out, self.from }) |fd| sys.close(fd);
@@ -1094,6 +1132,57 @@ test "cancelling a command that hangs as it starts" {
     try expectGone(slow.child.pid);
     for ([_]sys.fd_t{ slow.child.stdin, slow.child.stdout, slow.child.stderr, slow.child.report }) |fd|
         try testing.expect(std.c.fcntl(fd, std.c.F.GETFD, @as(c_int, 0)) < 0);
+    try t.close();
+}
+
+/// Waits for the program to say that it runs.
+fn awaitOutput(fd: sys.fd_t) !void {
+    var fds = [_]sys.pollfd{.{ .fd = fd, .events = sys.POLL.IN, .revents = 0 }};
+    sys.poll(&fds, 10_000);
+    if (fds[0].revents == 0) return error.Timeout;
+}
+
+test "what a cancelled command leaves behind is stopped too" {
+    var t: TestBridge = undefined;
+    try t.open();
+    // The shell goes at once, and what it started ignores SIGTERM.
+    const run = try t.stuck(1, &.{ "sh", "-c", "(trap '' TERM; echo ready; while :; do sleep 0.1; done) >&2 & wait" });
+    sys.close(run.report);
+    try awaitOutput(run.child.stderr);
+    try t.start();
+    _ = try t.expect(.exec_ok, 1);
+    _ = try t.expect(.data, 1);
+    try t.send(.signal, 1, &.{15});
+    try testing.expect(std.mem.find(u8, try t.expect(.exit, 1), "\"signal\":15") != null);
+    try testing.expect(sys.hasGroup(run.child.pid));
+    const deadline = sys.now() + 10_000;
+    while (sys.hasGroup(run.child.pid)) {
+        if (sys.now() >= deadline) return error.StillThere;
+        sys.sleepMs(5);
+    }
+    try t.close();
+}
+
+test "a lost connection gives every command its time to clean up" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&buf, ".zig-cache/tmp/{s}/cleaned", .{tmp.sub_path}, 0);
+    var t: TestBridge = undefined;
+    try t.open();
+    // As git and its hook: one that is gone at once, one that is not, and a child
+    // that outlives its parent.
+    const quick = try t.stuck(1, &.{ "sleep", "30" });
+    const slow = try t.stuck(2, &.{ "sh", "-c", "(trap 'sleep 0.2; echo >>\"$0\"; exit' TERM; echo ready; while :; do sleep 0.01; done) & wait", path });
+    const slower = try t.stuck(3, &.{ "sh", "-c", "trap 'sleep 0.2; echo >>\"$0\"; exit' TERM; echo ready; while :; do sleep 0.01; done", path });
+    for ([_]sys.fd_t{ quick.report, slow.report, slower.report }) |fd| sys.close(fd);
+    for ([_]sys.fd_t{ slow.child.stdout, slower.child.stdout }) |fd| try awaitOutput(fd);
+    t.bridge.stopCommands();
+    for ([_]sys.pid_t{ quick.child.pid, slow.child.pid, slower.child.pid }) |pid| try testing.expect(!sys.hasGroup(pid));
+    const file = std.c.open(path, std.c.O{ .ACCMODE = .RDONLY });
+    defer sys.close(file);
+    try testing.expectEqual(2, try sys.read(file, &buf));
+    sys.close(t.to);
     try t.close();
 }
 

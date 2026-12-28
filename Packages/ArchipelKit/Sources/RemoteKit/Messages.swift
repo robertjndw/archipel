@@ -182,6 +182,11 @@ struct AttachReply: Decodable {
     let kind: RemoteSession.Kind
     let window: UInt32
     let in_next: UInt64
+    /// Terminal: how many of the bytes that follow draw the screen anew, zero when the output goes on
+    /// where it was asked to. An older helper doesn't say, and always draws it anew.
+    let screen: UInt64?
+    /// Terminal: the number of the byte after those.
+    let out_end: UInt64?
 }
 
 struct ExecRequest: Encodable {
@@ -227,8 +232,10 @@ struct PortsReply: Decodable {
     }
 }
 
-struct SessionName: Encodable {
+struct KillRequest: Encodable {
     let id: String
+    /// Without the time an agent gets to end by itself. An older helper never gives it any.
+    var now: Bool?
 }
 
 /// A session to start on a machine.

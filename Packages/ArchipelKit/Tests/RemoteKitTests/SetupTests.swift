@@ -19,10 +19,11 @@ private struct Home {
         #endif
     }()
 
-    /// Says hello by itself and then keeps the connection open.
-    static func helper(version: Int) -> String {
+    /// Says hello by itself and then keeps the connection open. `release` is what it says when asked
+    /// for its version.
+    static func helper(version: Int, release: String = "0.0.1 protocol 1") -> String {
         let hello = #"{"proto":1,"version":"\#(version)"}"#
-        return "#!/bin/sh\nprintf '\\000ARCHIPEL-REMOTE\\001\\n\\002\\000\\000\\000\\000\\000\\000\\000\\\(String(hello.utf8.count, radix: 8))\\000\\000\\000%s' '\(hello)'\nexec cat >/dev/null\n"
+        return "#!/bin/sh\nif [ \"$1\" = version ]; then echo '\(release)'; exit; fi\nprintf '\\000ARCHIPEL-REMOTE\\001\\n\\002\\000\\000\\000\\000\\000\\000\\000\\\(String(hello.utf8.count, radix: 8))\\000\\000\\000%s' '\(hello)'\nexec cat >/dev/null\n"
     }
 
     init() throws {
@@ -75,6 +76,30 @@ private struct Home {
         #expect(try await home.connect() == ("2", true))
         try Data("#!/bin/sh\n".utf8).write(to: home.installed)
         #expect(try await home.connect() == ("2", true))
+    }
+
+    /// Two Macs with different versions would otherwise copy theirs over the other's in turns.
+    @Test func keepsTheHelperOfANewerArchipel() async throws {
+        let home = try Home()
+        try home.ship(Home.helper(version: 2, release: "99.0.0 protocol 1"))
+        #expect(try await home.connect() == ("2", true))
+        try home.ship(Home.helper(version: 1))
+        #expect(try await home.connect() == ("2", false))
+        // One we couldn't talk to is of no use.
+        try home.ship(Home.helper(version: 3, release: "99.0.1 protocol 2"))
+        try FileManager.default.removeItem(at: home.installed)
+        #expect(try await home.connect() == ("3", true))
+        try home.ship(Home.helper(version: 1))
+        #expect(try await home.connect() == ("1", true))
+    }
+
+    @Test func tellsWhichHelperIsNewer() throws {
+        let source = try String(contentsOf: Products.repository.appending(path: "RemoteHelper/build.zig.zon"), encoding: .utf8)
+        #expect(source.contains(".version = \"\(HelperSetup.version)\""))
+        #expect(HelperSetup.isNewer("0.0.10 protocol 1") && HelperSetup.isNewer("0.1.0 protocol 1") && HelperSetup.isNewer("1.0.0 protocol 1"))
+        for old in ["\(HelperSetup.version) protocol 1", "0.0.1 protocol 1", "9.0.0 protocol 2", "9.0.0", "9.0 protocol 1", "9.x.0 protocol 1", "", "usage"] {
+            #expect(!HelperSetup.isNewer(old), "\(old)")
+        }
     }
 
     /// Linux has the first, macOS the second, and small systems may have neither.

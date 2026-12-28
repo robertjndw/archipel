@@ -145,7 +145,7 @@ struct SSHTests {
         try await on(Remote(name)) { remote in
             guard case let .connected(system) = await remote.connect() else { throw Unexpected(what: "\(remote.phases)") }
             #expect(remote.phases.contains(.installing))
-            #expect(system.os == (name == "mac" ? "macos" : "linux") && system.helperVersion == "0.0.1")
+            #expect(system.os == (name == "mac" ? "macos" : "linux") && system.helperVersion == HelperSetup.version)
             let print = try await runProcess(URL(filePath: "/usr/bin/ssh-keygen"), ["-lf", Rig.file("hostkey.pub")]).text.split(separator: " ")[1]
             guard case let .hostKey(key) = remote.asked.first, remote.asked.count == 1 else { throw Unexpected(what: "\(remote.asked)") }
             #expect(key.fingerprint == print && key.algorithm == "ED25519" && key.host.contains("127.0.0.1"))

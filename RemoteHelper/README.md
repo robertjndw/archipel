@@ -4,9 +4,9 @@ The program Archipel copies to a remote machine. It keeps terminals and agents
 running there while the connection comes and goes.
 
 - `session`: one process per terminal or agent. A terminal's screen is kept by
-  Ghostty's terminal core and written out again when a window attaches. An agent's
-  output is held until the app confirms it, and input is counted the same way, so
-  nothing is lost or repeated.
+  Ghostty's terminal core and written out again when a window attaches. One that
+  comes back and missed little gets only that. An agent's output is held until the
+  app confirms it, and input is counted the same way, so nothing is lost or repeated.
 - `bridge`: the far end of one ssh connection. Carries every session and command
   over its stdin and stdout. Sessions go on without it.
 - `archipel-hook`: the same program under another name, a link next to it. Agents
@@ -21,6 +21,10 @@ one in each direction for what is on the wire, so that a terminal stays quick
 beside downloads and uploads.
 
 The protocol is described in `src/frame.zig` and `src/proto.zig`.
+
+Raise the version in `build.zig.zon` and `HelperSetup.swift` with each change to the
+helper. Macs with different versions of Archipel can share a machine, and an older
+app leaves a newer helper in place as long as both speak the same protocol.
 
 ```sh
 zig build test       # unit tests

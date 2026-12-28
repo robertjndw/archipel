@@ -63,7 +63,7 @@ public final class RemoteMachine {
     @ObservationIgnored private var restart: Task<Void, Never>?
     /// The network changed or the Mac woke up since the last connection or the last try.
     @ObservationIgnored private var shouldHurry = false
-    @ObservationIgnored private var hasConnected = false
+    @ObservationIgnored private var hasConnected: Bool
     /// Failed in a way that may only mean the user was away, such as a key agent that was locked.
     @ObservationIgnored private var canResume = false
     @ObservationIgnored private var channels: [SessionChannel] = []
@@ -74,19 +74,22 @@ public final class RemoteMachine {
     /// `helpers` holds the helper for each system as `<os>-<arch>/archipel-remote`, and `askpass` is
     /// the `archipel-askpass` program. `onQuestion` is only used while connecting on the user's
     /// request, never when reconnecting. `environment` is what a program started from the user's shell
-    /// would see, for the key agent and proxy commands ssh finds through it.
+    /// would see, for the key agent and proxy commands ssh finds through it. `hasConnected` is whether
+    /// that ever worked in an earlier run of the app: a sign-in refused while nobody was there is then
+    /// tried again once they are back.
     public convenience init(
-        _ machine: Machine, helpers: URL, askpass: URL,
+        _ machine: Machine, helpers: URL, askpass: URL, hasConnected: Bool = false,
         environment: @escaping @Sendable () async -> [String: String], onQuestion: @escaping SSHQuestionHandler
     ) {
         let connector = Connector(destination: machine.destination, setup: HelperSetup(helpers: helpers), askpass: askpass, environment: environment)
-        self.init(machine, onQuestion: onQuestion) { try await connector.connect(asking: $0, onInstall: $1) }
+        self.init(machine, hasConnected: hasConnected, onQuestion: onQuestion) { try await connector.connect(asking: $0, onInstall: $1) }
     }
 
-    init(_ machine: Machine, timing: Timing = Timing(), helperFolder: String? = nil, onQuestion: @escaping SSHQuestionHandler, connect: @escaping Connect) {
+    init(_ machine: Machine, timing: Timing = Timing(), helperFolder: String? = nil, hasConnected: Bool = false, onQuestion: @escaping SSHQuestionHandler, connect: @escaping Connect) {
         self.machine = machine
         self.timing = timing
         self.helperFolder = helperFolder
+        self.hasConnected = hasConnected
         questions = onQuestion
         connectLink = connect
     }
@@ -372,7 +375,7 @@ public final class RemoteMachine {
     /// gets no further than one window in each round trip. A terminal's is small so that Ctrl-C is quick.
     public func attachAgent(_ id: String, window: Int = 1 << 20) async throws -> RemoteStdioTransport {
         let stdio = try await attachStdio(id, window: window)
-        return RemoteStdioTransport(stdio) { [weak self] in _ = try? await self?.endSession(id) }
+        return RemoteStdioTransport(stdio) { [weak self] in _ = try? await self?.endSession(id, now: $0) }
     }
 
     /// Goes on with the agent `journal` is about at the byte where `recording`, its content, ends,
@@ -391,7 +394,7 @@ public final class RemoteMachine {
         try await attach(stdio.channel)
         // The session can't hold more than this. A larger number would only put off the end of the past.
         let backlog = min(session.outputEnd - start, UInt64(RemoteSession.outputLimit))
-        return RemoteStdioTransport(stdio, journal: journal, backlog: Int(backlog)) { [weak self] in _ = try? await self?.endSession(id) }
+        return RemoteStdioTransport(stdio, journal: journal, backlog: Int(backlog)) { [weak self] in _ = try? await self?.endSession(id, now: $0) }
     }
 
     private func attach(_ channel: SessionChannel) async throws {
@@ -410,13 +413,16 @@ public final class RemoteMachine {
 
     /// Stops the session's program and everything it started, and forgets the session. Also what
     /// clears away one that has ended. Without a connection it happens on the next one.
-    public func endSession(_ id: String) async throws {
+    ///
+    /// An agent gets a few seconds to end by itself after its input closed. With `now` it doesn't, and
+    /// that also cuts short an earlier call that is still waiting.
+    public func endSession(_ id: String, now: Bool = false) async throws {
         doomed.insert(id)
         let attached = channels.filter { $0.id == id }
         guard let link, !link.isClosed else { return attached.forEach { $0.detach() } }
         attached.forEach { $0.expectEnd() }
         do {
-            let answer = try await link.ask(.kill, try Wording.encode(SessionName(id: id)), expecting: .exit)
+            let answer = try await link.ask(.kill, try Wording.encode(KillRequest(id: id, now: now ? true : nil)), expecting: .exit)
             doomed.remove(id)
             let exit = try Wording.decode(ExitMessage.self, from: answer).exit
             attached.forEach { $0.finish(.exited(exit)) }
@@ -459,7 +465,7 @@ public final class RemoteMachine {
             await withTaskGroup { group in
                 for id in ids {
                     group.addTask {
-                        guard let request = try? Wording.encode(SessionName(id: id)) else { return }
+                        guard let request = try? Wording.encode(KillRequest(id: id, now: true)) else { return }
                         _ = try? await link.ask(.kill, request, expecting: .exit, limit: limit)
                     }
                 }

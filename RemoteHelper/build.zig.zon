@@ -1,6 +1,8 @@
 .{
     .name = .archipel_remote,
-    .version = "0.0.1",
+    // Raise it with every change to the helper, and `HelperSetup.version` in RemoteKit
+    // with it. A Mac with an older Archipel leaves a newer helper where it is.
+    .version = "0.0.2",
     .fingerprint = 0xc8f95d179a70d358,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{

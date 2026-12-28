@@ -232,7 +232,7 @@ private extension SHA256.Digest {
 }
 
 @MainActor @Suite(
-    .enabled(if: LocalHelper.program != nil, "Needs RemoteHelper/zig-out/release; see HelperTests.swift"),
+    .enabled(if: LocalHelper.program != nil || LocalHelper.isExpected, "Needs RemoteHelper/zig-out/release; see HelperTests.swift"),
     .timeLimit(.minutes(3))
 )
 struct PortServerTests {

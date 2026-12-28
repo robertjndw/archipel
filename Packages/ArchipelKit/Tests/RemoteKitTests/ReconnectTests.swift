@@ -47,10 +47,11 @@ private final class Attempts: Sendable {
     }
 }
 
-@MainActor private func machine(_ attempts: Attempts, delay: Duration = .milliseconds(1), patience: Duration = .seconds(3600)) -> RemoteMachine {
+@MainActor private func machine(_ attempts: Attempts, delay: Duration = .milliseconds(1), patience: Duration = .seconds(3600), hasConnected: Bool = false) -> RemoteMachine {
     RemoteMachine(
         Machine(name: "m", destination: SSHDestination("m")!),
         timing: .init(delays: [delay], probe: .milliseconds(100), patience: patience, busy: .milliseconds(20)),
+        hasConnected: hasConnected,
         onQuestion: { _ in nil },
         connect: { try await attempts.connect($0, $1) }
     )
@@ -293,6 +294,29 @@ extension RemoteMachine.Phase {
             machine.screenUnlocked()
             #expect(machine.phase == .failed(reason) && attempts.count == 5)
         }
+    }
+
+    /// As when the app starts while the screen is locked.
+    @Test func aRefusalOfTheFirstTryAfterALaunchIsTriedAgainToo() async throws {
+        let reason = RemoteError.authenticationFailed("agent refused operation")
+        let attempts = Attempts()
+        let known = machine(attempts, hasConnected: true)
+        known.connect(asking: false)
+        try await attempts.refuse(reason)
+        try await reach(known, "failed") { $0 == .failed(reason) }
+        known.screenUnlocked()
+        _ = try await attempts.accept()
+        try await reach(known, "connected", \.isConnected)
+        known.disconnect()
+
+        // Nothing says that it could work on one that was never reached.
+        let others = Attempts()
+        let new = machine(others)
+        new.connect(asking: false)
+        try await others.refuse(reason)
+        try await reach(new, "failed") { $0 == .failed(reason) }
+        new.screenUnlocked()
+        #expect(new.phase == .failed(reason) && others.count == 1)
     }
 
     @Test func aChangedKeyIsNeverTriedAgain() async throws {

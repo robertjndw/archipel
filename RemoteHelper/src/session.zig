@@ -87,11 +87,16 @@ const Terminal = struct {
     queued: u64 = 0,
     sent: u64 = 0,
     questions: std.ArrayList(Question) = .empty,
+    past: replay.Past = .{},
+    /// Up to here the client gets output from before it attached. We have
+    /// answered what was asked in there.
+    repeated: u64 = 0,
 
     /// An answer we hold back because the client's terminal should give it.
     /// Should the connection die first, nobody would answer and the program
     /// could hang, so then ours goes out after all.
-    const Question = struct { at: u64, answer: []const u8 };
+    /// It is somewhere between `from` and `at`, which can be in two frames.
+    const Question = struct { from: u64, at: u64, answer: []const u8 };
 
     fn confirm(self: *Terminal, gpa: Allocator, at: u64) void {
         while (self.questions.items.len > 0 and self.questions.items[0].at <= at) {
@@ -133,6 +138,8 @@ const Session = struct {
     /// Set with `exit`.
     ending: flow.Ending = .at(0),
     ended_at: ?i64 = null,
+    /// An agent that was told to end by closing its input has until then.
+    term_at: ?i64 = null,
     kill_at: ?i64 = null,
     /// Someone asked for the end, so output still on its way is not worth
     /// waiting for. A client that stopped reading must not prevent it.
@@ -151,7 +158,9 @@ const Session = struct {
         var sources: std.ArrayList(Source) = .empty;
         while (true) {
             self.sweep();
-            if (self.quit and self.conns.items.len == 0) return;
+            // The name is free by now and nobody waits, so this only sees to it
+            // that nothing of the program is left.
+            if (self.quit and self.conns.items.len == 0 and self.kill_at == null) return;
 
             fds.clearRetainingCapacity();
             sources.clearRetainingCapacity();
@@ -202,6 +211,7 @@ const Session = struct {
     fn timeout(self: *Session) ?i64 {
         const now = sys.now();
         var next: ?i64 = null;
+        if (self.term_at) |t| next = earlier(next, t);
         if (self.kill_at) |t| next = earlier(next, t);
         for (self.hooks.items) |hook| next = earlier(next, hook.deadline);
         const ending = self.exit != null and self.ended_at == null;
@@ -218,9 +228,10 @@ const Session = struct {
 
     fn onTime(self: *Session) !void {
         const now = sys.now();
+        if (self.term_at) |t| if (now >= t) self.terminate();
         if (self.kill_at) |t| if (now >= t) {
             self.kill_at = null;
-            if (self.exit == null) self.signalAll(9);
+            if (self.body == .stdio) sys.killGroup(self.pid, 9) else self.signalAll(9);
         };
         for (self.hooks.items) |hook| if (now >= hook.deadline) {
             hook.dead = true;
@@ -232,7 +243,9 @@ const Session = struct {
             self.gatherReports();
             self.closeOutput();
             self.ended_at = now;
-            self.kill_at = null;
+            // A program that ignores the hangup of its terminal, as under nohup,
+            // means to outlive it.
+            if (self.body == .terminal) self.kill_at = null;
         }
         if (self.ended_at) |t| if (now >= t + linger_ms) self.stop();
         if (self.body == .terminal and self.last_output != 0 and now >= self.last_output + compress_after_ms) {
@@ -301,10 +314,11 @@ const Session = struct {
     fn onTerminalOutput(self: *Session, t: *Terminal, bytes: []const u8) !void {
         t.screen.feed(bytes);
         const replies = t.screen.replies.items;
+        try t.past.add(self.gpa, bytes, replies.len > 0);
         if (self.client == null) return self.answer(replies);
         try t.out.append(self.gpa, bytes);
         t.queued += bytes.len;
-        if (replies.len > 0) try t.questions.append(self.gpa, .{ .at = t.queued, .answer = try self.gpa.dupe(u8, replies) });
+        if (replies.len > 0) try t.questions.append(self.gpa, .{ .from = t.queued - bytes.len, .at = t.queued, .answer = try self.gpa.dupe(u8, replies) });
     }
 
     /// Ours, not the user's, so it may be dropped when the program ignores
@@ -376,11 +390,28 @@ const Session = struct {
         sys.killGroup(self.pid, sig);
     }
 
-    fn end(self: *Session) void {
+    /// Ends the program and what it started, the way `ChildProcess.shutdown` in
+    /// ACPKit does on the Mac: Codex takes up to 4.2 s to clean up after its input
+    /// closed, and a TERM before that cuts it off.
+    fn end(self: *Session, now: bool) void {
         self.unwanted = true;
-        if (self.exit != null) return;
-        // A shell ignores TERM but takes the hint when its terminal hangs up.
-        self.signalAll(if (self.body == .terminal) 1 else 15);
+        if (self.kill_at != null) return;
+        if (now or self.body == .terminal or self.exit != null) return self.terminate();
+        if (self.term_at != null) return;
+        self.term_at = sys.now() + 5000;
+        self.in_eof = true;
+        self.flushInput();
+    }
+
+    fn terminate(self: *Session) void {
+        self.unwanted = true;
+        self.term_at = null;
+        switch (self.body) {
+            // A shell ignores TERM but takes the hint when its terminal hangs up.
+            .terminal => if (self.exit != null) return else self.signalAll(1),
+            // Also after its exit, for what it left behind.
+            .stdio => sys.killGroup(self.pid, 15),
+        }
         self.kill_at = sys.now() + 2000;
     }
 
@@ -388,13 +419,16 @@ const Session = struct {
         var buf: [64]u8 = undefined;
         const n = sys.read(self.signals, &buf) catch return;
         for (buf[0..n]) |sig| if (sig == @backingInt(sys.SIG.TERM)) {
-            self.end();
+            self.terminate();
             self.stop();
         };
-        if (self.exit == null) if (sys.reap(self.pid)) |exit| {
+        // Reaped only when we are done, so that signals to its group can never
+        // reach another one with the same number.
+        if (self.exit == null) if (sys.hasExited(self.pid)) |exit| {
             self.exit = exit;
             self.last_output = sys.now();
             self.ending = .at(self.last_output);
+            if (self.term_at != null) self.terminate();
         };
     }
 
@@ -533,6 +567,7 @@ const Session = struct {
             t.out.deinit(self.gpa);
             t.queued = 0;
             t.sent = 0;
+            t.repeated = 0;
         }
     }
 
@@ -596,7 +631,10 @@ const Session = struct {
             .attach => return self.attach(conn, f.payload),
             .kill => {
                 conn.wants_exit = true;
-                return self.end();
+                var arena: std.heap.ArenaAllocator = .init(self.gpa);
+                defer arena.deinit();
+                const req = try proto.parse(proto.Kill, arena.allocator(), f.payload);
+                return self.end(req.now);
             },
             else => {},
         }
@@ -609,11 +647,12 @@ const Session = struct {
                 // belong to one connection and must not be sent again.
                 if (self.body != .terminal or f.flags & flag_question == 0) return error.OffsetRequired;
                 if (f.payload.len < 8) return error.BadFrame;
-                self.body.terminal.confirm(self.gpa, std.mem.readInt(u64, f.payload[0..8], .little));
+                const at = std.mem.readInt(u64, f.payload[0..8], .little);
+                self.body.terminal.confirm(self.gpa, at);
                 const bytes = f.payload[8..];
                 try client.window.received(bytes.len);
                 client.unhandled += bytes.len;
-                if (self.input >= 0) try self.in.append(self.gpa, bytes);
+                if (self.input >= 0 and at > self.body.terminal.repeated) try self.in.append(self.gpa, bytes);
                 self.flushInput();
             },
             .data_at => {
@@ -666,6 +705,7 @@ const Session = struct {
     fn resize(self: *Session, size: vt.Size) !void {
         if (self.body != .terminal or size.cols == 0 or size.rows == 0) return;
         const t = &self.body.terminal;
+        if (size.cols != t.screen.size.cols or size.rows != t.screen.size.rows) t.past.forget();
         try t.screen.resize(size);
         // Whatever the resize made our terminal say, the attached one says too.
         t.screen.replies.clearRetainingCapacity();
@@ -705,11 +745,25 @@ const Session = struct {
                 // Reflowed to the new width before it is written out, so that
                 // it is not wrapped a second time on arrival.
                 if (req.size) |size| try self.resize(size);
-                const state = try t.screen.snapshot();
-                defer self.gpa.free(state);
-                try self.send(conn, .attach_ok, ok);
-                try t.out.append(self.gpa, state);
-                t.queued = state.len;
+                if (t.past.since(req.resume_from)) |missed| {
+                    ok.screen = 0;
+                    ok.out_end = req.resume_from;
+                    try self.send(conn, .attach_ok, ok);
+                    try t.out.append(self.gpa, missed);
+                    t.repeated = missed.len;
+                    // The terminal answers these all the same, and has to be
+                    // told that its answers are none of the user's typing.
+                    for (t.past.asked.items) |asked| if (asked.to > req.resume_from)
+                        try t.questions.append(self.gpa, .{ .from = asked.from -| req.resume_from, .at = asked.to - req.resume_from, .answer = "" });
+                } else {
+                    const state = try t.screen.snapshot();
+                    defer self.gpa.free(state);
+                    ok.screen = state.len;
+                    ok.out_end = t.past.end();
+                    try self.send(conn, .attach_ok, ok);
+                    try t.out.append(self.gpa, state);
+                }
+                t.queued = t.out.len();
             },
         }
         self.client = client;
@@ -758,14 +812,20 @@ const Session = struct {
                 .stdio => |*s| try s.out.from(s.sent),
             };
             rest = pending.len;
-            const n = client.credit.take(@min(pending.len, frame.data_chunk));
+            // A question in the repeated part and one after it are answered in
+            // different ways, so they never share a frame.
+            const most = switch (self.body) {
+                .terminal => |*t| if (t.sent < t.repeated) t.repeated - t.sent else frame.data_chunk,
+                .stdio => frame.data_chunk,
+            };
+            const n = client.credit.take(@intCast(@min(pending.len, frame.data_chunk, most)));
             if (n == 0) if (reported) continue else break;
             rest -= n;
             switch (self.body) {
                 .terminal => |*t| {
                     t.sent += n;
                     const asks = for (t.questions.items) |q| {
-                        if (q.at > t.sent - n and q.at <= t.sent) break true;
+                        if (q.at > t.sent - n and q.from < t.sent) break true;
                     } else false;
                     try frame.append(&conn.out, self.gpa, .data, if (asks) flag_question else 0, 0, pending[0..n]);
                     t.out.consume(n);
@@ -838,7 +898,8 @@ pub fn main(gpa: Allocator, dir: []const u8) !void {
         return;
     };
     answerBridge(arena, .{ .ok = true });
-    session.run() catch session.end();
+    session.run() catch session.terminate();
+    _ = sys.reap(session.pid);
     // Only if `stop` has not done it. A slow connection can keep us here for
     // a while after that, and by then the name may belong to a new session.
     if (!session.quit) session.place.giveUp(session.spec.id);

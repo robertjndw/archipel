@@ -50,6 +50,51 @@ pub const Replay = struct {
     }
 };
 
+/// A terminal's newest output, for a client that comes back and missed no more
+/// than this. It goes on from there and keeps what its window has of its own, such
+/// as where it is scrolled to. Anyone else gets the whole screen.
+pub const Past = struct {
+    held: Replay = .{ .limit = 256 * 1024 },
+    /// The pieces in which the program asked its terminal something.
+    asked: std.ArrayList(Asked) = .empty,
+
+    pub const Asked = struct { from: u64, to: u64 };
+
+    const most_asked = 4096;
+
+    pub fn deinit(self: *Past, gpa: Allocator) void {
+        self.held.deinit(gpa);
+        self.asked.deinit(gpa);
+    }
+
+    pub fn end(self: *const Past) u64 {
+        return self.held.end();
+    }
+
+    pub fn add(self: *Past, gpa: Allocator, bytes: []const u8, asks: bool) !void {
+        const over = bytes.len -| self.held.room();
+        self.held.held.consume(over);
+        self.held.base += over;
+        try self.held.append(gpa, bytes);
+        if (!asks) return;
+        if (self.asked.items.len == most_asked) self.forget();
+        try self.asked.append(gpa, .{ .from = self.end() - bytes.len, .to = self.end() });
+    }
+
+    /// Call when the size changed. What was written for the old one is wrong in
+    /// a window that has the new one.
+    pub fn forget(self: *Past) void {
+        self.held.base = self.end();
+        self.held.held.consume(self.held.held.len());
+        self.asked.clearRetainingCapacity();
+    }
+
+    /// Null when the client has to start over.
+    pub fn since(self: *const Past, offset: u64) ?[]const u8 {
+        return if (offset == 0) null else self.held.from(offset) catch null;
+    }
+};
+
 /// The other direction: input a client sends again after a reconnect must
 /// reach the agent once, because a repeated prompt would be carried out twice.
 pub const Intake = struct {
@@ -107,6 +152,26 @@ test "a confirmed burst does not stay in memory" {
     try testing.expect(r.held.list.capacity <= 4 * 1024);
     try r.append(gpa, "go on");
     try testing.expectEqualStrings("go on", try r.from(1 << 20));
+}
+
+test "only the newest output is kept, under its old numbers" {
+    const gpa = testing.allocator;
+    var p: Past = .{ .held = .{ .limit = 8 } };
+    defer p.deinit(gpa);
+    try p.add(gpa, "abcdef", true);
+    try testing.expectEqual(null, p.since(0));
+    try testing.expectEqualStrings("cdef", p.since(2).?);
+    try p.add(gpa, "ghij", false);
+    try testing.expectEqual(null, p.since(1));
+    try testing.expectEqualStrings("cdefghij", p.since(2).?);
+    try testing.expectEqualStrings("", p.since(10).?);
+    try testing.expectEqual(null, p.since(11));
+    try testing.expectEqualSlices(Past.Asked, &.{.{ .from = 0, .to = 6 }}, p.asked.items);
+    p.forget();
+    try testing.expectEqual(null, p.since(9));
+    try testing.expectEqualStrings("", p.since(10).?);
+    try p.add(gpa, "k", false);
+    try testing.expectEqualStrings("k", p.since(10).?);
 }
 
 test "random kills lose and repeat nothing" {

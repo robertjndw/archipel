@@ -37,7 +37,8 @@ final class MachineConnection {
     @ObservationIgnored private var reply: CheckedContinuation<SSHAnswer?, Never>?
     @ObservationIgnored private var lastSecretPrompt: String?
 
-    init(_ machine: Machine) {
+    /// `hasConnected` is whether the machine was reached before, by an earlier run of the app too.
+    init(_ machine: Machine, hasConnected: Bool = false) {
         self.machine = machine
         #if UITESTS
         // ssh finds its folder through the user database and not through HOME, so it would read the
@@ -48,6 +49,7 @@ final class MachineConnection {
             machine,
             helpers: Bundle.main.bundleURL.appending(path: "Contents/Resources/remote-helper", directoryHint: .isDirectory),
             askpass: Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-askpass"),
+            hasConnected: hasConnected,
             environment: {
                 var environment = await LoginEnvironment.resolvedEnvironment()
                 environment["PATH"] = await LoginEnvironment.resolvePATH()

@@ -67,11 +67,11 @@ public final class RemoteStdioTransport: ACPTransport {
     /// How much the agent had said when this attached that comes through `incoming` first.
     public let backlog: Int
     private let journal: ACPJournal?
-    private let endSession: @Sendable () async -> Void
+    private let endSession: @Sendable (_ now: Bool) async -> Void
     private let state = Mutex(State())
     private let closed = Promise<Void>()
 
-    init(_ stdio: RemoteStdio, journal: ACPJournal? = nil, backlog: Int = 0, endSession: @escaping @Sendable () async -> Void) {
+    init(_ stdio: RemoteStdio, journal: ACPJournal? = nil, backlog: Int = 0, endSession: @escaping @Sendable (_ now: Bool) async -> Void) {
         self.stdio = stdio
         self.journal = journal
         self.backlog = backlog
@@ -113,13 +113,19 @@ public final class RemoteStdioTransport: ACPTransport {
     }
 
     /// Ends the agent, unless this has let go of it or another window took it over.
-    public func close() async {
+    public func close() async { await close(now: false) }
+
+    /// The same without the time an agent gets to end by itself, also when `close()` is already
+    /// waiting for that.
+    public func terminate() async { await close(now: true) }
+
+    private func close(now: Bool) async {
         switch stdio.end {
         case .detached, .takenOver:
             journal?.close()
             closed.settle()
         case .exited, .lost, .none:
-            await end()
+            await end(now: now)
         }
     }
 
@@ -132,17 +138,18 @@ public final class RemoteStdioTransport: ACPTransport {
 
     /// Returns when that is done, or right away without a
     /// connection; it then happens on the next one.
-    private func end() async {
-        let task = state.withLock { state in
-            if let closing = state.closing { return closing }
+    private func end(now: Bool) async {
+        let (task, isFirst) = state.withLock { state in
+            if let closing = state.closing { return (closing, false) }
             let task = Task { [journal, endSession, closed] in
                 journal?.remove()
-                await endSession()
+                await endSession(now)
                 closed.settle()
             }
             state.closing = task
-            return task
+            return (task, true)
         }
+        if now, !isFirst, !isOver { await endSession(true) }
         await task.value
     }
 

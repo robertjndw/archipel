@@ -2,6 +2,7 @@
 //! binary and lives in frame.zig.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sys = @import("sys.zig");
 const vt = @import("vt.zig");
 const hook = @import("hook.zig");
@@ -66,7 +67,8 @@ pub const Attach = struct {
     window: u32,
     size: ?vt.Size = null,
     theme: ?vt.Theme = null,
-    /// Stdio only: the first byte of output the client does not have.
+    /// The first byte of output the client does not have. For a terminal zero
+    /// asks for the screen, which also comes when too much was missed.
     resume_from: u64 = 0,
 };
 
@@ -74,9 +76,13 @@ pub const AttachOk = struct {
     kind: Kind,
     /// Input bytes the client may send right away.
     window: u32,
+    /// Terminal only. How much of what comes first draws the screen anew. Zero
+    /// when the output goes on from `resume_from` instead.
+    screen: ?u64 = null,
     /// Input is safely here up to this offset. The client sends again whatever
     /// it has after it. One that never typed here before counts on from it.
     in_next: u64 = 0,
+    /// For a terminal, where the output goes on after `screen`.
     out_end: u64 = 0,
 };
 
@@ -87,7 +93,11 @@ pub const Exec = struct {
     window: u32,
 };
 
-pub const Kill = struct { id: []const u8 };
+pub const Kill = struct {
+    id: []const u8,
+    /// Leaves an agent no time to end by itself after its input closed.
+    now: bool = false,
+};
 
 pub const Dial = struct {
     port: u16,
@@ -150,13 +160,24 @@ pub fn encode(arena: Allocator, value: anytype) ![]u8 {
     return std.json.Stringify.valueAlloc(arena, value, .{ .emit_null_optional_fields = false });
 }
 
+const locale_variables = [_][]const u8{ "LANG", "LC_ALL", "LC_CTYPE" };
+const utf8_locale = if (builtin.os.tag == .linux) "C.UTF-8" else "UTF-8";
+
 /// Turns a request into what exec wants. No shell takes part, so nothing in
 /// an argument can turn into a command. `reports` is where its hooks can reach
 /// the session, and nothing else can set that: a helper started inside of a
 /// session would pass on the outer one's, and the reports would go there.
+///
+/// Some machines set no locale for a login without a terminal, and programs in a
+/// session then print question marks for anything but ASCII. We only set the
+/// character set: startup files that load the system's locale skip that when they
+/// find a LANG.
 pub fn command(arena: Allocator, argv: ?[]const []const u8, cwd: ?[]const u8, env: Env, terminal: bool, reports: ?[]const u8) !sys.Command {
     var vars: std.ArrayList(?[*:0]const u8) = .empty;
     var has_term = false;
+    var has_locale = for (locale_variables) |name| {
+        if (env.map.contains(name)) break true;
+    } else false;
     var i: usize = 0;
     while (std.c.environ[i]) |entry| : (i += 1) {
         const text = std.mem.span(entry);
@@ -165,6 +186,9 @@ pub fn command(arena: Allocator, argv: ?[]const []const u8, cwd: ?[]const u8, en
         // sshd sets no TERM without a pty of its own.
         if (std.mem.eql(u8, name, "TERM")) if (terminal) continue else {
             has_term = true;
+        };
+        for (locale_variables) |variable| if (std.mem.eql(u8, name, variable) and text.len > name.len + 1) {
+            has_locale = true;
         };
         try vars.append(arena, entry);
     }
@@ -179,6 +203,7 @@ pub fn command(arena: Allocator, argv: ?[]const []const u8, cwd: ?[]const u8, en
     }
     if (reports) |path| try vars.append(arena, try joinZ(arena, &.{ hook.variable, "=", path }));
     if (terminal and !has_term) try vars.append(arena, "TERM=xterm-256color");
+    if (reports != null and !has_locale) try vars.append(arena, "LC_CTYPE=" ++ utf8_locale);
 
     var result: sys.Command = .{
         .argv = undefined,
@@ -242,6 +267,40 @@ test "where to report is the session's to say" {
             if (reports) |path| try std.testing.expectEqualStrings(path, found.?) else try std.testing.expectEqual(null, found);
         }
     }
+}
+
+test "a session gets a character set unless there is one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var before: [locale_variables.len]?[:0]const u8 = undefined;
+    for (locale_variables, &before) |name, *old| {
+        const z = try a.dupeSentinel(u8, name, 0);
+        old.* = if (std.c.getenv(z)) |value| try a.dupeSentinel(u8, std.mem.span(value), 0) else null;
+        _ = unsetenv(z);
+    }
+    defer for (locale_variables, before) |name, old| if (old) |value| {
+        _ = setenv(a.dupeSentinel(u8, name, 0) catch continue, value, 1);
+    };
+    const ours = "LC_CTYPE=" ++ utf8_locale;
+    const has = struct {
+        fn has(cmd: sys.Command, wanted: []const u8) bool {
+            return for (cmd.env) |entry| {
+                if (std.mem.eql(u8, std.mem.span(entry.?), wanted)) break true;
+            } else false;
+        }
+    }.has;
+    for ([_]bool{ true, false }) |terminal| try std.testing.expect(has(try command(a, &.{"x"}, null, .{}, terminal, "/r"), ours));
+    // What a command prints is read by the app, which asks for what it needs.
+    try std.testing.expect(!has(try command(a, &.{"x"}, null, .{}, false, null), ours));
+    var env: Env = .{};
+    try env.map.put(a, "LC_ALL", "de_DE.UTF-8");
+    try std.testing.expect(!has(try command(a, &.{"x"}, null, env, true, "/r"), ours));
+    defer _ = unsetenv("LANG");
+    _ = setenv("LANG", "", 1);
+    try std.testing.expect(has(try command(a, &.{"x"}, null, .{}, true, "/r"), ours));
+    _ = setenv("LANG", "de_DE.UTF-8", 1);
+    try std.testing.expect(!has(try command(a, &.{"x"}, null, .{}, true, "/r"), ours));
 }
 
 test "unknown fields are ignored and missing ones get defaults" {

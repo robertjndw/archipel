@@ -39,6 +39,11 @@ final class RemoteMachineStore {
         didSet { defaults.set(machinesWithWebsitesToRemove.isEmpty ? nil : machinesWithWebsitesToRemove.map(\.uuidString), forKey: Key.websites) }
     }
 
+    /// Machines that were connected at their present address at some time.
+    @ObservationIgnored private var reached: Set<Machine.ID> {
+        didSet { if reached != oldValue { defaults.set(reached.map(\.uuidString), forKey: Key.reached) } }
+    }
+
     @ObservationIgnored private var retired: RetiredMachines {
         didSet { defaults.set(try? JSONEncoder().encode(retired), forKey: Key.retired) }
     }
@@ -79,6 +84,7 @@ final class RemoteMachineStore {
     private enum Key {
         static let machines = "settings.remoteMachines"
         static let retired = "remoteMachines.retired"
+        static let reached = "remoteMachines.reached"
         static let ending = "remoteMachines.endingSessions"
         static let lastSeen = "remoteMachines.lastSeen"
         static let websites = "remoteMachines.websitesToRemove"
@@ -96,6 +102,7 @@ final class RemoteMachineStore {
         let entries = defaults.data(forKey: Key.machines).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
         var ids: Set<Machine.ID> = []
         machines = entries.compactMap(\.machine).filter { ids.insert($0.id).inserted }
+        reached = Set((defaults.stringArray(forKey: Key.reached) ?? []).compactMap(UUID.init))
         retired = defaults.data(forKey: Key.retired).flatMap { try? JSONDecoder().decode(RetiredMachines.self, from: $0) } ?? .init()
         ending = defaults.dictionary(forKey: Key.ending) as? [String: [String]] ?? [:]
         machinesWithWebsitesToRemove = Set((defaults.stringArray(forKey: Key.websites) ?? []).compactMap(UUID.init))
@@ -137,6 +144,7 @@ final class RemoteMachineStore {
     func setDestination(_ destination: SSHDestination, for id: Machine.ID) {
         guard let index = machines.firstIndex(where: { $0.id == id }), machines[index].destination != destination else { return }
         dropConnection(id)
+        reached.remove(id)
         machines[index].destination = destination
         onMoved(id)
     }
@@ -147,6 +155,7 @@ final class RemoteMachineStore {
         if let machine = machine(id) { retired.retire(machine, isInUse: isInUse) }
         machines.removeAll { $0.id == id }
         ending[id.uuidString] = nil
+        reached.remove(id)
         machinesWithWebsitesToRemove.insert(id)
         onRemoved(id)
     }
@@ -175,7 +184,7 @@ final class RemoteMachineStore {
 
     func connection(to machine: Machine) -> MachineConnection {
         if let existing = connections[machine.id] { return existing }
-        let connection = MachineConnection(machine)
+        let connection = MachineConnection(machine, hasConnected: reached.contains(machine.id))
         connections[machine.id] = connection
         follow(connection)
         return connection
@@ -231,6 +240,7 @@ final class RemoteMachineStore {
                 guard !Task.isCancelled else { return }
                 guard system != nil, let remote = connection.remote else { continue }
                 connection.finishAttempt()
+                self?.reached.insert(id)
                 RemoteCommandRunners.register(remote.commandRunner, for: id)
                 let home = try? await RemoteFolderListing.resolve(on: id)
                 guard !Task.isCancelled, let self else { return }
@@ -349,6 +359,7 @@ final class RemoteMachineStore {
         self.defaults = defaults
         machines = connections.map(\.machine)
         retired = .init()
+        reached = []
         ending = [:]
         machinesWithWebsitesToRemove = []
         lastSeen = [:]

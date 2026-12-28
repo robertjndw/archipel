@@ -15,6 +15,7 @@ pub const POLL = c.POLL;
 extern "c" fn openpty(master: *c_int, slave: *c_int, name: ?[*]u8, termp: ?*const anyopaque, winp: ?*const winsize) c_int;
 extern "c" fn login_tty(fd: c_int) c_int;
 extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
+extern "c" fn waitid(kind: c_uint, id: c_uint, info: *c.siginfo_t, options: c_int) c_int;
 extern "c" fn flock(fd: c_int, op: c_int) c_int;
 extern "c" fn tcgetpgrp(fd: c_int) pid_t;
 extern "c" fn _NSGetExecutablePath(buf: [*]u8, size: *u32) c_int;
@@ -160,6 +161,11 @@ pub fn killGroup(pid: pid_t, sig: u8) void {
     _ = c.kill(-pid, @fromBackingInt(@as(@typeInfo(SIG).@"enum".tag_type, @intCast(sig))));
 }
 
+/// Whether anything is left in a group whose leader was reaped.
+pub fn hasGroup(pid: pid_t) bool {
+    return c.kill(-pid, @fromBackingInt(0)) == 0;
+}
+
 /// For a child that may not lead its group yet, moments after the fork.
 pub fn killChild(pid: pid_t, sig: u8) void {
     const signal: SIG = @fromBackingInt(@as(@typeInfo(SIG).@"enum".tag_type, @intCast(sig)));
@@ -193,6 +199,24 @@ pub fn reap(pid: pid_t) ?Exit {
     const s: u32 = @bitCast(status);
     if (s & 0x7f == 0) return .{ .code = @truncate(s >> 8) };
     return .{ .signal = @truncate(s & 0x7f) };
+}
+
+/// Like `reap`, but the child keeps its place in the process table. Until it is
+/// reaped nothing else can get its number, so its group can still be signalled.
+pub fn hasExited(pid: pid_t) ?Exit {
+    const by_pid = 1;
+    const exited: c_int = 4;
+    // WNOWAIT, which std lacks for macOS.
+    const and_stays: c_int = if (builtin.os.tag == .linux) 0x1000000 else 0x20;
+    var info: c.siginfo_t = std.mem.zeroes(c.siginfo_t);
+    if (waitid(by_pid, @intCast(pid), &info, exited | c.W.NOHANG | and_stays) != 0) return null;
+    const found, const status = if (builtin.os.tag == .linux) .{
+        info.fields.common.first.piduid.pid,
+        info.fields.common.second.sigchld.status,
+    } else .{ info.pid, info.status };
+    if (found != pid) return null;
+    const by_itself = 1;
+    return if (info.code == by_itself) .{ .code = @truncate(@as(c_uint, @bitCast(status))) } else .{ .signal = @intCast(status & 0x7f) };
 }
 
 pub const Argv = [:null]const ?[*:0]const u8;
@@ -444,6 +468,23 @@ test "backspace takes away a whole character" {
     const text = try testOutput(child.pty, &buf);
     _ = c.waitpid(child.pid, null, 0);
     try testing.expect(std.mem.endsWith(u8, text, "<a>"));
+}
+
+test "looking at how a child ended leaves it to be reaped" {
+    for ([_][*:0]const u8{ "exit 7", "kill -9 $$" }, [_]Exit{ .{ .code = 7 }, .{ .signal = 9 } }) |script, expected| {
+        const child = try startPipes(.{ .argv = &.{ "sh", "-c", script }, .env = &.{"PATH=/usr/bin:/bin"} });
+        defer for ([_]fd_t{ child.stdin, child.stdout, child.stderr, child.report }) |fd| close(fd);
+        const deadline = now() + 10_000;
+        const exit = while (true) {
+            if (hasExited(child.pid)) |exit| break exit;
+            if (now() >= deadline) return error.Timeout;
+            sleepMs(1);
+        };
+        try testing.expectEqual(expected, exit);
+        try testing.expectEqual(expected, hasExited(child.pid));
+        try testing.expectEqual(expected, reap(child.pid));
+        try testing.expectEqual(null, hasExited(child.pid));
+    }
 }
 
 test "a signal right after the start ends the child and nothing else" {

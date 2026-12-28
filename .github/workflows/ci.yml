@@ -32,17 +32,21 @@ jobs:
           sudo xcode-select -s "$XCODE_APP"
           xcodebuild -version
 
-      - name: Test ArchipelKit
-        working-directory: Packages/ArchipelKit
-        run: swift test
-
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
 
-      - name: Test archipel-remote
+      - name: Test and build archipel-remote
         working-directory: RemoteHelper
-        run: zig build test
+        run: zig build test release
+
+      # After the helper, because some of these tests run it. Without the variable they would only be
+      # skipped if it is missing.
+      - name: Test ArchipelKit
+        working-directory: Packages/ArchipelKit
+        env:
+          ARCHIPEL_EXPECTS_HELPER: 1
+        run: swift test
 
       # Shares its key with the release workflow, so a release usually starts with a warm cache.
       - name: Cache GhosttyKit
