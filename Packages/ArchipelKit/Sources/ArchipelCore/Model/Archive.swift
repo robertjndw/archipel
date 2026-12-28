@@ -4,7 +4,9 @@ import Foundation
 /// with their agent conversation ids, panes) stays, so restoring brings it back as it was.
 public struct ArchivedWorktree: Codable, Equatable, Identifiable, Sendable {
     public var worktree: Worktree
-    /// Where it sat among its project's worktrees.
+    /// Where it sat among its project's worktrees, counting the archived ones as still in their
+    /// places. That way several come back in the order they had, whichever returns first. Removing a
+    /// listed worktree does not renumber these, so one can then come back a place too far down.
     public var index: Int
     public var archivedAt: Date
     /// The commit that was checked out. Nil until the app has saved it, and for a folder that is not a repository.

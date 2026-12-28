@@ -37,7 +37,7 @@ struct PaneTabBar: View {
     @State private var frozenTabCount: Int?
     @State private var isPointerInRow = false
     @State private var dragSlot: TabSlot?
-    /// Whether a tab drag started in this row and has not ended yet, see `isDraggingTab`.
+    /// Whether a tab drag started in this row and has not ended yet, see `tabDragWindowID`.
     @State private var isDragSource = false
     @State private var scrollPosition = ScrollPosition()
     @State private var scroll = HorizontalScroll()
@@ -59,6 +59,9 @@ struct PaneTabBar: View {
 
     /// With one pane there is nothing to tell apart, so it always reads as active.
     private var isActive: Bool { isFocused || worktree.panes.count == 1 }
+
+    /// Not one from another window: a tab stays with its worktree, and that is not this one.
+    private var acceptsTabs: Bool { model.tabDragWindowID == nil || model.tabDragWindowID == window.id }
 
     /// ⌘R is Reload Page while a web tab has the focus.
     private var isReloadKey: Bool {
@@ -166,7 +169,7 @@ struct PaneTabBar: View {
                         // the whole row's frame, and a click on its center lands on another tab.
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Tabs")
-                        .reorderContainer(for: ArchipelCore.Tab.self) { difference in
+                        .reorderContainer(for: ArchipelCore.Tab.self, isEnabled: acceptsTabs) { difference in
                             move(difference.sources, to: difference.destination.position)
                         }
                         .dragContainer(for: TabDragItem.self) { ids in ids.map(TabDragItem.init) }
@@ -176,15 +179,15 @@ struct PaneTabBar: View {
                             case .initial, .active, .ending: isDragSource = true
                             default: isDragSource = false
                             }
-                            window.isDraggingTab = isDragSource
+                            model.tabDragWindowID = isDragSource ? window.id : nil
                         }
                         // reorderContainer only handles this pane's tabs. This picks up tabs
                         // dragged in from other panes.
-                        .dropDestination(for: TabDragItem.self) { items, session in
+                        .dropDestination(for: TabDragItem.self, isEnabled: acceptsTabs) { items, session in
                             let foreign = items.map(\.id).filter { id in !pane.tabs.contains { $0.id == id } }
                             // Taking the last tab of a pane removes that pane and its row, whose
                             // drag session then never reports its end. The drag is over here.
-                            window.isDraggingTab = false
+                            model.tabDragWindowID = nil
                             move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end)
                         }
                         // One tick per slot the insertion point passes through, never while it stays put.
@@ -275,7 +278,7 @@ struct PaneTabBar: View {
         .renameAlert($renaming)
         // The same flag for a source row that goes away by any other way mid-drag.
         .onDisappear {
-            if isDragSource { window.isDraggingTab = false }
+            if isDragSource { model.tabDragWindowID = nil }
         }
     }
 

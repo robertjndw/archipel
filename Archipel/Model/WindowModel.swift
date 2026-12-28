@@ -24,13 +24,29 @@ final class WindowModel {
 
     // MARK: Layout
 
-    /// Live per window. The defaults keep whatever was set last in any window, which is how the
-    /// next window starts out.
+    /// Live per window, and saved with its place. The defaults keep whatever was set last in any
+    /// window, which is how the next window starts out.
     var isSidebarCollapsed: Bool {
-        didSet { if isSidebarCollapsed != oldValue { UserDefaults.standard.set(isSidebarCollapsed, forKey: LayoutDefaults.collapsesSidebar) } }
+        didSet { if isSidebarCollapsed != oldValue { layoutChanged(isSidebarCollapsed, LayoutDefaults.collapsesSidebar) } }
     }
     var showsInspector: Bool {
-        didSet { if showsInspector != oldValue { UserDefaults.standard.set(showsInspector, forKey: LayoutDefaults.showsInspector) } }
+        didSet { if showsInspector != oldValue { layoutChanged(showsInspector, LayoutDefaults.showsInspector) } }
+    }
+    /// Never read in the App's body: that would then depend on it, and the window once locked up
+    /// re-rendering on launch because of it.
+    var inspectorTab: InspectorView.Tab {
+        didSet { if inspectorTab != oldValue { layoutChanged(inspectorTab.rawValue, LayoutDefaults.inspectorTab) } }
+    }
+
+    var layout: WindowLayout {
+        WindowLayout(isSidebarCollapsed: isSidebarCollapsed, showsInspector: showsInspector, inspectorTab: inspectorTab.rawValue)
+    }
+
+    private func layoutChanged(_ value: Any, _ key: String) {
+        // Previews never save, and would leave their layout to the next one through the defaults.
+        guard app.canSave else { return }
+        UserDefaults.standard.set(value, forKey: key)
+        app.saveSoon()
     }
 
     // MARK: Presented
@@ -89,8 +105,6 @@ final class WindowModel {
     var archiveDeletionRequest: ArchiveDeletionRequest?
     /// Set while that question is up for an entry of the archive list, which comes back after it.
     @ObservationIgnored var returnsToArchive = false
-    /// Set while a tab is being dragged, in any pane of this window.
-    var isDraggingTab = false
 
     // MARK: Sidebar
 
@@ -156,8 +170,10 @@ final class WindowModel {
     init(id: WindowPlace.ID, app: AppModel) {
         self.id = id
         self.app = app
-        isSidebarCollapsed = UserDefaults.standard.bool(forKey: LayoutDefaults.collapsesSidebar)
-        showsInspector = UserDefaults.standard.object(forKey: LayoutDefaults.showsInspector) as? Bool ?? true
+        let layout = app.workspace.window(id: id)?.layout, defaults = UserDefaults.standard
+        isSidebarCollapsed = layout?.isSidebarCollapsed ?? defaults.bool(forKey: LayoutDefaults.collapsesSidebar)
+        showsInspector = layout?.showsInspector ?? defaults.object(forKey: LayoutDefaults.showsInspector) as? Bool ?? true
+        inspectorTab = (layout?.inspectorTab ?? defaults.string(forKey: LayoutDefaults.inspectorTab)).flatMap(InspectorView.Tab.init) ?? .files
     }
 
     // MARK: Selection
@@ -294,11 +310,10 @@ final class WindowModel {
         if let tab = openWorktree?.focusedPane?.tab(forNumberKey: number) { select(tab: tab.id) }
     }
 
-    /// - Parameter staying: Selects it in this window even when another one shows its worktree.
-    ///   Otherwise it goes where a jump from outside the window would, which brings that forward.
-    func selectNextNeedingAttention(staying: Bool = false) {
+    /// Goes where a jump from outside the window would, which brings that window forward.
+    func selectNextNeedingAttention() {
         guard let next = nextSessionNeedingAttention(after: focusedSessionID ?? focusedRunID, in: app.workspace, activities: app.activities) else { return }
-        if staying { select(session: next) } else { app.jump(to: next) }
+        app.jump(to: next)
     }
 
     func focus(pane paneID: Pane.ID) {
@@ -313,9 +328,13 @@ final class WindowModel {
     }
 
     /// Bookkeeping after `AppModel.changingSelection`, for the window it acted in and every window
-    /// whose place it moved.
-    func selectionChanged(placeMoved: Bool) {
-        if showsOnlyNeedsMe { needsMePin = selectedWorktree?.id }
+    /// whose place it moved. `old` is the worktree it had selected.
+    func selectionChanged(from old: Worktree.ID?, placeMoved: Bool) {
+        if showsOnlyNeedsMe {
+            needsMePin = ArchipelCore.needsMePin(
+                after: needsMePin, movingFrom: old, to: selectedWorktree?.id, in: app.workspace, activities: app.activities
+            )
+        }
         if placeMoved { sidebarSelection = [] } else { pruneSidebarSelection() }
     }
 
@@ -331,18 +350,33 @@ final class WindowModel {
         nsWindow?.occlusionState.contains(.visible) == true
     }
 
+    /// Whether the session or run is on screen here with enough of it showing to be looked at. The
+    /// window with the keyboard always counts; another one may lie behind the app's other windows
+    /// with only an edge of it left.
+    func isInSight(_ session: Session.ID) -> Bool {
+        let shown: [TabContent] = [.session(session), .orchestrator(runID: session)]
+        let pane = openWorktree?.panes.first { $0.selectedTab.map { shown.contains($0.content) } == true }
+        guard isVisible, let nsWindow, let pane else { return false }
+        if contains(NSApp.keyWindow) { return true }
+        // Not laid out yet.
+        guard let frame = paneFrames[pane.id], let content = nsWindow.contentView else { return true }
+        // Pane frames have their origin at the top left, AppKit's window at the bottom left.
+        let inWindow = NSRect(x: frame.minX, y: content.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+        let front = NSApp.orderedWindows.prefix { $0 !== nsWindow }.filter {
+            $0.isVisible && $0.isOnActiveSpace && $0.styleMask.contains(.titled) && !contains($0)
+        }
+        return PaneSight.isInSight(nsWindow.convertToScreen(inWindow), behind: front.map(\.frame))
+    }
+
     /// Whether the command palette or the tab switcher is up. They are drawn over the panes, so a
     /// click on one lands inside a pane's frame without being meant for it.
     var isOverlayPresented: Bool {
         palette.isPresented || switcher.isActive
     }
 
-    /// Shows the inspector on `tab`. The tab is written straight to the defaults the inspector's
-    /// AppStorage reads. An @AppStorage for it on the App itself made the App body depend on it,
-    /// and the window locked up re-rendering on launch.
     func revealInspector(_ tab: InspectorView.Tab) {
         showsInspector = true
-        UserDefaults.standard.set(tab.rawValue, forKey: InspectorView.selectedTabKey)
+        inspectorTab = tab
     }
 
     /// Whether `window` is this one or a sheet on it.

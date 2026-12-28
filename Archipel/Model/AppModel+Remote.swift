@@ -229,7 +229,9 @@ extension AppModel {
     /// The machine says where its remote is, and this Mac would sign in there. Nil when there is no
     /// window to ask in.
     func askAboutAddress(_ approval: GitRelayApproval) async -> Bool? {
-        let window = activeWindow
+        // The push may have been started in another window than the one the user is in by now.
+        let repository = RemotePath(machine: approval.machine, absolutePath: approval.repository)?.url(isDirectory: true)
+        let window = repository.flatMap { workspace.window(showingRepositoryAt: $0) }.flatMap { self.window(id: $0.id) } ?? activeWindow
         // The sheet that led here, to name the branch for example, may still be closing.
         for _ in 0..<20 where !window.readyForSheet() { try? await Task.sleep(for: .milliseconds(100)) }
         guard window.nsWindow != nil, window.readyForSheet(), window.addressRequest == nil else { return nil }

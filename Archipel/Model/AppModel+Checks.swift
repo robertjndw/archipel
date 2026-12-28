@@ -51,7 +51,9 @@ extension AppModel {
         if target == .newSession, newSessionAgent == nil { return }
         feedbackInFlight.insert(worktreeID)
         // Shown at once, so the click visibly did something while the logs download.
-        if case .session(let id) = target { select(session: id, in: workspace.window(holding: worktreeID)?.id ?? activeWindowID) }
+        let startedIn = workspace.window(holding: worktreeID)?.id ?? activeWindowID
+        if case .session(let id) = target { select(session: id, in: startedIn) }
+        bringForwardWindow(showing: worktreeID)
         let folder = worktree.path
 
         Task { [weak self] in
@@ -89,10 +91,12 @@ extension AppModel {
                 guard self.workspace.session(id: id) != nil else { return }
                 sessionID = id
             case .newSession:
-                guard let agent = newSessionAgent, let id = self.newSession(in: worktreeID, agent: agent) else { return }
+                guard let agent = newSessionAgent,
+                      let id = self.newSession(in: worktreeID, agent: agent, window: self.workspace.window(holding: worktreeID)?.id ?? startedIn)
+                else { return }
                 sessionID = id
             }
-            self.queueDelivery(.prompt(text, kind: checks.isEmpty ? .reviewThreads : .pullRequestFeedback), to: sessionID)
+            self.queueDelivery(.prompt(text, kind: checks.isEmpty ? .reviewThreads : .pullRequestFeedback), to: sessionID, window: startedIn)
         }
     }
 
@@ -113,7 +117,9 @@ extension AppModel {
         if target == .newSession, newSessionAgent == nil { return }
         feedbackInFlight.insert(worktreeID)
         // Shown at once, so the click visibly did something while the base branch downloads.
-        if case .session(let id) = target { select(session: id, in: workspace.window(holding: worktreeID)?.id ?? activeWindowID) }
+        let startedIn = workspace.window(holding: worktreeID)?.id ?? activeWindowID
+        if case .session(let id) = target { select(session: id, in: startedIn) }
+        bringForwardWindow(showing: worktreeID)
 
         Task { [weak self] in
             defer { self?.feedbackInFlight.remove(worktreeID) }
@@ -128,10 +134,12 @@ extension AppModel {
                 guard self.workspace.session(id: id) != nil else { return }
                 sessionID = id
             case .newSession:
-                guard let agent = newSessionAgent, let id = self.newSession(in: worktreeID, agent: agent) else { return }
+                guard let agent = newSessionAgent,
+                      let id = self.newSession(in: worktreeID, agent: agent, window: self.workspace.window(holding: worktreeID)?.id ?? startedIn)
+                else { return }
                 sessionID = id
             }
-            self.queueDelivery(.prompt(text, kind: .conflicts), to: sessionID)
+            self.queueDelivery(.prompt(text, kind: .conflicts), to: sessionID, window: startedIn)
         }
     }
 

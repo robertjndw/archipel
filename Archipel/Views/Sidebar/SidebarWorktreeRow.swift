@@ -559,7 +559,7 @@ struct SidebarWorktreeMenu: View {
         }))
         if project?.scripts.setupCommand != nil {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Run Setup Script"), symbol: "wrench.and.screwdriver", isEnabled: !isMissing) {
-                model.startScript(.setup, in: worktree.id)
+                model.runSetupScript(in: worktree.id)
             }))
         }
         entries.append(.divider)

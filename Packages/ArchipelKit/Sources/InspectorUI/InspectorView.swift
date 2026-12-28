@@ -8,15 +8,14 @@ public struct InspectorView: View {
     private let actions: InspectorActions
     private let pullRequestActions: PullRequestActions?
     @Binding private var focusCommitMessage: Bool
-    @AppStorage(InspectorView.selectedTabKey) private var tab: Tab = .files
-
-    /// The host shares this key to switch tabs from its own commands (Show Files, Show Changes, Commit…).
-    public static let selectedTabKey = "InspectorUI.selectedTab"
+    @Binding private var tab: Tab
 
     /// `git` is the selected worktree's state, the same object the host's sidebar and menus read,
     /// and its root is the folder shown; nil shows an empty state. The view fully resets when it
     /// changes. A single click or arrow key opens a preview (`preview` true); a double click or
     /// Return opens for keeps.
+    /// `tab` is the host's, for it to switch tabs from its own commands (Show Files, Commit…) and to
+    /// keep one per window.
     /// Setting `focusCommitMessage` puts the cursor in the commit message field once the Changes tab
     /// shows it; the inspector sets it back to false.
     /// With `onSwitchBranch`, the branch name in the Changes tab becomes a button that calls it.
@@ -30,6 +29,7 @@ public struct InspectorView: View {
     /// feedback to agents and open links and lines through the host, and without it the tab is read-only.
     public init(
         git: GitWorktreeState?,
+        tab: Binding<Tab>,
         focusCommitMessage: Binding<Bool> = .constant(false),
         onOpenFile: @escaping (_ url: URL, _ preview: Bool) -> Void,
         onOpenDiff: @escaping (_ path: String, _ staged: Bool, _ preview: Bool) -> Void,
@@ -44,6 +44,7 @@ public struct InspectorView: View {
     ) {
         self.git = git
         self.pullRequestActions = pullRequestActions
+        _tab = tab
         _focusCommitMessage = focusCommitMessage
         actions = InspectorActions(
             openFile: onOpenFile, openDiff: onOpenDiff, switchBranch: onSwitchBranch, publishBranch: onPublishBranch,
@@ -383,7 +384,7 @@ extension InspectorHeader where Accessory == EmptyView {
 
 #if DEBUG
 #Preview("No Worktree") {
-    InspectorView(git: nil, onOpenFile: { _, _ in }, onOpenDiff: { _, _, _ in })
+    InspectorView(git: nil, tab: .constant(.files), onOpenFile: { _, _ in }, onOpenDiff: { _, _, _ in })
         .frame(width: 300, height: 560)
 }
 
@@ -433,7 +434,7 @@ extension InspectorHeader where Accessory == EmptyView {
 }
 
 #Preview("No Worktree, Dark") {
-    InspectorView(git: nil, onOpenFile: { _, _ in }, onOpenDiff: { _, _, _ in })
+    InspectorView(git: nil, tab: .constant(.files), onOpenFile: { _, _ in }, onOpenDiff: { _, _, _ in })
         .frame(width: 300, height: 560)
         .preferredColorScheme(.dark)
 }

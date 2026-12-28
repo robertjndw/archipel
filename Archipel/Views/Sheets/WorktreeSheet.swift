@@ -840,9 +840,9 @@ struct WorktreeSheet: View {
     private func restore(_ id: Worktree.ID, name: String) async {
         workingLabel = String(localized: "Restoring Worktree…")
         defer { isWorking = false }
-        let model = model
+        let model = model, window = window.id
         // A task of its own, so cancelling `addTask` does not reach it.
-        let outcome = await Task { try await model.restoreArchivedWorktree(id) }.result
+        let outcome = await Task { try await model.restoreArchivedWorktree(id, in: window) }.result
         // Cancel and the sheet going away both cancel `addTask`.
         let isClosed = Task.isCancelled
         switch outcome {
@@ -1162,12 +1162,12 @@ private let previewIssues = [
         worktrees: previewWorktrees,
         issues: previewIssues
     )
-    .environment(AppModel.preview())
+    .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Issues filter") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, query: "crash", filter: .issues, branches: previewBranches, issues: previewIssues)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Issues filter, signed out") {
@@ -1177,7 +1177,7 @@ private let previewIssues = [
         branches: previewBranches,
         issueFailure: .signedOut(help: "Sign in to GitHub to see issues by running “gh auth login” in Terminal.")
     )
-    .environment(AppModel.preview())
+    .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Issues filter, address not approved") {
@@ -1187,12 +1187,12 @@ private let previewIssues = [
         branches: previewBranches,
         issueFailure: .addressNotApproved(.preview("git@github.com:alex/orbit.git"))
     )
-    .environment(AppModel.preview())
+    .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Issue typed") {
     WorktreeSheet(previewing: PreviewFixtures.appProject, query: "#42", branches: previewBranches, issues: previewIssues)
-        .environment(AppModel.preview())
+        .previewEnvironment(AppModel.preview())
 }
 
 #Preview("Empty") {
@@ -1209,7 +1209,7 @@ private let previewIssues = [
     var workspace = PreviewFixtures.workspace
     workspace.archiveWorktree(id: PreviewFixtures.fixWorktreeID)
     return WorktreeSheet(previewing: PreviewFixtures.appProject, query: "fix", branches: previewBranches + [PreviewFixtures.fixWorktree.branch ?? ""])
-        .environment(AppModel(preview: workspace, activities: PreviewFixtures.activities))
+        .previewEnvironment(AppModel(preview: workspace, activities: PreviewFixtures.activities))
 }
 
 #Preview("Remote branch") {

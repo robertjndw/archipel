@@ -337,7 +337,7 @@ struct PaletteCommand: Identifiable {
                 symbol: "wrench.and.screwdriver",
                 isAvailable: project?.scripts.setupCommand != nil
             ) {
-                if let worktreeID { model.startScript(.setup, in: worktreeID) }
+                if let worktreeID { model.runSetupScript(in: worktreeID) }
             },
             PaletteCommand(
                 id: "commit",
@@ -1455,12 +1455,13 @@ final class CommandPaletteModel {
         restoringArchiveName = name
         restoringArchiveID = id
         let generation = archiveGeneration
+        let window = window?.id
         Task { [weak self] in
             // Not tied to the palette: the restore finishes and reports its result even if the
             // list is closed in the meantime.
             let outcome: Result<String?, any Error>
             do {
-                outcome = .success(try await app.restoreArchivedWorktree(id))
+                outcome = .success(try await app.restoreArchivedWorktree(id, in: window))
             } catch {
                 outcome = .failure(error)
             }

@@ -37,7 +37,7 @@ private struct RenameAlert: ViewModifier {
                 switch target.kind {
                 case .project(let id): model.renameProject(id, to: name)
                 case .session(let id): model.renameSession(id, to: name)
-                case .run(let id): model.orchestrator.engine(for: id)?.rename(name)
+                case .run(let id): model.renameRun(id, to: name)
                 }
             }
         }

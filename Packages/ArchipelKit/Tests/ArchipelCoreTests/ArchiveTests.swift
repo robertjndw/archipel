@@ -79,6 +79,33 @@ struct ArchiveTests {
         #expect(invariantsHold(ws))
     }
 
+    /// Whichever order they are restored in, and with one deleted for good in between.
+    @Test func severalArchivedWorktreesComeBackInTheirOldOrder() {
+        var (ws, p, main, feat1, feat2) = fixture()
+        let feat3 = makeWorktree("p-3")
+        ws.addWorktree(feat3, to: p)
+        ws.selectWorktree(main)
+        let batch = [feat1, feat2, feat3.id]
+        for archiving in [batch, batch.reversed()] {
+            for restoring in [batch, batch.reversed(), [feat2, feat3.id, feat1]] {
+                var ws = ws
+                for id in archiving { ws.archiveWorktree(id: id, at: when) }
+                for id in restoring {
+                    let ok = ws.restoreArchivedWorktree(id: id, select: false)
+                    #expect(ok)
+                    #expect(ws.selectedWorktreeID == main)
+                }
+                #expect(ws.project(id: p)?.worktrees.map(\.id) == [main] + batch)
+            }
+        }
+        let feat4 = makeWorktree("p-4")
+        ws.addWorktree(feat4, to: p)
+        for id in [feat1, feat2] { ws.archiveWorktree(id: id, at: when) }
+        ws.deleteArchivedWorktree(id: feat1)
+        ws.restoreArchivedWorktree(id: feat2)
+        #expect(ws.project(id: p)?.worktrees.map(\.id) == [main, feat2, feat3.id, feat4.id])
+    }
+
     @Test func aFailedRestoreLeavesEverythingUnchanged() throws {
         var (ws, p, _, feat1, _) = fixture()
         ws.archiveWorktree(id: feat1, at: when)

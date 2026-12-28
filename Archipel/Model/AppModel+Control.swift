@@ -143,8 +143,8 @@ extension AppModel {
                 warnings.append("The worktree was created, but the agent wasn't started. \(error.message)")
             }
         }
-        // createWorktree selected it in the active window, so that's the one to bring up.
-        if command.focus, session == nil { showActiveWindow() }
+        // createWorktree selected it in the window that was active then, which may not be the one now.
+        if command.focus, session == nil { controlWindow(for: creation.worktreeID).bringForward() }
         let worktree = workspace.worktree(id: creation.worktreeID).flatMap { worktreeInfo($0) }
         return ControlResponse(result: ControlResult(worktree: worktree, session: session, warnings: warnings.isEmpty ? nil : warnings))
     }

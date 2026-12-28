@@ -27,6 +27,20 @@ public struct RemovedWorktree: Equatable, Sendable {
     public var index: Int
 }
 
+/// Where a project sat in the sidebar.
+public struct ProjectPlacement: Equatable, Sendable {
+    public var islandID: Island.ID
+    public var index: Int
+}
+
+/// A project taken out of the sidebar. Its folder stays on disk.
+public struct RemovedProject: Equatable, Sendable {
+    public var project: Project
+    public var placement: ProjectPlacement
+    /// The worktree of it that the active window showed.
+    public var selectedWorktreeID: Worktree.ID?
+}
+
 extension Worktree {
     func placement(ofTab id: Tab.ID) -> TabPlacement? {
         guard let (p, t) = tabLocation(id: id) else { return nil }
@@ -114,19 +128,54 @@ extension Workspace {
         return RemovedWorktree(worktree: project.worktrees[index], projectID: project.id, index: index)
     }
 
-    /// Puts the worktree back in its place, sessions and panes included, and selects it. A session
-    /// whose conversation is open in another tab by now stays away. False when the project is gone or
-    /// already lists a worktree at that path, which the user added back by hand.
+    /// Puts the worktree back in its place, sessions and panes included, and selects it unless
+    /// `select` is false. A session whose conversation is open in another tab by now stays away. False
+    /// when the project is gone or already lists a worktree at that path, which the user added back by
+    /// hand.
     @discardableResult
-    public mutating func restore(_ removed: RemovedWorktree) -> Bool {
+    public mutating func restore(_ removed: RemovedWorktree, select: Bool = true) -> Bool {
         let sessionIDs = Set(removed.worktree.sessions.map(\.id))
         guard sessionIDs.isDisjoint(with: allSessionIDs),
-              addWorktree(withoutHeldConversations(removed.worktree), to: removed.projectID)
+              addWorktree(withoutHeldConversations(removed.worktree), to: removed.projectID, select: select)
         else { return false }
         updateProject(id: removed.projectID) { project in
             let worktree = project.worktrees.removeLast()
             project.worktrees.insert(worktree, at: min(max(removed.index, 0), project.worktrees.count))
         }
         return true
+    }
+
+    public func placement(ofProject id: Project.ID) -> ProjectPlacement? {
+        guard let island = island(containingProject: id), let index = island.projects.firstIndex(where: { $0.id == id }) else { return nil }
+        return ProjectPlacement(islandID: island.id, index: index)
+    }
+
+    /// The snapshot to keep before removing the project.
+    public func removal(ofProject id: Project.ID) -> RemovedProject? {
+        guard let project = project(id: id), let placement = placement(ofProject: id) else { return nil }
+        let selected = project.worktrees.first { $0.id == selectedWorktreeID }?.id
+        return RemovedProject(project: project, placement: placement, selectedWorktreeID: selected)
+    }
+
+    /// Puts the project back in its place and shows its island, on the worktree that was selected. A
+    /// session whose conversation is open in another tab by now stays away. False, changing nothing,
+    /// when the island is gone or the project's folder was added again.
+    @discardableResult
+    public mutating func restore(_ removed: RemovedProject) -> Bool {
+        let islandID = removed.placement.islandID
+        guard island(id: islandID) != nil, !holdsAny(of: [removed.project]) else { return false }
+        var project = removed.project
+        project.worktrees = project.worktrees.map(withoutHeldConversations)
+        updateIsland(id: islandID) { $0.projects.insert(project, at: min(max(removed.placement.index, 0), $0.projects.count)) }
+        if let selected = removed.selectedWorktreeID { selectWorktree(selected) } else { selectIsland(islandID) }
+        return true
+    }
+
+    /// Whether one of the projects is back, or was added again as a new project of the same folder.
+    func holdsAny(of projects: [Project]) -> Bool {
+        let live = projectsOfAllIslands
+        let ids = Set(live.map(\.id)), folders = Set(live.map { Project.worktreeKey($0.folderURL) })
+        return projects.contains { ids.contains($0.id) || folders.contains(Project.worktreeKey($0.folderURL)) }
+            || !allSessionIDs.isDisjoint(with: projects.flatMap(\.worktrees).flatMap(\.sessions).map(\.id))
     }
 }

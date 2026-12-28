@@ -822,7 +822,7 @@ private struct ProjectMenuItems: View {
         .keyboardShortcut(actions.focusedWebTab == nil ? KeyboardShortcut("r") : nil)
         .disabled(!canRun)
         Button("Run Setup Script", systemImage: "wrench.and.screwdriver") {
-            if let worktree { actions.inMainWindow { model.startScript(.setup, in: worktree.id) } }
+            if let worktree { actions.inMainWindow { model.runSetupScript(in: worktree.id) } }
         }
         .disabled(!canRun || project?.scripts.setupCommand == nil)
         Divider()
