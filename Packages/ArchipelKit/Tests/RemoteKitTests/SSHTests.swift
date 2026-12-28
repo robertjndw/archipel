@@ -10,13 +10,13 @@ import Testing
 /// The machines of RemoteHelper/harness/rig.sh. `ARCHIPEL_SSH_RIG` is its folder and
 /// `ARCHIPEL_SSH_MACHINES` which of them are up, such as `linux,mac`. Never touches ~/.ssh: every
 /// ssh here gets a config, a key and a known_hosts file of its own.
-private enum Rig {
+enum Rig {
     static let folder = ProcessInfo.processInfo.environment["ARCHIPEL_SSH_RIG"]
     static let machines = (ProcessInfo.processInfo.environment["ARCHIPEL_SSH_MACHINES"] ?? "").split(separator: ",").map(String.init)
     static func file(_ name: String) -> String { (folder ?? "") + "/state/" + name }
 }
 
-@MainActor private final class Remote {
+@MainActor final class Remote {
     let name: String
     let local: ShortFolder
     let config: URL
@@ -127,9 +127,9 @@ private enum Rig {
     }
 }
 
-private struct Unexpected: Error { let what: String }
+struct Unexpected: Error { let what: String }
 
-@MainActor private func on(_ remote: Remote, _ body: @MainActor (Remote) async throws -> Void) async throws {
+@MainActor func on(_ remote: Remote, _ body: @MainActor (Remote) async throws -> Void) async throws {
     let result: Result<Void, any Error>
     do { result = .success(try await body(remote)) } catch { result = .failure(error) }
     try? await remote.cleanUp()

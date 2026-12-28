@@ -21,12 +21,17 @@ public final class RemoteMachine {
     }
 
     public private(set) var phase = Phase.idle {
-        didSet { follow(from: oldValue) }
+        didSet {
+            follow(from: oldValue)
+            tellPorts()
+        }
     }
     /// The phase as the user should see it.
     public var reach: MachineReach { MachineReach(phase, after: history) }
     private var history = MachineReach.History()
     public nonisolated let machine: Machine
+    /// Servers on the machine, made reachable here. Closed by `disconnect()`.
+    public nonisolated let ports = PortForwarder()
 
     /// How long to wait before the nth try in a row.
     struct Timing: Sendable {
@@ -269,7 +274,18 @@ public final class RemoteMachine {
         phase = .connected(system)
     }
 
-    private func liveLink() throws(RemoteError) -> Link {
+    private func tellPorts() {
+        switch phase {
+        case let .connected(system): if let link { ports.connected(link, system) }
+        case .connecting, .installing, .waiting: ports.disconnected(isComingBack: true)
+        case .failed: ports.disconnected(isComingBack: false)
+        case .idle:
+            ports.disconnected(isComingBack: false)
+            ports.closeAll()
+        }
+    }
+
+    func liveLink() throws(RemoteError) -> Link {
         guard let link, !link.isClosed else { throw .notConnected }
         return link
     }

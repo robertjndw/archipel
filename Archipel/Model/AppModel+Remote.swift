@@ -56,6 +56,7 @@ extension AppModel {
         refreshWorktreeDiscovery()
         RemoteFiles.changed(on: id)
         machineHasChats(id)
+        reopenPorts(of: id)
         refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
@@ -117,6 +118,7 @@ extension AppModel {
     func machineRemoved(_ id: Machine.ID) {
         try? gitRelay.remove(machine: id)
         remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        removeWebsitesOfRemovedMachines()
     }
 
     /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.
