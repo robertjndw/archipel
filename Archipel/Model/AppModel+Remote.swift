@@ -309,7 +309,7 @@ extension AppModel {
         remoteSessions[id] = RemoteSessionState(machine: machine)
     }
 
-    private func isWaitingForMachine(_ id: Session.ID) -> Bool {
+    func isWaitingForMachine(_ id: Session.ID) -> Bool {
         guard let state = remoteSessions[id] else { return false }
         return state.stage == .connecting && state.launch == nil && !state.isChat
     }

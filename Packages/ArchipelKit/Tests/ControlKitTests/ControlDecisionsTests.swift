@@ -80,3 +80,38 @@ import Testing
         ])
     }
 }
+
+struct SessionStartTests {
+    private func session(_ state: ControlResult.SessionInfo.State, detail: String? = nil) -> ControlResult.SessionInfo {
+        ControlResult.SessionInfo(id: UUID(), title: "", agent: "codex", worktree: UUID(), worktreePath: "/wt", state: state, detail: detail)
+    }
+
+    @Test func aFailedLaunchIsAnErrorWithItsReason() throws {
+        for state in [ControlResult.SessionInfo.State.exited, .failed] {
+            let error = try #require(SessionStart(session(state, detail: "The folder /wt no longer exists.")).error)
+            #expect(error.message.hasPrefix("The folder /wt no longer exists. Its tab is still open"))
+        }
+    }
+
+    @Test func whatRunsOrWaitsForTheUserStarted() {
+        #expect(SessionStart(session(.starting)).error == nil)
+        #expect(SessionStart(session(.working)).error == nil)
+        #expect(SessionStart(session(.needsInput, detail: "Sign in to Codex.")).error == nil)
+        // Ran and was done before the command looked.
+        #expect(SessionStart(session(.exited)).error == nil)
+    }
+
+    @Test func theListSaysWhyASessionIsNotRunning() {
+        let text = CommandOutput.text(for: ControlResult(sessions: [session(.exited, detail: "Exited\nwith code 1."), session(.idle)]))
+        let lines = text.split(separator: "\n")
+        #expect(lines[0].hasSuffix("DETAIL"))
+        #expect(lines[1].hasSuffix("/wt   Exited with code 1."))
+        #expect(lines[2].hasSuffix("/wt   -"))
+        #expect(!CommandOutput.text(for: ControlResult(sessions: [session(.idle)])).contains("DETAIL"))
+    }
+
+    @Test func aReplyWithoutADetailStillReads() throws {
+        let old = #"{"id":"00000000-0000-0000-0000-000000000001","title":"","agent":"codex","worktree":"00000000-0000-0000-0000-000000000002","worktreePath":"/wt","state":"idle"}"#
+        #expect(try JSONDecoder().decode(ControlResult.SessionInfo.self, from: Data(old.utf8)).detail == nil)
+    }
+}

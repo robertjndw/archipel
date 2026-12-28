@@ -39,4 +39,12 @@ struct BranchNameConflictTests {
         let free = GitClient.numberedBranchNames("42-fix-login").first { !GitClient.branchNameConflicts($0, with: taken) }
         #expect(free == "42-fix-login-3")
     }
+
+    @Test func aSuggestedNameIsNumberedUntilTheBranchItMakesIsFree() {
+        let prefixed = { (typed: String) -> String? in "rj/" + typed }
+        #expect(GitClient.freeBranchName("fix-login", existing: ["main", "fix-login"], name: prefixed) == "fix-login")
+        #expect(GitClient.freeBranchName("fix-login", existing: ["rj/fix-login", "rj/fix-login-2"], name: prefixed) == "fix-login-3")
+        #expect(GitClient.freeBranchName("fix-login", existing: ["rj"], name: prefixed) == nil)
+        #expect(GitClient.freeBranchName("fix-login", existing: [], name: { _ in nil }) == nil)
+    }
 }

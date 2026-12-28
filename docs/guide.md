@@ -138,8 +138,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - The focused session's model and how full its context is.
 - Your Claude and Codex usage limits.
 - Stay Awake, which keeps the Mac (and optionally the display) from sleeping while agents work.
-- CPU and memory per terminal, including processes that kept running after
-  their tab was closed.
+- CPU and memory per tab, chats and orchestrator runs included, along with processes that
+  kept running after their tab was closed.
 
 ## Optional features
 
@@ -147,7 +147,9 @@ All are off until you turn them on under Settings > Features.
 
 - **Smart Suggestions.** Branches get real names, commits a message, sessions a
   title and notifications a plain sentence, written on your Mac by Apple
-  Intelligence or by a model of one of your agents.
+  Intelligence or by a model of one of your agents. With an agent's model, what the text is
+  written from goes to that agent's provider, without the contents of files like `.env` and
+  private keys. The settings list what each suggestion sends.
 - **Orchestrator** (experimental). Give it a goal and a planner splits it into
   tasks, agents work through them and a reviewer checks their work. Start a run
   with <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd>.
@@ -156,6 +158,10 @@ All are off until you turn them on under Settings > Features.
   enforced by the macOS sandbox. Reading files and the network stay open, so it guards
   against accidents, not against an agent that is trying to get out. Projects on other
   machines are not limited, and a limited session can't have Archipel start anything there.
+  Shells keep their history, and npm, pnpm, Yarn, Bun, uv, pip and Go get download caches
+  that limited sessions share, so they download a package again the first time. Cargo adds to
+  the downloads in your `~/.cargo`. Anything else that writes to your home folder, such as a
+  global install, is refused.
 
 ## Command line
 

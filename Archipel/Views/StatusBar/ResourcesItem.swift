@@ -260,7 +260,7 @@ private struct ResourcesPopover: View {
                 Circle()
                     .fill(entry.usage.processes.contains(where: \.isHot) ? AnyShapeStyle(.orange) : AnyShapeStyle(.green))
                     .frame(width: 6, height: 6)
-                Text(entry.session.displayTitle)
+                Text(entry.title)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 BackgroundTaskBadge(count: model.activity(for: entry.id).backgroundTasks)
@@ -274,7 +274,7 @@ private struct ResourcesPopover: View {
         if isExpanded.wrappedValue {
             VStack(spacing: 0) {
                 ForEach(sorted(entry.usage.processes)) { process in
-                    ProcessRowView(row: process, level: 3, confirmsQuit: process.isForeground, owner: entry.session.displayTitle)
+                    ProcessRowView(row: process, level: 3, owner: entry.title)
                 }
             }
             .transition(.disclosure)
@@ -297,10 +297,12 @@ private struct ResourcesPopover: View {
             for project in island.projects {
                 let worktrees: [WorktreeGroup] = project.worktrees.compactMap { worktree in
                     let sessions = worktree.sessions.compactMap { session in
-                        usage[session.id].map { SessionGroup(session: session, usage: $0) }
+                        usage[session.id].map { SessionGroup(id: session.id, title: session.displayTitle, usage: $0) }
+                    } + worktree.orchestratorRunIDs.compactMap { run in
+                        usage[run].map { SessionGroup(id: run, title: model.runTitle(run), usage: $0) }
                     }
                     guard !sessions.isEmpty else { return nil }
-                    return WorktreeGroup(worktree: worktree, sessions: sorted(sessions, name: \.session.displayTitle, cpu: \.usage.cpu, memory: \.usage.memory))
+                    return WorktreeGroup(worktree: worktree, sessions: sorted(sessions, name: \.title, cpu: \.usage.cpu, memory: \.usage.memory))
                 }
                 guard !worktrees.isEmpty else { continue }
                 groups.append(ProjectGroup(id: project.id, name: project.name,
@@ -343,10 +345,11 @@ private struct WorktreeGroup: Identifiable {
     var cpu: Double { sessions.reduce(0) { $0 + $1.usage.cpu } }
 }
 
+/// A session or a run.
 private struct SessionGroup: Identifiable {
-    var session: Session
+    var id: Session.ID
+    var title: String
     var usage: ResourceMonitor.Usage
-    var id: Session.ID { session.id }
 }
 
 // MARK: Rows
@@ -495,7 +498,7 @@ private struct LeftoversRows: View {
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(leftover.usage.processes) { process in
-                            ProcessRowView(row: process, level: 2, confirmsQuit: false, owner: leftover.origin,
+                            ProcessRowView(row: process, level: 2, owner: leftover.origin,
                                            onIgnore: { model.resources.ignore([process.id]) })
                         }
                     }
@@ -511,7 +514,6 @@ private struct ProcessRowView: View {
     @Environment(AppModel.self) private var model
     let row: ResourceMonitor.ProcessRow
     let level: Int
-    let confirmsQuit: Bool
     let owner: String
     /// Set for leftovers, which can be kept running instead of quit.
     var onIgnore: (() -> Void)?
@@ -545,7 +547,7 @@ private struct ProcessRowView: View {
                 .foregroundStyle(.secondary)
         } trailing: {
             Button {
-                if confirmsQuit { confirming = true } else { model.resources.quit([row.id]) }
+                if row.isForeground { confirming = true } else { model.resources.quit([row.id]) }
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
@@ -563,7 +565,11 @@ private struct ProcessRowView: View {
         .confirmationDialog("Quit \(row.label)?", isPresented: $confirming) {
             Button("Quit", role: .destructive) { model.resources.quit([row.id]) }
         } message: {
-            Text("\(owner) is running it, so the tab stops too.")
+            switch row.role {
+            case .helper: Text("\(owner) is using it and may not work without it.")
+            case .command: Text("\(owner) is running it. The command stops, the tab stays open.")
+            case .program, .background: Text("\(owner) is running it, so the tab stops too.")
+            }
         }
     }
 }
@@ -618,7 +624,7 @@ private extension AppModel {
         func row(_ pid: Int32, _ label: String, cpu: Double?, memory: UInt64, foreground: Bool = false, hot: Bool = false) -> ResourceMonitor.ProcessRow {
             ResourceMonitor.ProcessRow(
                 id: ProcessIdentity(pid: pid, startTime: UInt64(pid)), label: label,
-                cpu: cpu, memory: memory, isForeground: foreground, isHot: hot
+                cpu: cpu, memory: memory, role: foreground ? .program : .background, isHot: hot
             )
         }
         func usage(_ rows: [ResourceMonitor.ProcessRow]) -> ResourceMonitor.Usage {

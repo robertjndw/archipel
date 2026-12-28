@@ -67,6 +67,24 @@ struct ChatOneShotsTests {
         #expect(box.chats.allSatisfy { $0.phase.ending != nil })
     }
 
+    @Test func theConversationIsClosedAndThenDeletedWhereTheAgentCan() async throws {
+        for canDelete in [true, false] {
+            let box = OneShotBox()
+            box.script.initialize = .result(ScriptedAgent.initializeResult(delete: canDelete, close: true))
+            async let reply = box.oneShots.answer(box.question(), from: "fake", makeChat: box.makeChat)
+            let agent = try await box.prompted()
+            try agent.agentText("s-new", "ok")
+            try agent.finishPrompt(try #require(agent.requests(ACPMethod.sessionPrompt).first?.id))
+            #expect(try await reply == "ok")
+
+            let ending = agent.received.compactMap { message -> String? in
+                if case let .request(_, method, _) = message { method } else { nil }
+            }.drop { $0 != ACPMethod.sessionClose }
+            #expect(Array(ending) == [ACPMethod.sessionClose] + (canDelete ? [ACPMethod.sessionDelete] : []))
+            #expect(agent.requests(ACPMethod.sessionDelete).map(\.params) == (canDelete ? [["sessionId": "s-new"]] : []))
+        }
+    }
+
     @Test func withoutAModelTheAgentsDefaultStays() async throws {
         let box = OneShotBox()
         async let reply = box.oneShots.answer(box.question(model: nil), from: "fake", makeChat: box.makeChat)

@@ -395,8 +395,9 @@ extension ChatOneShots {
         private func beginShutdown() {
             guard shutdown == nil else { return }
             let chat = chat
-            // The conversation is never resumed, so the agent may free it at once.
-            shutdown = Task { await chat.shutDown(exitWithin: ChatOneShots.exitLimit, closingSession: true) }
+            // The conversation is never resumed, so the agent may free it at once. Left in its history
+            // it would only be a copy of the diff that nobody asked to keep.
+            shutdown = Task { await chat.shutDown(exitWithin: ChatOneShots.exitLimit, closingSession: true, deletingConversation: true) }
         }
 
         /// Returns once the agent exited or was stopped.

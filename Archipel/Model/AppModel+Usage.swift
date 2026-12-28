@@ -12,7 +12,17 @@ extension AppModel {
            reading.updatedAt.timeIntervalSince(previous.updatedAt) < 60 {
             return
         }
+        // Codex's logs still hold the limits of an account signed out of.
+        guard UsageArchive.signOuts().accepts(reading) else { return }
         usage[reading.provider] = reading
+        UsageArchive.save(usage)
+    }
+
+    /// After signing out of `agent`, whose next account has limits of its own.
+    func forgetUsage(of agent: any AgentAdapter) {
+        guard let provider = agent.capabilities.usage?.provider else { return }
+        UsageArchive.noteSignOut(of: provider)
+        usage[provider] = nil
         UsageArchive.save(usage)
     }
 
@@ -35,6 +45,7 @@ extension AppModel {
 /// The last readings in UserDefaults: a few hundred bytes, and losing them only costs a blank bar.
 enum UsageArchive {
     private static let key = "usage.lastReadings"
+    private static let signOutsKey = "usage.signOuts"
 
     static func load(defaults: UserDefaults = .standard) -> [UsageProvider: ProviderUsage] {
         guard
@@ -47,5 +58,15 @@ enum UsageArchive {
     static func save(_ usage: [UsageProvider: ProviderUsage], defaults: UserDefaults = .standard) {
         guard let data = try? JSONEncoder().encode(Array(usage.values)) else { return }
         defaults.set(data, forKey: key)
+    }
+
+    static func signOuts(defaults: UserDefaults = .standard) -> UsageSignOuts {
+        defaults.data(forKey: signOutsKey).flatMap { try? JSONDecoder().decode(UsageSignOuts.self, from: $0) } ?? UsageSignOuts()
+    }
+
+    static func noteSignOut(of provider: UsageProvider, defaults: UserDefaults = .standard) {
+        var signOuts = signOuts(defaults: defaults)
+        signOuts.signedOut(of: provider, at: .now)
+        defaults.set(try? JSONEncoder().encode(signOuts), forKey: signOutsKey)
     }
 }

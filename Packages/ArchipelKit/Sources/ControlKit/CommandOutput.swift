@@ -104,9 +104,11 @@ public enum CommandOutput {
 
     private static func sessionTable(_ sessions: [ControlResult.SessionInfo]) -> String {
         guard !sessions.isEmpty else { return "No sessions." }
-        var rows = [["STATE", "AGENT", "TITLE", "PATH"]]
+        let showDetail = sessions.contains { $0.detail != nil }
+        var rows = [["STATE", "AGENT", "TITLE", "PATH"] + (showDetail ? ["DETAIL"] : [])]
         for session in sessions {
-            rows.append([session.state.rawValue, clean(session.agent), clean(session.title), place(session.worktreePath, on: session.machine)])
+            let row = [session.state.rawValue, clean(session.agent), clean(session.title), place(session.worktreePath, on: session.machine)]
+            rows.append(row + (showDetail ? [session.detail.map(clean) ?? "-"] : []))
         }
         return table(rows).joined(separator: "\n")
     }
@@ -186,6 +188,8 @@ public struct CommandRunEnvironment: Sendable {
     public var environment: [String: String]
     /// The support folder name of this build: "Archipel", "Archipel Dev" or "Archipel UI Tests".
     public var supportFolder: String
+    /// Of the app this command came with, nil when it is run from anywhere else.
+    public var appVersion: String?
     public var readStandardInput: @Sendable () throws -> String
     public var pathKind: @Sendable (String) -> PathKind
     public var send: @Sendable (ControlRequest, String) throws -> ControlResponse
@@ -196,6 +200,7 @@ public struct CommandRunEnvironment: Sendable {
         homeDirectory: String,
         environment: [String: String],
         supportFolder: String,
+        appVersion: String? = nil,
         readStandardInput: @escaping @Sendable () throws -> String,
         pathKind: @escaping @Sendable (String) -> PathKind,
         send: @escaping @Sendable (ControlRequest, String) throws -> ControlResponse
@@ -205,6 +210,7 @@ public struct CommandRunEnvironment: Sendable {
         self.homeDirectory = homeDirectory
         self.environment = environment
         self.supportFolder = supportFolder
+        self.appVersion = appVersion
         self.readStandardInput = readStandardInput
         self.pathKind = pathKind
         self.send = send
@@ -255,7 +261,7 @@ public enum CommandRunner {
         case let .help(text):
             return CommandOutcome(exitCode: 0, stdout: text + "\n", stderr: "")
         case .version:
-            return CommandOutcome(exitCode: 0, stdout: "archipel (control protocol \(ControlProtocol.version))\n", stderr: "")
+            return CommandOutcome(exitCode: 0, stdout: "archipel \(run.appVersion.map { $0 + " " } ?? "")(control protocol \(ControlProtocol.version))\n", stderr: "")
         case .guide:
             return CommandOutcome(exitCode: 0, stdout: CommandHelp.guide + "\n", stderr: "")
         case let .installSkill(agent):

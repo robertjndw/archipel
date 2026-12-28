@@ -59,6 +59,48 @@ struct SuggesterTests {
         #expect(await suggester.attentionLine(lastMessage: "Done") == nil)
     }
 
+    /// What was refused for want of a sign-in is asked again: signing in happens elsewhere, and
+    /// nothing but another request can notice it.
+    @Test func aRefusedProviderIsAskedAgain() async {
+        let suggester = Suggester(generator: FakeGenerator(reply: "Fix login", availability: .refused(reason: "Sign in.")))
+        #expect(await suggester.availability.reason == "Sign in.")
+        #expect(await suggester.sessionTitle(firstPrompt: "Fix the login") == "Fix login")
+    }
+
+    @Test func secretsAreNotSent() async throws {
+        let requests = Requests()
+        let suggester = Suggester(generator: requests.generator(reply: "x", inputBudget: 24_000))
+        let diff = """
+            diff --git a/.env b/.env
+            index 1..2 100644
+            --- a/.env
+            +++ b/.env
+            @@ -1 +1 @@
+            -PASSWORD=old-hunter
+            +PASSWORD=new-hunter
+            @@ -9 +9 @@
+            +OTHER=third-hunter
+            diff --git a/a.swift b/a.swift
+            index 1..2 100644
+            --- a/a.swift
+            +++ b/a.swift
+            @@ -1 +1 @@
+            +let kept = "ghp_\(String(repeating: "a1", count: 18))"
+
+            """
+        _ = await suggester.commitMessage(CommitMessageContext(changedFiles: [".env", "a.swift"], diff: diff))
+        _ = await suggester.branchName(BranchNameContext(changedFiles: [".env", "a.swift"], diff: diff))
+        _ = await suggester.sessionTitle(firstPrompt: "Use sk-ant-api03-\(String(repeating: "b2", count: 20)) for it")
+        try #require(requests.all.count == 3)
+        for request in requests.all {
+            #expect(!request.prompt.contains("hunter"))
+            #expect(!request.prompt.contains("ghp_") && !request.prompt.contains("sk-ant"))
+            #expect(request.prompt.contains("[redacted]"))
+        }
+        #expect(requests.all[0].prompt.contains("diff --git a/.env b/.env\n(contents left out)\ndiff --git a/a.swift"))
+        #expect(requests.all[0].prompt.contains("let kept = "))
+    }
+
     @Test func anErrorGivesNothing() async {
         let suggester = Suggester(generator: FakeGenerator(error: ProviderFailure()))
         #expect(await suggester.branchName(branchContext) == nil)

@@ -34,7 +34,8 @@ public enum UsageDecoder {
         return ProviderUsage(provider: CodexAdapter.usageProvider, windows: windows, updatedAt: date)
     }
 
-    /// The newest rate limits in a Codex session log (JSON lines), or nil when it has none.
+    /// The newest rate limits in a Codex session log (JSON lines), or nil when it has none. Dated by
+    /// the log's own line, else `date`: a log can be written to long after its last reply.
     public static func latestCodexUsage(inLog data: Data, at date: Date) -> ProviderUsage? {
         let marker = Data("\"rate_limits\"".utf8)
         for line in data.split(separator: UInt8(ascii: "\n")).reversed() where line.range(of: marker) != nil {
@@ -42,7 +43,7 @@ public enum UsageDecoder {
                 let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                 let payload = object["payload"] as? [String: Any],
                 let limits = payload["rate_limits"] as? [String: Any],
-                let usage = codexRateLimits(limits, at: date)
+                let usage = codexRateLimits(limits, at: resetDate(object["timestamp"]) ?? date)
             else { continue }
             return usage
         }
@@ -109,16 +110,21 @@ public enum UsageDecoder {
     }
 }
 
-/// Finds the newest Codex session logs. Codex keeps them in `$CODEX_HOME/sessions/YYYY/MM/DD/*.jsonl`.
+/// Finds the newest Codex session logs. Codex keeps them in `$CODEX_HOME/sessions/YYYY/MM/DD/*.jsonl`,
+/// in the folder of the day the conversation began, however long it goes on.
 enum CodexSessionLogs {
+    /// How many day folders are looked through. An older conversation is missed, but not
+    /// every log ever written has to be listed after each turn.
+    private static let dayLimit = 30
+
     static func sessionsDirectory(environment: [String: String]) -> URL {
         let home = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
             ?? URL.homeDirectory.appending(path: ".codex", directoryHint: .isDirectory)
         return home.appending(path: "sessions", directoryHint: .isDirectory)
     }
 
-    /// Newest first. Walks the date folders from the newest down instead of listing every log ever written.
-    static func newest(in sessions: URL, limit: Int) -> [URL] {
+    /// The logs written to last, newest first.
+    static func newest(in sessions: URL, limit: Int) -> [(log: URL, modified: Date)] {
         let fm = FileManager.default
         func children(_ url: URL) -> [URL] {
             (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -126,31 +132,26 @@ enum CodexSessionLogs {
         func folders(_ url: URL) -> [URL] {
             children(url).filter { $0.hasDirectoryPath }.sorted { $0.lastPathComponent > $1.lastPathComponent }
         }
-        var found: [URL] = []
-        for year in folders(sessions) {
-            for month in folders(year) {
-                for day in folders(month) {
-                    let logs = children(day)
-                        .filter { $0.pathExtension == "jsonl" }
-                        .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
-                        .sorted { $0.1 > $1.1 }
-                        .map(\.0)
-                    found += logs
-                    if found.count >= limit { return Array(found.prefix(limit)) }
-                }
-            }
-        }
-        return found
+        // Lazy, so no folder past the last day looked through is listed.
+        let days = folders(sessions).lazy.flatMap(folders).flatMap(folders).prefix(dayLimit)
+        let logs = days.flatMap(children)
+            .filter { $0.pathExtension == "jsonl" }
+            .map { (log: $0, modified: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+        return Array(logs.sorted { $0.modified > $1.modified }.prefix(limit))
     }
 
-    /// The newest rate limits across the last few logs. A log that never got a reply has none, so the
-    /// newest file alone is not enough.
-    static func latestUsage(in sessions: URL, at date: Date = .now) -> ProviderUsage? {
-        for log in newest(in: sessions, limit: 5) {
-            guard let tail = FileTail.read(of: log, maxBytes: 1 << 20) else { continue }
-            let modified = (try? log.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? date
-            if let usage = UsageDecoder.latestCodexUsage(inLog: tail, at: modified) { return usage }
+    /// The newest rate limits across the last few logs. A log that never got a reply has none, and one
+    /// that was only opened again has old ones, so the newest file alone is not enough.
+    static func latestUsage(in sessions: URL) -> ProviderUsage? {
+        var latest: ProviderUsage?
+        for (log, modified) in newest(in: sessions, limit: 5) {
+            // Nothing in a log is newer than its last write.
+            if let latest, latest.updatedAt >= modified { break }
+            guard let tail = FileTail.read(of: log, maxBytes: 1 << 20),
+                  let usage = UsageDecoder.latestCodexUsage(inLog: tail, at: modified)
+            else { continue }
+            if latest.map({ usage.updatedAt > $0.updatedAt }) ?? true { latest = usage }
         }
-        return nil
+        return latest
     }
 }

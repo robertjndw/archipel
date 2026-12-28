@@ -61,23 +61,30 @@ enum ChangeSummary {
     }
 
     /// Splits `git diff` output into one chunk per file at its `diff --git` header, without the `index`,
-    /// `---` and `+++` lines, which repeat the path or are hashes and cost budget for nothing.
+    /// `---` and `+++` lines, which repeat the path or are hashes and cost budget for nothing. Of a
+    /// file that likely holds secrets only the header is kept, which names it.
     static func fileDiffs(_ diff: String) -> [String] {
         var files: [[Substring]] = []
         var inHeader = false
+        var isSecret = false
         // isNewline rather than "\n": a CRLF line ending is one Character in Swift and never equals "\n".
         for line in diff.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             if line.hasPrefix("diff --git ") {
                 files.append([line])
                 inHeader = true
+                isSecret = false
                 continue
             }
             guard !files.isEmpty else { continue }
             if line.hasPrefix("@@") {
+                if inHeader, isSecret { files[files.count - 1].append("(contents left out)") }
                 inHeader = false
             } else if inHeader, line.hasPrefix("index ") || line.hasPrefix("--- ") || line.hasPrefix("+++ ") {
+                // The `diff --git` line has both paths too, but no telling where the first one ends.
+                if !line.hasPrefix("index "), LikelySecrets.isSecretFile(headerPath(line)) { isSecret = true }
                 continue
             }
+            if !inHeader, isSecret { continue }
             files[files.count - 1].append(line)
         }
         return files.map { lines in
@@ -85,6 +92,12 @@ enum ChangeSummary {
             while let last = lines.last, last.isEmpty { lines.removeLast() }
             return lines.joined(separator: "\n")
         }
+    }
+
+    /// The path of a `---` or `+++` line. git puts one with unusual characters in quotes, and a tab
+    /// after one with spaces.
+    private static func headerPath(_ line: Substring) -> String {
+        line.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: "\"\t"))
     }
 
     /// Max-min fair division: each size gets `min(size, share)` where `share` is as large as the budget allows.

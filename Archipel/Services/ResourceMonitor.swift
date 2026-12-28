@@ -5,13 +5,14 @@ import Foundation
 import Observation
 import TerminalKit
 
-/// CPU and memory per terminal, and the processes that outlive the tab that started them.
+/// CPU and memory per tab, and the processes that outlive the tab that started them.
 ///
 /// Every few seconds this reads the user's process table and attributes each process to the
-/// terminal it came from (see `ProcessAttribution`). With no terminal open and nothing left
-/// running there is nobody to attribute to, and only Archipel's own figures are read. When a tab closes or restarts, whatever of
-/// its processes is still alive a few seconds later is listed as left running. Nothing is shown
-/// in the status bar unless something stands out; the numbers live in a popover.
+/// terminal, chat or run it came from (see `ProcessAttribution`). With none open and nothing left
+/// running there is nobody to attribute to, and only Archipel's own figures are read. When a tab
+/// closes or restarts, whatever of its processes is still alive a few seconds later is listed as
+/// left running. Nothing is shown in the status bar unless something stands out; the numbers live
+/// in a popover.
 @Observable
 final class ResourceMonitor {
     struct ProcessRow: Identifiable, Equatable {
@@ -20,9 +21,11 @@ final class ResourceMonitor {
         /// Nil until the process has been read twice.
         var cpu: Double?
         var memory: UInt64
-        /// Runs in the terminal's foreground, which for an agent tab is the agent itself.
-        var isForeground: Bool
+        var role: ProcessRole
         var isHot: Bool
+
+        /// Runs in the terminal's foreground, or is part of a chat's agent.
+        var isForeground: Bool { role != .background }
     }
 
     struct Usage: Equatable {
@@ -45,9 +48,18 @@ final class ResourceMonitor {
         case cpu(label: String, percent: Double)
     }
 
-    /// What the app knows about a running terminal, handed over on every scan.
+    /// What the app knows about a tab that runs something, handed over on every scan.
     struct Source {
-        var terminal: TerminalSession
+        enum Program {
+            case terminal(TerminalSession)
+            /// Nil while the chat has no agent running.
+            case chat(agent: Int32?)
+            case run(agents: [Int32])
+        }
+
+        var program: Program
+        /// Changes when the tab is restarted.
+        var launch: AnyHashable
         var worktreeID: Worktree.ID
         var worktreeName: String
         var origin: String
@@ -69,6 +81,9 @@ final class ResourceMonitor {
     /// The processes of a closed tab get SIGHUP and usually exit within a second. Only what is
     /// still around after this is reported.
     private static let leftoverGrace: TimeInterval = 5
+    /// A chat's agent is asked to finish first and only stopped when it takes too long, see
+    /// `ChildProcess.shutdown`.
+    private static let chatLeftoverGrace: TimeInterval = 10
     /// How long a dead terminal may still claim processes by its Unix session id.
     private static let sessionIDLifetime: TimeInterval = 30
 
@@ -89,7 +104,8 @@ final class ResourceMonitor {
     @ObservationIgnored var onScan: (() -> Void)?
 
     private struct Tracked {
-        var terminalID: TerminalSession.ID
+        var launch: AnyHashable
+        var leftoverGrace: TimeInterval
         var worktreeID: Worktree.ID
         var worktreeName: String
         var origin: String
@@ -104,6 +120,7 @@ final class ResourceMonitor {
         var id = UUID()
         var origin: String
         var closedAt: Date
+        var grace: TimeInterval
         /// Kept for a short while only: once its last process is gone a session id can be reused.
         var unixSessionID: Int32?
         var members: Set<ProcessIdentity>
@@ -140,7 +157,7 @@ final class ResourceMonitor {
         }
     }
 
-    /// The processes currently attributed to each terminal, including the shell and its wrapper.
+    /// The processes currently attributed to each tab, including the shell and its wrapper.
     var processIDs: [Session.ID: [Int32]] {
         tracked.mapValues { $0.members.map(\.pid) }
     }
@@ -163,13 +180,14 @@ final class ResourceMonitor {
         defer { isScanning = false }
         let now = Date()
 
-        for (id, entry) in tracked where sources[id]?.terminal.id != entry.terminalID {
+        for (id, entry) in tracked where sources[id]?.launch != entry.launch {
             retire(id, at: now)
         }
         for (id, source) in sources {
             if tracked[id] == nil {
                 tracked[id] = Tracked(
-                    terminalID: source.terminal.id,
+                    launch: source.launch,
+                    leftoverGrace: source.terminal == nil ? Self.chatLeftoverGrace : Self.leftoverGrace,
                     worktreeID: source.worktreeID,
                     worktreeName: source.worktreeName,
                     origin: source.origin
@@ -178,7 +196,8 @@ final class ResourceMonitor {
             tracked[id]?.origin = source.origin
             tracked[id]?.worktreeID = source.worktreeID
             tracked[id]?.worktreeName = source.worktreeName
-            if source.terminal.hasExited {
+            guard let terminal = source.terminal else { continue }
+            if terminal.hasExited {
                 if tracked[id]?.exitedAt == nil { tracked[id]?.exitedAt = now }
                 if let exitedAt = tracked[id]?.exitedAt, now.timeIntervalSince(exitedAt) > Self.sessionIDLifetime {
                     tracked[id]?.unixSessionID = nil
@@ -186,19 +205,19 @@ final class ResourceMonitor {
             } else {
                 tracked[id]?.exitedAt = nil
             }
-            if tracked[id]?.unixSessionID == nil, tracked[id]?.exitedAt == nil, let pid = source.terminal.foregroundProcessID {
+            if tracked[id]?.unixSessionID == nil, tracked[id]?.exitedAt == nil, let pid = terminal.foregroundProcessID {
                 let sid = getsid(pid)
                 if sid > 1 { tracked[id]?.unixSessionID = sid }
             }
         }
-        closed.removeAll { $0.members.isEmpty && now.timeIntervalSince($0.closedAt) > Self.leftoverGrace }
+        closed.removeAll { $0.members.isEmpty && now.timeIntervalSince($0.closedAt) > $0.grace }
         for index in closed.indices where now.timeIntervalSince(closed[index].closedAt) > Self.sessionIDLifetime {
             closed[index].unixSessionID = nil
         }
 
         let sessionOrder = tracked.keys.sorted { $0.uuidString < $1.uuidString }
         let owners: [ProcessAttribution.Owner<OwnerKey>] =
-            sessionOrder.map { .init(key: .session($0), unixSessionID: tracked[$0]!.unixSessionID, members: tracked[$0]!.members) }
+            sessionOrder.map { .init(key: .session($0), unixSessionID: tracked[$0]!.unixSessionID, agents: Set(sources[$0]?.agents ?? []), members: tracked[$0]!.members) }
             + closed.map { .init(key: .closed($0.id), unixSessionID: $0.unixSessionID, members: $0.members) }
         let knownLabels = Set(labels.keys)
         let sample = await Task.detached(priority: .utility) {
@@ -211,20 +230,27 @@ final class ResourceMonitor {
         let hot = load.processes(hotFor: Self.cpuWarningDuration, at: now)
         labels = labels.filter { sample.usage[$0.key] != nil }
 
-        func usage(of identities: Set<ProcessIdentity>, unixSessionID: Int32?, foregroundGroup: Int32?) -> Usage {
+        func usage(of identities: Set<ProcessIdentity>, unixSessionID: Int32?, source: Source?) -> Usage {
             var result = Usage()
+            let members = identities.compactMap { sample.entries[$0] }
+            let agents = source?.agents ?? []
+            let programs = unixSessionID.map { ProcessRole.programs(ofUnixSession: $0, among: members) } ?? members.filter { agents.contains($0.pid) }
+            let foreground = Set(source?.terminal.map { [$0.foregroundProcessID].compactMap(\.self) } ?? agents)
             for identity in identities {
                 guard let reading = sample.usage[identity], let entry = sample.entries[identity] else { continue }
                 let cpu = percentages[identity]
                 result.cpu += cpu ?? 0
                 result.memory += reading.footprintBytes
                 if let sid = unixSessionID, entry.pid == sid || entry.parentPID == sid { continue }
+                var role = ProcessRole(of: entry, programs: programs, foregroundGroups: foreground)
+                // A run goes on without one of its agents.
+                if case .run = source?.program, role == .program { role = .helper }
                 result.processes.append(ProcessRow(
                     id: identity,
                     label: labels[identity] ?? "pid \(identity.pid)",
                     cpu: cpu,
                     memory: reading.footprintBytes,
-                    isForeground: foregroundGroup != nil && entry.processGroupID == foregroundGroup,
+                    role: role,
                     isHot: hot.contains(identity)
                 ))
             }
@@ -236,19 +262,21 @@ final class ResourceMonitor {
         for id in sessionOrder {
             let members = sample.attribution[.session(id)] ?? []
             tracked[id]?.members = members
-            let foreground = sources[id]?.terminal.foregroundProcessID
-            nextSessions[id] = usage(of: members, unixSessionID: tracked[id]?.unixSessionID, foregroundGroup: foreground)
+            let source = sources[id]
+            // Unlike a terminal, a chat or run whose agent is not running has nothing to list.
+            if members.isEmpty, source?.terminal == nil { continue }
+            nextSessions[id] = usage(of: members, unixSessionID: tracked[id]?.unixSessionID, source: source)
         }
         var nextLeftovers: [Leftover] = []
         for index in closed.indices {
             let members = sample.attribution[.closed(closed[index].id)] ?? []
             closed[index].members = members
             let shown = members.subtracting(ignored)
-            guard now.timeIntervalSince(closed[index].closedAt) >= Self.leftoverGrace, !shown.isEmpty else { continue }
+            guard now.timeIntervalSince(closed[index].closedAt) >= closed[index].grace, !shown.isEmpty else { continue }
             nextLeftovers.append(Leftover(
                 id: closed[index].id,
                 origin: closed[index].origin,
-                usage: usage(of: shown, unixSessionID: nil, foregroundGroup: nil)
+                usage: usage(of: shown, unixSessionID: nil, source: nil)
             ))
         }
         closed.removeAll { $0.members.isEmpty }
@@ -281,7 +309,7 @@ final class ResourceMonitor {
     private func retire(_ id: Session.ID, at now: Date) {
         guard let entry = tracked.removeValue(forKey: id) else { return }
         if !entry.members.isEmpty || entry.unixSessionID != nil {
-            closed.append(Closed(origin: entry.origin, closedAt: now,
+            closed.append(Closed(origin: entry.origin, closedAt: now, grace: entry.leftoverGrace,
                                  unixSessionID: entry.unixSessionID, members: entry.members))
         }
     }
@@ -351,6 +379,20 @@ final class ResourceMonitor {
             wallNanoseconds: clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
             ownStartTime: own?.identity.startTime ?? 0
         )
+    }
+}
+
+private extension ResourceMonitor.Source {
+    var terminal: TerminalSession? {
+        if case .terminal(let terminal) = program { terminal } else { nil }
+    }
+
+    var agents: [Int32] {
+        switch program {
+        case .terminal: []
+        case .chat(let agent): [agent].compactMap(\.self)
+        case .run(let agents): agents
+        }
     }
 }
 

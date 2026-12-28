@@ -297,8 +297,10 @@ public struct ControlResult: Codable, Equatable, Sendable {
         /// See `WorktreeInfo.machine`.
         public var machine: String?
         public var state: State
+        /// Why the session is not running, when it did not start or ended in an error.
+        public var detail: String?
 
-        public init(id: UUID, title: String, agent: String, worktree: UUID, worktreePath: String, machine: String? = nil, state: State) {
+        public init(id: UUID, title: String, agent: String, worktree: UUID, worktreePath: String, machine: String? = nil, state: State, detail: String? = nil) {
             self.id = id
             self.title = title
             self.agent = agent
@@ -306,6 +308,7 @@ public struct ControlResult: Codable, Equatable, Sendable {
             self.worktreePath = worktreePath
             self.machine = machine
             self.state = state
+            self.detail = detail
         }
 
         public enum State: String, Codable, Sendable {

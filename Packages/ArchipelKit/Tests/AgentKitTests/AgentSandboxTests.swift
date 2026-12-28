@@ -316,11 +316,27 @@ struct OpenCodeSandboxTests {
 }
 
 struct ShellSandboxTests {
-    @Test func aShellAddsNothing() {
+    @Test func aShellMayWriteItsHistoryAndNothingItRuns() {
         let shell = ShellAdapter()
         let command = LaunchCommand(executable: "/bin/zsh", arguments: ["-l"], environment: ["A": "b"])
         #expect(shell.boundedLaunch(command) == command)
-        #expect(shell.sandboxRules(for: Fixture.context()).writable.isEmpty)
+        let home = Fixture.home.path
+        let rules = shell.sandboxRules(for: Fixture.context())
+        for file in [".zsh_history", ".zsh_history.LOCK", ".zsh_history.new", ".bash_history", ".bash_history-00123.tmp",
+                     ".local/share/fish/fish_history", ".local/share/fish/fish_historyAbC123"] {
+            #expect(BoundedLaunch.allowsWrite(to: "\(home)/\(file)", under: rules), "\(file)")
+        }
+        for file in [".zshrc", ".zshenv", ".zcompdump", ".bashrc", ".zsh_history.d/x", "sub/.zsh_history", ".config/fish/config.fish", ".local/share/fish/generated.fish"] {
+            #expect(!BoundedLaunch.allowsWrite(to: "\(home)/\(file)", under: rules), "\(file)")
+        }
+    }
+
+    @Test func aMovedHistoryIsFound() {
+        let rules = ShellAdapter().sandboxRules(for: Fixture.context(["ZDOTDIR": "/cfg/zsh", "XDG_DATA_HOME": "/cfg/data"]))
+        #expect(BoundedLaunch.allowsWrite(to: "/cfg/zsh/.zsh_history", under: rules))
+        #expect(BoundedLaunch.allowsWrite(to: "/cfg/data/fish/fish_history", under: rules))
+        #expect(!BoundedLaunch.allowsWrite(to: "/cfg/zsh/.zshrc", under: rules))
+        #expect(!BoundedLaunch.allowsWrite(to: "\(Fixture.home.path)/.zsh_history", under: rules))
     }
 
     @Test func theUserTemporaryPathIsARealPathWithoutATrailingSlash() throws {

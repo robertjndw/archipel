@@ -69,6 +69,64 @@ struct CommitSuggestionTests {
         #expect(model.message == "fix login crash")
     }
 
+    /// An undo manager that needs no event loop to close its groups.
+    private func undoManager(_ register: (UndoManager) -> Void) -> UndoManager {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        register(undo)
+        undo.endUndoGrouping()
+        return undo
+    }
+
+    @Test func undoBringsTheReplacedDraftBack() async {
+        let model = model("My own subject\n\nAnd why.")
+        await start(model)
+        gate.answer("fix login crash")
+        await settle(model)
+        let undo = undoManager { model.registerSuggestionUndo(with: $0) }
+
+        undo.undo()
+        #expect(model.message == "My own subject\n\nAnd why.")
+        undo.redo()
+        #expect(model.message == "fix login crash")
+    }
+
+    @Test func undoLeavesAMessageWrittenSinceAlone() async {
+        let model = model("draft")
+        await start(model)
+        gate.answer("fix login crash")
+        await settle(model)
+        let undo = undoManager { model.registerSuggestionUndo(with: $0) }
+
+        model.message = "written since"
+        undo.undo()
+        #expect(model.message == "written since")
+    }
+
+    @Test func clearingTheUndoOfOneWorktreeKeepsTheOthers() {
+        let drafts = CommitMessageDrafts()
+        let (here, there) = (URL(filePath: "/drafts/here"), URL(filePath: "/drafts/there"))
+        for root in [here, there] { drafts.set("suggested", for: root) }
+        let undo = undoManager {
+            drafts.registerUndo(to: "mine", from: "suggested", for: here, with: $0)
+            drafts.registerUndo(to: "mine", from: "suggested", for: there, with: $0)
+        }
+
+        drafts.removeUndo(for: here, from: undo)
+        undo.undo()
+        #expect(drafts.draft(for: here) == "suggested")
+        #expect(drafts.draft(for: there) == "mine")
+    }
+
+    @Test func aSuggestionInAnEmptyFieldLeavesNothingToUndo() async {
+        let model = model()
+        await start(model)
+        gate.answer("fix login crash")
+        await settle(model)
+        #expect(undoManager { model.registerSuggestionUndo(with: $0) }.undoActionName.isEmpty)
+    }
+
     @Test func typingMeanwhileKeepsTheTypedText() async {
         let model = model()
         await start(model)

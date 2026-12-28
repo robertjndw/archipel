@@ -63,7 +63,7 @@ nonisolated struct AgentModelGenerator: TextGenerator {
             break
         }
         if app.agentSuggestions.needSignIn.contains(agentID) {
-            return .unavailable(reason: String(localized: "Sign in to \(adapter.displayName) to use its model for suggestions."))
+            return .refused(reason: String(localized: "Sign in to \(adapter.displayName) to use its model for suggestions."))
         }
         return .available
     }
@@ -93,9 +93,9 @@ nonisolated struct AgentModelGenerator: TextGenerator {
 @MainActor
 final class AgentSuggestionSessions {
     let oneShots = ChatOneShots()
-    /// Agents whose last suggestion was refused for want of a sign-in, until one gets through.
-    /// In memory only: the user can sign in from a terminal at any time, and nothing tells the app,
-    /// so a new launch simply tries again.
+    /// Agents whose last suggestion was refused for want of a sign-in, until one gets through or a
+    /// chat of theirs is answered. Only a note for Settings: the user can sign in from a terminal at
+    /// any time, and nothing tells the app, so the next suggestion simply tries again.
     var needSignIn: Set<String> = []
 }
 

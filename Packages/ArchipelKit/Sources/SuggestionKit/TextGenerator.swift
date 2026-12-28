@@ -17,10 +17,22 @@ public protocol TextGenerator: Sendable {
 
 public enum GeneratorAvailability: Sendable, Equatable {
     case available
+    /// The last request was refused, for want of a sign-in for example, and only another one can
+    /// tell whether that still holds. Still asked, while the settings footnote shows `reason`.
+    case refused(reason: String)
     /// `reason` is a short sentence for the settings footnote.
     case unavailable(reason: String)
 
+    /// Whether a request is worth making.
     public var isAvailable: Bool {
-        self == .available
+        if case .unavailable = self { false } else { true }
+    }
+
+    /// What keeps suggestions from coming, as far as is known.
+    public var reason: String? {
+        switch self {
+        case .available: nil
+        case .refused(let reason), .unavailable(let reason): reason
+        }
     }
 }

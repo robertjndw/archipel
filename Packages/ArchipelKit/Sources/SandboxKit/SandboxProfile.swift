@@ -121,15 +121,20 @@ public struct SandboxProfile: Equatable, Sendable {
     /// The user's temp and cache folders (`DARWIN_USER_TEMP_DIR`, `DARWIN_USER_CACHE_DIR`), as
     /// real paths. These are per user, unlike /tmp, and are where most tools put scratch files.
     public static var userTemporaryDirectories: [URL] {
-        [_CS_DARWIN_USER_TEMP_DIR, _CS_DARWIN_USER_CACHE_DIR].compactMap { name in
-            let length = confstr(name, nil, 0)
-            guard length > 0 else { return nil }
-            var buffer = [CChar](repeating: 0, count: length)
-            guard confstr(name, &buffer, length) > 0 else { return nil }
-            let path = String(cString: buffer)
-            guard !path.isEmpty else { return nil }
-            return URL(filePath: SandboxPath.resolvedPath(path), directoryHint: .isDirectory)
-        }
+        [_CS_DARWIN_USER_TEMP_DIR, _CS_DARWIN_USER_CACHE_DIR].compactMap(userDirectory)
+    }
+
+    /// The cache folder of the two, which outlives a restart.
+    public static var userCacheDirectory: URL? { userDirectory(_CS_DARWIN_USER_CACHE_DIR) }
+
+    private static func userDirectory(_ name: Int32) -> URL? {
+        let length = confstr(name, nil, 0)
+        guard length > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: length)
+        guard confstr(name, &buffer, length) > 0 else { return nil }
+        let path = String(cString: buffer)
+        guard !path.isEmpty else { return nil }
+        return URL(filePath: SandboxPath.resolvedPath(path), directoryHint: .isDirectory)
     }
 }
 

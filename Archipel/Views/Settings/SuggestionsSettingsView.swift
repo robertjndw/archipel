@@ -61,7 +61,7 @@ struct SuggestionsSettingsView: View {
         case .appleIntelligence:
             String(localized: "Runs on this Mac. Nothing you work on leaves it.")
         case .agentModel:
-            String(localized: "Uses the agent's own sign-in. Each suggestion takes a few seconds and sends the diff or prompt text to the agent's provider.")
+            String(localized: "Uses the agent's own sign-in and takes a few seconds. What is listed below goes to the agent's provider. The contents of files like .env are left out, and so are private keys and access tokens with a known format.")
         }
     }
 
@@ -124,6 +124,21 @@ struct SuggestionsSettingsView: View {
     }
 
     private func description(of kind: AppSettings.SuggestionKind) -> String {
+        guard model.settings.suggestionsProvider == .agentModel, let sent = whatIsSent(for: kind) else { return purpose(of: kind) }
+        return purpose(of: kind) + " " + sent
+    }
+
+    /// Nil for a kind an agent model never writes.
+    private func whatIsSent(for kind: AppSettings.SuggestionKind) -> String? {
+        switch kind {
+        case .branchNames: String(localized: "Sends the diff, file names, commit subjects and session titles as soon as that sheet opens.")
+        case .commitMessages: String(localized: "Sends the diff, file names, branch and recent commit subjects.")
+        case .sessionTitles: String(localized: "Sends that prompt.")
+        case .notificationText: nil
+        }
+    }
+
+    private func purpose(of kind: AppSettings.SuggestionKind) -> String {
         switch kind {
         case .branchNames: String(localized: "Offers a name for a branch that still has its generated one when you publish or rename it.")
         case .commitMessages: String(localized: "Writes a message for your changes when you ask for one in the commit field.")

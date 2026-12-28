@@ -28,6 +28,28 @@ extension ControlResult.SessionInfo.State {
     }
 }
 
+/// What came of starting a session for a command.
+public enum SessionStart: Equatable, Sendable {
+    /// Nothing to tell yet, or it runs, or it waits for the user.
+    case started
+    case failed(reason: String)
+
+    /// A session that needs the user, for a sign-in for example, was handed its task and goes on once
+    /// they answer.
+    public init(_ session: ControlResult.SessionInfo) {
+        switch session.state {
+        case .failed, .exited: self = session.detail.map { .failed(reason: $0) } ?? .started
+        case .notStarted, .starting, .working, .needsInput, .idle: self = .started
+        }
+    }
+
+    /// What the command answers with, nil when the session started.
+    public var error: ControlError? {
+        guard case .failed(let reason) = self else { return nil }
+        return ControlError("\(reason) Its tab is still open in Archipel, where the user can try again.")
+    }
+}
+
 /// What stands in the way of removing a worktree from the command line. Removal deletes the
 /// folder, so anything that would be lost with it holds the command back unless it says `--force`.
 public struct WorktreeRemovalCheck: Sendable {

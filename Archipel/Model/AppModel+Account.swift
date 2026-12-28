@@ -28,11 +28,12 @@ extension AppModel {
             guard await openChat.signOut() else {
                 throw AccountError(message: openChat.notice ?? String(localized: "Couldn't sign out of \(agent.displayName)."))
             }
+            forgetUsage(of: agent)
             return
         }
         let result = await signOutWithoutChat(agent)
         switch result {
-        case .signedOut: return
+        case .signedOut: forgetUsage(of: agent)
         case .cancelled: throw CancellationError()
         case .failed(let message): throw AccountError(message: message)
         }

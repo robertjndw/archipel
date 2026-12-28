@@ -87,9 +87,10 @@ extension AppModel {
 
     /// Laid over a bounded process's environment, so `archipel` in it reaches the bounded socket.
     /// Empty without that listener, which the command reads as the app being out of reach rather
-    /// than falling back to the main socket, which the sandbox refuses anyway.
+    /// than falling back to the main socket, which the sandbox refuses anyway. Package managers get
+    /// caches they can write to.
     var boundedSessionEnvironment: [String: String] {
-        [ControlProtocol.socketVariable: ownsBoundedControlSocket ? Self.boundedControlSocketURL.path : ""]
+        PackageCaches.environment.merging([ControlProtocol.socketVariable: ownsBoundedControlSocket ? Self.boundedControlSocketURL.path : ""]) { $1 }
     }
 
     /// For a session closed for good. A relaunch writes the profile again.
