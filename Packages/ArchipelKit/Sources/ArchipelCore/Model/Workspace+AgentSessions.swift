@@ -15,4 +15,16 @@ extension Workspace {
         if let worktreeID, let match = worktree(id: worktreeID)?.sessions.first(where: holds) { return match }
         return allSessions.first(where: holds)
     }
+
+    /// The worktree without the sessions whose conversation another tab has taken up since it went.
+    /// That tab stays, as it is the one the user works in.
+    func withoutHeldConversations(_ worktree: Worktree) -> Worktree {
+        var result = worktree
+        for session in worktree.sessions {
+            guard let conversation = session.agentSessionID, self.session(agent: session.agent, agentSessionID: conversation) != nil else { continue }
+            if let tab = result.panes.lazy.flatMap(\.tabs).first(where: { $0.content == .session(session.id) }) { result.removeTab(id: tab.id) }
+            result.sessions.removeAll { $0.id == session.id }
+        }
+        return result
+    }
 }

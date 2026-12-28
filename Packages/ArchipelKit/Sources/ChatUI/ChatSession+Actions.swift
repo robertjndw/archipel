@@ -72,6 +72,27 @@ extension ChatSession {
         queuedPrompts = []
     }
 
+    /// Empties the composer of a chat that is about to be shut down, for the chat that takes its
+    /// place. Nil when there was nothing in it.
+    ///
+    /// What is queued or never reached the agent comes along, in the order it would have gone out.
+    /// `keepingQueue` leaves that to an agent that goes on without this chat.
+    func takeUnsentPrompt(keepingQueue: Bool = false) -> UnsentPrompt? {
+        if !keepingQueue {
+            if isTurnRunning { takeBackUndeliveredPrompt(transcript: &transcript) }
+            if case let .prompt(_, source?) = pendingRetry {
+                // Refused until the user signs in, and nobody will send it again.
+                pendingRetry = nil
+                queuedPrompts.insert(source, at: 0)
+            }
+            returnQueueToDraft()
+        }
+        let prompt = UnsentPrompt(text: draft, attachments: attachments)
+        draft = ""
+        attachments = []
+        return prompt.isEmpty ? nil : prompt
+    }
+
     private func submit(_ prompt: QueuedPrompt) -> Bool {
         let (text, files) = (prompt.text, prompt.attachments)
         // The bubble names the files; it never needs their data.

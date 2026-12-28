@@ -179,6 +179,33 @@ struct ReviewCommentPersistenceTests {
         #expect(ReviewCommentStore(fileURL: file).comments(in: root).count == 1)
     }
 
+    @Test func aSentBatchCanBeRestoredAfterARelaunch() {
+        defer { cleanUp() }
+        let store = ReviewCommentStore(fileURL: file)
+        let sent = comment("a.swift", 1)
+        store.add(sent, in: root)
+        store.markSent(in: root)
+        store.saveNow()
+
+        let reloaded = ReviewCommentStore(fileURL: file)
+        #expect(reloaded.comments(in: root).isEmpty)
+        reloaded.restoreSent(in: root)
+        #expect(reloaded.comments(in: root) == [sent])
+        reloaded.saveNow()
+        #expect(ReviewCommentStore(fileURL: file).sentComments(in: root).isEmpty)
+    }
+
+    @Test func aFileWithoutSentBatchesIsStillRead() throws {
+        defer { cleanUp() }
+        let store = ReviewCommentStore(fileURL: file)
+        store.add(comment("a.swift", 1), in: root)
+        store.saveNow()
+        var archive = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        archive["sentByRoot"] = nil
+        try JSONSerialization.data(withJSONObject: archive).write(to: file)
+        #expect(ReviewCommentStore(fileURL: file).comments(in: root).count == 1)
+    }
+
     @Test func removedCommentsStayRemoved() {
         defer { cleanUp() }
         let store = ReviewCommentStore(fileURL: file)

@@ -176,9 +176,13 @@ public struct ChatView: View {
         return VStack(spacing: 0) {
             if isEmpty {
                 Spacer(minLength: 0)
-                ChatWelcome(agentName: session.agentName)
-                    .padding(.bottom, 24)
-                    .transition(.opacity)
+                VStack(spacing: 6) {
+                    ChatWelcome(agentName: session.agentName)
+                    // Otherwise a conversation the agent no longer has would look like a new chat.
+                    if session.isHistoryUnavailable { EarlierMessagesNote() }
+                }
+                .padding(.bottom, 24)
+                .transition(.opacity)
             } else {
                 ChatTranscriptView(session: session, actions: actions)
                     .transition(.opacity)

@@ -234,6 +234,7 @@ final class AppModel {
     /// The first message of a session started from an issue, until the agent has it. In memory only:
     /// issue text can be long and private, and a relaunched app must not send it again.
     @ObservationIgnored var initialPrompts: [Session.ID: String] = [:]
+    @ObservationIgnored var unsentPrompts = UnsentPrompts()
     /// The last issue list of each project. Add Worktree shows it right away, so the rows don't
     /// jump when the fresh list arrives.
     @ObservationIgnored var lastIssues: [Project.ID: [Issue]] = [:]
@@ -2027,8 +2028,12 @@ final class AppModel {
             message = if agent.isDetected {
                 // Archipel never resumes a hand-started Claude, so closing loses no conversation.
                 String(localized: "\(agent.adapter.displayName) will be stopped.")
+            } else if isAgent, session.agentSessionID == nil {
+                String(localized: "The agent will be stopped.")
+            } else if isAgent, isHistoryAgent(agent.adapter, on: workspace.worktree(containing: id)?.path.machineID) {
+                String(localized: "The agent will be stopped. Its conversation is kept, and you can reopen it from History.")
             } else if isAgent {
-                String(localized: "The agent will be stopped. Closing the tab removes the session, so its conversation can no longer be resumed in Archipel.")
+                String(localized: "The agent will be stopped. History doesn't list its conversations, so only Undo Close Tab brings this one back.")
             } else {
                 String(localized: "The running command will be stopped.")
             }
@@ -2391,6 +2396,8 @@ final class AppModel {
         dropRemote(id)
         let closedChat = chats.removeValue(forKey: id)
         if let closedChat {
+            // Also of a closed one: undoing the close or restoring the archive brings the session back.
+            unsentPrompts.take(from: closedChat, of: id)
             if restarting {
                 stopReplacedChat(closedChat, of: id)
             } else {

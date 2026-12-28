@@ -181,7 +181,7 @@ struct ChatFailureView: View {
         switch failure.reason {
         case .signInRequired: "person.crop.circle"
         case .nodeMissing: "shippingbox"
-        case .installFailed, .couldNotStart, .unsupportedProtocolVersion: "exclamationmark.triangle"
+        case .installFailed, .couldNotStart, .couldNotRestore, .unsupportedProtocolVersion: "exclamationmark.triangle"
         }
     }
 
@@ -209,6 +209,13 @@ struct ChatFailureView: View {
                 if let url = URL(string: "https://nodejs.org/") { actions.openLink(url) }
             }
             .prominence(false)
+        case .couldNotRestore:
+            tryAgain.prominence(true)
+            if let startNewConversation = actions.startNewConversation {
+                Button("Start New Conversation", action: startNewConversation)
+                    .prominence(false)
+                    .accessibilityIdentifier("chat.startNewConversation")
+            }
         case .installFailed, .couldNotStart, .unsupportedProtocolVersion:
             tryAgain.prominence(true)
             Button("Agent Settings…", action: actions.openAgentSettings)
@@ -398,6 +405,16 @@ struct ChatWelcome: View {
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
+    }
+}
+
+/// For a conversation that went on without its messages: above the first new one, or under the
+/// welcome while there is none.
+struct EarlierMessagesNote: View {
+    var body: some View {
+        Text("Earlier messages aren't available")
+            .zoomedFont(.callout)
+            .foregroundStyle(.tertiary)
     }
 }
 

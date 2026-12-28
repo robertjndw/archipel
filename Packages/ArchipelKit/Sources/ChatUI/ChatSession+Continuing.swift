@@ -78,6 +78,8 @@ extension ChatSession {
         startReading(client, into: inbox)
         await waitForPastEnd()
         guard isCurrent(launchID) else { return .done }
+        // The composer may have come along from the chat before this one, with that text in it.
+        past?.returned.removeAll { !$0.text.isEmpty && draft.contains($0.text) }
         guard let past, past.isUsable else { return stopContinuing(restoring: existingID) }
         resumeWork(after: past, restoring: existingID)
 

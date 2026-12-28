@@ -192,6 +192,8 @@ final class ChatTests: ArchipelUITestCase {
             try sandbox.savedWorkspace().allSessions.first?.agentSessionID == "ses_stub1"
         }
         waitUntilTheTurnHasEnded()
+        chatComposer.click()
+        app.typeText("not sent yet")
 
         chooseMenu("Session", "Switch to Terminal")
         // The second launch of the stub overall: the chat's, then the terminal's.
@@ -209,6 +211,7 @@ final class ChatTests: ArchipelUITestCase {
         assertExists(chatAgentMessage(containing: "Echo: before the switch"), "Switching back should show the earlier reply again.")
         waitUntilChatAgentReceived("session/load", for: "ses_stub1", from: stub)
         XCTAssertEqual(try stub.received("session/new").count, 1, "Switching back must load the conversation, not start another.")
+        waitUntil("the composer has what was typed before the switch") { self.chatComposer.value as? String == "not sent yet" }
     }
 
     // MARK: Choosing the interface

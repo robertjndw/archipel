@@ -162,6 +162,9 @@ public struct ChatFailure: Sendable, Equatable {
         case nodeMissing
         case installFailed
         case couldNotStart
+        /// The agent runs but answered with `error` when asked for the conversation, which may work
+        /// another time.
+        case couldNotRestore(error: String)
         /// The agent speaks a protocol version this app does not.
         case unsupportedProtocolVersion(Int)
     }
@@ -197,6 +200,16 @@ public struct ChatFailure: Sendable, Equatable {
     /// The agent could not be prepared, started or initialized.
     static func couldNotStart(agentName: String, message: String, details: String? = nil) -> ChatFailure {
         ChatFailure(reason: .couldNotStart, title: String(localized: "Can't Start \(agentName)"), message: message, details: details)
+    }
+
+    /// The agent answered a request to load or resume the conversation with an error.
+    static func couldNotRestore(agentName: String, error: String, details: String? = nil) -> ChatFailure {
+        ChatFailure(
+            reason: .couldNotRestore(error: error),
+            title: String(localized: "Can't Restore Conversation"),
+            message: String(localized: "\(agentName) reported an error while loading it. You can try again, or leave it as it is and start a new one."),
+            details: [error, details].compactMap(\.self).joined(separator: "\n\n")
+        )
     }
 
     /// The agent answered `initialize` with a protocol `version` this app does not speak.

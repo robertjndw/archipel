@@ -411,6 +411,51 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    /// The journal brings back the queue of a turn that failed, and so does the composer it went to.
+    @Test func aComposerThatComesAlongHasTheReturnedQueueOnce() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.session.draft = "Queued"
+        first.session.send()
+        rig.helper.say(#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Rate limit"}}"#)
+        try await waitUntil("the queue comes back") { first.session.draft == "Queued" }
+        first.session.draft += "\n\nHalf typed"
+
+        let id = Session.ID()
+        var prompts = UnsentPrompts()
+        prompts.take(from: first.session, of: id, keepingQueue: true)
+        first.quit()
+        let second = rig.launch()
+        prompts.give(to: second.session, of: id)
+        await second.session.start()
+        #expect(second.session.draft == "Queued\n\nHalf typed")
+        rig.tearDown()
+    }
+
+    /// An agent that goes on still gets what is queued, so the composer must not have it as well.
+    @Test func aChatLetGoOfLeavesItsQueueToTheAgent() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.session.draft = "Queued"
+        first.session.send()
+        first.session.draft = "Half typed"
+
+        let id = Session.ID()
+        var prompts = UnsentPrompts()
+        prompts.take(from: first.session, of: id, keepingQueue: true)
+        first.quit()
+        let second = rig.launch()
+        prompts.give(to: second.session, of: id)
+        await second.session.start()
+        #expect(second.session.draft == "Half typed")
+        #expect(second.session.queuedPrompts.map(\.text) == ["Queued"])
+        rig.tearDown()
+    }
+
     @Test func aTurnThatFailedMeanwhileIsReported() async throws {
         let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
         let first = try await rig.start()

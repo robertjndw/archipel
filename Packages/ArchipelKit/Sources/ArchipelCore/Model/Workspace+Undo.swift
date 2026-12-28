@@ -60,9 +60,9 @@ extension Workspace {
         return ClosedTab(tab: tab, session: session, placement: placement)
     }
 
-    /// Brings a closed tab back where it was, selected, and selects its worktree. A file, diff or
-    /// page that was opened again in the meantime is selected instead of shown twice. Returns the
-    /// tab now showing it, or nil when its worktree is gone.
+    /// Brings a closed tab back where it was, selected, and selects its worktree. A file, diff, page
+    /// or conversation that was opened again in the meantime is selected instead of shown twice.
+    /// Returns the tab now showing it, or nil when its worktree is gone.
     @discardableResult
     public mutating func reopen(_ closed: ClosedTab) -> Tab.ID? {
         let worktreeID = closed.placement.worktreeID
@@ -70,6 +70,12 @@ extension Workspace {
         if let session = closed.session {
             // Already back some other way; a second record would break one-tab-per-session.
             guard self.session(id: session.id) == nil else { return nil }
+            if let conversation = session.agentSessionID,
+               let holder = self.session(agent: session.agent, agentSessionID: conversation, preferring: worktreeID),
+               let existing = tab(showing: holder.id) {
+                selectTab(id: existing.id)
+                return existing.id
+            }
         } else if let existing = worktree.panes.lazy.flatMap(\.tabs).first(where: { $0.content == closed.tab.content }) {
             selectTab(id: existing.id)
             return existing.id
@@ -108,13 +114,14 @@ extension Workspace {
         return RemovedWorktree(worktree: project.worktrees[index], projectID: project.id, index: index)
     }
 
-    /// Puts the worktree back in its place, sessions and panes included, and selects it. False when
-    /// the project is gone or already lists a worktree at that path, which the user added back by hand.
+    /// Puts the worktree back in its place, sessions and panes included, and selects it. A session
+    /// whose conversation is open in another tab by now stays away. False when the project is gone or
+    /// already lists a worktree at that path, which the user added back by hand.
     @discardableResult
     public mutating func restore(_ removed: RemovedWorktree) -> Bool {
         let sessionIDs = Set(removed.worktree.sessions.map(\.id))
         guard sessionIDs.isDisjoint(with: allSessionIDs),
-              addWorktree(removed.worktree, to: removed.projectID)
+              addWorktree(withoutHeldConversations(removed.worktree), to: removed.projectID)
         else { return false }
         updateProject(id: removed.projectID) { project in
             let worktree = project.worktrees.removeLast()

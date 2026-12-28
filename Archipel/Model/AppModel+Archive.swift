@@ -464,12 +464,14 @@ extension AppModel {
     }
 
     private func putBackRestored(_ id: Worktree.ID, at path: URL) throws {
+        let sessions = workspace.archivedWorktree(id: id)?.worktree.sessions ?? []
         var restored = false
         changingSelection { restored = $0.restoreArchivedWorktree(id: id) }
         guard restored else {
             throw GitError(message: String(localized: "The worktree is back at \(path.abbreviatedPath), but it couldn't be put back in the sidebar. It stays in the archive, and restoring it again picks up the folder."))
         }
         dropArchiveNotice(about: .worktrees([id]))
+        handOverUnsentPrompts(of: sessions)
         missingWorktrees.remove(id)
         refreshBranches()
         refreshWorktreeDiscovery()
@@ -557,6 +559,7 @@ extension AppModel {
             return false
         }
         dropArchiveNotice(about: .island(id))
+        handOverUnsentPrompts(of: entry.island.projects.flatMap(\.worktrees).flatMap(\.sessions))
         // What was kept per project went while the island was hidden.
         for project in entry.island.projects { loadIcon(of: project) }
         refreshBranches()

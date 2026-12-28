@@ -118,7 +118,11 @@ extension AppModel {
     private func letGoOfRemoteSession(_ id: Session.ID) {
         dropRemote(id)
         endSignIn(of: id)
-        chats.removeValue(forKey: id)?.terminateNow()
+        if let chat = chats.removeValue(forKey: id) {
+            // The queue is in the journal, and the next chat finds it there.
+            unsentPrompts.take(from: chat, of: id, keepingQueue: true)
+            chat.terminateNow()
+        }
         eventTasks.removeValue(forKey: id)?.cancel()
         terminals.removeValue(forKey: id)?.close()
     }

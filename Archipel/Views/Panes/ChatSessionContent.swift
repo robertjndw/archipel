@@ -61,6 +61,7 @@ struct ChatSessionContent: View, Equatable {
                 openSettings()
             },
             restart: { [weak window] in window?.restartSession(sessionID) },
+            startNewConversation: { [weak window] in window?.restartSession(sessionID, fresh: true) },
             close: { [weak window] in window?.close(tab: tabID) },
             userInteracted: { model.acknowledge(sessionID) },
             history: history.map { model.historyActions(for: $0, sessionID: sessionID) }

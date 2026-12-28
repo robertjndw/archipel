@@ -32,8 +32,20 @@ extension AppModel {
         var reopened: Tab.ID?
         changingSelection(keyboard: .wentToTab) { reopened = $0.reopen(closed) }
         guard let reopened else { return NSSound.beep() }
+        if let session = closed.session { handOverUnsentPrompts(of: [session]) }
         // Through the normal close, so redoing it still asks about unsaved edits or a busy agent.
         registerUndo(String(localized: "Close Tab")) { $0.activeWindow.close(tab: reopened) }
+    }
+
+    /// Call after bringing the sessions back. One that stayed away because another tab has its
+    /// conversation by now leaves that tab what it never sent.
+    func handOverUnsentPrompts(of sessions: [Session]) {
+        for session in sessions where workspace.session(id: session.id) == nil {
+            guard let conversation = session.agentSessionID,
+                  let holder = workspace.session(agent: session.agent, agentSessionID: conversation)?.id else { continue }
+            unsentPrompts.move(from: session.id, to: holder)
+            if let chat = chats[holder] { unsentPrompts.give(to: chat, of: holder) }
+        }
     }
 
     /// `before` is where the tab was before a move or split. A drop that left it where it was
@@ -65,6 +77,7 @@ extension AppModel {
         var restored = false
         changingSelection { restored = $0.restore(removed) }
         guard restored else { return NSSound.beep() }
+        handOverUnsentPrompts(of: removed.worktree.sessions)
         // Adding a comment that is still there replaces it, so this is safe before the poll ran too.
         for comment in comments { reviewComments.add(comment, in: removed.worktree.path) }
         refreshBranches()

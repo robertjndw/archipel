@@ -78,6 +78,47 @@ struct UndoSnapshotTests {
         #expect(ws.worktree(id: m)?.focusedPane?.selectedTab?.id == second)
     }
 
+    @Test func reopeningAChatWhoseConversationIsOpenAgainSelectsThatTab() throws {
+        var (ws, _, m, o) = fixture()
+        ws.updateSession(id: b.id) { $0.agentSessionID = "conversation" }
+        let tab = try #require(ws.tab(showing: b.id))
+        let closed = try #require(ws.closedTab(id: tab.id))
+        ws.closeTab(id: closed.tab.id)
+        // As opening it from History does.
+        var again = makeSession("again")
+        (again.agent, again.agentSessionID) = (b.agent, "conversation")
+        ws.addSession(again, to: m)
+        ws.selectWorktree(o)
+
+        let reopened = ws.reopen(closed)
+        #expect(reopened != nil && reopened == ws.tab(showing: again.id)?.id)
+        #expect(ws.allSessions.filter { $0.agentSessionID == "conversation" }.map(\.id) == [again.id])
+        #expect(ws.selectedWorktreeID == m)
+        #expect(ws.worktree(id: m)?.focusedPane?.selectedTab?.id == reopened)
+        #expect(invariantsHold(ws))
+    }
+
+    @Test func aRestoredWorktreeLeavesOutConversationsThatAreOpenAgain() throws {
+        var (ws, _, m, o) = fixture()
+        var held = makeSession("held"), free = makeSession("free")
+        held.agentSessionID = "held"
+        free.agentSessionID = "free"
+        ws.addSession(held, to: o)
+        ws.addSession(free, to: o)
+        let removed = try #require(ws.removal(ofWorktree: o))
+        ws.removeWorktree(id: o)
+        var again = makeSession("again")
+        (again.agent, again.agentSessionID) = (held.agent, "held")
+        ws.addSession(again, to: m)
+
+        let restored = ws.restore(removed)
+        #expect(restored)
+        #expect(ws.worktree(id: o)?.sessions.map(\.id) == [free.id])
+        #expect(contents(ws.worktree(id: o)?.panes.first) == [.session(free.id)])
+        #expect(ws.session(id: again.id) != nil)
+        #expect(invariantsHold(ws))
+    }
+
     @Test func reopenedPreviewIsPinned() throws {
         var (ws, _, m, _) = fixture()
         let id = try ws.openTab(file, in: m, preview: true).unwrapped()
