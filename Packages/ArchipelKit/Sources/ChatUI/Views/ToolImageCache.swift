@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import Observation
 import RemoteFolderKit
+import UISupport
 import UniformTypeIdentifiers
 
 /// An image a tool call returned, as the agent sent it.
@@ -107,20 +108,28 @@ final class ToolImageCache {
         return ToolImageThumbnail(image: thumbnail, pixelSize: size)
     }
 
-    /// Opens the image in the app the system picks for it. A file the agent named is opened as it
-    /// is; anything else is written out first, since an app opens files and not data.
+    /// Opens the image in the app the system picks for it. An image file the agent named is opened
+    /// as it is; anything else is written out first, since an app opens files and not data.
     nonisolated static func open(_ image: ToolCallImage, workingDirectory: String?) {
         Task.detached(priority: .userInitiated) {
             guard let url = fileURL(for: image, workingDirectory: workingDirectory) else { return }
-            await MainActor.run { _ = NSWorkspace.shared.open(url) }
+            await ExternalFileOpen.openOrReveal(url)
         }
+    }
+
+    /// The thumbnail is drawn from the data, so nothing shows that the named file is an app or a
+    /// script instead.
+    private nonisolated static func isImageFile(_ url: URL) -> Bool {
+        guard url.isFileURL, !ExternalFileOpen.runsCodeWhenOpened(url) else { return false }
+        let values = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey])
+        return values?.isRegularFile == true && values?.contentType?.conforms(to: .image) == true
     }
 
     /// An agent on another machine names a file there. The one at the same path on this Mac is not
     /// it, and looking would let that machine ask what is on this disk.
     nonisolated static func fileURL(for image: ToolCallImage, workingDirectory: String?) -> URL? {
         let isRemote = workingDirectory.map(RemotePath.isRemote(path:)) ?? false
-        if !isRemote, let uri = image.uri, let url = URL(string: uri), url.isFileURL, FileManager.default.fileExists(atPath: url.path) {
+        if !isRemote, let uri = image.uri, let url = URL(string: uri), isImageFile(url) {
             return url
         }
         guard let data = Data(base64Encoded: image.data, options: .ignoreUnknownCharacters) else { return nil }

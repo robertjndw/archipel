@@ -177,7 +177,7 @@ import Testing
             accessibilityLabel: "Message",
             editor: editor,
             onSelectionChange: { draft.selections.append($0) },
-            onCommand: { _, _ in .passThrough },
+            onCommand: { _, _, _ in .passThrough },
             onFiles: { _ in },
             zoom: zoom
         )

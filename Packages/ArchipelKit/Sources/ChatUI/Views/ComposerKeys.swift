@@ -69,6 +69,10 @@ struct ComposerKeyContext: Equatable, Sendable {
     var canRejectPermission = false
     /// The card above the composer is a question from the agent.
     var isQuestionOpen = false
+    /// The card has been up long enough to be what the key is for. See `AskSettling`.
+    var isAskSettled = true
+    /// The key is held down, and the first press may already have answered a card.
+    var isRepeat = false
     /// The conversation history panel is open over the composer.
     var isHistoryVisible = false
     var hasQueuedPrompts = false
@@ -83,6 +87,33 @@ struct ComposerKeyContext: Equatable, Sendable {
     var isSuggestionShowing = false
     /// The draft is still the suggestion Tab put there, and there is another one to go on to.
     var canCycleSuggestion = false
+}
+
+/// How long the card above the composer has been up. A card can open between two keystrokes, and
+/// an answered one makes room for the next at once: for a moment, a key is not yet an answer to it.
+struct AskSettling: Equatable {
+    /// Shorter than it takes to read a card, longer than between two keys of someone typing.
+    static let delay: Duration = .milliseconds(500)
+
+    /// A request, by its chat too: agents number their requests from the start, and tabs of one
+    /// pane share their views.
+    struct Ask: Hashable {
+        var session: ObjectIdentifier
+        var request: JSONRPCID
+    }
+
+    private var ask: Ask?
+    private var shown = ContinuousClock.now
+
+    mutating func show(_ ask: Ask?, at now: ContinuousClock.Instant = .now) {
+        self.ask = ask
+        shown = now
+    }
+
+    /// False as well for a request `show` has not heard of, which cannot have been up for long.
+    func isSettled(_ ask: Ask?, at now: ContinuousClock.Instant = .now) -> Bool {
+        self.ask == ask && shown.duration(to: now) >= Self.delay
+    }
 }
 
 enum ComposerKeys {
@@ -102,15 +133,21 @@ enum ComposerKeys {
 
         // With nothing typed, the keys answer the question; with a draft they keep their usual
         // meaning, so a message can still be written while the card is open.
+        let mayAnswer = context.isAskSettled && !context.isRepeat
         if context.isQuestionOpen, context.isDraftEmpty, let key = Self.questionKey(for: command) {
-            return .answerQuestion(key)
+            switch key {
+            case .up, .down, .left, .right: return .answerQuestion(key)
+            // The start of a message, when the card came up under the user's hands.
+            case .digit: return mayAnswer ? .answerQuestion(key) : .passThrough
+            case .space, .confirm: return mayAnswer ? .answerQuestion(key) : .swallow
+            }
         }
 
         switch command {
         case .newline:
             // Only with nothing typed: someone finishing a sentence as the card appears must not
             // approve a tool call with the Return that was meant for the message.
-            if context.canAllowPermission, context.isDraftEmpty { return .allowPermission }
+            if context.canAllowPermission, context.isDraftEmpty { return mayAnswer ? .allowPermission : .swallow }
             return context.canSend ? .send : .swallow
         case .escape:
             // Esc closes the cheapest thing first: the completion list, then Find, and only then
@@ -118,12 +155,12 @@ enum ComposerKeys {
             if context.isFindVisible { return .dismissFind }
             if context.isHistoryVisible { return .dismissHistory }
             // Like Return above: an Esc meant for the message being written must not reject a tool
-            // call. It must not fall through to stopping the turn either, which would reject the
-            // call and throw away the turn with it.
-            if context.canRejectPermission { return context.isDraftEmpty ? .rejectPermission : .swallow }
-            if context.isQuestionOpen, context.isDraftEmpty { return .declineQuestion }
+            // call or skip a question. It must not fall through to stopping the turn either, which
+            // would answer the card with a no and throw away the turn with it.
+            if context.canRejectPermission { return context.isDraftEmpty && mayAnswer ? .rejectPermission : .swallow }
+            if context.isQuestionOpen { return context.isDraftEmpty && mayAnswer ? .declineQuestion : .swallow }
             // Never left to the text view, where Esc opens the word completion list.
-            return context.isTurnRunning ? .cancelTurn : .swallow
+            return context.isTurnRunning && !context.isRepeat ? .cancelTurn : .swallow
         case .up:
             // The queue comes before the history: it holds what was typed last.
             if context.isDraftEmpty, context.hasQueuedPrompts { return .editQueuedPrompt }

@@ -600,6 +600,34 @@ struct ToolCallPresentationTests {
         #expect(ChatPreviewSamples.readCall.diffs.isEmpty)
     }
 
+    @Test func severalEditsOfOneFileAreToldApart() {
+        let call = ToolCall(toolCallId: "1", title: "Edit file", kind: .edit, content: [
+            .content(.text("Three places")),
+            .diff(path: "/tmp/a.swift", oldText: "a", newText: "FIRST"),
+            .diff(path: "/tmp/a.swift", oldText: "b", newText: "SECOND"),
+            .diff(path: "/tmp/a.swift", oldText: "b", newText: "SECOND"),
+        ])
+        #expect(call.diffs.map(\.newText) == ["FIRST", "SECOND", "SECOND"])
+        #expect(Set(call.diffs.map(\.id)).count == 3)
+        #expect(call.diffsStartingAnotherFile.isEmpty)
+    }
+
+    @Test func aPatchNamesEachFileAfterTheFirst() {
+        let call = ToolCall(toolCallId: "1", title: "Edit files", kind: .edit, content: ["a", "a", "b", "b", "c"].map {
+            .diff(path: "/tmp/\($0).swift", oldText: nil, newText: "x")
+        })
+        #expect(call.diffsStartingAnotherFile == [2, 4])
+    }
+
+    @Test func diffLinesSayWhatTheirTintShows() {
+        #expect(DiffLine(id: 0, kind: .added, text: "let a = 1").spokenText == "Added: let a = 1")
+        #expect(DiffLine(id: 0, kind: .removed, text: "let a = 1").spokenText == "Removed: let a = 1")
+        #expect(DiffLine(id: 0, kind: .context, text: "}").spokenText == "}")
+        #expect(DiffLine(id: 0, kind: .added, text: "  ").spokenText == "Added: blank line")
+        #expect(DiffLine(id: 0, kind: .context, text: "").spokenText == nil)
+        #expect(DiffLine(id: 0, kind: .gap, text: "").spokenText == nil)
+    }
+
     @Test func detailsExistOnlyWhenThereIsSomethingToShow() {
         #expect(!ToolCall(toolCallId: "1", title: "Think", kind: .think).hasDetails)
         #expect(ChatPreviewSamples.readCall.hasDetails)

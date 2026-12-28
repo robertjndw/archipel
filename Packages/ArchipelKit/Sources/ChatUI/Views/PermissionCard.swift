@@ -16,6 +16,7 @@ struct PermissionCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatWorkingDirectory) private var workingDirectory
+    @Environment(\.contentZoom) private var zoom
     @State private var showsPreview = true
 
     private var call: ToolCall { request.toolCall }
@@ -26,7 +27,7 @@ struct PermissionCard: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if let planText {
-                CappedHeight(maximum: 280) {
+                CappedHeight(maximum: 280, yields: true) {
                     ScrollView {
                         MarkdownText(planText)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -82,28 +83,20 @@ struct PermissionCard: View {
     }
 
     /// The command is what is being approved, so it is shown whole: wrapped rather than cut,
-    /// and scrolling only when it is a script of its own.
-    @ViewBuilder private func commandText(_ command: String) -> some View {
+    /// and scrolling only when it is a script of its own or the pane is too short for it.
+    private func commandText(_ command: String) -> some View {
         // Except for one longer than anybody reads, which says where something is missing.
         let command = command.withoutMiddle(over: 50_000)
-        let lines = LineDiff.splitLines(command).count
-        if lines <= 8, command.count <= 600 {
-            Text(verbatim: command)
-                .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
-                .lineSpacing(2)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            CappedHeight(maximum: 140) {
-                ScrollView {
-                    Text(verbatim: command)
-                        .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
-                        .lineSpacing(2)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+        let isScript = LineDiff.splitLines(command).count > 8 || command.count > 600
+        return CappedHeight(maximum: isScript ? 140 : .infinity, yields: true) {
+            ScrollView {
+                Text(verbatim: command)
+                    .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
+                    .lineSpacing(2)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -147,13 +140,41 @@ struct PermissionCard: View {
         return text.isEmpty ? nil : text
     }
 
+    /// One scroller for all of them, so a patch over many files leaves the buttons in the pane.
     private var diffs: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(call.diffs) { diff in
-                InlineDiffView(oldText: diff.oldText, newText: diff.newText, maximumHeight: 180, showsBackground: false)
-                    .equatable()
+        let namedDiffs = call.diffsStartingAnotherFile
+        return CappedHeight(maximum: 280 * zoom, yields: true) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(call.diffs) { diff in
+                        if namedDiffs.contains(diff.id) {
+                            Text(verbatim: displayPath(diff.path, relativeTo: workingDirectory ?? ""))
+                                .zoomedFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .chatDetailIndent()
+                                .help(diff.path)
+                        }
+                        InlineDiffView(oldText: diff.oldText, newText: diff.newText, maximumHeight: .infinity, showsBackground: false)
+                            .equatable()
+                    }
+                }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            // Says that there is more to read before the answer.
+            .scrollIndicatorsFlash(onAppear: true)
         }
+    }
+}
+
+extension ChatPermissionRequest {
+    /// What VoiceOver hears as the card opens: its cursor stays in the composer, where Return
+    /// answers the request.
+    func announcement(agentName: String, subagentTitle: String?, workingDirectory: String?) -> String {
+        let subagent = subagentTitle.map { String(localized: "From subagent \($0)") }
+        return ["\(agentName) \(toolCall.kind.permissionPhrase)", subagent, toolCall.permissionSummary(relativeTo: workingDirectory)]
+            .compactMap(\.self).joined(separator: ", ")
     }
 }
 
@@ -182,6 +203,9 @@ struct SubagentAttribution: View {
 /// The answers, built from the options' kinds and names. The agent's own wording when there is
 /// room for it, in one row or two; in a narrow pane short titles, with the wordy options in a
 /// menu. Never a title cut off in the middle.
+///
+/// No keyboard shortcuts: those are the window's, and would answer from wherever the cursor is.
+/// The composer hands Return and Esc on, and knows when they are not meant for the card.
 private struct PermissionButtons: View {
     let choices: PermissionChoices
     let respond: @MainActor (PermissionChoice) -> Void
@@ -229,7 +253,6 @@ private struct PermissionButtons: View {
         if let reject = choices.reject {
             button(reject, compact: compact)
                 .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
         }
     }
 
@@ -241,7 +264,6 @@ private struct PermissionButtons: View {
         if let primary = choices.primary {
             button(primary, compact: compact)
                 .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
         }
     }
 
@@ -265,6 +287,8 @@ private func attributedPermissionPreview() -> some View {
         PermissionCard(request: request, agentName: "Claude Code", queued: 1, subagentTitle: "Investigate the flaky login test", respond: { _ in })
         PermissionCard(request: request, agentName: "Claude Code", queued: 2, respond: { _ in })
     }
+    // The card gives way to a small window, which on its own a preview's would be.
+    .fixedSize(horizontal: false, vertical: true)
     .padding(24)
     .frame(width: 600)
     .background(Color(nsColor: .textBackgroundColor))

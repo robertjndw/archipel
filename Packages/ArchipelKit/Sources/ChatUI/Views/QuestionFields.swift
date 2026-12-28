@@ -25,6 +25,7 @@ struct QuestionForm: View {
                     field: field, draft: draft, controller: controller, focus: focus,
                     submitField: { submit(from: field) }, leaveField: leaveField
                 )
+                .id(QuestionScrollID.field(field.name))
             }
             if hidden > 0 {
                 Text(hidden == 1 ? "One optional field can't be shown here." : "\(hidden) optional fields can't be shown here.")

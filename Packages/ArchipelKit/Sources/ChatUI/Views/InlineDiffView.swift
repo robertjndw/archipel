@@ -69,6 +69,7 @@ private struct DiffLines: View {
         let height = CGFloat(rowCount) * lineHeight + InlineDiffView.verticalPadding * 2
         // The cap grows with the text, so a zoomed diff shows as many lines as it did before.
         let shownHeight = min(height, maximumHeight * zoom)
+        let isCut = shownHeight < height
         // The line Find is on. Lines that read alike share the mark, and the first is shown.
         let currentRow = highlight?.current.flatMap { current in lines.firstIndex { $0.kind != .gap && $0.text == current.text } }
 
@@ -81,6 +82,7 @@ private struct DiffLines: View {
                         DiffLineBackground(kind: line.kind, height: lineHeight)
                     }
                 }
+                .accessibilityHidden(true)
                 ScrollView(.horizontal) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(lines) { line in
@@ -89,6 +91,9 @@ private struct DiffLines: View {
                                 .lineLimit(1)
                                 .fixedSize()
                                 .frame(height: lineHeight)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(line.spokenText ?? "")
+                                .accessibilityHidden(line.spokenText == nil)
                         }
                         if hidden > 0 {
                             Text("\(hidden) more lines")
@@ -114,8 +119,11 @@ private struct DiffLines: View {
                 centering: currentRow, lineHeight: lineHeight, padding: InlineDiffView.verticalPadding, blockHeight: shownHeight
             ))
         }
-        .frame(height: shownHeight)
-        .accessibilityElement(children: .ignore)
+        // A diff shown whole takes its own height, which has a sideways scroller in it where those
+        // are always visible.
+        .frame(height: isCut ? shownHeight : nil)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Changes: \(analysis.stats.added) lines added, \(analysis.stats.removed) removed")
     }
 }

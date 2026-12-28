@@ -13,6 +13,18 @@ struct DiffLine: Equatable, Identifiable, Sendable {
     var id: Int
     var kind: Kind
     var text: String
+
+    /// The line for VoiceOver, which does not see its tint or marker. Nil where there is nothing
+    /// to read: the space between two hunks, and an unchanged blank line.
+    var spokenText: String? {
+        let isBlank = text.allSatisfy(\.isWhitespace)
+        return switch kind {
+        case .added: String(localized: "Added: \(isBlank ? String(localized: "blank line") : text)")
+        case .removed: String(localized: "Removed: \(isBlank ? String(localized: "blank line") : text)")
+        case .context: isBlank ? nil : text
+        case .gap: nil
+        }
+    }
 }
 
 /// A line-based diff of two texts, for the small edits agents propose. Not a replacement for git:
