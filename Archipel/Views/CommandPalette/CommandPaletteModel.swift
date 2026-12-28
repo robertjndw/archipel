@@ -40,6 +40,8 @@ struct PaletteCommand: Identifiable {
         let worktree = window.openWorktree
         let worktreeID = worktree?.id
         let hasSelection = worktreeID != nil
+        // Only a folder on this Mac can be handed to another app.
+        let isLocal = worktree?.path.isRemote == false
         let project = model.project(ofWorktree: worktreeID)
         let session = actions.focusedSession
         let publishes = model.pushPublishes(worktreeID)
@@ -50,7 +52,7 @@ struct PaletteCommand: Identifiable {
         let shortcutHints = ["⌘T", "⌥⌘T", "⇧⌘T"]
         let canStartSession = model.worktreeForNewSession(worktreeID) != nil
         let newSessions = model.agentsInMenuOrder.enumerated().flatMap { index, agent in
-            let isAvailable = canStartSession && model.canStartSession(with: agent)
+            let isAvailable = canStartSession && model.canStartSession(with: agent, on: worktree?.path.machineID)
             var commands = [PaletteCommand(
                 id: "new-\(agent.id)",
                 title: String(localized: "New \(agent.displayName) Session"),
@@ -83,7 +85,7 @@ struct PaletteCommand: Identifiable {
                 title: String(localized: "New \(entry.agent.displayName) Session: \(entry.preset.title)"),
                 symbol: entry.agent.symbolName,
                 shortcutHint: index < 9 ? "⌃⌘\(index + 1)" : nil,
-                isAvailable: canStartSession && model.canStartSession(with: entry.agent)
+                isAvailable: canStartSession && model.canStartSession(with: entry.agent, on: worktree?.path.machineID)
             ) {
                 if let worktreeID { model.newSession(in: worktreeID, agent: entry.agent, preset: entry.preset) }
             }
@@ -173,6 +175,10 @@ struct PaletteCommand: Identifiable {
 
         return newSessions + runCommands + [
             PaletteCommand(id: "add-project", title: String(localized: "Add Project…"), symbol: "folder.badge.plus", shortcutHint: "⇧⌘O", refocusesTab: false) { actions.addProject() },
+            PaletteCommand(
+                id: "add-remote-project", title: String(localized: "Add Remote Project…"), symbol: RemoteMachinesFeaturePreview.symbolName,
+                isAvailable: model.settings.remoteMachinesEnabled, refocusesTab: false
+            ) { actions.addRemoteProject() },
             PaletteCommand(id: "clone-repository", title: String(localized: "Clone Repository…"), symbol: "square.and.arrow.down.on.square", shortcutHint: "⌥⇧⌘O", refocusesTab: false) { actions.cloneRepository() },
             PaletteCommand(id: "new-island", title: String(localized: "New Island…"), symbol: "plus.square.on.square", refocusesTab: false) {
                 if actions.window.readyForSheet() { actions.window.isCreatingIsland = true }
@@ -351,14 +357,14 @@ struct PaletteCommand: Identifiable {
                 title: model.preferredEditor.map { String(localized: "Open in \($0.name)") } ?? String(localized: "Open in Editor"),
                 symbol: "chevron.left.forwardslash.chevron.right",
                 shortcutHint: "⇧⌘E",
-                isAvailable: hasSelection && model.preferredEditor != nil
+                isAvailable: isLocal && model.preferredEditor != nil
             ) {
                 if let worktree { model.openInEditor(worktree.path) }
             },
-            PaletteCommand(id: "show-in-finder", title: String(localized: "Show in Finder"), symbol: "folder", isAvailable: hasSelection) {
+            PaletteCommand(id: "show-in-finder", title: String(localized: "Show in Finder"), symbol: "folder", isAvailable: isLocal) {
                 if let worktree { model.revealInFinder(worktree.path) }
             },
-            PaletteCommand(id: "open-in-terminal", title: String(localized: "Open in Terminal"), symbol: "apple.terminal", isAvailable: hasSelection) {
+            PaletteCommand(id: "open-in-terminal", title: String(localized: "Open in Terminal"), symbol: "apple.terminal", isAvailable: isLocal) {
                 if let worktree { model.openInTerminal(worktree.path) }
             },
             PaletteCommand(

@@ -29,6 +29,9 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     /// worktree with full access. Kept for good, so a relaunch after a restart stays bounded. Nil
     /// follows the worktree.
     public var boundary: Boundary?
+    /// The program that runs this session on another machine, as the helper there knows it. It
+    /// outlives the app, which finds it again by this. Nil on this Mac and before the first start.
+    public var remoteID: String?
 
     public init(
         id: UUID = UUID(),
@@ -42,7 +45,8 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         arguments: String? = nil,
         interface: SessionInterface = .terminal,
         createdAt: Date = Date(),
-        boundary: Boundary? = nil
+        boundary: Boundary? = nil,
+        remoteID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -56,6 +60,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         self.interface = interface
         self.createdAt = createdAt
         self.boundary = boundary
+        self.remoteID = remoteID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -75,6 +80,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         interface = try c.decodeIfPresent(String.self, forKey: .interface).flatMap(SessionInterface.init(rawValue:)) ?? .terminal
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         boundary = try c.decodeIfPresent(Boundary.self, forKey: .boundary)
+        remoteID = try c.decodeIfPresent(String.self, forKey: .remoteID)
     }
 
     public var displayTitle: String {

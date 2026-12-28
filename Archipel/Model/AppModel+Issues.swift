@@ -2,6 +2,7 @@ import AgentKit
 import ArchipelCore
 import Foundation
 import GitKit
+import RemoteFolderKit
 
 /// Where a project's issues come from, resolved once per sheet. Reading `origin` and picking the
 /// source runs no tracker tool, so a typed `#42` can be recognised even with lookups turned off.
@@ -95,7 +96,7 @@ extension AppModel {
         let creation = try await createWorktree(in: project, branch: branch, createBranch: true, window: window)
         // No await between the worktree appearing and this, so the setup script's tab, started
         // with the worktree, is never left selected over the agent.
-        let agent = promptAgent
+        let agent = promptAgent(on: project.folderURL.machineID)
         if let agent { newSession(in: creation.worktreeID, agent: agent, initialPrompt: prompt, window: window) }
         return IssueWorktreeCreation(creation: creation, agent: agent)
     }
@@ -115,7 +116,8 @@ extension AppModel {
         return { branch, folder in
             GitClient.branchNameConflicts(branch, with: taken)
                 || registered.contains(Project.worktreeKey(folder))
-                || FileManager.default.fileExists(atPath: folder.path(percentEncoded: false))
+                // On a machine `createWorktree` finds out, with the one question it takes over there.
+                || (!folder.isRemote && FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
         }
     }
 }

@@ -57,6 +57,11 @@ pub const Type = enum(u8) {
     signal = 0x26,
     exit = 0x27,
     stderr_tail = 0x28,
+    /// From the session: u64 number, then a piece of the report. See reports.zig.
+    /// Costs no window, because the session keeps few enough of them.
+    report = 0x29,
+    /// u64: this report and all before it are with the client.
+    report_ack = 0x2a,
 
     // Closing.
     detach = 0x30,
@@ -76,6 +81,9 @@ pub const Type = enum(u8) {
 /// `flags` of a data frame coming from an exec.
 pub const stream_stdout: u8 = 0;
 pub const stream_stderr: u8 = 1;
+
+/// `flags` of a report that goes on in the next frame.
+pub const report_more: u8 = 1;
 
 pub const Frame = struct {
     type: Type,

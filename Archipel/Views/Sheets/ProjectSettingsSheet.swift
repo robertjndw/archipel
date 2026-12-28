@@ -1,5 +1,6 @@
 import AppKit
 import ArchipelCore
+import RemoteFolderKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -183,7 +184,8 @@ struct ProjectSettingsSheet: View {
 
         // Hidden while the experimental setting is off. The stored choice is still loaded and
         // saved back untouched, so it is there again when the setting comes back on.
-        if model.settings.worktreeBoundariesEnabled {
+        // Also hidden for a remote project: the sandbox only works on this Mac.
+        if model.settings.worktreeBoundariesEnabled, !project.folderURL.isRemote {
             Section {
                 Picker("File access", selection: $boundary) {
                     Text("Same as Island").tag(Boundary?.none)
@@ -204,7 +206,9 @@ struct ProjectSettingsSheet: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
             }
-            Button("Show in Finder") { model.revealInFinder(project.folderURL) }
+            if !project.folderURL.isRemote {
+                Button("Show in Finder") { model.revealInFinder(project.folderURL) }
+            }
         }
     }
 
@@ -253,8 +257,23 @@ struct ProjectSettingsSheet: View {
         model.defaultWorktreesFolder(for: project)
     }
 
+    /// Not a choice for a remote project: the picker only knows this Mac's folders. Left out
+    /// altogether while the machine's own folder isn't known.
     @ViewBuilder
-    private var worktreeSections: some View {
+    private var remoteLocationSection: some View {
+        if model.worktreesFolder(for: project).isRemote {
+            Section("Location") {
+                LabeledContent("Folder") {
+                    Text(model.worktreesFolder(for: project).abbreviatedPath)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private var locationSection: some View {
         Section {
             LabeledContent("Folder") {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -277,7 +296,11 @@ struct ProjectSettingsSheet: View {
         } footer: {
             Text("New worktrees are created in \(examplePath). The default folder is set in Archipel's settings.")
         }
+    }
 
+    @ViewBuilder
+    private var worktreeSections: some View {
+        if project.folderURL.isRemote { remoteLocationSection } else { locationSection }
         Section {
             if let branches {
                 Picker("Base branch", selection: $baseBranch) {
@@ -505,5 +528,18 @@ extension ProjectSettingsSheet {
     model.activeWindow.projectSettingsShowsScripts = true
     return ProjectSettingsSheet(project: PreviewFixtures.blogProject)
         .previewEnvironment(model)
+}
+
+#Preview("General, remote") {
+    let model = AppModel.remotePreview()
+    return ProjectSettingsSheet(project: model.workspace.islands[0].projects[0])
+        .previewEnvironment(model)
+}
+
+#Preview("Worktrees, remote, dark") {
+    let model = AppModel.remotePreview()
+    return ProjectSettingsSheet.onWorktreesPage(model.workspace.islands[0].projects[0])
+        .previewEnvironment(model)
+        .preferredColorScheme(.dark)
 }
 #endif

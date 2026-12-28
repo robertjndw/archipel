@@ -1,4 +1,5 @@
 import Foundation
+import RemoteFolderKit
 
 /// What `saveForArchive` kept of a worktree before its folder is deleted.
 public struct GitArchiveRecord: Equatable, Sendable {
@@ -126,6 +127,8 @@ extension GitClient {
     public func restoreFromArchive(
         id: UUID, repository: URL, path: URL, branch: String?, head: String, snapshot: String?
     ) async throws -> GitArchiveRestoration {
+        try repository.requireLocal()
+        try path.requireLocal()
         let target = Self.resolvedPath(path)
         let entries = try await worktrees(of: repository)
         let registered = entries.first { Self.resolvedPath($0.path) == target }

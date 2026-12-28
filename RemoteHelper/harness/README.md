@@ -18,4 +18,5 @@ harness/rig.sh down linux images
 a stand-in for the API.
 
 Keys, logs and the Mac's copy of the helper go to `/private/tmp/archipel-rig-<uid>`,
-or to `RIG_DIR`.
+or to `RIG_DIR`. A second rig beside a running one also needs its own `RIG_NAME` and
+`RIG_PORT`; it uses that port, the next one and the one 100 above.

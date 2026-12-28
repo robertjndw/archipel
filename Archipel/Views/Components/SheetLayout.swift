@@ -75,6 +75,8 @@ struct SheetSearchList<Item: Identifiable, Row: View, Empty: View>: View {
     var expandedID: Item.ID?
     let onSelect: (Item) -> Void
     let onConfirm: (Item) -> Void
+    /// A click below the last row. Nil where something is always selected.
+    var onDeselect: (() -> Void)?
     @ViewBuilder let row: (Item, _ isSelected: Bool) -> Row
     /// Shown in place of the rows when there are none.
     @ViewBuilder let empty: Empty
@@ -106,6 +108,9 @@ struct SheetSearchList<Item: Identifiable, Row: View, Empty: View>: View {
                         }
                     }
                 }
+                .frame(minHeight: onDeselect == nil ? nil : SheetLayout.searchListHeight, alignment: .top)
+                .contentShape(.rect)
+                .onTapGesture { onDeselect?() }
             }
             // A form that hugs its content turns scrolling off, and that reaches nested scroll
             // views through the environment.

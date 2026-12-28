@@ -61,6 +61,12 @@ final class SessionChannel: LinkChannel {
         /// Stdio: everything below this was taken by the consumer.
         var consumed: UInt64
 
+        var reports = ReportInbox()
+        var reportWake: Promise<Void>?
+        /// Where to confirm reports after the exit. The session waits for that until it is forgotten,
+        /// or the next window would get them once more.
+        weak var exitLink: Link?
+
         // To the session.
         var outbox: Outbox
         var credit = Credit()
@@ -82,7 +88,7 @@ final class SessionChannel: LinkChannel {
     private let ready = Promise<Void>()
 
     /// A terminal answers questions with a few dozen bytes. More than this is not an answer.
-    private static let answerLimit = 4096
+    static let answerLimit = 4096
     private static let openAnswersLimit = 4096
 
     init(id: String, kind: RemoteSession.Kind, window: Int, inputLimit: Int, size: TerminalSize? = nil, theme: TerminalTheme? = nil, from start: UInt64 = 0) {
@@ -114,6 +120,7 @@ final class SessionChannel: LinkChannel {
                 state.attachment += 1
                 state.answers.removeAll()
                 state.lastAnswered = 0
+                state.reports.restart()
                 state.credit = Credit()
                 if kind == .terminal {
                     // The whole screen comes again, so what was not shown yet has no use any more.
@@ -171,18 +178,22 @@ final class SessionChannel: LinkChannel {
 
     /// The first end counts.
     func finish(_ end: RemoteSessionEnd) {
-        let waiting: (wake: Promise<Void>?, room: Promise<Void>?, stderr: Promise<Data>?)? = state.withLock { state in
+        let waiting: (wakes: [Promise<Void>?], stderr: Promise<Data>?)? = state.withLock { state in
             guard state.end == nil else { return nil }
             state.end = end
             state.link?.forget(state.channel)
+            switch end {
+            case .exited: state.exitLink = state.link
+            case .takenOver, .detached: state.reports.drop()
+            case .lost: break
+            }
             state.link = nil
             state.isAttached = false
-            defer { (state.wake, state.roomWaiter, state.stderrWaiter) = (nil, nil, nil) }
-            return (state.wake, state.roomWaiter, state.stderrWaiter)
+            defer { (state.wake, state.reportWake, state.roomWaiter, state.stderrWaiter) = (nil, nil, nil, nil) }
+            return ([state.wake, state.reportWake, state.roomWaiter], state.stderrWaiter)
         }
         guard let waiting else { return }
-        waiting.wake?.settle()
-        waiting.room?.settle()
+        waiting.wakes.forEach { $0?.settle() }
         waiting.stderr?.settle(.failure(RemoteError.sessionEnded))
         if case let .lost(error) = end { ready.settle(.failure(error)) } else { ready.settle(.failure(RemoteError.sessionEnded)) }
     }
@@ -214,6 +225,7 @@ final class SessionChannel: LinkChannel {
                 // The last confirmation may have been lost with the old connection, and the
                 // session holds on to everything until it gets one.
                 if kind == .stdio { confirm(state) }
+                if state.reports.taken > 0 { confirmReports(state) }
                 pump(&state)
                 state.roomWaiter.map { settled.append($0) }
                 state.roomWaiter = nil
@@ -244,6 +256,12 @@ final class SessionChannel: LinkChannel {
                 guard let bytes = frame.payload.littleEndian(UInt32.self) else { throw .brokenProtocol("window") }
                 state.credit.grant(bytes)
                 pump(&state)
+            case .report where state.isAttached:
+                try state.reports.receive(frame.payload, hasMore: frame.flags & 1 != 0)
+                if !state.reports.isEmpty, let wake = state.reportWake {
+                    settled.append(wake)
+                    state.reportWake = nil
+                }
             case .stderrTail:
                 stderr = state.stderrWaiter
                 state.stderrWaiter = nil
@@ -317,6 +335,35 @@ final class SessionChannel: LinkChannel {
             guard let wait = step.wait else { return step.chunk }
             guard (try? await wait.value()) != nil else { return nil }
         }
+    }
+
+    /// The next report, or nil under the same conditions as `next`. Handing it over confirms it. One
+    /// caller at a time, next to the one that reads the output.
+    func nextReport() async -> RemoteReport? {
+        while true {
+            let step: (blob: Data?, wait: Promise<Void>?) = state.withLock { state in
+                if let blob = state.reports.next() {
+                    confirmReports(state)
+                    return (blob, nil)
+                }
+                guard state.end == nil else { return (nil, nil) }
+                let wake = Promise<Void>()
+                state.reportWake = wake
+                return (nil, wake)
+            }
+            if let blob = step.blob {
+                if let report = RemoteReport(blob) { return report }
+            } else {
+                guard let wait = step.wait, (try? await wait.value()) != nil else { return nil }
+            }
+        }
+    }
+
+    private func confirmReports(_ state: State) {
+        guard let link = state.isAttached ? state.link : state.exitLink else { return }
+        var payload = Data()
+        payload.append(littleEndian: state.reports.taken)
+        link.send(.reportAck, channel: state.channel, payload)
     }
 
     private func settle(_ state: inout State) {

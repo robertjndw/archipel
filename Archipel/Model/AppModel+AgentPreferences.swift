@@ -16,7 +16,7 @@ extension AppModel {
         settings.setEnabled(enabled, for: agent.id)
         guard !enabled, settings.defaultAgentID == agent.id else { return }
         let candidates = enabledAgents
-        if let next = candidates.first(where: isInstalled) ?? candidates.first {
+        if let next = candidates.first(where: { isInstalled($0) }) ?? candidates.first {
             settings.defaultAgentID = next.id
         }
     }

@@ -189,7 +189,7 @@ extension AppModel {
     /// Archiving deletes the folder, so it needs git, a folder, and a workspace that can be saved:
     /// the entry on disk is the only thing that knows how to bring the folder back.
     func canArchive(_ worktree: Worktree) -> Bool {
-        !worktree.isMain && canSave && isGitAvailable
+        !worktree.isMain && canSave && isGitAvailable && !worktree.path.isRemote
             && !missingWorktrees.contains(worktree.id)
             && !archivingWorktrees.contains(worktree.id)
             && workspace.worktree(id: worktree.id) != nil

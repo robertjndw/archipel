@@ -113,6 +113,11 @@ extension Data {
         return data + Data(rest.utf8)
     }
 
+    /// A whole report from Claude, as a frame carries it.
+    static func report(_ number: UInt64, _ payload: String) -> Data {
+        .number(number, "\u{6}claude" + payload)
+    }
+
     static func number(_ value: UInt32) -> Data {
         var data = Data()
         data.append(littleEndian: value)
@@ -120,6 +125,10 @@ extension Data {
     }
 
     var text: String { String(decoding: self, as: UTF8.self) }
+}
+
+extension RemoteReport {
+    init?(source: String, payload: String) { self.init(Data([UInt8(source.utf8.count)]) + Data((source + payload).utf8)) }
 }
 
 /// A folder with a short path, since a unix socket's has to stay below 104 bytes.
@@ -160,9 +169,14 @@ enum Shells {
 private final class BundleToken {}
 
 enum Products {
-    static let askpass = [Bundle(for: BundleToken.self), Bundle.main]
-        .map { $0.bundleURL.deletingLastPathComponent().appending(path: "archipel-askpass") }
-        .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    static let askpass = program("archipel-askpass")
+    static let relay = program("archipel-relay")
+
+    private static func program(_ name: String) -> URL? {
+        [Bundle(for: BundleToken.self), Bundle.main]
+            .map { $0.bundleURL.deletingLastPathComponent().appending(path: name) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
 
     static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../..").standardizedFileURL
     static let release = repository.appending(path: "RemoteHelper/zig-out/release")

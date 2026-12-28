@@ -20,6 +20,10 @@ struct BackgroundTaskWatch {
     /// Tasks that had a port open at the last look. Two looks in a row have to agree, since a
     /// command can open a port briefly.
     var serving: Set<String> = []
+    /// Of a session on another machine: the last look, and the last one at which nothing could be heard
+    /// from it.
+    var checkedAt: Date?
+    var unheardAt: Date?
 }
 
 /// A finished turn is held back while commands, workflows or subagents are still running. Claude
@@ -33,6 +37,7 @@ extension AppModel {
     /// Used once a task has run for a minute. It is probably a long one by then.
     private static let slowTaskLookInterval: Duration = .seconds(10)
     private static let taskLookSlowdown: TimeInterval = 60
+    private static let longestLookGap: TimeInterval = 40
 
     private struct TaskLook {
         var id: Session.ID
@@ -51,6 +56,8 @@ extension AppModel {
 
     /// Records which tasks were started and when they were last listed.
     func noteTasks(_ event: AgentEvent, for id: Session.ID, before: SessionActivity) {
+        // Only the transcript is compared with what was started, and a machine's isn't here.
+        let isHere = !goesOnWithoutThisMac(id)
         switch event {
         case .turnFinished(_, _, .some):
             taskWatches[id, default: BackgroundTaskWatch()].listedAt = .now
@@ -58,9 +65,10 @@ extension AppModel {
         case .launched, .sessionStarted, .agentLeft:
             taskWatches[id]?.started = []
         case .subagentStarted(let subagent):
+            guard isHere else { break }
             taskWatches[id, default: BackgroundTaskWatch()].started.insert(subagent)
         case .backgroundTaskStarted, .backgroundTasksChanged:
-            if case .backgroundTaskStarted(let task) = event {
+            if isHere, case .backgroundTaskStarted(let task) = event {
                 taskWatches[id, default: BackgroundTaskWatch()].started.insert(task.id)
             }
             // Only for the first task. Resetting it later would hide the end of an earlier one.
@@ -138,7 +146,25 @@ extension AppModel {
         }
     }
 
-    private func lookAtTasks(of ids: [Session.ID]) async {
+    /// See `SessionActivity.tasksToGiveUp`.
+    private func giveUpTasks(ofRemote id: Session.ID) async {
+        guard let watch = taskWatches[id] else { return }
+        let now = Date()
+        // A long gap means that this Mac was asleep, and the connection may only look alive.
+        let wasAway = watch.checkedAt.map { now.timeIntervalSince($0) > Self.longestLookGap } ?? false
+        taskWatches[id]?.checkedAt = now
+        if wasAway || !isHeard(id) { taskWatches[id]?.unheardAt = now }
+        let quietSince = max(watch.listedAt, taskWatches[id]?.unheardAt ?? .distantPast)
+        let activity = activity(for: id)
+        let (servers, ended) = await Task.detached(priority: .utility) { activity.tasksToGiveUp(quietSince: quietSince, now: now) }.value
+        guard self.activity(for: id) == activity, taskWatches[id]?.listedAt == watch.listedAt else { return }
+        if !servers.isEmpty { apply(.backgroundTasksAreServers(servers), to: id) }
+        if !ended.isEmpty { apply(.backgroundTasksEnded(ended), to: id) }
+    }
+
+    private func lookAtTasks(of held: [Session.ID]) async {
+        for id in held where goesOnWithoutThisMac(id) { await giveUpTasks(ofRemote: id) }
+        let ids = held.filter { !goesOnWithoutThisMac($0) }
         await findTranscripts(ofChats: ids)
         let looks = ids.compactMap { id -> TaskLook? in
             guard let watch = taskWatches[id] else { return nil }

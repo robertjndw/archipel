@@ -37,7 +37,8 @@ private struct Home {
 
     func ship(_ helper: String) throws { try folder.write(helper, to: "helpers/\(Self.platform)/archipel-remote", executable: true) }
     var installed: URL { folder.url.appending(path: "home/.archipel-remote/archipel-remote") }
-    var leftovers: [String] { get throws { try FileManager.default.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path).filter { $0 != "archipel-remote" } } }
+    var leftovers: [String] { get throws { try FileManager.default.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path).filter { !["archipel-remote", "archipel-hook"].contains($0) } } }
+    var hook: URL { installed.deletingLastPathComponent().appending(path: "archipel-hook") }
 
     /// Returns the helper's version and whether it had to be copied.
     func connect(shell: String = "/bin/sh") async throws -> (version: String, isNew: Bool) {
@@ -112,6 +113,21 @@ private struct Home {
         try await eventually("the partial copy is removed") { [home] in try home.leftovers.isEmpty }
     }
 
+    /// Hooks are configured with this path once and keep using it.
+    @Test func theHookNamesWhateverHelperIsThere() async throws {
+        let home = try Home()
+        func inode() throws -> Int? { try FileManager.default.attributesOfItem(atPath: home.hook.path)[.systemFileNumber] as? Int }
+        _ = try await home.connect()
+        let first = try inode()
+        try home.ship(Home.helper(version: 2))
+        #expect(try await home.connect() == ("2", true))
+        #expect(try inode() == first)
+        #expect(try Data(contentsOf: home.hook) == Data(Home.helper(version: 2).utf8))
+        try FileManager.default.removeItem(at: home.hook)
+        #expect(try await home.connect() == ("2", false))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.hook.path) == "archipel-remote")
+    }
+
     @Test(arguments: [SIGHUP, SIGTERM]) func aScriptThatIsStoppedLeavesNoCopy(_ signal: Int32) async throws {
         let home = try Home()
         let script = Process()
@@ -169,7 +185,7 @@ private struct Home {
         func remove() async throws -> Int32 {
             try await runProcess(URL(filePath: "/bin/sh"), ["-c", HelperSetup.removal(folder: nil)], environment: ["HOME": folder.path, "PATH": "/usr/bin:/bin"]).status
         }
-        for name in ["archipel-remote", "upload-12", "run/.lock"] { try folder.write("x", to: ".archipel-remote/\(name)") }
+        for name in ["archipel-remote", "archipel-hook", "upload-12", "run/.lock"] { try folder.write("x", to: ".archipel-remote/\(name)") }
         #expect(try await remove() == 0)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
 

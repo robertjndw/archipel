@@ -116,7 +116,9 @@ public struct HookIntake: Sendable {
         // Admission has already turned away any agent the registry does not know.
         guard admission != .dropped, admission != .foreign, let adapter = registry.adapter(id: session.agent.rawValue)
         else { return effects }
-        if let verdict = trust[adapter.id, default: HookTrust()].judge(
+        // Trust and limits are kept for the agent on this Mac. On another machine it is another
+        // installation, maybe with another account, and its word must not count for this one.
+        if !message.isFromMachine, let verdict = trust[adapter.id, default: HookTrust()].judge(
             message, admission: admission, adapter: adapter, launchedAt: session.launchedAt, now: now
         ) {
             effects.append(.hookTrust(verdict, agent: session.agent))
@@ -146,7 +148,7 @@ public struct HookIntake: Sendable {
         if decoded.event == .promptSubmitted, let prompt = decoded.prompt { effects.append(.submittedPrompt(prompt)) }
         // The agent has just written the turn's token counts, and its limits with them, to wherever
         // the app reads them from.
-        if adapter.capabilities.usage?.refresh != nil, case .turnFinished? = decoded.event {
+        if !message.isFromMachine, adapter.capabilities.usage?.refresh != nil, case .turnFinished? = decoded.event {
             effects.append(.usageMayHaveChanged(agent: session.agent))
         }
         return effects

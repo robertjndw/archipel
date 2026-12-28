@@ -42,9 +42,13 @@ public struct RemoteSystem: Sendable, Equatable, Decodable {
     public let home: String
     public let shell: String
     public let helperVersion: String
+    /// The program agents there run for their hooks, in place of this Mac's `archipel-hook` and with
+    /// the same arguments. An absolute path that stays the same when the helper is updated. Nil when
+    /// it could not be installed. Chosen by the machine, so quote it.
+    public let hookPath: String?
     let proto: UInt32
 
-    private enum CodingKeys: String, CodingKey { case os, arch, home, shell, version, proto }
+    private enum CodingKeys: String, CodingKey { case os, arch, home, shell, version, proto, hook }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -54,6 +58,10 @@ public struct RemoteSystem: Sendable, Equatable, Decodable {
         shell = container.lenient(.shell) ?? "/bin/sh"
         helperVersion = container.plainText(.version)
         proto = container.lenient(.proto) ?? 0
+        hookPath = container.lenient(.hook, as: String.self).flatMap { path in
+            let isPlain = path.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control }
+            return path.hasPrefix("/") && path.utf8.count <= 4096 && isPlain ? path : nil
+        }
     }
 }
 

@@ -9,6 +9,10 @@ const Address = c.sockaddr.un;
 /// 104 on macOS, 108 on Linux, including the terminating zero.
 const max_path = @typeInfo(@FieldType(Address, "path")).array.len;
 pub const max_id = 40;
+/// What the socket for reports adds to the name. Not valid in an id, so it is
+/// never taken for a session.
+const reports_suffix = ".r";
+const max_name = max_id + reports_suffix.len;
 /// What the file that proves a session alive adds to the name. Not valid in an
 /// id, so it is never taken for a session.
 const life_suffix = ".l";
@@ -20,6 +24,28 @@ pub fn validId(id: []const u8) bool {
         else => return false,
     };
     return true;
+}
+
+fn newSocket() !sys.fd_t {
+    const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    if (fd < 0) return error.SocketFailed;
+    sys.cloexec(fd);
+    return fd;
+}
+
+/// Connects a hook to the socket for reports. Neither this nor a write to it
+/// takes longer than a second each.
+pub fn dial(path: []const u8) !sys.fd_t {
+    var addr: Address = std.mem.zeroes(Address);
+    addr.family = c.AF.UNIX;
+    if (path.len >= max_path) return error.PathTooLong;
+    @memcpy(addr.path[0..path.len], path);
+    const fd = try newSocket();
+    errdefer sys.close(fd);
+    const limit: c.timeval = .{ .sec = 1, .usec = 0 };
+    _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.SNDTIMEO, &limit, @sizeOf(c.timeval));
+    if (c.connect(fd, @ptrCast(&addr), @sizeOf(Address)) != 0) return error.ConnectFailed;
+    return fd;
 }
 
 pub const Place = struct {
@@ -36,12 +62,12 @@ pub const Place = struct {
             const home = c.getenv("HOME") orelse return error.NoHome;
             const base = try std.fmt.allocPrintSentinel(arena, "{s}/.archipel-remote", .{home}, 0);
             const run = try std.fmt.allocPrintSentinel(arena, "{s}/run", .{base}, 0);
-            if (run.len + 1 + max_id >= max_path)
+            if (run.len + 1 + max_name >= max_path)
                 break :dir try std.fmt.allocPrintSentinel(arena, "/tmp/archipel-{d}", .{c.getuid()}, 0);
             _ = c.mkdir(base, 0o700);
             break :dir run;
         };
-        if (dir.len + 1 + max_id >= max_path) return error.PathTooLong;
+        if (dir.len + 1 + max_name >= max_path) return error.PathTooLong;
         _ = c.mkdir(dir, 0o700);
         try checkOwner(dir);
         return .{ .dir = dir };
@@ -75,25 +101,22 @@ pub const Place = struct {
         return .{ .uid = st.uid, .mode = st.mode };
     }
 
-    fn address(self: Place, id: []const u8) !Address {
+    fn address(self: Place, id: []const u8, suffix: []const u8) !Address {
         std.debug.assert(validId(id));
         var addr: Address = std.mem.zeroes(Address);
         addr.family = c.AF.UNIX;
-        _ = std.fmt.bufPrintSentinel(&addr.path, "{s}/{s}", .{ self.dir, id }, 0) catch return error.PathTooLong;
+        _ = std.fmt.bufPrintSentinel(&addr.path, "{s}/{s}{s}", .{ self.dir, id, suffix }, 0) catch return error.PathTooLong;
         return addr;
     }
 
-    fn newSocket() !sys.fd_t {
-        const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
-        if (fd < 0) return error.SocketFailed;
-        sys.cloexec(fd);
-        return fd;
+    pub fn reportsPath(self: Place, arena: std.mem.Allocator, id: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}/{s}{s}", .{ self.dir, id, reports_suffix });
     }
 
     /// Never waits. A session that is suspended or stuck accepts nothing, and
     /// once its queue is full, Linux would hold up everyone else who asks.
     pub fn connect(self: Place, id: []const u8) !sys.fd_t {
-        const addr = try self.address(id);
+        const addr = try self.address(id, "");
         const fd = try newSocket();
         errdefer sys.close(fd);
         sys.nonblock(fd);
@@ -144,9 +167,11 @@ pub const Place = struct {
         return fd;
     }
 
-    /// The session keeps both open until it ends. `life` is never read or
+    /// Reports get a socket of their own. Programs in the session learn its path,
+    /// and whoever connects there can do nothing but leave one.
+    /// The session keeps all three open until it ends. `life` is never read or
     /// written, only locked.
-    pub const Listeners = struct { session: sys.fd_t, life: sys.fd_t };
+    pub const Listeners = struct { session: sys.fd_t, reports: sys.fd_t, life: sys.fd_t };
 
     pub fn listen(self: Place, id: []const u8) !Listeners {
         const held = try self.guard();
@@ -163,15 +188,22 @@ pub const Place = struct {
         // Before there is a socket, so none is ever seen without the lock.
         const life = try self.lockLife(id);
         errdefer sys.close(life);
-        const addr = try self.address(id);
-        const fd = try newSocket();
-        errdefer sys.close(fd);
         const old = c.umask(0o177);
         defer _ = c.umask(old);
+        const session = try bind(try self.address(id, ""), 16);
+        errdefer sys.close(session);
+        // macOS refuses a connection the queue has no room for, and an agent
+        // can run dozens of hooks at once.
+        return .{ .session = session, .reports = try bind(try self.address(id, reports_suffix), 128), .life = life };
+    }
+
+    fn bind(addr: Address, backlog: c_uint) !sys.fd_t {
+        const fd = try newSocket();
+        errdefer sys.close(fd);
         if (c.bind(fd, @ptrCast(&addr), @sizeOf(Address)) != 0) return error.BindFailed;
-        if (c.listen(fd, 16) != 0) return error.BindFailed;
+        if (c.listen(fd, backlog) != 0) return error.BindFailed;
         sys.nonblock(fd);
-        return .{ .session = fd, .life = life };
+        return fd;
     }
 
     /// For the session itself, while the name is still its own.
@@ -185,9 +217,11 @@ pub const Place = struct {
     fn remove(self: Place, id: []const u8) void {
         var buf: [max_path + 8]u8 = undefined;
         if (self.lifePath(&buf, id)) |path| _ = c.unlink(path) else |_| {}
-        // The socket last. As long as it is there, the rest is found.
-        const addr = self.address(id) catch return;
-        _ = c.unlink(@ptrCast(&addr.path));
+        // The session's own last. As long as it is there, the other one is found.
+        for ([_][]const u8{ reports_suffix, "" }) |suffix| {
+            const addr = self.address(id, suffix) catch return;
+            _ = c.unlink(@ptrCast(&addr.path));
+        }
     }
 
     /// A crash or a reboot leaves the files behind with nobody listening.
@@ -263,6 +297,7 @@ test "a session that does not accept neither blocks nor counts as dead" {
     sys.close(listeners.session);
     try testing.expectError(error.SessionBusy, t.place.connect("a"));
     sys.close(listeners.life);
+    sys.close(listeners.reports);
     try testing.expectError(error.StaleSession, t.place.connect("a"));
     t.place.removeIfStale("a");
     try testing.expect(!try t.has("a"));
@@ -279,8 +314,10 @@ test "a name can be used again while the session that had it winds down" {
     const new = try t.place.listen("a");
     defer sys.close(new.session);
     defer sys.close(new.life);
+    defer sys.close(new.reports);
     sys.close(old.session);
     sys.close(old.life);
+    sys.close(old.reports);
     try t.crowd("a");
     const ids = try t.place.ids(t.arena.allocator());
     try testing.expectEqual(1, ids.len);

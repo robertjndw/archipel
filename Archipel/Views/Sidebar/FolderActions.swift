@@ -1,3 +1,4 @@
+import RemoteFolderKit
 import SwiftUI
 
 /// The context menu entries every folder in the sidebar offers, projects and worktrees alike.
@@ -12,6 +13,11 @@ struct FolderActions: View {
     }
 
     static func entries(model: AppModel, folder: URL, isMissing: Bool) -> [SidebarMenuEntry] {
+        let copyPath = SidebarMenuEntry.button(SidebarMenuButton(title: String(localized: "Copy Path"), symbol: "document.on.document") {
+            model.copyToPasteboard(folder.pathOnItsMachine)
+        })
+        // The other entries hand the folder to an app on this Mac.
+        guard !folder.isRemote else { return [copyPath] }
         var entries: [SidebarMenuEntry] = [
             .button(SidebarMenuButton(title: String(localized: "Show in Finder"), symbol: "folder", isEnabled: !isMissing) { model.revealInFinder(folder) }),
         ]
@@ -21,7 +27,7 @@ struct FolderActions: View {
             ) { model.openInEditor(folder) }))
         }
         entries.append(.button(SidebarMenuButton(title: String(localized: "Open in Terminal"), symbol: "apple.terminal", isEnabled: !isMissing) { model.openInTerminal(folder) }))
-        entries.append(.button(SidebarMenuButton(title: String(localized: "Copy Path"), symbol: "document.on.document") { model.copyToPasteboard(folder.path) }))
+        entries.append(copyPath)
         return entries
     }
 }

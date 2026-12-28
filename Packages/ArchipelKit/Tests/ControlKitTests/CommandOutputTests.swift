@@ -63,6 +63,21 @@ private let other = ControlResult.WorktreeInfo(id: otherID, project: "Archipel",
         """))
     }
 
+    @Test func whatIsOnAnotherMachineSaysSo() {
+        var remote = other
+        remote.path = "/home/me/repo"
+        remote.machine = "Mac\u{1B} Studio"
+        #expect(CommandOutput.text(for: ControlResult(worktrees: [main, remote])).contains("/code/archipel\n   fix/login  0         -        /home/me/repo (on Mac? Studio)"))
+        #expect(CommandOutput.text(for: ControlResult(worktree: remote)).contains("path    /home/me/repo (on Mac? Studio)\n"))
+        let session = ControlResult.SessionInfo(id: sessionID, title: "", agent: "claude", worktree: otherID, worktreePath: "/home/me/repo", machine: "studio", state: .idle)
+        #expect(CommandOutput.text(for: ControlResult(sessions: [session])).hasSuffix("/home/me/repo (on studio)"))
+        #expect(CommandOutput.text(for: ControlResult(session: session)).contains("/home/me/repo (on studio)\n"))
+        #expect(CommandOutput.text(for: ControlResult(removed: .init(path: "/home/me/repo", machine: "studio", branch: nil, branchDeleted: false))) == "Removed worktree /home/me/repo (on studio)")
+        #expect(CommandOutput.json(session).contains(#""machine" : "studio""#))
+        // Scripts from before see what they always saw.
+        #expect(!CommandOutput.json(main).contains("machine"))
+    }
+
     @Test func removedAndOpened() {
         #expect(CommandOutput.text(for: ControlResult(removed: .init(path: "/wt/x", branch: "x", branchDeleted: true)))
             == "Removed worktree /wt/x\nDeleted branch x")

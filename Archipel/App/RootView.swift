@@ -106,6 +106,12 @@ struct RootView: View {
         .sheet(item: $window.worktreesAwaitingRemoval) { batch in
             RemoveWorktreesSheet(worktrees: batch.worktrees)
         }
+        .sheet(item: $window.remoteProjectRequest) { request in
+            AddRemoteProjectSheet(store: model.remoteMachines, machineID: request.machineID) {
+                model.addProjects(folders: [$0], in: window.id)
+            }
+        }
+        .machineQuestions(window: window, store: model.remoteMachines)
         .sheet(item: $window.cloneRequest) { request in
             CloneRepositorySheet(prefill: request.prefill)
         }
@@ -302,7 +308,7 @@ struct RootView: View {
     /// Failing Checks is: the sessions that take prompts, and a new session of `promptAgent`.
     private func pullRequestActions(for worktree: Worktree) -> PullRequestActions {
         let worktreeID = worktree.id
-        let agent = model.promptAgent
+        let agent = model.promptAgent(on: worktree.path.machineID)
         let destination = { (target: PullRequestSendTarget) -> AgentSendTarget in
             switch target {
             case .session(let id): .session(id)

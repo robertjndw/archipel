@@ -2,6 +2,7 @@ import AgentKit
 import ArchipelCore
 import ChatUI
 import InspectorUI
+import RemoteFolderKit
 import SwiftUI
 import TerminalKit
 
@@ -76,6 +77,10 @@ struct AppActions {
         // The folder picker is presented by the window. Asked for with that closed, it would
         // spring up whenever the window is next opened.
         if window.readyForSheet() { window.isAddingProject = true }
+    }
+
+    func addRemoteProject() {
+        window.addRemoteProject()
     }
 
     func cloneRepository() {
@@ -463,7 +468,7 @@ private struct FileMenuItems: View {
                 if let worktree { actions.inMainWindow { model.newSession(in: worktree.id, agent: agent) } }
             }
             .keyboardShortcut(index < Self.newSessionModifiers.count ? KeyboardShortcut("t", modifiers: Self.newSessionModifiers[index]) : nil)
-            .disabled(worktree == nil || !model.canStartSession(with: agent))
+            .disabled(worktree == nil || !model.canStartSession(with: agent, on: worktree?.path.machineID))
         }
         PresetMenu(model: model, actions: actions, worktree: worktree?.id)
         NewSessionInMenu(model: model, actions: actions, worktree: worktree?.id)
@@ -479,6 +484,9 @@ private struct FileMenuItems: View {
         Divider()
         Button("Add Project…", systemImage: "folder.badge.plus") { actions.addProject() }
             .keyboardShortcut("o", modifiers: [.command, .shift])
+        if model.settings.remoteMachinesEnabled {
+            Button("Add Remote Project…", systemImage: RemoteMachinesFeaturePreview.symbolName) { actions.addRemoteProject() }
+        }
         Button("Clone Repository…", systemImage: "square.and.arrow.down.on.square") { actions.cloneRepository() }
             .keyboardShortcut("o", modifiers: [.command, .option, .shift])
         Button("New Island…", systemImage: "plus.square.on.square") {
@@ -509,7 +517,7 @@ private struct NewSessionInMenu: View {
                     Button(String(localized: "\(agent.displayName) in \(other.title)"), symbol: agent.symbolName) {
                         if let worktree { actions.inMainWindow { model.newSession(in: worktree, agent: agent, interface: other) } }
                     }
-                    .disabled(worktree == nil || !model.canStartSession(with: agent))
+                    .disabled(worktree == nil || !model.canStartSession(with: agent, on: model.machineID(ofWorktree: worktree)))
                 }
             }
         }
@@ -529,7 +537,7 @@ private struct PresetMenu: View {
                 let button = Button("\(entry.agent.displayName): \(entry.preset.title)", symbol: entry.agent.symbolName) {
                     if let worktree { actions.inMainWindow { model.newSession(in: worktree, agent: entry.agent, preset: entry.preset) } }
                 }
-                .disabled(worktree == nil || !model.canStartSession(with: entry.agent))
+                .disabled(worktree == nil || !model.canStartSession(with: entry.agent, on: model.machineID(ofWorktree: worktree)))
                 // Only nine digit keys exist; the rest are reachable from the menu and the palette.
                 if index < 9 {
                     button.keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .control])
@@ -759,7 +767,8 @@ private struct ProjectMenuItems: View {
             if let worktree { model.openInEditor(worktree.path) }
         }
         .keyboardShortcut("e", modifiers: [.command, .shift])
-        .disabled(worktree == nil || model.preferredEditor == nil)
+        // Disabled and not left out for a remote one: the menu bar keeps its items.
+        .disabled(worktree == nil || worktree?.path.isRemote == true || model.preferredEditor == nil)
         Divider()
         Button("New Worktree", systemImage: "plus.square.dashed") { actions.startWorktree() }
             .keyboardShortcut("n", modifiers: [.command, .option])

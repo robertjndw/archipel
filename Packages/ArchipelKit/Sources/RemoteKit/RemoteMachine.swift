@@ -19,7 +19,12 @@ public final class RemoteMachine {
         case failed(RemoteError)
     }
 
-    public private(set) var phase = Phase.idle
+    public private(set) var phase = Phase.idle {
+        didSet { follow(from: oldValue) }
+    }
+    /// The phase as the user should see it.
+    public var reach: MachineReach { MachineReach(phase, after: history) }
+    private var history = MachineReach.History()
     public nonisolated let machine: Machine
 
     /// How long to wait before the nth try in a row.
@@ -29,6 +34,8 @@ public final class RemoteMachine {
         var settled: Duration = .seconds(10)
         /// How long a connection has to prove itself after a change of network.
         var probe: Duration = .seconds(3)
+        /// How long a lost connection counts as on its way back.
+        var patience: Duration = .seconds(15)
         /// How long to leave a session alone that doesn't answer.
         var busy: Duration = .seconds(5)
     }
@@ -41,6 +48,9 @@ public final class RemoteMachine {
     @ObservationIgnored private let helperFolder: String?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
+    @ObservationIgnored private var patience: Task<Void, Never>?
+    /// Whether the user is there to answer what ssh asks during this try.
+    @ObservationIgnored private var isAttended = false
     @ObservationIgnored private var link: Link?
     /// The try under way, if it is one the user is not there for.
     @ObservationIgnored private var unattended: Task<(Link, RemoteSystem), any Error>?
@@ -78,17 +88,24 @@ public final class RemoteMachine {
     // MARK: Connecting
 
     /// Starts connecting because the user wants to, which means they are there to answer questions.
-    /// Does nothing while connected or on the way there.
-    public func connect() {
+    /// Does nothing while connected or on the way there. A try nobody could answer questions for is
+    /// replaced.
+    ///
+    /// With `asking` false nobody asked for it, as when the app starts. It then fails where ssh would
+    /// have had a question.
+    public func connect(asking: Bool = true) {
         switch phase {
+        case .connecting where asking && !isAttended: break
         case .connecting, .installing, .connected: return
         case .idle, .waiting, .failed: break
         }
-        start(asking: true)
+        start(asking: asking)
     }
 
     private func start(asking: Bool) {
         work?.cancel()
+        if asking { history.startOver() }
+        isAttended = asking
         forgetAttempt()
         canResume = false
         phase = .connecting
@@ -162,7 +179,7 @@ public final class RemoteMachine {
         while !Task.isCancelled {
             phase = .connecting
             shouldHurry = false
-            let isAttended = handler != nil
+            isAttended = handler != nil
             let reason: RemoteError
             do {
                 let (link, system) = try await attempt(handler)
@@ -202,6 +219,20 @@ public final class RemoteMachine {
                 guard !Task.isCancelled else { return }
                 if shouldHurry { tries = 0 }
             }
+        }
+    }
+
+    private func follow(from last: Phase) {
+        history.follow(phase)
+        switch phase {
+        case .waiting, .connecting, .installing:
+            guard case .connected = last else { return }
+            patience = Task { [weak self, timing] in
+                guard (try? await Task.sleep(for: timing.patience)) != nil else { return }
+                self?.history.runOutOfPatience()
+            }
+        case .idle, .connected, .failed:
+            patience?.cancel()
         }
     }
 

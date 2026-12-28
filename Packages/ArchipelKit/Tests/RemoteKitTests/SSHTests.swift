@@ -148,6 +148,12 @@ struct SSHTests {
             #expect(key.fingerprint == print && key.algorithm == "ED25519" && key.host.contains("127.0.0.1"))
             #expect(remote.knownHosts.contains("ssh-ed25519"))
 
+            // Agents run this file for their hooks, and as one it says nothing.
+            let hook = try #require(system.hookPath)
+            #expect(hook.hasSuffix(remote.folder! + "/archipel-hook"))
+            let quiet = try await remote.machine.run([hook], stdin: Data("{}".utf8))
+            #expect(quiet.status == 0 && quiet.stdout.isEmpty && quiet.stderr.isEmpty)
+
             // Nothing of ours went along, although the config sends everything.
             let environment = try await remote.machine.run(["env"]).stdoutText
             #expect(!environment.contains("ARCHIPEL") && !environment.contains("ASKPASS"), "\(environment)")

@@ -2,8 +2,8 @@ import Foundation
 
 /// Something an agent left running when its turn ended, other than a subagent: those report
 /// themselves and are in `SubagentRoster`.
-public struct BackgroundTask: Equatable, Sendable, Identifiable {
-    public enum Kind: Equatable, Sendable {
+public struct BackgroundTask: Equatable, Sendable, Identifiable, Codable {
+    public enum Kind: String, Equatable, Sendable, Codable {
         /// A shell or a monitor. May never end, so it only holds back its own session's result, not
         /// another tab's, and doesn't keep the Mac awake.
         case command
@@ -57,6 +57,20 @@ public enum BackgroundServer {
         let words = Set(words(of: command))
         return !words.isDisjoint(with: servingWords) && words.isDisjoint(with: finiteWords)
     }
+
+    /// The same without knowing of a port, as for a command on another machine. Words that finite
+    /// commands use as well, as in `gh run watch` or `deploy.sh dev`, only count after a program that
+    /// runs a project's scripts. Reads just the start of a long command, which can come from someone
+    /// who means harm.
+    static func isServerByName(command: String) -> Bool {
+        let words = Set(words(of: String(command.prefix(2000))))
+        guard words.isDisjoint(with: finiteWords) else { return false }
+        return !words.isDisjoint(with: servingWords.subtracting(commonWords))
+            || !words.isDisjoint(with: scriptRunners) && !words.isDisjoint(with: ["dev", "start", "up"])
+    }
+
+    private static let commonWords: Set<String> = ["dev", "start", "http", "port", "watch", "listen", "next", "up"]
+    private static let scriptRunners: Set<String> = ["npm", "pnpm", "yarn", "bun", "deno", "npx", "next", "make", "just", "rails", "docker", "podman"]
 
     /// Leaves out folder names, since a project can be called "test-app".
     private static func words(of command: String) -> [String] {

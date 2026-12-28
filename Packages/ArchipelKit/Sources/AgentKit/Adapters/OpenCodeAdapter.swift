@@ -224,7 +224,7 @@ public struct OpenCodeAdapter: AgentAdapter {
 
     static func environment(_ context: LaunchContext) -> [String: String] {
         var environment = hookEnvironment(context)
-        environment["ARCHIPEL_HOOK_BIN"] = context.hookExecutableURL.path
+        environment["ARCHIPEL_HOOK_BIN"] = LaunchContext.path(context.hookExecutableURL)
         if let directory = installedPluginDirectory(context),
            // Read for each launch: OpenCode replaces its plugin list with ours, so a stale copy
            // would drop plugins the user added since. Nil when the config cannot be read safely.
@@ -237,9 +237,10 @@ public struct OpenCodeAdapter: AgentAdapter {
         return environment
     }
 
-    /// Nil when `prepare(_:)` could not put the plugin in place.
+    /// Nil when `prepare(_:)` could not put the plugin in place. On another machine there is none, and
+    /// its user's own plugin list is out of reach, so the session is followed through its terminal.
     static func installedPluginDirectory(_ context: LaunchContext) -> URL? {
-        guard let support = context.supportDirectory else { return nil }
+        guard !context.isOnMachine, let support = context.supportDirectory else { return nil }
         let directory = pluginDirectory(in: support)
         let installed = FileManager.default.fileExists(atPath: directory.appending(path: pluginFileName).path)
         return installed ? directory : nil

@@ -7,7 +7,7 @@ HELPER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREAMBLE = b"\x00ARCHIPEL-REMOTE\x01\n"
 T = dict(hello=1, hello_ok=2, ping=3, pong=4, err=5, list=6, list_ok=7,
          create=0x10, create_ok=0x11, attach=0x12, attach_ok=0x13, exec=0x14, exec_ok=0x15, kill=0x16,
-         data=0x20, data_at=0x21, ack=0x22, window=0x23, eof=0x24, resize=0x25, signal=0x26, exit=0x27, stderr_tail=0x28,
+         data=0x20, data_at=0x21, ack=0x22, window=0x23, eof=0x24, resize=0x25, signal=0x26, exit=0x27, stderr_tail=0x28, report=0x29, report_ack=0x2a,
          detach=0x30, detached=0x31, close=0x32)
 NAME = {v: k for k, v in T.items()}
 
@@ -23,6 +23,7 @@ class Target:
         self.mac = name == "mac"
         self.base = f"{ROOT}/m" if self.mac else "/home/dev/.archipel-remote"
         self.bin = f"{self.base}/archipel-remote"
+        self.hook = f"{self.base}/archipel-hook"
         self.dir = f"{ROOT}/r" if self.mac else None
         self.t = f"{self.base}/t"
         self.python = "/usr/bin/python3" if not self.mac else sys.executable
@@ -170,8 +171,22 @@ class Emulator:
 
 
 class Input:
-    """What was typed or said. Kept until the session has it, and sent again after a reconnect."""
-    def __init__(self): self.sent = b""; self.sent_base = None; self.lock = threading.Lock()
+    """What was typed or said. Kept until the session has it, and sent again after a reconnect.
+    Also what the session's hooks reported, which works the same way round."""
+    def __init__(self):
+        self.sent = b""; self.sent_base = None; self.lock = threading.Lock()
+        self.reports = []; self.last_report = self.repeated = 0; self.piece = b""; self.report_acks = lambda: True
+
+    def reported(self, flags, payload):
+        number, = struct.unpack_from("<Q", payload); self.piece += payload[8:]
+        if flags & 1: return
+        blob, self.piece = self.piece, b""
+        assert self.exit is None, "a report after the exit"
+        if number > self.last_report:
+            self.last_report = number
+            self.reports.append((blob[1:1 + blob[0]].decode(), json.loads(blob[1 + blob[0]:])))
+        else: self.repeated += 1
+        if self.report_acks(): self.link.send("report_ack", self.ch, struct.pack("<Q", self.last_report))
 
     def push(self, data):
         with self.lock:
@@ -185,7 +200,7 @@ class Input:
             if self.sent_base is None: self.sent_base = ok["in_next"]  # Someone may have typed here before us.
             self._drop(ok["in_next"])
             if self.sent: self._send(self.sent_base, self.sent)
-            self.ok = ok
+            self.ok = ok; self.piece = b""
 
     def acked(self, payload):
         with self.lock: self._drop(struct.unpack("<Q", payload)[0])
@@ -236,6 +251,7 @@ class Terminal(Input):
                 self.link.send("window", self.ch, struct.pack("<I", self.owed)); self.owed = 0
         elif t == "attach_ok": self.attached(json.loads(payload))
         elif t == "ack": self.acked(payload)
+        elif t == "report": self.reported(flags, payload)
         elif t == "exit": self.exit = json.loads(payload)
         elif t == "detached": self.reason = json.loads(payload)["reason"]
         elif t == "err": self.err = json.loads(payload)
@@ -297,6 +313,7 @@ class Agent(Input):
             if self.owed >= self.window // 2: self.link.send("window", self.ch, struct.pack("<I", self.owed)); self.owed = 0
         elif t == "attach_ok": self.attached(json.loads(payload))
         elif t == "ack": self.acked(payload)
+        elif t == "report": self.reported(flags, payload)
         elif t == "exit": self.exit = json.loads(payload)
         elif t == "stderr_tail": self.stderr = payload
         elif t == "detached": self.reason = json.loads(payload)["reason"]

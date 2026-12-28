@@ -207,6 +207,112 @@ private extension FakeHelper {
         #expect(session.end == .exited(.signaled(9)))
     }
 
+    @Test func reportsComeOnceAndInOrder() async throws {
+        let session = terminal()
+        let (first, one) = try await FakeHelper.link()
+        session.attach(to: first)
+        let (a, _) = try await one.accept("terminal")
+        #expect(one.sent(.reportAck).isEmpty)
+        let early = Task { await session.nextReport() }
+        one.send(.report, a, .report(1, #"{"n":1}"#))
+        #expect(await early.value == RemoteReport(source: "claude", payload: #"{"n":1}"#))
+        #expect(try await one.next(.reportAck).payload == .number(UInt64(1)))
+        // Numbers may skip. This one is not taken yet, and the next is cut off.
+        one.send(.report, a, .report(4, #"{"n":4}"#))
+        one.send(.report, a, .report(5, #"{"n":"#), flags: 1)
+        try await one.settled()
+        #expect(one.sent(.reportAck).isEmpty)
+        first.close(.disconnected(""))
+
+        let (second, two) = try await FakeHelper.link()
+        session.attach(to: second)
+        let (b, _) = try await two.accept("terminal")
+        // In case the confirmation was lost with the connection.
+        #expect(try await two.next(.reportAck).payload == .number(UInt64(1)))
+        for number: UInt64 in [1, 4] { two.send(.report, b, .report(number, #"{"n":0}"#)) }
+        two.send(.report, b, .report(5, #"{"n":"#), flags: 1)
+        two.send(.report, b, .number(5, "5}"))
+        #expect(await session.nextReport()?.payload.text == #"{"n":4}"#)
+        #expect(await session.nextReport()?.payload.text == #"{"n":5}"#)
+        #expect(try await two.next(.reportAck).payload == .number(UInt64(4)))
+        #expect(try await two.next(.reportAck).payload == .number(UInt64(5)))
+
+        let waiting = Task { await session.nextReport() }
+        waiting.cancel()
+        #expect(await waiting.value == nil)
+    }
+
+    @Test func reportsFromBeforeTheEndAreStillTaken() async throws {
+        let (link, helper) = try await FakeHelper.link()
+        let session = stdio()
+        session.attach(to: link)
+        let (channel, _) = try await helper.accept("stdio")
+        helper.send(.report, channel, .report(1, "{}"))
+        helper.send(.exit, channel, json: #"{"code":0,"out_end":0}"#)
+        try await eventually("the end arrives") { session.end != nil }
+        #expect(await session.nextReport() != nil)
+        // Without it the next window would be told again.
+        let ack = try await helper.next(.reportAck)
+        #expect(ack.payload == .number(UInt64(1)) && ack.channel == channel)
+        #expect(await session.nextReport() == nil)
+    }
+
+    /// The session still has them for whoever comes next, and they must not count twice.
+    @Test func reportsNotTakenStayBehind() async throws {
+        let (link, helper) = try await FakeHelper.link()
+        let session = terminal()
+        session.attach(to: link)
+        let (channel, _) = try await helper.accept("terminal")
+        helper.send(.report, channel, .report(1, "{}"))
+        try await helper.settled()
+        session.detach()
+        #expect(await session.nextReport() == nil)
+        #expect(helper.sent(.reportAck).isEmpty)
+    }
+
+    @Test func keptReportsAreBounded() throws {
+        var inbox = ReportInbox()
+        for number in 1...1005 as ClosedRange<UInt64> { try inbox.receive(.report(number, "{}"), hasMore: false) }
+        #expect(inbox.count == ReportInbox.countLimit)
+        #expect(inbox.next() != nil && inbox.taken == 6)
+        let big = Data(count: ReportInbox.reportLimit)
+        for number in 2001...2006 as ClosedRange<UInt64> { try inbox.receive(.number(number) + big, hasMore: false) }
+        #expect(inbox.count == 4)
+        _ = inbox.next()
+        #expect(inbox.taken == 2003)
+
+        try inbox.receive(.number(UInt64(3000)) + big, hasMore: true)
+        #expect(throws: RemoteError.brokenProtocol("report too large")) { try inbox.receive(.number(3000, "x"), hasMore: true) }
+        #expect(throws: RemoteError.brokenProtocol("report")) { try inbox.receive(Data([1, 2]), hasMore: false) }
+    }
+
+    /// The payload may end up inside another message, so it has to be one object and nothing after it.
+    @Test func onlyOneObjectIsAReport() async throws {
+        let deep = #"{"a":"# + String(repeating: "[", count: 100_000)
+        let utf16 = Data([1, 0x61]) + "{}".data(using: .utf16LittleEndian)!
+        let bad = [Data(), Data([0]) + Data("{}".utf8), Data([200, 0x61]), Data([1, 0xFF]) + Data("{}".utf8), utf16]
+            + ["", "[]", "1", "{", #"{},"session":"other","x":{}"#, deep].map { Data([1, 0x61]) + Data($0.utf8) }
+        for blob in bad { #expect(RemoteReport(blob) == nil, "\(blob.prefix(40).text)") }
+
+        // One of those is passed over, and does not end the waiting.
+        let (link, helper) = try await FakeHelper.link()
+        let session = terminal()
+        session.attach(to: link)
+        let (channel, _) = try await helper.accept("terminal")
+        for (number, blob) in bad.enumerated() { helper.send(.report, channel, .number(UInt64(number + 1)) + blob) }
+        helper.send(.report, channel, .report(100, #"{"good":true}"#))
+        #expect(await session.nextReport()?.payload.text == #"{"good":true}"#)
+        #expect(!link.isClosed)
+    }
+
+    @Test func theHookPathIsAPath() throws {
+        func path(_ json: String) throws -> String? { try JSONDecoder().decode(RemoteSystem.self, from: Data(#"{"hook":\#(json)}"#.utf8)).hookPath }
+        #expect(try path(#""/home/me/it's  mine/archipel-hook""#) == "/home/me/it's  mine/archipel-hook")
+        for bad in ["null", "3", #""""#, #""archipel-hook""#, #""/a\nb""#, "\"/" + String(repeating: "a", count: 5000) + "\""] {
+            #expect(try path(bad) == nil)
+        }
+    }
+
     @Test func tellsWhyItEnded() async throws {
         let cases: [(FrameType, String, RemoteSessionEnd)] = [
             (.detached, #"{"reason":"taken"}"#, .takenOver),

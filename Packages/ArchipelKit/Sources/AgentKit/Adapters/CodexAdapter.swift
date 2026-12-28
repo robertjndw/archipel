@@ -216,7 +216,7 @@ public struct CodexAdapter: AgentAdapter {
     static func notifyOverrides(hook: URL) -> [String] {
         [
             // Codex appends the JSON payload as one extra argv element after these.
-            "-c", "notify=[\(tomlString(hook.path)), \"codex-notify\"]",
+            "-c", "notify=[\(tomlString(LaunchContext.path(hook))), \"codex-notify\"]",
             // Turn completion already arrives through notify. Limiting the terminal
             // notifications to prompts lets the app read every one as "needs the user".
             "-c", "tui.notifications=[\"approval-requested\", \"plan-mode-prompt\", \"async-question\"]",
@@ -234,7 +234,7 @@ public struct CodexAdapter: AgentAdapter {
 
     /// Codex runs hook commands through a shell, so the path must be quoted.
     public static func hookCommand(link: URL) -> String {
-        "\(ShellQuoting.quote(link.path)) event \(hooksSource)"
+        "\(ShellQuoting.quote(LaunchContext.path(link))) event \(hooksSource)"
     }
 
     static func hookOverrides(link: URL) -> [String] {

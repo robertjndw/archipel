@@ -25,8 +25,10 @@ struct RemoteFolderGitTests {
         let folder = decoy.remote
         let change = GitFileChange(path: RemoteDecoy.fileName, kind: .untracked)
 
-        await #expect(throws: RemoteFolderError()) { try await git.status(in: folder) }
-        await #expect(throws: RemoteFolderError()) { try await git.worktrees(of: folder) }
+        // These can work over there, but nobody is connected.
+        await #expect(throws: RemoteCommandError.notConnected) { try await git.status(in: folder) }
+        await #expect(throws: RemoteCommandError.notConnected) { try await git.worktrees(of: folder) }
+        await #expect(throws: RemoteCommandError.notConnected) { try await git.checkIsRepository(folder) }
         await #expect(throws: RemoteFolderError()) { try await git.listFiles(in: folder) }
         await #expect(throws: RemoteFolderError()) { try await git.stageAll(in: folder) }
         await #expect(throws: RemoteFolderError()) { try await git.commit(message: "x", in: folder) }

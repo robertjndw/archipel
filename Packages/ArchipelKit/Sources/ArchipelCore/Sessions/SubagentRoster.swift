@@ -32,10 +32,14 @@ public struct SubagentRoster: Equatable, Sendable {
     private var listed: Set<String> = []
 
     static let quietLimit: TimeInterval = 10 * 60
+    /// Far more than any session has. The ids come from outside, on another machine from someone
+    /// who may want them to pile up.
+    static let countLimit = 1000
 
     public init() {}
 
     public var count: Int { lastSeen.count }
+    public var ids: some Collection<String> { lastSeen.keys }
 
     /// When the quietest entry runs out, or nil when nothing is running.
     public var nextExpiry: Date? {
@@ -61,17 +65,24 @@ public struct SubagentRoster: Equatable, Sendable {
         forgetGone()
     }
 
+    /// Those that would have expired by now, the listed ones as well.
+    func quiet(at now: Date) -> Set<String> {
+        Set(lastSeen.filter { now.timeIntervalSince($0.value) >= Self.quietLimit }.keys)
+    }
+
     /// `isMidTurn` is whether the main agent was in a turn when the event arrived.
     mutating func apply(_ event: AgentEvent, isMidTurn: Bool = true, at now: Date) {
         expire(at: now)
         switch event {
         case .subagentStarted(let id):
+            guard lastSeen[id] != nil || count < Self.countLimit else { break }
             lastSeen[id] = now
             reporting.remove(id)
         case .subagentActivity(let id, let startedTask):
+            guard lastSeen[id] != nil || count < Self.countLimit else { break }
             lastSeen[id] = now
             reporting.remove(id)
-            if let startedTask { ownTasks[id, default: []].insert(startedTask) }
+            if let startedTask, ownTasks[id, default: []].count < Self.countLimit { ownTasks[id, default: []].insert(startedTask) }
         case .subagentFinished(let id, let runningTasks, let reportsBack):
             listed.remove(id)
             // Without a list there is no telling whether its tasks have ended, and holding a

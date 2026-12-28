@@ -1,5 +1,6 @@
 import ArchipelCore
 import Foundation
+import RemoteFolderKit
 
 /// Finds the project or worktree a command means, from what the user typed and where the command
 /// ran. Nothing here guesses: a name that fits several things is an error that lists them.
@@ -58,7 +59,7 @@ public struct ControlResolver: Sendable {
             if let best = matches.map(\.key.count).max() {
                 let owners = distinct(matches.filter { $0.key.count == best }.map(\.project))
                 if owners.count == 1 { return owners[0] }
-                throw ambiguous(selector, kind: "project", candidates: owners.map { $0.folderURL.path(percentEncoded: false) })
+                throw ambiguous(selector, kind: "project", candidates: owners.map(selectorText))
             }
         }
 
@@ -66,9 +67,9 @@ public struct ControlResolver: Sendable {
         let folded = projects.filter { $0.name.caseInsensitiveCompare(selector) == .orderedSame }
         for matches in [exact, folded] where !matches.isEmpty {
             if matches.count == 1 { return matches[0] }
-            throw ambiguous(selector, kind: "project", candidates: matches.map { $0.folderURL.path(percentEncoded: false) })
+            throw ambiguous(selector, kind: "project", candidates: matches.map(selectorText))
         }
-        throw noMatch(selector, kind: "project", close: projects.filter { Self.isClose($0.name, to: selector) }.map { $0.folderURL.path(percentEncoded: false) })
+        throw noMatch(selector, kind: "project", close: projects.filter { Self.isClose($0.name, to: selector) }.map(selectorText))
     }
 
     public func worktree(_ selector: String?) throws(ControlError) -> Worktree {
@@ -129,10 +130,16 @@ public struct ControlResolver: Sendable {
 
     /// The path, which is what a person can pass back. Two worktrees can share a path only when one
     /// folder is tracked by two projects, and then only the id tells them apart.
+    /// The path of one on another machine means nothing here, so that takes the id as well.
     private func selectorText(_ entry: Entry) -> String {
+        if entry.worktree.path.isRemote { return entry.worktree.id.uuidString }
         let path = entry.worktree.path.path(percentEncoded: false)
         let shared = entries().filter { Self.key(for: $0.worktree) == Self.key(for: entry.worktree) }.count > 1
         return shared ? entry.worktree.id.uuidString : path
+    }
+
+    private func selectorText(_ project: Project) -> String {
+        project.folderURL.isRemote ? project.id.uuidString : project.folderURL.path(percentEncoded: false)
     }
 
     private func ambiguous(_ selector: String, kind: String, candidates: [String]) -> ControlError {
