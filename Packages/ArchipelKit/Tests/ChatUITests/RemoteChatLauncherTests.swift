@@ -181,6 +181,11 @@ struct RemoteChatLauncherTests {
         #expect(try await rig.launcher().checkForUpdate() == ChatAgentUpdateCheck(installedVersion: "0.9.0", latestVersion: "0.10.0"))
         #expect(try await rig.launcher().update() == "0.10.0")
         #expect(try await rig.launcher().installedAdapter()?.version == "0.10.0")
+        // As Settings shows it for the machine.
+        let status = await ChatAdapterStatus()
+        await status.load(rig.launcher())
+        #expect(await status.installed?.version == "0.10.0")
+        #expect(await !status.isUpdateAvailable)
         // Not a day old, so a chat that is about to start it still can.
         #expect(try await rig.run(old).hasSuffix("|--acp|in"))
         #expect(try await rig.launcher().resolve() != old)

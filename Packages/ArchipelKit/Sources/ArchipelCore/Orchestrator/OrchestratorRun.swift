@@ -162,6 +162,12 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// The conversations of `agent` the run may still go back to: the planner's, and those of tasks and
+    /// reviews that could be taken up again. None once it is over.
+    public func conversationsInUse(by agent: AgentKind) -> Set<String> {
+        isActive ? Set(agentSessions.lazy.filter { $0.agent == agent }.compactMap(\.agentSessionID)) : []
+    }
+
     /// When the first agent went to work. `createdAt` is when the empty tab was opened.
     public var startedAt: Date {
         agentSessions.map(\.startedAt).min() ?? createdAt

@@ -100,7 +100,8 @@ public enum ChatLaunchError: Error, Equatable, Sendable, LocalizedError {
     /// A command the launch names could not be found on the login PATH.
     case commandNotFound(agentName: String, command: String, machine: String? = nil)
     /// Downloading or installing failed; `reason` is already readable.
-    case installFailed(agentName: String, reason: String, machine: String? = nil)
+    /// `details` is all the tool said, when `reason` is only the gist of it.
+    case installFailed(agentName: String, reason: String, machine: String? = nil, details: String? = nil)
     /// Checking for an update needs the registry itself, and it could not be reached.
     case registryUnreachable
     /// The caller asked not to install anything, and no version of the adapter is installed.
@@ -128,9 +129,9 @@ public enum ChatLaunchError: Error, Equatable, Sendable, LocalizedError {
             String(localized: "\(agentName) needs \"\(command)\" to run as a chat, but it wasn't found on \(machine).")
         case let .commandNotFound(agentName, command, nil):
             String(localized: "\(agentName) needs \"\(command)\" to run as a chat, but it wasn't found.")
-        case let .installFailed(agentName, reason, machine?):
+        case let .installFailed(agentName, reason, machine?, _):
             String(localized: "Couldn't install \(agentName) on \(machine). \(reason)")
-        case let .installFailed(agentName, reason, nil):
+        case let .installFailed(agentName, reason, nil, _):
             String(localized: "Couldn't install \(agentName). \(reason)")
         case .registryUnreachable:
             String(localized: "Couldn't reach the registry.")
@@ -187,7 +188,7 @@ public struct ChatInstalledAdapter: Sendable, Equatable {
 ///
 /// Every input is injected, so tests run it against a file-URL registry and fake tools. Once some
 /// version is installed, `resolve` launches the newest installed one without touching the network;
-/// updating is an explicit step (`checkForUpdate`, `update`) for a Settings button.
+/// updating is an explicit step (`ChatAdapterStatus`) for a Settings button.
 public struct ChatLauncher: ChatLaunching {
     /// What `resolve` and `update` are doing, for a progress display.
     public enum Progress: Sendable, Equatable {
@@ -314,20 +315,17 @@ public struct ChatLauncher: ChatLaunching {
     }
 
     private func installedOrInstall(installing: Bool, progress: @escaping @Sendable (Progress) -> Void) async throws(ChatLaunchError) -> ACPInstalledAgent {
-        if let version = await installedVersion(),
-           let entry = try? entry(in: await registry.offlineIndex().index),
-           let distribution = try? distribution(of: entry, for: platform),
-           let pinned = Self.pin(distribution, from: entry.version, to: version),
-           // Already on disk, so the installer returns it without any download or npm run. No
-           // progress is passed on: "Installing" must not flash up on every start. A failure
-           // here (files deleted by hand, Node.js gone) falls through to a fresh install, which
-           // reports the real problem.
-           let installed = try? await install(
-               entry, version: version, distribution: pinned, forLaunch: true, existingOnly: !installing, progress: { _ in }
-           )
-        {
-            progress(.done)
-            return installed
+        if let version = await installedVersion() {
+            let listed = await registry.offlineIndex().index.agent(id: support.registryID)?.distribution(for: platform)
+            // Goes by what is on disk, without any download or npm run, and says nothing on the way:
+            // "Installing" must not flash up on every start. When it can't run (files deleted by
+            // hand, Node.js gone) a fresh install below reports the real problem.
+            if let installed = await installer.existing(
+                agentID: support.registryID, version: version, listed: listed, node: locate("node"), forLaunch: true
+            ) {
+                progress(.done)
+                return installed
+            }
         }
         guard installing else { throw .adapterNotInstalled(agentName: agentName) }
         progress(.checkingRegistry)
@@ -344,7 +342,6 @@ public struct ChatLauncher: ChatLaunching {
         version: String,
         distribution: ACPDistribution,
         forLaunch: Bool = false,
-        existingOnly: Bool = false,
         progress: @escaping @Sendable (Progress) -> Void
     ) async throws(ChatLaunchError) -> ACPInstalledAgent {
         do {
@@ -355,7 +352,7 @@ public struct ChatLauncher: ChatLaunching {
                 progress(.downloading(fraction: 0))
                 return try await installer.install(
                     agentID: support.registryID, version: version, distribution: distribution,
-                    allowsFileArchives: registry.isLocal, forLaunch: forLaunch, existingOnly: existingOnly,
+                    allowsFileArchives: registry.isLocal, forLaunch: forLaunch,
                     progress: { fraction in progress(.downloading(fraction: fraction)) }
                 )
             case .npx:
@@ -367,7 +364,7 @@ public struct ChatLauncher: ChatLaunching {
                 progress(.installingPackages)
                 return try await installer.installPackage(
                     agentID: support.registryID, version: version, distribution: distribution, tools: tools,
-                    forLaunch: forLaunch, existingOnly: existingOnly
+                    forLaunch: forLaunch
                 )
             case .uvx:
                 throw ChatLaunchError.unsupportedDistribution(agentName: agentName)
@@ -375,7 +372,7 @@ public struct ChatLauncher: ChatLaunching {
         } catch let error as ChatLaunchError {
             throw error
         } catch {
-            throw .installFailed(agentName: agentName, reason: error.localizedDescription)
+            throw .installFailed(agentName: agentName, reason: error.localizedDescription, details: (error as? ACPInstallError)?.details)
         }
     }
 
@@ -409,31 +406,9 @@ public struct ChatLauncher: ChatLaunching {
 
     // MARK: Versions
 
-    /// The distribution as it was for `installed`, when the index describes `listed`.
-    ///
-    /// A binary's archive address only matters for downloading, which an existing install skips,
-    /// so it passes as is; how to run either kind comes from what the install recorded, except in
-    /// installs older than that record, which go by `distribution`. An npm spec names its version, and the installer only recognises an
-    /// install made from the same spec, so the version in it is swapped; when the spec does not
-    /// follow the registry's version there is no telling what it was, and nil sends the caller to
-    /// a fresh install instead.
-    static func pin(_ distribution: ACPDistribution, from listed: String, to installed: String) -> ACPDistribution? {
-        guard listed != installed else { return distribution }
-        switch distribution {
-        case .binary:
-            return distribution
-        case let .npx(package, args, env):
-            let suffix = "@\(listed)"
-            guard package.hasSuffix(suffix), package.count > suffix.count else { return nil }
-            return .npx(package: String(package.dropLast(suffix.count)) + "@\(installed)", args: args, env: env)
-        case .uvx:
-            return nil
-        }
-    }
-
     /// The highest version by numeric comparison; `installedVersions(of:)` sorts by name, which
     /// puts 0.9.0 after 0.110.0.
-    static func newest(_ versions: [String]) -> String? {
+    @Sendable public static func newest(_ versions: [String]) -> String? {
         versions.max { compareVersions($0, $1) == .orderedAscending }
     }
 

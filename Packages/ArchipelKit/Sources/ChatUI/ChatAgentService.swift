@@ -53,6 +53,11 @@ public struct ChatAgentService: Sendable {
     ///
     /// `cwd` is a folder as the app knows it, and has to be on the machine the agent runs on.
     public func sessions(in cwd: String?, pageLimit: Int = 10) async throws(ChatAgentServiceError) -> [SessionInfo] {
+        try await listing(in: cwd, pageLimit: pageLimit).sessions
+    }
+
+    /// The same, with whether the limit left some out.
+    public func listing(in cwd: String?, pageLimit: Int) async throws(ChatAgentServiceError) -> (sessions: [SessionInfo], isCut: Bool) {
         let timing = configuration.timing
         let folder = cwd.map(ChatFolder.init)
         if let folder, !configuration.folder.isOnSameMachine(as: folder) { throw .failed(RemoteFolderError().localizedDescription) }
@@ -67,10 +72,10 @@ public struct ChatAgentService: Sendable {
                     sessions.append(session)
                 }
                 // A cursor that comes back unchanged would ask for the same page forever.
-                guard let next = page.nextCursor, next != requested else { break }
+                guard let next = page.nextCursor, next != requested else { return (sessions, false) }
                 cursor = next
             }
-            return sessions
+            return (sessions, true)
         }
     }
 

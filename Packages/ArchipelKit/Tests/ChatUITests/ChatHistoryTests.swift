@@ -126,6 +126,12 @@ struct ChatHistoryTests {
         #expect(history.shouldLoadMore(forQuery: "fix"))
         history.beginLoading()
         #expect(!history.shouldLoadMore(forQuery: "fix"))
+        // Asking again by itself would go on for as long as the text stays.
+        history.fail(.message("The cursor expired."))
+        #expect(!history.shouldLoadMore(forQuery: "fix"))
+        history.beginLoading()
+        history.receive([record("a")], hasMore: true, replacing: true, at: .now)
+        #expect(history.shouldLoadMore(forQuery: "fix"))
         let many = (0..<ChatHistory.searchLoadLimit).map { record("r\($0)") }
         history.receive(many, hasMore: true, replacing: false, at: .now)
         #expect(!history.shouldLoadMore(forQuery: "fix"))
@@ -317,6 +323,67 @@ struct ChatHistoryTests {
         for _ in 0..<100 { await Task.yield() }
         #expect(agent.deleted.isEmpty)
         #expect(history.records.count == 3)
+    }
+
+    @Test func onlyTheLatestDeletionOfAllListsCanBeUndone() async {
+        let agent = Agent()
+        let (first, second) = (makeHistory(window: Window(), agent: agent), makeHistory(window: Window(), agent: agent))
+        first.delete("a", among: [first, second])
+        second.delete("b", among: [first, second])
+        #expect(first.pendingDeletion == nil && second.pendingDeletion?.record.id == "b")
+        await until { agent.deleted == ["a"] }
+        // One that is not taken off changes nothing about the last one.
+        first.openConversations = ["c"]
+        first.delete("c", among: [first, second])
+        #expect(second.pendingDeletion?.record.id == "b")
+    }
+
+    // MARK: Deletions cut off by quitting
+
+    @Test func whatTheAgentHasNotConfirmedIsKept() async {
+        let agent = Agent()
+        let history = makeHistory(window: Window(), agent: agent)
+        var kept: [Set<String>] = []
+        history.keepDeletions = { kept.append($0) }
+        history.delete("a")
+        #expect(kept == [["a"]])
+        history.undoDelete()
+        #expect(kept.last == [])
+        history.delete("a")
+        history.delete("b")
+        #expect(kept.last == ["a", "b"])
+        await history.commitPendingDeletion()?.value
+        await until { kept.last == [] }
+        #expect(Set(agent.deleted) == ["a", "b"])
+    }
+
+    @Test func aDeletionFromBeforeQuittingIsSentWithTheNextList() async {
+        let agent = Agent()
+        let history = ChatHistory(unfinishedDeletions: ["b", "gone", "open"])
+        var kept: Set<String>?
+        history.keepDeletions = { kept = $0 }
+        history.performDelete = { agent.deleted.append($0); return nil }
+        history.openConversations = ["open"]
+        // No list, no word about what is in it.
+        history.fail(.adapterMissing)
+        #expect(kept == nil)
+        history.receive([record("a"), record("b"), record("open")], hasMore: true, replacing: true, at: .now)
+        #expect(history.entries(current: nil).map(\.id) == ["a", "open"])
+        // May be on a later page.
+        #expect(kept == ["b", "gone"])
+        await until { agent.deleted == ["b"] && kept == ["gone"] }
+        history.receive([record("c")], hasMore: false, replacing: false, at: .now)
+        #expect(kept == [])
+        #expect(agent.deleted == ["b"])
+    }
+
+    @Test func aRunsConversationsAreMarkedAndStay() {
+        let history = makeHistory(window: Window(), agent: Agent())
+        history.runConversations = ["b"]
+        #expect(history.entries(current: nil).map(\.isInRun) == [false, true, false])
+        #expect(history.entries(current: nil).map(\.isOpen) == [false, true, false])
+        history.delete("b")
+        #expect(history.pendingDeletion == nil)
     }
 
     @Test func openConversationsCannotBeDeleted() {

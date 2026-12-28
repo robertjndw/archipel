@@ -1,3 +1,4 @@
+import AgentKit
 import ArchipelCore
 import ChatUI
 import SwiftUI
@@ -141,6 +142,7 @@ private struct PalettePanel: View {
     }
 
     private var isHistory: Bool { palette.mode == .history }
+    private var historyRest: CommandPaletteModel.HistoryRest? { isHistory ? palette.historyRest : nil }
     private var isArchive: Bool { palette.mode == .archive }
 
     private var placeholder: String {
@@ -212,6 +214,10 @@ private struct PalettePanel: View {
                                     if case .active = phase, pointer.hasMoved(), palette.selection != index { palette.selection = index }
                                 }
                         }
+                        if let rest = historyRest {
+                            HistoryRestRow(rest: rest)
+                                .frame(height: rowHeight)
+                        }
                     }
                     .padding(.horizontal, rowInset)
                     // Only the panel height animates when the result count changes. Every keystroke
@@ -227,10 +233,12 @@ private struct PalettePanel: View {
                 // the edge, and this keeps it clear of the fade there.
                 .contentMargins(.vertical, rowInset, for: .scrollContent)
                 .paletteEdgeFade()
-                .frame(height: min(CGFloat(palette.rows.count), CGFloat(maxVisibleRows)) * rowHeight + rowInset * 2)
+                .frame(height: min(CGFloat(palette.rows.count + (historyRest == nil ? 0 : 1)), CGFloat(maxVisibleRows)) * rowHeight + rowInset * 2)
                 .onChange(of: palette.selection) { _, selection in
                     guard palette.rows.indices.contains(selection) else { return }
                     proxy.scrollTo(palette.rows[selection].id)
+                    // The arrow keys stop short of the line that would ask for more.
+                    if isHistory, selection == palette.rows.count - 1 { palette.loadMoreHistory() }
                     // Rows are not focusable, so VoiceOver would not hear the arrow keys otherwise.
                     let row = palette.rows[selection]
                     CommandPaletteModel.announce([row.title, row.activity?.statusDescription].compactMap(\.self).joined(separator: ", "))
@@ -245,10 +253,12 @@ private struct PalettePanel: View {
     @ViewBuilder
     private var emptyText: some View {
         if isHistory {
-            if palette.isLoadingHistory {
+            let isBrowsing = palette.query.allSatisfy(\.isWhitespace)
+            if palette.isLoadingHistory || (isBrowsing && historyRest == .more) {
                 Text("Loading conversations")
                     .shimmer()
-            } else if palette.query.allSatisfy(\.isWhitespace) {
+                    .modifier(LoadsMoreHistory(isActive: isBrowsing))
+            } else if isBrowsing {
                 Text("No earlier conversations in this worktree")
             } else {
                 Text("No conversations match \u{201C}\(palette.query)\u{201D}")
@@ -346,6 +356,50 @@ private struct BranchRefusalNotice: View {
             }
         }
         .font(.callout)
+    }
+}
+
+/// Asks for the next page for as long as the view is on screen. A page can bring nothing for this
+/// worktree, so having asked once is not enough.
+private struct LoadsMoreHistory: ViewModifier {
+    @Environment(CommandPaletteModel.self) private var palette
+    var isActive = true
+
+    func body(content: Content) -> some View {
+        content.task(id: palette.isLoadingMoreHistory) {
+            guard isActive, !palette.isLoadingMoreHistory else { return }
+            // The rows of the last page push this out of sight, which ends the wait.
+            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+            palette.loadMoreHistory()
+        }
+    }
+}
+
+/// The end of History's list when there are more conversations than it shows. Not a row to select.
+private struct HistoryRestRow: View {
+    @Environment(CommandPaletteModel.self) private var palette
+    let rest: CommandPaletteModel.HistoryRest
+
+    var body: some View {
+        Group {
+            switch rest {
+            case .more:
+                Text("Loading more conversations")
+                    .shimmer(isActive: palette.isLoadingMoreHistory)
+                    .modifier(LoadsMoreHistory())
+                    .accessibilityIdentifier("palette.history.more")
+            case let .cut(agentName):
+                Text("Older conversations aren't listed. Open a chat with \(agentName) to see them.")
+                    .accessibilityIdentifier("palette.history.cut")
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        // In line with the titles above.
+        .padding(.leading, 40)
+        .padding(.trailing, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -752,6 +806,43 @@ private func previewBranches(_ query: String = "", switchingTo: String? = nil, f
 #Preview("Branches, Switching") {
     previewBranches("rel", switchingTo: "release/2.0")
         .preferredColorScheme(.dark)
+}
+
+private func previewHistory(hasMore: Bool = false, isCut: Bool = false) -> some View {
+    func list(_ titles: [String], hoursAgo: Double) -> ChatHistory {
+        let history = ChatHistory()
+        let records = titles.enumerated().map { index, title in
+            ChatHistory.Record(id: title, title: title, updatedAt: .now.addingTimeInterval(-3600 * (hoursAgo + Double(index) * 20)))
+        }
+        history.receive(records, hasMore: hasMore, isCut: isCut, replacing: true, at: .now)
+        return history
+    }
+    let claude = list(["Fix the login screen's password field", "Explain the networking layer", "Profile the slow launch"], hoursAgo: 1)
+    let codex = list(["Add retry with backoff to SessionStore", "Write tests for SessionStore expiry", "Plan the offline mode"], hoursAgo: 9)
+    claude.openConversations = ["Explain the networking layer"]
+    codex.runConversations = ["Plan the offline mode"]
+    // As while the page is on its way.
+    if hasMore { codex.beginLoading() }
+    let model = AppModel.preview()
+    let palette = model.activeWindow.palette
+    palette.previewHistory([(ClaudeAdapter(), claude), (CodexAdapter(), codex)], in: model.activeWindow)
+    return CommandPalette()
+        .environment(palette)
+        .previewEnvironment(model)
+        .frame(width: 900, height: 600, alignment: .top)
+        .background(.windowBackground)
+}
+
+#Preview("History") {
+    previewHistory()
+}
+
+#Preview("History, More to Load") {
+    previewHistory(hasMore: true)
+}
+
+#Preview("History, Older Not Listed") {
+    previewHistory(isCut: true)
 }
 
 /// Two worktrees of Orbit and the Personal island in the archive, at different ages.

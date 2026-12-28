@@ -88,7 +88,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - MCP servers you add under Settings > MCP Servers are available in every agent's chats,
   except in projects on another machine.
 - Chats with Claude Code and Codex need an adapter from the ACP registry. Archipel
-  downloads it when you start the first chat, or earlier from Settings > Agents. Adapters
+  downloads it when you start the first chat, or earlier from Settings > Agents, which also
+  offers updates. Each remote machine has its own adapter and its own row there. Adapters
   that come from npm need Node.js on your login `PATH`.
 - <kbd>⌘</kbd><kbd>+</kbd> and <kbd>⌘</kbd><kbd>-</kbd> zoom the chat. They do the same for files
   and diffs.

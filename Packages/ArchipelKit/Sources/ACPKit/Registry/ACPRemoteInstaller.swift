@@ -291,7 +291,7 @@ public actor ACPRemoteInstaller {
         npm=$4 package=$5 name=$6
         e=$(mkdir -p "$c" 2>&1) || fail folder "$e"
         trap 'rm -rf "${s:?}"' EXIT
-        e=$("$npm" install --prefix "$c" --no-audit --no-fund --loglevel=error "$package" 2>&1 >/dev/null) || fail npm "$(printf '%s' "$e" | tail -c 3000)"
+        e=$("$npm" install --prefix "$c" --fetch-retry-mintimeout=1000 --fetch-retry-maxtimeout=5000 --no-audit --no-fund --loglevel=error "$package" 2>&1 >/dev/null) || fail npm "$(printf '%s' "$e" | tail -c 3000)"
         say manifest
         head -c 262144 "$c/node_modules/$name/package.json" 2>/dev/null
         printf '\000'
@@ -479,10 +479,14 @@ public actor ACPRemoteInstaller {
     }
 
     /// The machine's words for the user: no control characters, and no more than an alert can hold.
+    /// Longer text loses its beginning, up to the end of a line.
     private static func plain(_ text: String) -> String {
         let lines = text.split(whereSeparator: \.isNewline).map { line in
             String(String.UnicodeScalarView(line.unicodeScalars.filter { ![.control, .format].contains($0.properties.generalCategory) }))
         }
-        return String(lines.joined(separator: "\n").suffix(1500)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = lines.joined(separator: "\n")
+        var end = text.suffix(1500)
+        if end.startIndex > text.startIndex, let lineEnd = end.firstIndex(of: "\n") { end = end[lineEnd...] }
+        return end.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

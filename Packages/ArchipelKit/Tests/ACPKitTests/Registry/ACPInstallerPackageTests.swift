@@ -203,14 +203,47 @@ struct ACPInstallerPackageTests {
         let first = try await installer.installPackage(
             agentID: "codex", version: "2.10.0", distribution: box.distribution(args: ["--old"], env: ["A": "1"]), tools: box.tools
         )
-        // The entry of a newer version, pinned back to the installed one.
-        let again = try await installer.installPackage(
-            agentID: "codex", version: "2.10.0", distribution: box.distribution(args: ["--new"], env: ["A": "2"]), tools: box.tools,
-            existingOnly: true
-        )
+        // The entry of a newer version.
+        let again = try #require(await installer.existing(
+            agentID: "codex", version: "2.10.0", listed: box.distribution("@agentclientprotocol/codex-acp@3.0.0", args: ["--new"], env: ["A": "2"]),
+            node: box.node
+        ))
         #expect(again == first)
         #expect(again.launch.arguments.last == "--old")
         #expect(again.launch.environment == ["A": "1"])
+        // Nothing to run it with.
+        #expect(await installer.existing(agentID: "codex", version: "2.10.0") == nil)
+    }
+
+    @Test func beingOfflineAndAFullDiskAreSaidInWords() {
+        let offline = """
+            npm error code ENOTFOUND
+            npm error syscall getaddrinfo
+            npm error network request to https://registry.npmjs.org/x failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org
+            npm error A complete log of this run can be found in: /Users/me/.npm/_logs/x.log
+            """
+        #expect(NpmOutput.failure(offline) == .noNetwork)
+        #expect(NpmOutput.failure("npm ERR! code ENOSPC\nnpm ERR! nospc ENOSPC: no space left on device, write") == .diskFull)
+        let missing = """
+            npm error code ETARGET
+            npm error notarget No matching version found for x@99.3.0.
+            npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.
+            """
+        let error = NpmOutput.failure(missing)
+        #expect(error == .npmFailed(stderr: missing))
+        #expect(error.errorDescription == "npm couldn't install the agent: notarget No matching version found for x@99.3.0.")
+        #expect(error.details == missing)
+        let script = """
+            npm error code 1
+            npm error path /tmp/x/node_modules/agent
+            npm error command failed
+            npm error command sh -c node install.js
+            npm error Node 22 or newer is required
+            npm error A complete log of this run can be found in: /Users/me/.npm/_logs/x.log
+            """
+        #expect(NpmOutput.reason(in: script) == "Node 22 or newer is required")
+        #expect(ACPInstallError.npmFailed(stderr: "").errorDescription == "npm couldn't install the agent: no details")
+        #expect(ACPInstallError.npmFailed(stderr: "npm error code E1").errorDescription == "npm couldn't install the agent: code E1")
     }
 
     @Test func npmFailureSurfacesStderrAndInstallsNothing() async throws {

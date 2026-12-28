@@ -211,6 +211,14 @@ struct ACPRemoteInstallerTests {
         #expect(try await rig.names().isEmpty)
     }
 
+    @Test func longNpmOutputIsCutBetweenLines() async throws {
+        let rig = try await Rig()
+        try await rig.makeNode(before: "i=100; while [ $i -lt 200 ]; do echo \"npm error line $i of the build output\" >&2; i=$((i+1)); done; exit 1")
+        let error = await #expect(throws: ACPInstallError.self) { try await rig.install(Self.package) }
+        guard case .npmFailed(let output)? = error else { return }
+        #expect(output.hasPrefix("npm error line 1") && output.hasSuffix("npm error line 199 of the build output"))
+    }
+
     @Test func npmsOwnWordsAreShown() async throws {
         let rig = try await Rig()
         try await rig.makeNode(before: "echo 'npm error 404 Not Found' >&2; exit 1")

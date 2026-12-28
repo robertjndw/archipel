@@ -315,7 +315,7 @@ struct ChatLauncherTests {
             _ = try await box.launcher(support: Self.registrySupport).resolve()
             Issue.record("expected a failure")
         } catch let error {
-            guard case let .installFailed(agentName, reason, nil) = error else {
+            guard case let .installFailed(agentName, reason, nil, nil) = error else {
                 Issue.record("expected installFailed, got \(error)")
                 return
             }
@@ -446,6 +446,155 @@ struct ChatLauncherTests {
         #expect(box.npmRuns == 1)
     }
 
+    @Test func aPackageKeepsRunningWhenTheRegistryOffersADownloadInstead() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        try box.writeRegistry(box.npxEntry(version: "2.10.0"))
+        try box.installNodeTools()
+        let launcher = box.launcher(support: Self.codexSupport)
+        let first = try await launcher.resolve()
+        let program = try #require(first.arguments.first)
+
+        let archive = try await box.archive(version: "2.11.0")
+        try box.writeRegistry(box.binaryEntry(id: "codex", version: "2.11.0", archive: archive))
+        // The cached list knows of the download from here on.
+        #expect(try await launcher.checkForUpdate()?.isUpdateAvailable == true)
+        #expect(try await launcher.resolve() == first)
+        #expect(FileManager.default.fileExists(atPath: program))
+
+        // Offline, and for side work that may not install.
+        try FileManager.default.removeItem(at: archive.url)
+        #expect(try await launcher.resolve() == first)
+        #expect(try await launcher.resolve(installing: false) == first)
+        await #expect(throws: ChatLaunchError.self) { try await launcher.update() }
+        #expect(try await launcher.resolve() == first)
+
+        // The update goes next to what the first chat runs.
+        try box.writeRegistry(box.binaryEntry(id: "codex", version: "2.12.0", archive: try await box.archive(version: "2.12.0")))
+        #expect(try await launcher.update() == "2.12.0")
+        #expect(try await launcher.resolve().executable.path.contains("/codex/2.12.0/"))
+        #expect(FileManager.default.fileExists(atPath: program))
+    }
+
+    // MARK: In Settings
+
+    @MainActor @Test func lookingAtAnAdapterOffersWhatIsNewerWithoutBeingAsked() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        try box.writeRegistry(box.binaryEntry(version: "1.0.0", archive: try await box.archive(version: "1.0.0")))
+        let launcher = box.launcher(support: Self.registrySupport)
+        let status = ChatAdapterStatus()
+        await status.load(launcher)
+        #expect(status.isLoaded && status.installed == nil && !status.isUpdateAvailable)
+        status.act(with: launcher)
+        try await waitUntil("it is installed") { status.progress == nil }
+        #expect(status.installed?.version == "1.0.0" && status.failure == nil)
+
+        try box.writeRegistry(box.binaryEntry(version: "2.0.0", archive: try await box.archive(version: "2.0.0")))
+        // Not again within a day.
+        await status.load(launcher)
+        #expect(!status.isUpdateAvailable)
+        let list = box.cache.appendingPathComponent("registry.json")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -25 * 3600)], ofItemAtPath: list.path)
+        await status.load(launcher)
+        #expect(status.latest?.latestVersion == "2.0.0" && status.isUpdateAvailable)
+        status.act(with: launcher)
+        try await waitUntil("it is updated") { status.progress == nil }
+        #expect(status.installed?.version == "2.0.0" && !status.isUpdateAvailable)
+    }
+
+    /// An adapter whose install waits for the test.
+    private struct SlowAdapter: ChatAdapterInstalling {
+        let agentName = "Demo Agent"
+        let support = ChatLauncherTests.registrySupport
+        var machine: UUID? { nil }
+        var machineName: String? { nil }
+        let registry: ACPRegistryStore
+
+        func resolve(installing: Bool, progress: @escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> ChatLaunch { throw CancellationError() }
+        func installedAdapter() async throws -> ChatInstalledAdapter? { nil }
+        func checkForUpdate() async throws -> ChatAgentUpdateCheck? { nil }
+        func lacksNode() async -> Bool { false }
+        func update(progress: @escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> String? {
+            progress(.downloading(fraction: 0.5))
+            try await Task.sleep(for: .seconds(1000))
+            return nil
+        }
+    }
+
+    /// An adapter that can only be looked at some of the time, as on a machine that comes and goes.
+    @MainActor private final class ShakyAdapter: ChatAdapterInstalling {
+        let agentName = "Demo Agent"
+        let support = ChatLauncherTests.registrySupport
+        nonisolated var machine: UUID? { nil }
+        nonisolated var machineName: String? { nil }
+        let registry: ACPRegistryStore
+        var isAway = false
+
+        init(registry: ACPRegistryStore) { self.registry = registry }
+
+        func resolve(installing: Bool, progress: @escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> ChatLaunch { throw CancellationError() }
+        func installedAdapter() async throws -> ChatInstalledAdapter? {
+            if isAway { throw ChatLaunchError.registryUnreachable }
+            return ChatInstalledAdapter(version: "1.0.0", source: .binary, checksumVerified: true)
+        }
+        func checkForUpdate() async throws -> ChatAgentUpdateCheck? { throw ChatLaunchError.registryUnreachable }
+        func lacksNode() async -> Bool { false }
+        func update(progress: @escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> String? { nil }
+    }
+
+    @MainActor @Test func aLookThatWorksClearsTheFailureOfAnEarlierOne() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let adapter = ShakyAdapter(registry: ACPRegistryStore(cacheDirectory: box.cache, indexURL: box.source))
+        let status = ChatAdapterStatus()
+        await status.load(adapter)
+        adapter.isAway = true
+        await status.load(adapter)
+        #expect(status.failure != nil && status.installed?.version == "1.0.0")
+        adapter.isAway = false
+        await status.load(adapter)
+        #expect(status.failure == nil)
+
+        // The user asked for this one, so its answer stays.
+        status.act(with: adapter)
+        try await waitUntil("the check ended") { status.progress == nil }
+        await status.load(adapter)
+        #expect(status.failure != nil)
+    }
+
+    @MainActor @Test func aFirstLookThatFailedCanBeRepeated() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let adapter = ShakyAdapter(registry: ACPRegistryStore(cacheDirectory: box.cache, indexURL: box.source))
+        adapter.isAway = true
+        let status = ChatAdapterStatus()
+        await status.load(adapter)
+        #expect(!status.isLoaded && status.failure != nil)
+        adapter.isAway = false
+        status.act(with: adapter)
+        try await waitUntil("it was looked at") { status.isLoaded }
+        #expect(status.failure == nil && status.installed?.version == "1.0.0")
+    }
+
+    @MainActor @Test func anInstallGoesOnUntilItIsCancelled() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let adapter = SlowAdapter(registry: ACPRegistryStore(cacheDirectory: box.cache, indexURL: box.source))
+        let status = ChatAdapterStatus()
+        await status.load(adapter)
+        status.act(with: adapter)
+        try await waitUntil("it downloads") { status.progress == .downloading(fraction: 0.5) }
+        #expect(status.isInstalling)
+        // The row coming back finds it as it was, and a second click does nothing.
+        await status.load(adapter)
+        status.act(with: adapter)
+        #expect(status.progress == .downloading(fraction: 0.5))
+        status.cancel()
+        try await waitUntil("it stopped") { status.progress == nil }
+        #expect(status.failure == nil && status.installed == nil)
+    }
+
     // MARK: Versions
 
     @Test func versionsCompareNumerically() {
@@ -457,13 +606,5 @@ struct ChatLauncherTests {
         #expect(ChatLauncher.compareVersions("v1.2.0", "1.1.9") == .orderedDescending)
         #expect(ChatAgentUpdateCheck(installedVersion: "0.9.0", latestVersion: "0.110.0").isUpdateAvailable)
         #expect(!ChatAgentUpdateCheck(installedVersion: nil, latestVersion: "0.110.0").isUpdateAvailable)
-    }
-
-    @Test func pinningRewritesOnlyWhatItCanTrust() {
-        let npx = ACPDistribution.npx(package: "@scope/agent@2.11.0", args: ["--x"], env: [:])
-        #expect(ChatLauncher.pin(npx, from: "2.11.0", to: "2.10.0") == .npx(package: "@scope/agent@2.10.0", args: ["--x"], env: [:]))
-        #expect(ChatLauncher.pin(npx, from: "2.11.0", to: "2.11.0") == npx)
-        // The package does not follow the registry's version, so the old spec is unknown.
-        #expect(ChatLauncher.pin(npx, from: "3.0.0", to: "2.10.0") == nil)
     }
 }

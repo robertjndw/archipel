@@ -642,7 +642,9 @@ extension ChatSession {
                 reason: .nodeMissing, title: String(localized: "Node.js Is Required"),
                 message: String(localized: "\(agentName) needs Node.js to run as a chat. Install it from nodejs.org or with Homebrew, then try again.")
             )
-        case .notInRegistry, .unsupportedDistribution, .installFailed:
+        case let .installFailed(_, _, _, details):
+            return ChatFailure(reason: .installFailed, title: String(localized: "Can't Install \(agentName)"), message: message, details: details)
+        case .notInRegistry, .unsupportedDistribution:
             return ChatFailure(reason: .installFailed, title: String(localized: "Can't Install \(agentName)"), message: message)
         case .cliNotInstalled, .commandNotFound, .registryUnreachable, .adapterNotInstalled, .machineFailed, nil:
             return .couldNotStart(agentName: agentName, message: message)

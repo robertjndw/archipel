@@ -152,11 +152,9 @@ struct ACPInstallerTests {
             agentID: "demo", version: "1", distribution: box.distribution(archive, args: ["acp"], env: ["A": "1"])
         )
         // A later entry, for a newer version, that renamed the program and changed its flags.
-        let again = try await installer.install(
-            agentID: "demo", version: "1",
-            distribution: box.distribution(archive, cmd: "./renamed", args: ["--new"], env: ["A": "2"]),
-            allowsFileArchives: true, existingOnly: true
-        )
+        let again = try #require(await installer.existing(
+            agentID: "demo", version: "1", listed: box.distribution(archive, cmd: "./renamed", args: ["--new"], env: ["A": "2"])
+        ))
         #expect(again.launch.arguments == ["acp"])
         #expect(again.launch.environment == ["A": "1"])
         #expect(try await launched(again) == "installed")
@@ -173,10 +171,11 @@ struct ACPInstallerTests {
         // The marker as installs used to write it.
         try Data(#"{"checksumVerified":false}"#.utf8)
             .write(to: first.installDirectory.appendingPathComponent(ACPInstaller.markerName))
-        let again = try await installer.install(
-            agentID: "demo", version: "1", distribution: box.distribution(archive, args: ["--new"], env: ["A": "2"]),
-            allowsFileArchives: true, existingOnly: true
-        )
+        let again = try #require(await installer.existing(
+            agentID: "demo", version: "1", listed: box.distribution(archive, args: ["--new"], env: ["A": "2"])
+        ))
+        // Without an entry there is no telling what to run.
+        #expect(await installer.existing(agentID: "demo", version: "1") == nil)
         #expect(again.launch.arguments == ["--new"])
         #expect(again.launch.environment == ["A": "2"])
         #expect(try await launched(again) == "older")
@@ -399,6 +398,40 @@ struct ACPInstallerTests {
         }
         await installer.removeOtherVersions(of: "demo", keeping: "3")
         #expect(await installer.installedVersions(of: "demo") == ["1", "3"])
+    }
+
+    @Test func aNewRunLeavesOnlyTheNewestVersionOfEachAgent() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let archive = try await box.zip()
+        let before = ACPInstaller(root: box.root)
+        for (agent, version) in [("demo", "1"), ("demo", "2"), ("other", "1"), ("broken", "1"), ("broken", "2")] {
+            _ = try await before.installLocal(agentID: agent, version: version, distribution: box.distribution(archive), forLaunch: true)
+        }
+        // The newer one can't run, so the older one is worth keeping.
+        try FileManager.default.removeItem(at: box.root.appendingPathComponent("broken/2/agent"))
+        let staging = box.root.appendingPathComponent("other/.staging-crashed")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: staging.path)
+
+        let installer = ACPInstaller(root: box.root)
+        await installer.removeOldVersions { $0.max() }
+        #expect(await installer.installedVersions(of: "demo") == ["2"])
+        #expect(await installer.installedVersions(of: "other") == ["1"])
+        #expect(await installer.installedVersions(of: "broken") == ["1", "2"])
+        #expect(!FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    @Test func anInstallThatIsReplacedLeavesNothingBehind() async throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let installer = ACPInstaller(root: box.root)
+        let first = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(try await box.zip(output: "old")))
+        // Its program is gone, so the same version is installed again.
+        try FileManager.default.removeItem(at: first.installDirectory.appendingPathComponent("agent"))
+        let second = try await installer.installLocal(agentID: "demo", version: "1", distribution: box.distribution(try await box.zip(output: "new")))
+        #expect(try await launched(second) == "new")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.root.appendingPathComponent("demo").path) == ["1"])
     }
 
     @Test func aRealRegistryMayNotPointAtLocalFiles() async throws {

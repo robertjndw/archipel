@@ -41,18 +41,23 @@ public final class ChatHistory {
         public var isCurrent: Bool
         /// Open in another tab of the app.
         public var isOpenElsewhere: Bool
+        /// Held by an orchestrated run, which goes back to it.
+        public var isInRun: Bool
 
-        /// A conversation open in any tab is never offered for deletion: the agent would lose it
-        /// under a chat that still works on it.
-        public var isOpen: Bool { isCurrent || isOpenElsewhere }
+        /// A conversation open in any tab, a run's included, is never offered for deletion: the
+        /// agent would lose it under a chat that still works on it.
+        public var isOpen: Bool { isCurrent || isOpenElsewhere || isInRun }
 
-        public init(id: String, title: String, hasTitle: Bool = true, updatedAt: Date?, isCurrent: Bool = false, isOpenElsewhere: Bool = false) {
+        public init(
+            id: String, title: String, hasTitle: Bool = true, updatedAt: Date?, isCurrent: Bool = false, isOpenElsewhere: Bool = false, isInRun: Bool = false
+        ) {
             self.id = id
             self.title = title
             self.hasTitle = hasTitle
             self.updatedAt = updatedAt
             self.isCurrent = isCurrent
             self.isOpenElsewhere = isOpenElsewhere
+            self.isInRun = isInRun
         }
     }
 
@@ -106,8 +111,11 @@ public final class ChatHistory {
     /// Newest first, conversations without a time last.
     public private(set) var records: [Record] = []
     public private(set) var phase: Phase = .idle
+    public var hasFailed: Bool { if case .failed = phase { true } else { false } }
     /// The agent has another page.
     public private(set) var hasMore = false
+    /// There are older conversations, and whoever listed these can't be asked for them any more.
+    public private(set) var isCut = false
     /// Whether a list ever came back. Until then the views show the loading state, not "empty".
     public private(set) var hasLoaded = false
     /// The last load found no chat adapter to ask. Cleared by the next list that arrives.
@@ -117,15 +125,23 @@ public final class ChatHistory {
     public var canDelete: Bool
     /// Ids of the conversations open in a tab of the app, the asking one included.
     public var openConversations: Set<String> = []
+    /// Ids of the conversations that runs of the app still need.
+    public var runConversations: Set<String> = []
     public private(set) var pendingDeletion: PendingDeletion?
     /// Why the last deletion failed, until the next one or until dismissed.
     public private(set) var deletionError: String?
     /// Deletions sent to the agent and not answered yet. Their rows stay away meanwhile.
     public private(set) var deleting: Set<String> = []
+    /// Deletions from an earlier run of the app that the agent never confirmed. Their rows stay away,
+    /// and the agent is asked again once its list arrives.
+    private var leftovers: Set<String>
 
     /// Asks the agent to delete a conversation; returns what to tell the user when it could not.
     /// Nil hook: the row is only taken away here.
     @ObservationIgnored public var performDelete: (@MainActor (String) async -> String?)?
+    /// Told all deletions the agent has not confirmed, whenever they change, so that they outlive the
+    /// app: pass them to the next `init`.
+    @ObservationIgnored public var keepDeletions: (@MainActor (Set<String>) -> Void)?
 
     @ObservationIgnored private var loadedAt: ContinuousClock.Instant?
     @ObservationIgnored private let undoWindow: Duration
@@ -135,12 +151,13 @@ public final class ChatHistory {
 
     /// `wait` stands in for `Task.sleep` in tests, so the undo window can pass on command.
     public init(
-        isSupported: Bool = true, canDelete: Bool = true,
+        isSupported: Bool = true, canDelete: Bool = true, unfinishedDeletions: Set<String> = [],
         undoWindow: Duration = ChatHistory.defaultUndoWindow,
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.isSupported = isSupported
         self.canDelete = canDelete
+        leftovers = unfinishedDeletions
         self.undoWindow = undoWindow
         self.wait = wait
     }
@@ -150,16 +167,20 @@ public final class ChatHistory {
     /// The conversations to show to the tab whose own conversation is `current`, without the ones
     /// being deleted.
     public func entries(current: String?) -> [Entry] {
-        let hidden = deleting.union(pendingDeletion.map { [$0.record.id] } ?? [])
-        return Self.entries(from: records.filter { !hidden.contains($0.id) }, current: current, open: openConversations)
+        let hidden = unfinishedDeletions
+        return Self.entries(from: records.filter { !hidden.contains($0.id) }, current: current, open: openConversations, inRuns: runConversations)
     }
 
-    public static func entries(from records: [Record], current: String?, open: Set<String>) -> [Entry] {
+    private var unfinishedDeletions: Set<String> {
+        leftovers.union(deleting).union(pendingDeletion.map { [$0.record.id] } ?? [])
+    }
+
+    public static func entries(from records: [Record], current: String?, open: Set<String>, inRuns: Set<String> = []) -> [Entry] {
         records.map { record in
             let isCurrent = record.id == current
             return Entry(
                 id: record.id, title: record.title ?? untitled, hasTitle: record.title != nil, updatedAt: record.updatedAt,
-                isCurrent: isCurrent, isOpenElsewhere: !isCurrent && open.contains(record.id)
+                isCurrent: isCurrent, isOpenElsewhere: !isCurrent && open.contains(record.id), isInRun: inRuns.contains(record.id)
             )
         }
     }
@@ -175,9 +196,10 @@ public final class ChatHistory {
     }
 
     /// Whether a search for `query` should fetch another page: only the loaded pages are
-    /// searched, so a match further back would otherwise never show.
+    /// searched, so a match further back would otherwise never show. Not after a failure, which the
+    /// next try would most likely run into again: that one is the user's.
     public func shouldLoadMore(forQuery query: String) -> Bool {
-        !query.trimmingCharacters(in: .whitespaces).isEmpty && hasMore && phase != .loading && records.count < Self.searchLoadLimit
+        !query.trimmingCharacters(in: .whitespaces).isEmpty && hasMore && phase == .idle && records.count < Self.searchLoadLimit
     }
 
     // MARK: Turning the agent's list into records
@@ -257,8 +279,15 @@ public final class ChatHistory {
         needsAdapter = false
     }
 
-    /// A page arrived. `replacing` for a first page, which drops what an earlier list held.
-    public func receive(_ page: [Record], hasMore: Bool, replacing: Bool, at now: ContinuousClock.Instant) {
+    /// A page arrived. `replacing` for a first page, which drops what an earlier list held. `isCut`
+    /// when there is more that can't be asked for.
+    public func receive(_ page: [Record], hasMore: Bool, isCut: Bool = false, replacing: Bool, at now: ContinuousClock.Instant) {
+        take(page, hasMore: hasMore, isCut: isCut, replacing: replacing, at: now)
+        finishLeftovers()
+    }
+
+    private func take(_ page: [Record], hasMore: Bool, isCut: Bool, replacing: Bool, at now: ContinuousClock.Instant) {
+        self.isCut = isCut
         records = replacing ? Self.sorted(page) : Self.merging(page, into: records)
         self.hasMore = hasMore
         hasLoaded = true
@@ -275,9 +304,9 @@ public final class ChatHistory {
         case .cancelled:
             phase = .idle
         case .nothingToList:
-            receive([], hasMore: false, replacing: true, at: .now)
+            take([], hasMore: false, isCut: false, replacing: true, at: .now)
         case .adapterMissing:
-            receive([], hasMore: false, replacing: true, at: .now)
+            take([], hasMore: false, isCut: false, replacing: true, at: .now)
             needsAdapter = true
         case let .message(text):
             phase = .failed(text)
@@ -320,16 +349,25 @@ public final class ChatHistory {
 
     // MARK: Deleting
 
+    /// `delete(_:)` for a list shown together with `others`, where only the latest deletion of them
+    /// all can be undone.
+    public func delete(_ id: String, among others: [ChatHistory]) {
+        delete(id)
+        guard pendingDeletion?.record.id == id else { return }
+        for other in others where other !== self { other.commitPendingDeletion() }
+    }
+
     /// Takes the conversation off the list and starts the undo window. A deletion still pending
     /// is sent first: only the latest can be undone. Does nothing for a conversation open in a
     /// tab, or when the agent cannot delete.
     public func delete(_ id: String) {
-        guard canDelete, !openConversations.contains(id), !deleting.contains(id),
+        guard canDelete, !openConversations.contains(id), !runConversations.contains(id), !deleting.contains(id),
               pendingDeletion?.record.id != id, let record = records.first(where: { $0.id == id })
         else { return }
         commitPendingDeletion()
         deletionError = nil
         pendingDeletion = PendingDeletion(record: record)
+        keepUnfinishedDeletions()
         deletionGeneration += 1
         let generation = deletionGeneration
         let wait = wait
@@ -353,6 +391,7 @@ public final class ChatHistory {
         deletionTimer = nil
         deletionGeneration += 1
         pendingDeletion = nil
+        keepUnfinishedDeletions()
         return true
     }
 
@@ -365,13 +404,17 @@ public final class ChatHistory {
         deletionTimer = nil
         deletionGeneration += 1
         pendingDeletion = nil
-        let id = pending.record.id
+        return send(pending.record.id)
+    }
+
+    private func send(_ id: String) -> Task<Void, Never> {
         deleting.insert(id)
         let perform = performDelete
         return Task { [weak self] in
             let problem = await perform?(id)
             guard let self else { return }
             self.deleting.remove(id)
+            self.keepUnfinishedDeletions()
             if let problem {
                 // The row comes back where it was, since the records never lost it.
                 self.deletionError = problem
@@ -380,6 +423,23 @@ public final class ChatHistory {
                 self.invalidate()
             }
         }
+    }
+
+    /// Asks for the deletions an earlier run of the app left behind. One that is not in the list was
+    /// done after all, unless the list goes on.
+    private func finishLeftovers() {
+        guard canDelete, !leftovers.isEmpty else { return }
+        let listed = leftovers.intersection(records.map(\.id))
+        let isWhole = !hasMore && !isCut
+        // Opened since by other means, so it is wanted again.
+        let held = openConversations.union(runConversations)
+        leftovers = isWhole ? [] : leftovers.subtracting(listed)
+        for id in listed.subtracting(held) { _ = send(id) }
+        keepUnfinishedDeletions()
+    }
+
+    private func keepUnfinishedDeletions() {
+        keepDeletions?(unfinishedDeletions)
     }
 
     public func dismissDeletionError() {

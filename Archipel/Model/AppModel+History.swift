@@ -33,6 +33,32 @@ final class ChatHistories {
     }
 
     private var entries: [Key: Entry] = [:]
+    /// Nil in previews, which keep nothing.
+    private let defaults: UserDefaults?
+
+    init(defaults: UserDefaults?) {
+        self.defaults = defaults
+    }
+
+    // MARK: Deletions the agent has not confirmed
+
+    private static let deletionsKey = "history.unfinishedDeletions"
+
+    private static func name(of key: Key) -> String {
+        [key.agentID, key.isKeptHere ? "here" : "", key.path].joined(separator: ":")
+    }
+
+    func unfinishedDeletions(in key: Key) -> Set<String> {
+        let all = defaults?.dictionary(forKey: Self.deletionsKey) as? [String: [String]]
+        return Set(all?[Self.name(of: key)] ?? [])
+    }
+
+    func keep(unfinishedDeletions ids: Set<String>, in key: Key) {
+        guard let defaults else { return }
+        var all = defaults.dictionary(forKey: Self.deletionsKey) as? [String: [String]] ?? [:]
+        all[Self.name(of: key)] = ids.isEmpty ? nil : ids.sorted()
+        defaults.set(all.isEmpty ? nil : all, forKey: Self.deletionsKey)
+    }
 
     func entry(for key: Key, make: () -> ChatHistory) -> Entry {
         if let entry = entries[key] { return entry }
@@ -118,9 +144,14 @@ extension AppModel {
 
     private func historyEntry(for key: ChatHistories.Key) -> ChatHistories.Entry {
         chatHistories.entry(for: key) {
-            let model = ChatHistory()
+            let model = ChatHistory(unfinishedDeletions: chatHistories.unfinishedDeletions(in: key))
             model.performDelete = { [weak self] id in
                 await self?.deleteConversation(id, key: key)
+            }
+            model.keepDeletions = { [weak self] ids in
+                // Quitting ends the agents, and one that is cut off has not refused anything.
+                guard let self, !self.isShuttingDown else { return }
+                self.chatHistories.keep(unfinishedDeletions: ids, in: key)
             }
             return model
         }
@@ -133,8 +164,7 @@ extension AppModel {
         return historyAgents(on: worktree.path.machineID).map { agent in
             let key = historyKey(agent: agent, worktree: worktree, isKeptHere: keepsClaudeHere(agent, on: worktree.path.machineID))
             let model = historyEntry(for: key).model
-            // Cheap, and tabs open and close between looks.
-            model.openConversations = openConversations(ofAgent: key.agentID)
+            markConversationsInUse(in: model, agentID: key.agentID)
             return HistorySource(agent: agent, key: key, model: model)
         }
     }
@@ -157,6 +187,22 @@ extension AppModel {
             if let conversation = chat.agentSessionID { open.insert(conversation) }
         }
         return open
+    }
+
+    /// Cheap, and tabs and runs come and go between looks.
+    private func markConversationsInUse(in history: ChatHistory, agentID: String) {
+        history.openConversations = openConversations(ofAgent: agentID)
+        history.runConversations = Set(orchestrator.entries.values.flatMap { runConversations(of: $0, agentID: agentID) })
+    }
+
+    /// The conversations a run goes on with or may go back to. They are listed like any other, since
+    /// its agents work in the worktree.
+    private func runConversations(of entry: OrchestratorStore.Entry, agentID: String) -> Set<String> {
+        let agent = AgentKind(rawValue: agentID)
+        let run = entry.engine.run
+        // One that has only just started is not in the run's own record yet.
+        let live = run.agentSessions.lazy.filter { $0.agent == agent && $0.endedAt == nil }.compactMap { entry.runtime.chats[$0.id]?.agentSessionID }
+        return run.conversationsInUse(by: agent).union(live)
     }
 
     /// A ready chat of the agent that can list conversations, the asking tab's own first. Its
@@ -192,9 +238,7 @@ extension AppModel {
     func refreshHistory(for key: ChatHistories.Key, in worktree: Worktree, preferring sessionID: Session.ID? = nil, trigger: ChatHistory.Trigger) {
         let entry = historyEntry(for: key)
         let history = entry.model
-        // Cheap, and tabs open and close between fetches.
-        history.openConversations = openConversations(ofAgent: key.agentID)
-        guard entry.task == nil, history.isSupported, history.needsRefresh(for: trigger, at: .now) else { return }
+        markConversationsInUse(in: history, agentID: key.agentID)
         // The agent on this Mac knows nothing of conversations held on another machine.
         let machine = key.isKeptHere ? nil : worktree.path.machineID
         let keptFolder = key.isKeptHere ? RemotePath(worktree.path).map { RemoteClaudeLaunch.workingFolder(for: $0, in: Self.remoteClaudeFolder) } : nil
@@ -202,6 +246,9 @@ extension AppModel {
         let adapter = AgentKind(rawValue: key.agentID).adapter
         let agentName = adapter.displayName
         let live = key.isKeptHere ? nil : liveHistoryChat(for: key, on: machine, preferring: sessionID)
+        // A list that stops short can go on now that there is a chat to ask.
+        let isOutdated = history.needsRefresh(for: trigger, at: .now) || (history.isCut && live != nil)
+        guard entry.task == nil, history.isSupported, isOutdated else { return }
         if live == nil, trigger == .welcome { return }
         history.beginLoading()
         entry.task = Task { [weak self] in
@@ -224,11 +271,11 @@ extension AppModel {
                         history.fail(.unsupported)
                         return
                     }
-                    let sessions = try await service.sessions(in: cwd, pageLimit: Self.historyServicePageLimit)
+                    let (sessions, isCut) = try await service.listing(in: cwd, pageLimit: Self.historyServicePageLimit)
                     // The service's process is gone by now, and its cursors with it, so what it
                     // fetched is all there is to page through.
                     entry.cursor = nil
-                    history.receive(ChatHistory.records(from: sessions, in: cwd), hasMore: false, replacing: true, at: .now)
+                    history.receive(ChatHistory.records(from: sessions, in: cwd), hasMore: false, isCut: isCut, replacing: true, at: .now)
                 }
             } catch {
                 history.fail(ChatHistory.failure(for: error, agentName: agentName))
@@ -334,6 +381,9 @@ extension AppModel {
         let adapter = AgentKind(rawValue: key.agentID).adapter
         // A tab may have opened it during the undo window.
         guard !openConversations(ofAgent: key.agentID).contains(id) else { return String(localized: "This conversation is open in a tab.") }
+        guard !orchestrator.entries.values.contains(where: { runConversations(of: $0, agentID: key.agentID).contains(id) }) else {
+            return String(localized: "This conversation is used by a run.")
+        }
         let machine = ChatFolder(key.path).machine
         let live = chats.first { sessionID, chat in
             remoteSessions[sessionID]?.machine == machine && chat.phase.isReady && chat.canDeleteSessions && chat.agentSessionID != id
@@ -393,7 +443,7 @@ extension AppModel {
         return interfaces
     }
 
-    /// Shows a conversation from the history: the tab that has it already, else this chat when it
+    /// Shows a conversation from the history: the tab or run that has it already, else this chat when it
     /// has nothing to lose, else a new chat tab beside this one. A conversation the agent no longer
     /// has opens as a new one, saying the earlier messages are not available.
     func openConversation(_ entry: ChatHistory.Entry, from sessionID: Session.ID) {
@@ -402,7 +452,7 @@ extension AppModel {
         openConversation(entry, agent: session.agent.adapter, in: worktree, keptHere: false, interface: .acp, beside: sessionID, window: workspace.window(holding: worktree.id)?.id)
     }
 
-    /// Shows a conversation from History in the worktree: the tab that has it already, else the
+    /// Shows a conversation from History in the worktree: the tab or run that has it already, else the
     /// focused tab when it is a blank chat of the agent and the conversation opens as a chat, else
     /// a new tab after the focused one. `interface` nil is the agent's usual one. `window` is where
     /// it is shown, nil for the active window.
@@ -428,6 +478,12 @@ extension AppModel {
             chat.agentSessionID == entry.id && workspace.session(id: id)?.agent == kind
         })?.key {
             changingSelection(in: window, keyboard: .wentToTab) { $0.selectSession(holder) }
+            return
+        }
+        // A second agent on it would get in the way of the run's own.
+        if let run = orchestrator.entries.first(where: { runConversations(of: $0.value, agentID: agent.id).contains(entry.id) })?.key,
+           let tab = workspace.tab(showingRun: run) {
+            changingSelection(in: window, keyboard: .wentToTab) { $0.selectTab(id: tab.id) }
             return
         }
         guard historyInterfaces(for: entry.id, agent: agent, keptHere: keptHere).contains(interface) else { return }
