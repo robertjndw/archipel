@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import GitKit
+import RemoteFolderKit
 import Testing
 import TestSupport
 @testable import EditorUI
@@ -194,6 +195,58 @@ struct DiffViewerModelTests {
         await show(.success(edit("new.txt", oldPath: "old.txt")), in: model)
         await show(.success(nil), in: model)
         #expect(model.renamedFrom == nil)
+    }
+}
+
+private let machineRoot = RemotePath(machine: UUID(), absolutePath: "/home/me/repo")!.url(isDirectory: true)
+
+@MainActor
+struct DiffViewerConnectionTests {
+    @Test(arguments: [RemoteCommandError.notConnected, .timedOut])
+    func aLostConnectionLeavesTheDiffOnScreen(error: RemoteCommandError) async {
+        let failure = Mutex<(any Error)?>(nil)
+        let model = DiffViewerModel(root: machineRoot, path: "notes.txt", staged: false) { _, _, _ in
+            if let error = failure.withLock({ $0 }) { throw error }
+            return edit()
+        }
+        await model.refresh()
+        let version = model.documentVersion
+        #expect(model.phase == .ready)
+
+        failure.withLock { $0 = error }
+        await model.refresh()
+        #expect(model.phase == .ready && model.document != nil && model.documentVersion == version)
+        #expect(model.connectionProblem == error.localizedDescription)
+
+        failure.withLock { $0 = nil }
+        await model.refresh()
+        #expect(model.connectionProblem == nil && model.documentVersion == version)
+
+        // Git answering that something is wrong is not the connection's fault.
+        failure.withLock { $0 = GitError(message: "not a repository") }
+        await model.refresh()
+        #expect(model.phase == .failed("not a repository") && model.connectionProblem == nil)
+    }
+
+    @Test func withNothingLoadedTheConnectionIsAllThereIsToSay() async {
+        let model = DiffViewerModel(root: machineRoot, path: "notes.txt", staged: false) { _, _, _ in throw RemoteCommandError.notConnected }
+        await model.refresh()
+        #expect(model.phase == .failed(RemoteCommandError.notConnected.localizedDescription))
+        #expect(model.connectionProblem == nil)
+    }
+
+    @Test func aTabKeepsItsDiffUntilItClosesOrShowsAnother() {
+        let store = DiffViewerStore()
+        let root = URL(filePath: "/repo")
+        let (first, second) = (UUID(), UUID())
+        let model = store.model(for: first, root: root, path: "a", staged: false)
+        #expect(store.model(for: first, root: root, path: "a", staged: false) === model)
+        #expect(store.model(for: second, root: root, path: "a", staged: false) !== model)
+        store.retain(only: [first])
+        #expect(store.model(for: first, root: root, path: "a", staged: false) === model)
+        #expect(store.model(for: first, root: root, path: "a", staged: true) !== model)
+        store.retain(only: [])
+        #expect(store.model(for: first, root: root, path: "a", staged: false) !== model)
     }
 }
 

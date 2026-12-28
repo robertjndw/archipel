@@ -238,4 +238,9 @@ struct MarkdownHTMLTests {
         #expect(html.contains("<pre><code>plain\n</code></pre>"))
         #expect(html.contains("<code class=\"language-swift\"><span class=\"s\(SyntaxScope.keyword.rawValue)\">let</span> x = 1\n</code>"))
     }
+
+    @Test func punctuationStaysAsTyped() {
+        let html = MarkdownHTML.render("Run git push --force and say 'done'...\n")
+        #expect(html.contains("git push --force and say 'done'..."))
+    }
 }

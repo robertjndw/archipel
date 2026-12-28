@@ -351,9 +351,10 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         assertGone(commentField, "Adding the comment should close the editor.")
         assertExists(gutterButton("Comment on line 2, second line: Say which line this is"), "The line should show its comment.")
 
-        let comments = mainWindow.buttons["1 review comment"]
-        assertExists(comments, "The diff header should count the comment.")
-        comments.click()
+        // The diff header and the Changes tab both have the button, and either sends the comments.
+        let comments = mainWindow.buttons.matching(NSPredicate(format: "label == %@", "1 review comment"))
+        waitUntil("the diff and the Changes tab both count the comment") { comments.count == 2 }
+        comments.element(boundBy: 0).click()
         let send = app.popovers.buttons["Send to Claude Code"]
         assertExists(send, "The worktree's only agent should be offered as the place to send the comments.")
         send.click()
@@ -373,10 +374,10 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         XCTAssertFalse(mainWindow.buttons["1 review comment"].exists, "Nothing should be left to send.")
 
         // The paste only sits in the agent's input, so the batch can be brought back if it got lost.
-        let restore = mainWindow.buttons["Restore Sent Comments"]
+        let restore = mainWindow.buttons.matching(NSPredicate(format: "label == %@ OR title == %@", "Restore Sent Comments", "Restore Sent Comments")).element(boundBy: 0)
         assertExists(restore, "The sent comments should be restorable.")
         restore.click()
-        assertExists(comments, "Restoring should count the comment as pending again.")
+        assertExists(comments.element(boundBy: 0), "Restoring should count the comment as pending again.")
         assertExists(gutterButton("Comment on line 2, second line: Say which line this is"), "The line should show its comment again.")
     }
 

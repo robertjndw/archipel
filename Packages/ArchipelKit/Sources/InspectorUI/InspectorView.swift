@@ -25,6 +25,7 @@ public struct InspectorView: View {
     /// With `onSuggestCommitMessage`, the commit message field gets a button that fills it in.
     /// `onTrashRemotely` moves files on another machine to the Trash there and returns those it left
     /// behind; `root` is the worktree they are in. Without it such files have no Move to Trash.
+    /// `changesAccessory` sits in the Changes tab's header, for what the host keeps about the changes.
     /// The Pull Request tab shows while the worktree has one; `pullRequestActions` lets it send
     /// feedback to agents and open links and lines through the host, and without it the tab is read-only.
     public init(
@@ -38,6 +39,7 @@ public struct InspectorView: View {
         onTrash: @escaping (_ urls: [URL]) -> Void = { _ in },
         onTrashRemotely: ((_ items: [URL], _ root: URL) async throws -> [RemoteTrash.Leftover])? = nil,
         onProblem: @escaping (_ message: String) -> Void = { _ in },
+        changesAccessory: AnyView? = nil,
         pullRequestActions: PullRequestActions? = nil
     ) {
         self.git = git
@@ -46,7 +48,8 @@ public struct InspectorView: View {
         actions = InspectorActions(
             openFile: onOpenFile, openDiff: onOpenDiff, switchBranch: onSwitchBranch, publishBranch: onPublishBranch,
             suggestCommitMessage: onSuggestCommitMessage,
-            didTrash: onTrash, trashRemotely: onTrashRemotely, reportProblem: onProblem
+            didTrash: onTrash, trashRemotely: onTrashRemotely, reportProblem: onProblem,
+            changesAccessory: changesAccessory
         )
     }
 
@@ -317,6 +320,7 @@ struct InspectorActions {
     var didTrash: (_ urls: [URL]) -> Void = { _ in }
     var trashRemotely: ((_ items: [URL], _ root: URL) async throws -> [RemoteTrash.Leftover])? = nil
     var reportProblem: (_ message: String) -> Void = { _ in }
+    var changesAccessory: AnyView? = nil
 }
 
 /// The strip under the picker: what is being shown on the left, a refresh control on the right.

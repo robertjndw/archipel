@@ -13,6 +13,8 @@ enum LayoutDefaults {
     /// How large chats are drawn, one of `ChatZoom`'s stops. One value for every chat, as a
     /// browser keeps one zoom for a site.
     static let chatZoom = "chatZoom"
+    /// The same for the text of files and diffs.
+    static let editorZoom = "editorZoom"
 }
 
 /// One window: its sidebar, panes and inspector, and everything it presents. Puts its WindowModel,
@@ -294,6 +296,15 @@ struct RootView: View {
                 onTrash: { urls in window.closeFileTabs(under: urls) },
                 onTrashRemotely: { try await RemoteTrash.trash($0, in: $1) },
                 onProblem: { message in model.problem = message },
+                changesAccessory: window.openWorktree.map { worktree in
+                    AnyView(ReviewCommentsMenu(
+                        root: worktree.path,
+                        comments: model.reviewComments,
+                        targets: model.reviewTargets(in: worktree),
+                        onSend: { model.sendReviewComments(in: worktree.id, to: $0) },
+                        onOpen: { model.openReviewComment($0, in: worktree.id, window: window.id) }
+                    ))
+                },
                 pullRequestActions: window.openWorktree.map(pullRequestActions(for:))
             )
         } else {
@@ -441,6 +452,21 @@ private func previewRoot(_ model: AppModel) -> some View {
 #Preview("Populated, Dark") {
     previewRoot(AppModel.preview())
         .preferredColorScheme(.dark)
+}
+
+// The comments' way out of the Changes tab, for when no diff is open.
+#Preview("Pending Review Comments") {
+    let defaults = UserDefaults(suiteName: "RootView.preview.comments")!
+    let _ = defaults.set(InspectorView.Tab.changes.rawValue, forKey: InspectorView.selectedTabKey)
+    let model = AppModel.preview()
+    let _ = model.activeWindow.showsInspector = true
+    if let worktree = model.activeWindow.openWorktree {
+        let _ = model.reviewComments.add(
+            ReviewComment(path: "Sources/App.swift", staged: false, side: .new, line: 12, lineText: "let limit = 3", body: "Why three?"), in: worktree.path
+        )
+    }
+    previewRoot(model)
+        .defaultAppStorage(defaults)
 }
 
 #Preview("Fresh Install") {

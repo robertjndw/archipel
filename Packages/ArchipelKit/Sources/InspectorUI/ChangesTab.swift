@@ -806,6 +806,7 @@ struct ChangesTab: View {
             InspectorHeader(refresh: refresh) {
                 branchTitle
             } accessory: {
+                actions.changesAccessory
                 if model.phase == .ready { SyncMenu(model: model, publishBranch: actions.publishBranch) }
             }
             if model.phase == .ready, let operation = model.status.unfinishedOperation {

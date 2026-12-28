@@ -141,4 +141,70 @@ struct CodeTextViewTests {
         #expect(buffer.refusedSaveCount == 1)
         #expect(buffer.isDirty)
     }
+
+    private func colour(at index: Int, in view: CodeScrollView) -> NSColor? {
+        view.textView.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: index, effectiveRange: nil) as? NSColor
+    }
+
+    @Test func onlyTheTextAroundTheViewportIsColouredUntilItScrollsThere() async throws {
+        let line = "let a = 1\n"
+        let buffer = buffer(String(repeating: line, count: 4_000))
+        let view = CodeScrollView(buffer: buffer)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        view.layoutSubtreeIfNeeded()
+        for _ in 0..<500 where colour(at: 0, in: view) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(colour(at: 0, in: view) == EditorTheme.color(for: .keyword))
+        let far = 3_000 * line.utf16.count
+        #expect(colour(at: far, in: view) == nil)
+
+        view.textView.scrollRangeToVisible(NSRange(location: far, length: 0))
+        for _ in 0..<500 where colour(at: far, in: view) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(colour(at: far, in: view) == EditorTheme.color(for: .keyword))
+        #expect(colour(at: 0, in: view) != nil)
+    }
+
+    @Test func zoomingRestylesTheTextAndKeepsTheLineAtTheTop() throws {
+        let line = "let a = 1\n"
+        let buffer = buffer(String(repeating: line, count: 400))
+        let view = CodeScrollView(buffer: buffer)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        view.layoutSubtreeIfNeeded()
+        let layout = try #require(view.textView.layoutManager)
+        layout.ensureLayout(for: view.textView.textContainer!)
+        view.textView.scroll(NSPoint(x: 0, y: 100 * EditorMetrics.actualSize.lineHeight))
+        func top() -> Int {
+            let y = view.contentView.documentVisibleRect.minY - view.textView.textContainerOrigin.y + 1
+            return layout.characterIndex(for: NSPoint(x: 0, y: y), in: view.textView.textContainer!, fractionOfDistanceBetweenInsertionPoints: nil) / line.utf16.count
+        }
+        let before = top()
+        #expect(before > 90)
+
+        let large = EditorMetrics.at(1.5)
+        view.use(large)
+        #expect(abs(top() - before) <= 1)
+        #expect(buffer.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == large.font)
+        #expect(!buffer.isDirty && !buffer.undoManager.canUndo)
+
+        // What an undo brings back is drawn at the size of now.
+        view.textView.setSelectedRange(NSRange(location: 0, length: 3))
+        keyPress(buffer) { view.textView.insertText("", replacementRange: NSRange(location: 0, length: 3)) }
+        view.use(.actualSize)
+        buffer.undoManager.undo()
+        #expect(buffer.text.hasPrefix("let a"))
+        #expect(buffer.textStorage.attribute(.font, at: 1, effectiveRange: nil) as? NSFont == EditorMetrics.actualSize.font)
+    }
+
+    @Test(arguments: [("PLAN.md", true), ("notes.txt", true), ("main.swift", false)])
+    func onlyProseIsWrapped(name: String, wraps: Bool) {
+        let buffer = TextBuffer.previewSample(url: URL(filePath: "/tmp/\(name)"), text: String(repeating: "word ", count: 400) + "\nend")
+        let view = CodeScrollView(buffer: buffer)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        view.layoutSubtreeIfNeeded()
+        let layout = view.textView.layoutManager!
+        layout.ensureLayout(for: view.textView.textContainer!)
+        #expect((view.textView.frame.maxX <= view.contentView.bounds.maxX) == wraps)
+    }
 }

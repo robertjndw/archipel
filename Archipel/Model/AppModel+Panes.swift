@@ -119,6 +119,12 @@ extension WindowModel {
 
     // MARK: Find
 
+    /// Hands the keyboard to the diff in front, for a Find that nothing with the keyboard took.
+    func focusDiffForFind() -> Bool {
+        guard let window = nsWindow, NSApp.keyWindow === window, window.attachedSheet == nil, !isOverlayPresented else { return false }
+        return focusFocusedDiff(in: window)
+    }
+
     /// Steps through the matches of the focused terminal's scrollback search, for the Find menu.
     /// False when that terminal has no search open, and the menu's action belongs to whoever has
     /// the keyboard.

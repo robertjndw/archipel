@@ -83,7 +83,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - Chats with Claude Code and Codex need an adapter from the ACP registry. Archipel
   downloads it when you start the first chat, or earlier from Settings > Agents. Adapters
   that come from npm need Node.js on your login `PATH`.
-- <kbd>⌘</kbd><kbd>+</kbd> and <kbd>⌘</kbd><kbd>-</kbd> zoom the chat.
+- <kbd>⌘</kbd><kbd>+</kbd> and <kbd>⌘</kbd><kbd>-</kbd> zoom the chat. They do the same for files
+  and diffs.
 
 ## Notifications
 
@@ -109,7 +110,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 
 - Split the window into panes, each with tabs for sessions, files and diffs.
 - Side-by-side diffs and an editor with syntax highlighting.
-- Leave comments on diff lines and send them to an agent in one go.
+- Leave comments on diff lines and send them to an agent in one go, from the diff or the
+  Changes tab.
 - Stage, discard, commit, push and pull from the Changes panel. Pull only
   fast-forwards.
 - With `gh` installed, the sidebar shows each branch's pull request and whether its checks

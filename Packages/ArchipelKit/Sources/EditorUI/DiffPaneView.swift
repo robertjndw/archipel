@@ -12,6 +12,7 @@ enum DiffPaneRole {
 @MainActor
 final class DiffLayout {
     let document: DiffDocument
+    let metrics: EditorMetrics
     let rows: [DiffRow]
     var items: [DiffDisplayItem]
     var oldRuns: [HighlightRun] = []
@@ -25,16 +26,19 @@ final class DiffLayout {
     let hunkLeadRows: [Int: Int]
 
     /// `unfolded` are unchanged lines to keep out of folds, carried over from the previous version.
-    init(document: DiffDocument, unified: Bool, showsAllLines: Bool, unfolded: Set<DiffUnchangedLine> = []) {
+    init(
+        document: DiffDocument, unified: Bool, showsAllLines: Bool, unfolded: Set<DiffUnchangedLine> = [], metrics: EditorMetrics = .actualSize
+    ) {
         self.document = document
+        self.metrics = metrics
         let rows = unified ? document.unified : document.sideBySide
         self.rows = rows
         items = showsAllLines ? DiffFolding.allRows(rows)
             : DiffFolding.items(for: rows, keeping: DiffFolding.rows(showing: unfolded, in: rows, document: document))
         oldOffsets = document.old.lineOffsets()
         newOffsets = document.new.lineOffsets()
-        oldWidth = DiffLineRenderer.width(of: document.old.lines)
-        newWidth = DiffLineRenderer.width(of: document.new.lines)
+        oldWidth = DiffLineRenderer.width(of: document.old.lines, metrics: metrics)
+        newWidth = DiffLineRenderer.width(of: document.new.lines, metrics: metrics)
         hunks = DiffHunks.hunks(in: document)
         hunkLeadRows = DiffHunks.leadRows(of: hunks, in: rows)
     }
@@ -59,7 +63,7 @@ enum DiffLineRenderer {
     static let maximumDrawnLength = 2_000
     static let textInset: CGFloat = 8
 
-    static func ctLine(_ text: String, lineStart: Int, runs: [HighlightRun]) -> CTLine {
+    static func ctLine(_ text: String, lineStart: Int, runs: [HighlightRun], metrics: EditorMetrics) -> CTLine {
         var display = text
         var truncated = false
         if text.utf16.count > maximumDrawnLength {
@@ -69,7 +73,7 @@ enum DiffLineRenderer {
             truncated = true
         }
         let length = display.utf16.count
-        let string = NSMutableAttributedString(string: display + (truncated ? "\u{2026}" : ""), attributes: baseAttributes())
+        let string = NSMutableAttributedString(string: display + (truncated ? "\u{2026}" : ""), attributes: baseAttributes(metrics))
         let colorKey = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
 
         var index = firstRun(endingAfter: lineStart, in: runs)
@@ -86,19 +90,20 @@ enum DiffLineRenderer {
         return CTLineCreateWithAttributedString(string)
     }
 
-    static func baseAttributes() -> [NSAttributedString.Key: Any] {
+    static func baseAttributes(_ metrics: EditorMetrics) -> [NSAttributedString.Key: Any] {
         [
-            .font: EditorTheme.font,
+            .font: metrics.font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): NSColor.textColor.cgColor,
-            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraphStyle,
+            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraphStyle(metrics),
         ]
     }
 
     /// CoreText's own paragraph style, since it does not read NSParagraphStyle's tab interval.
-    private static let paragraphStyle: CTParagraphStyle = {
-        var interval = EditorTheme.characterWidth * CGFloat(EditorTheme.tabWidth)
+    private static func paragraphStyle(_ metrics: EditorMetrics) -> CTParagraphStyle {
+        if let shared = paragraphStyles[metrics.zoom] { return shared }
+        var interval = metrics.characterWidth * CGFloat(EditorTheme.tabWidth)
         let stops = [CTTextTab]() as CFArray
-        return withUnsafeBytes(of: &interval) { intervalBytes in
+        let style = withUnsafeBytes(of: &interval) { intervalBytes in
             withUnsafeBytes(of: stops) { stopsBytes in
                 let settings = [
                     CTParagraphStyleSetting(spec: .defaultTabInterval, valueSize: intervalBytes.count, value: intervalBytes.baseAddress!),
@@ -107,9 +112,13 @@ enum DiffLineRenderer {
                 return CTParagraphStyleCreate(settings, settings.count)
             }
         }
-    }()
+        paragraphStyles[metrics.zoom] = style
+        return style
+    }
 
-    private static func firstRun(endingAfter offset: Int, in runs: [HighlightRun]) -> Int {
+    private static var paragraphStyles: [CGFloat: CTParagraphStyle] = [:]
+
+    static func firstRun(endingAfter offset: Int, in runs: [HighlightRun]) -> Int {
         var low = 0
         var high = runs.count
         while low < high {
@@ -121,7 +130,7 @@ enum DiffLineRenderer {
 
     /// Widest line, estimated from character counts and then measured exactly for the longest few,
     /// which catches wide characters without laying out every line.
-    static func width(of lines: [String]) -> CGFloat {
+    static func width(of lines: [String], metrics: EditorMetrics) -> CGFloat {
         // Kept sorted widest first and capped, so a whole-file diff costs one pass instead of a sort.
         let measured = 12
         var longest: [(width: CGFloat, index: Int)] = []
@@ -129,7 +138,7 @@ enum DiffLineRenderer {
         for (index, line) in lines.enumerated() {
             var columns = 0
             for unit in line.utf16 { columns += unit == 9 ? EditorTheme.tabWidth : 1 }
-            let width = CGFloat(min(columns, maximumDrawnLength + 1)) * EditorTheme.characterWidth
+            let width = CGFloat(min(columns, maximumDrawnLength + 1)) * metrics.characterWidth
             guard longest.count < measured || width > longest[measured - 1].width else { continue }
             let position = longest.firstIndex { $0.width < width } ?? longest.count
             longest.insert((width, index), at: position)
@@ -137,7 +146,7 @@ enum DiffLineRenderer {
         }
         var widest = longest.first?.width ?? 0
         for candidate in longest {
-            let line = ctLine(lines[candidate.index], lineStart: 0, runs: [])
+            let line = ctLine(lines[candidate.index], lineStart: 0, runs: [], metrics: metrics)
             widest = max(widest, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
         }
         return (widest + textInset * 2 + 40).rounded(.up)
@@ -176,6 +185,14 @@ final class DiffPaneView: NSView {
         }
     }
     private var isSelecting = false
+    struct FindLine: Hashable {
+        var row: Int
+        var isOld: Bool
+    }
+    /// What the find bar found, by the line it is in.
+    var findMatches: [FindLine: [Range<Int>]] = [:] {
+        didSet { if findMatches != oldValue { needsDisplay = true } }
+    }
     /// Built when VoiceOver first asks, for the layout and folds of that moment.
     private var accessibleText: (text: DiffAccessibleText, items: Int)?
 
@@ -193,6 +210,8 @@ final class DiffPaneView: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
 
+    var metrics: EditorMetrics { layoutState?.metrics ?? .actualSize }
+
     var contentWidth: CGFloat {
         guard let layoutState else { return 0 }
         switch role {
@@ -207,7 +226,7 @@ final class DiffPaneView: NSView {
         let rows = CGFloat(layoutState?.items.count ?? 0)
         let size = NSSize(
             width: max(contentWidth, clip.bounds.width),
-            height: max(rows * EditorTheme.lineHeight + EditorTheme.lineHeight, clip.bounds.height)
+            height: max(rows * metrics.lineHeight + metrics.lineHeight, clip.bounds.height)
         )
         if frame.size != size { setFrameSize(size) }
     }
@@ -219,7 +238,7 @@ final class DiffPaneView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let index = Int(point.y / EditorTheme.lineHeight)
+        let index = Int(point.y / metrics.lineHeight)
         guard let layoutState else {
             super.mouseDown(with: event)
             return
@@ -268,7 +287,7 @@ final class DiffPaneView: NSView {
     /// The row and column under a point. Above or below the text it is the start or the end; on a
     /// fold, the first line it hides.
     func textPosition(at point: NSPoint, in layout: DiffLayout) -> DiffTextPosition {
-        let item = Int(floor(point.y / EditorTheme.lineHeight))
+        let item = Int(floor(point.y / metrics.lineHeight))
         guard item >= 0, !layout.items.isEmpty else { return DiffTextPosition(row: 0, column: 0) }
         guard item < layout.items.count else {
             return DiffPaneText.end(of: layout, role: role) ?? DiffTextPosition(row: 0, column: 0)
@@ -279,7 +298,7 @@ final class DiffPaneView: NSView {
         case .row(let rowIndex):
             guard let text = DiffPaneText.line(of: rowIndex, in: layout, role: role) else { return DiffTextPosition(row: rowIndex, column: 0) }
             let length = text.utf16.count
-            let line = DiffLineRenderer.ctLine(text, lineStart: 0, runs: [])
+            let line = DiffLineRenderer.ctLine(text, lineStart: 0, runs: [], metrics: layout.metrics)
             let index = CTLineGetStringIndexForPosition(line, CGPoint(x: point.x - DiffLineRenderer.textInset, y: 0))
             // Past the elided end of a long line means all of it.
             let column = index == kCFNotFound || index >= DiffLineRenderer.maximumDrawnLength ? length : min(max(0, index), length)
@@ -292,6 +311,37 @@ final class DiffPaneView: NSView {
             ? DiffTextPosition(row: row + 1, column: 0)
             : DiffTextPosition(row: row, column: DiffPaneText.line(of: row, in: layout, role: role)?.utf16.count ?? 0)
         selection = (DiffTextPosition(row: row, column: 0), end)
+    }
+
+    /// Nil columns select the whole line.
+    func select(row: Int, columns: Range<Int>?) {
+        guard let layoutState, layoutState.rows.indices.contains(row) else { return }
+        guard let columns else { return selectLine(row, in: layoutState) }
+        selection = (DiffTextPosition(row: row, column: columns.lowerBound), DiffTextPosition(row: row, column: columns.upperBound))
+    }
+
+    func clearSelection() {
+        if selection != nil { selection = nil }
+    }
+
+    /// Where columns of a row are drawn. Nil while a fold hides the row.
+    func rect(row: Int, columns: Range<Int>) -> NSRect? {
+        guard let layoutState, let item = layoutState.items.firstIndex(of: .row(row)),
+              let text = DiffPaneText.line(of: row, in: layoutState, role: role)
+        else { return nil }
+        let line = DiffLineRenderer.ctLine(text, lineStart: 0, runs: [], metrics: metrics)
+        let span = Self.span(of: columns, in: line)
+        let height = metrics.lineHeight
+        return NSRect(x: DiffLineRenderer.textInset + span.lowerBound, y: CGFloat(item) * height, width: span.upperBound - span.lowerBound, height: height)
+    }
+
+    /// The elided end of a long line stands for everything past it.
+    private static func span(of columns: Range<Int>, in line: CTLine) -> ClosedRange<CGFloat> {
+        let limit = DiffLineRenderer.maximumDrawnLength
+        let start = CTLineGetOffsetForStringIndex(line, min(columns.lowerBound, limit), nil)
+        let end = columns.upperBound > limit
+            ? CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) : CTLineGetOffsetForStringIndex(line, columns.upperBound, nil)
+        return min(start, end)...max(start, end)
     }
 
     /// Start and end in order, or nil when nothing is selected.
@@ -358,6 +408,13 @@ final class DiffPaneView: NSView {
         }
     }
 
+    override func performTextFinderAction(_ sender: Any?) {
+        guard let container = enclosingScrollView?.superview as? DiffContainerView, let tag = (sender as? any NSValidatedUserInterfaceItem)?.tag,
+              let action = NSTextFinder.Action(rawValue: tag)
+        else { return }
+        container.performFind(action)
+    }
+
     @objc func copy(_ sender: Any?) {
         let text = selectedText
         guard !text.isEmpty else { return }
@@ -382,12 +439,12 @@ final class DiffPaneView: NSView {
         if selectedRange != nil { selection = nil } else { super.cancelOperation(sender) }
     }
 
-    override func moveUp(_ sender: Any?) { scrollBy(y: -EditorTheme.lineHeight) }
-    override func moveDown(_ sender: Any?) { scrollBy(y: EditorTheme.lineHeight) }
-    override func scrollLineUp(_ sender: Any?) { scrollBy(y: -EditorTheme.lineHeight) }
-    override func scrollLineDown(_ sender: Any?) { scrollBy(y: EditorTheme.lineHeight) }
-    override func moveLeft(_ sender: Any?) { scrollBy(x: -EditorTheme.characterWidth * 4) }
-    override func moveRight(_ sender: Any?) { scrollBy(x: EditorTheme.characterWidth * 4) }
+    override func moveUp(_ sender: Any?) { scrollBy(y: -metrics.lineHeight) }
+    override func moveDown(_ sender: Any?) { scrollBy(y: metrics.lineHeight) }
+    override func scrollLineUp(_ sender: Any?) { scrollBy(y: -metrics.lineHeight) }
+    override func scrollLineDown(_ sender: Any?) { scrollBy(y: metrics.lineHeight) }
+    override func moveLeft(_ sender: Any?) { scrollBy(x: -metrics.characterWidth * 4) }
+    override func moveRight(_ sender: Any?) { scrollBy(x: metrics.characterWidth * 4) }
     override func scrollPageUp(_ sender: Any?) { scrollBy(y: -pageHeight) }
     override func scrollPageDown(_ sender: Any?) { scrollBy(y: pageHeight) }
     override func pageUp(_ sender: Any?) { scrollBy(y: -pageHeight) }
@@ -399,7 +456,7 @@ final class DiffPaneView: NSView {
 
     /// A screen less two lines, so the reader keeps some context, as NSTextView does.
     private var pageHeight: CGFloat {
-        max(EditorTheme.lineHeight, (enclosingScrollView?.contentView.bounds.height ?? 0) - EditorTheme.lineHeight * 2)
+        max(metrics.lineHeight, (enclosingScrollView?.contentView.bounds.height ?? 0) - metrics.lineHeight * 2)
     }
 
     /// The other pane follows through the container's scroll sync.
@@ -418,7 +475,7 @@ final class DiffPaneView: NSView {
     override func mouseMoved(with event: NSEvent) {
         guard let onHover else { return }
         let y = convert(event.locationInWindow, from: nil).y
-        onHover(y >= 0 ? Int(y / EditorTheme.lineHeight) : nil)
+        onHover(y >= 0 ? Int(y / metrics.lineHeight) : nil)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -429,7 +486,7 @@ final class DiffPaneView: NSView {
         NSColor.textBackgroundColor.setFill()
         dirtyRect.fill()
         guard let layoutState, let context = NSGraphicsContext.current?.cgContext else { return }
-        let height = EditorTheme.lineHeight
+        let height = metrics.lineHeight
         let first = max(0, Int(dirtyRect.minY / height))
         let last = min(layoutState.items.count - 1, Int(dirtyRect.maxY / height))
         guard first <= last else { return }
@@ -465,7 +522,7 @@ final class DiffPaneView: NSView {
         var startX = CTLineGetOffsetForStringIndex(line, min(from, drawnEnd), nil)
         var endX = to > drawnEnd ? CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) : CTLineGetOffsetForStringIndex(line, to, nil)
         // A selection that runs on to the next line takes in this line's newline too.
-        if rowIndex < selected.end.row { endX += EditorTheme.characterWidth }
+        if rowIndex < selected.end.row { endX += metrics.characterWidth }
         guard endX > startX else { return }
         startX += DiffLineRenderer.textInset
         endX += DiffLineRenderer.textInset
@@ -493,7 +550,7 @@ final class DiffPaneView: NSView {
 
         let (side, offsets, runs) = layout.side(isOld)
         let text = side.lines[lineIndex]
-        let line = DiffLineRenderer.ctLine(text, lineStart: offsets[lineIndex], runs: runs)
+        let line = DiffLineRenderer.ctLine(text, lineStart: offsets[lineIndex], runs: runs, metrics: layout.metrics)
         let x = DiffLineRenderer.textInset
 
         if let emphasis = isOld ? row.oldEmphasis : row.newEmphasis, emphasis.lowerBound < DiffLineRenderer.maximumDrawnLength {
@@ -502,6 +559,11 @@ final class DiffPaneView: NSView {
             (isOld ? EditorTheme.removedEmphasis : EditorTheme.addedEmphasis).setFill()
             NSBezierPath(roundedRect: NSRect(x: x + start, y: rect.minY + 1, width: max(end - start, 2), height: rect.height - 2), xRadius: 2, yRadius: 2).fill()
         }
+        for columns in findMatches[FindLine(row: rowIndex, isOld: isOld)] ?? [] {
+            let span = Self.span(of: columns, in: line)
+            EditorTheme.findMatch.setFill()
+            NSRect(x: x + span.lowerBound, y: rect.minY, width: span.upperBound - span.lowerBound, height: rect.height).fill(using: .sourceOver)
+        }
         if let selected { drawSelection(selected, row: rowIndex, line: line, length: text.utf16.count, in: rect) }
 
         let width = Self.draw(line, x: x, in: rect, context: context)
@@ -509,7 +571,7 @@ final class DiffPaneView: NSView {
         let otherSide = isOld ? layout.document.new : layout.document.old
         if lineIndex == side.lines.count - 1, side.missingNewlineAtEnd, !otherSide.missingNewlineAtEnd || otherSide.lines.isEmpty {
             let label = String(localized: "No newline at end of file") as NSString
-            let attributes: [NSAttributedString.Key: Any] = [.font: EditorTheme.gutterFont, .foregroundColor: NSColor.tertiaryLabelColor]
+            let attributes: [NSAttributedString.Key: Any] = [.font: metrics.gutterFont, .foregroundColor: NSColor.tertiaryLabelColor]
             let size = label.size(withAttributes: attributes)
             label.draw(at: NSPoint(x: x + width + 16, y: rect.midY - size.height / 2), withAttributes: attributes)
         }
@@ -543,7 +605,7 @@ final class DiffPaneView: NSView {
         }
         let format = count == 1 ? String(localized: "%lld unchanged line") : String(localized: "%lld unchanged lines")
         let label = NSAttributedString(string: String(format: format, count), attributes: [
-            .font: NSFont.systemFont(ofSize: 11),
+            .font: NSFont.systemFont(ofSize: 11 * metrics.zoom),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): NSColor.secondaryLabelColor.cgColor,
         ])
         Self.draw(CTLineCreateWithAttributedString(label), x: x, in: rect, context: context)
@@ -624,7 +686,7 @@ final class DiffPaneView: NSView {
 
     override func accessibilityVisibleCharacterRange() -> NSRange {
         guard let text = accessibilityText, !text.lineStarts.isEmpty else { return NSRange(location: 0, length: 0) }
-        let height = EditorTheme.lineHeight
+        let height = metrics.lineHeight
         let first = min(text.lineStarts.count - 1, max(0, Int(visibleRect.minY / height)))
         let last = min(text.lineStarts.count - 1, max(first, Int(visibleRect.maxY / height)))
         let start = text.lineStarts[first]
@@ -635,7 +697,7 @@ final class DiffPaneView: NSView {
         guard let text = accessibilityText, let window else { return .zero }
         let first = text.line(containing: range.location)
         let last = text.line(containing: max(range.location, NSMaxRange(range) - 1))
-        let height = EditorTheme.lineHeight
+        let height = metrics.lineHeight
         let rect = NSRect(x: 0, y: CGFloat(first) * height, width: bounds.width, height: CGFloat(last - first + 1) * height)
         return window.convertToScreen(convert(rect, to: nil))
     }
@@ -644,7 +706,7 @@ final class DiffPaneView: NSView {
 
     override func accessibilitySelectedTextRange() -> NSRange {
         guard let text = accessibilityText, let layoutState, let range = selectedRange,
-              let start = item(showing: range.start.row, in: layoutState), let end = item(showing: range.end.row, in: layoutState)
+              let start = DiffFolding.item(holding: range.start.row, in: layoutState.items), let end = DiffFolding.item(holding: range.end.row, in: layoutState.items)
         else { return NSRange(location: 0, length: 0) }
         let from = text.offset(item: start, column: range.start.column)
         let to = text.offset(item: end, column: range.end.column)
@@ -652,7 +714,7 @@ final class DiffPaneView: NSView {
     }
 
     override func accessibilityInsertionPointLineNumber() -> Int {
-        guard let layoutState, let range = selectedRange, let item = item(showing: range.start.row, in: layoutState) else { return 0 }
+        guard let layoutState, let range = selectedRange, let item = DiffFolding.item(holding: range.start.row, in: layoutState.items) else { return 0 }
         return item
     }
 
@@ -686,15 +748,6 @@ final class DiffPaneView: NSView {
         switch role {
         case .old, .unified: return row.old.map { layout.document.old.numbers[$0] } ?? row.new.map { layout.document.new.numbers[$0] }
         case .new: return row.new.map { layout.document.new.numbers[$0] }
-        }
-    }
-
-    private func item(showing row: Int, in layout: DiffLayout) -> Int? {
-        layout.items.firstIndex { item in
-            switch item {
-            case .row(let index): index == row
-            case .fold(let range): range.contains(row)
-            }
         }
     }
 }
@@ -758,8 +811,10 @@ final class DiffGutterView: NSView {
     private var columnWidth: CGFloat {
         guard let document = pane?.layoutState?.document else { return 0 }
         let largest = max(document.old.numbers.last ?? 0, document.new.numbers.last ?? 0)
-        return CGFloat(max(3, String(largest).count)) * EditorTheme.gutterDigitWidth + 12
+        return CGFloat(max(3, String(largest).count)) * metrics.gutterDigitWidth + 12
     }
+
+    private var metrics: EditorMetrics { pane?.metrics ?? .actualSize }
 
     private var laneWidth: CGFloat {
         commentsEnabled ? Self.commentLaneWidth : 0
@@ -780,15 +835,15 @@ final class DiffGutterView: NSView {
     /// A display item's row in this view's coordinates, which scroll with the pane.
     func rowRect(for item: Int) -> NSRect {
         guard let pane else { return .zero }
-        let y = convert(NSPoint(x: 0, y: CGFloat(item) * EditorTheme.lineHeight), from: pane).y
-        return NSRect(x: 0, y: y, width: bounds.width, height: EditorTheme.lineHeight)
+        let y = convert(NSPoint(x: 0, y: CGFloat(item) * metrics.lineHeight), from: pane).y
+        return NSRect(x: 0, y: y, width: bounds.width, height: metrics.lineHeight)
     }
 
     private func item(at point: NSPoint) -> Int? {
         guard let pane, let count = pane.layoutState?.items.count else { return nil }
         let y = pane.convert(point, from: self).y
         guard y >= 0 else { return nil }
-        let item = Int(y / EditorTheme.lineHeight)
+        let item = Int(y / metrics.lineHeight)
         return item < count ? item : nil
     }
 
@@ -863,14 +918,14 @@ final class DiffGutterView: NSView {
 
     private func drawRows(in dirtyRect: NSRect) {
         guard let pane, let layout = pane.layoutState else { return }
-        let height = EditorTheme.lineHeight
+        let height = metrics.lineHeight
         let visible = pane.visibleRect
         // Hovering redraws a single row; only the rows it touches are drawn again.
         let dirty = pane.convert(dirtyRect, from: self)
         let first = max(0, Int(max(visible.minY, dirty.minY) / height))
         let last = min(layout.items.count - 1, Int(min(visible.maxY, dirty.maxY) / height))
         guard first <= last else { return }
-        let attributes: [NSAttributedString.Key: Any] = [.font: EditorTheme.gutterFont, .foregroundColor: NSColor.tertiaryLabelColor]
+        let attributes: [NSAttributedString.Key: Any] = [.font: metrics.gutterFont, .foregroundColor: NSColor.tertiaryLabelColor]
         let lane = laneWidth
         let column = columnWidth
 
@@ -979,7 +1034,7 @@ final class DiffGutterView: NSView {
         guard commentsEnabled, let pane, let layout = pane.layoutState, let commentAccessibilityLabel else {
             return super.accessibilityChildren()
         }
-        let height = EditorTheme.lineHeight
+        let height = metrics.lineHeight
         let visible = pane.visibleRect
         let first = max(0, Int(visible.minY / height))
         let last = min(layout.items.count - 1, Int(visible.maxY / height))

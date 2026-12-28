@@ -146,6 +146,22 @@ extension AppModel {
         queueDelivery(.diffComments(root: worktree.path), to: sessionID)
     }
 
+    /// Shows the line a comment is on: in its diff, or in the file once that has no changes left to
+    /// show, because the agent committed them.
+    func openReviewComment(_ comment: ReviewComment, in worktreeID: Worktree.ID, window: WindowPlace.ID) {
+        guard let worktree = workspace.worktree(id: worktreeID) else { return }
+        if let status = gitState(for: worktreeID)?.status, comment.side == .new,
+           !(comment.staged ? status.staged : status.unstaged).contains(where: { $0.path == comment.path }) {
+            let file = worktree.path.appending(path: comment.path, directoryHint: .notDirectory)
+            // Asked before opening, as for a link in a terminal.
+            EditorReveal.request(file, line: comment.line, column: nil)
+            openFile(file, in: worktreeID, window: window, preview: true)
+            return
+        }
+        DiffReveal.request(comment)
+        openDiff(path: comment.path, staged: comment.staged, in: worktreeID, window: window, preview: true)
+    }
+
     /// Delivers the payload as soon as the session can take it, or gives up with a problem after
     /// `reviewDeliveryTimeout`. A payload already waiting for the session is replaced.
     func queueDelivery(_ payload: PendingReview.Payload, to sessionID: Session.ID) {

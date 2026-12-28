@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 
 enum DiffPresentation: String, CaseIterable, Sendable {
     case sideBySide, inline
@@ -20,15 +21,24 @@ struct DiffTextView: NSViewRepresentable {
     var commenting: DiffCommentContext?
     /// Repo-relative path the dragged hunk text refers to.
     var path: String?
+    /// Where to start, and where to leave the reader's place when the view goes.
+    var viewState: DiffViewState?
 
     func makeNSView(context: Context) -> DiffContainerView {
-        DiffContainerView()
+        DiffContainerView(viewState: viewState)
     }
 
     func updateNSView(_ view: DiffContainerView, context: Context) {
-        view.configure(document: document, version: version, presentation: presentation, showsAllLines: showsAllLines, highlights: highlights)
+        view.configure(
+            document: document, version: version, presentation: presentation, showsAllLines: showsAllLines, highlights: highlights,
+            metrics: .at(context.environment.contentZoom), comments: commenting?.comments ?? []
+        )
         view.configureComments(commenting)
         view.configureHunkDrag(path: path)
+    }
+
+    static func dismantleNSView(_ view: DiffContainerView, coordinator: ()) {
+        view.saveViewState()
     }
 }
 
@@ -44,7 +54,7 @@ struct DiffCommentContext {
 
 /// Hosts one pane (inline) or two panes (side by side) and keeps the two scrolled together.
 @MainActor
-final class DiffContainerView: NSView {
+final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer {
     private struct Pane {
         let scrollView: NSScrollView
         let view: DiffPaneView
@@ -52,7 +62,7 @@ final class DiffContainerView: NSView {
     }
 
     private var panes: [Pane] = []
-    private var layoutState: DiffLayout?
+    private(set) var layoutState: DiffLayout?
     private var presentation: DiffPresentation?
     private var version = -1
     private var showsAllLines = false
@@ -61,18 +71,36 @@ final class DiffContainerView: NSView {
     private var commenting: DiffCommentContext?
     private var commentEditor: DiffCommentEditorSession?
     private var dragPath: String?
+    private var unfoldedForComments: Set<DiffUnchangedLine> = []
     /// Where to scroll the panes `makePanes` just built, once `layout` has sized them.
-    private var pendingPlace: (anchor: DiffLineAnchor, offset: CGFloat)?
+    private var pendingPlace: DiffViewState.Place?
+    /// The row to show instead, when it was asked for before there was a size.
+    private var pendingRow: (row: Int, isOld: Bool)?
+    private let viewState: DiffViewState?
+    private lazy var finder = DiffFinder(container: self)
+    private var usesFinder = false
+
+    init(viewState: DiffViewState? = nil) {
+        self.viewState = viewState
+        super.init(frame: .zero)
+        NotificationCenter.default.addObserver(self, selector: #selector(revealRequested), name: DiffReveal.requested, object: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
 
-    func configure(document: DiffDocument, version: Int, presentation: DiffPresentation, showsAllLines: Bool, highlights: DiffHighlights?) {
+    func configure(
+        document: DiffDocument, version: Int, presentation: DiffPresentation, showsAllLines: Bool, highlights: DiffHighlights?,
+        metrics: EditorMetrics = .actualSize, comments: [ReviewComment] = []
+    ) {
         let rebuildPanes = presentation != self.presentation
-        let rebuildLayout = rebuildPanes || version != self.version || showsAllLines != self.showsAllLines
+        let rebuildLayout = rebuildPanes || version != self.version || showsAllLines != self.showsAllLines || metrics !== layoutState?.metrics
         // Whenever the lines are laid out again the reader keeps their place: a new version from
         // the poll while an agent works, unchanged lines shown or folded, the other presentation.
         // Read before the panes go, since a new scroll view starts at the top.
-        let place = rebuildLayout ? layoutState.flatMap(scrollPlace(in:)) : nil
+        let place = rebuildLayout ? pendingPlace ?? layoutState.map(scrollPlace(in:)) ?? viewState?.place : nil
         // The folds they opened carry over too, except when all lines are shown or folded again,
         // which is what resets them.
         let previous = rebuildLayout && showsAllLines == self.showsAllLines ? layoutState : nil
@@ -83,8 +111,13 @@ final class DiffContainerView: NSView {
         if rebuildLayout {
             self.version = version
             self.showsAllLines = showsAllLines
-            let unfolded = previous.map { showsAllLines ? [] : DiffFolding.unfoldedLines($0.items, rows: $0.rows, document: $0.document) } ?? []
-            layoutState = DiffLayout(document: document, unified: presentation == .inline, showsAllLines: showsAllLines, unfolded: unfolded)
+            let unfolded = previous.map(unfoldedLines(in:)) ?? (layoutState == nil ? viewState?.unfolded : nil) ?? []
+            if usesFinder { finder.textWillChange() }
+            layoutState = DiffLayout(
+                document: document, unified: presentation == .inline, showsAllLines: showsAllLines, unfolded: showsAllLines ? [] : unfolded, metrics: metrics
+            )
+            unfoldedForComments = []
+            unfoldRows(of: comments)
             highlightVersion = nil
         }
         if let highlights, highlights.documentVersion == version, highlightVersion != version || rebuildLayout {
@@ -102,7 +135,7 @@ final class DiffContainerView: NSView {
         if let place {
             // New panes have no size until the next layout, and scrolling them now would be
             // clamped to nothing.
-            if rebuildPanes {
+            if rebuildPanes || pendingPlace != nil {
                 pendingPlace = place
             } else {
                 restore(place)
@@ -114,21 +147,39 @@ final class DiffContainerView: NSView {
     /// The line at the top of the viewport and how far into it the view is scrolled. The clip view
     /// keeps its raw offset on its own, which lands on another line as soon as lines are added or
     /// folds change above it.
-    private func scrollPlace(in layout: DiffLayout) -> (anchor: DiffLineAnchor, offset: CGFloat)? {
+    private func scrollPlace(in layout: DiffLayout) -> DiffViewState.Place? {
         guard let clip = panes.last?.scrollView.contentView else { return nil }
-        let height = EditorTheme.lineHeight
+        let height = layout.metrics.lineHeight
         let item = Int(max(0, clip.bounds.minY) / height)
         guard let anchor = DiffFolding.anchor(at: item, in: layout.items, rows: layout.rows, document: layout.document) else { return nil }
-        return (anchor, clip.bounds.minY - CGFloat(item) * height)
+        return DiffViewState.Place(anchor: anchor, offset: clip.bounds.minY / height - CGFloat(item))
     }
 
-    private func restore(_ place: (anchor: DiffLineAnchor, offset: CGFloat)) {
-        guard let layoutState, let pane = panes.last,
+    /// Without the lines that only show because of a comment. Kept as well, they would pile up when a
+    /// comment stays on its number while the lines move past it.
+    private func unfoldedLines(in layout: DiffLayout) -> Set<DiffUnchangedLine> {
+        showsAllLines ? [] : DiffFolding.unfoldedLines(layout.items, rows: layout.rows, document: layout.document).subtracting(unfoldedForComments)
+    }
+
+    func saveViewState() {
+        guard let viewState, let layoutState else { return }
+        // A place still waiting for a size is one the reader never left.
+        viewState.place = pendingPlace ?? scrollPlace(in: layoutState)
+        viewState.unfolded = unfoldedLines(in: layoutState)
+    }
+
+    private func restore(_ place: DiffViewState.Place) {
+        guard let layoutState,
               let item = DiffFolding.item(showing: place.anchor, in: layoutState.items, rows: layoutState.rows, document: layoutState.document)
         else { return }
+        scroll(toY: (CGFloat(item) + place.offset) * layoutState.metrics.lineHeight)
+    }
+
+    private func scroll(toY y: CGFloat) {
+        guard let pane = panes.last else { return }
         let clip = pane.scrollView.contentView
         var target = clip.bounds
-        target.origin.y = CGFloat(item) * EditorTheme.lineHeight + place.offset
+        target.origin.y = y
         let constrained = clip.constrainBoundsRect(target)
         guard constrained.origin != clip.bounds.origin else { return }
         // The other pane follows through `clipViewScrolled`.
@@ -148,7 +199,59 @@ final class DiffContainerView: NSView {
                 pane.gutter.needsDisplay = true
             }
         }
-        if changed { updateCommentMarkers() }
+        if changed {
+            let place = pendingPlace == nil ? layoutState.flatMap(scrollPlace(in:)) : nil
+            if unfoldRows(of: commenting?.comments ?? []) {
+                refreshPanes()
+                postValueChanged()
+                if let place { restore(place) }
+            }
+            updateCommentMarkers()
+        }
+        revealRequested()
+    }
+
+    /// A folded line has no marker, and its comment would look lost.
+    @discardableResult
+    private func unfoldRows(of comments: [ReviewComment]) -> Bool {
+        guard let layoutState, !comments.isEmpty else { return false }
+        let rows = DiffCommentAnchoring.rows(
+            showing: Set(comments.map { currentAnchor(of: $0, in: layoutState) }), in: layoutState.rows, unified: presentation == .inline, document: layoutState.document
+        )
+        guard let items = DiffFolding.unfolding(rows, in: layoutState.items, rows: layoutState.rows) else { return false }
+        let before = unfoldedLines(in: layoutState)
+        layoutState.items = items
+        unfoldedForComments.formUnion(unfoldedLines(in: layoutState).subtracting(before))
+        return true
+    }
+
+    /// SwiftUI can hand over a new version before the store has moved its comments to it.
+    private func currentAnchor(of comment: ReviewComment, in layout: DiffLayout) -> DiffLineAnchor {
+        DiffLineAnchor(side: comment.side, line: DiffCommentAnchoring.movedLine(of: comment, in: layout.document) ?? comment.line)
+    }
+
+    @objc private func revealRequested() {
+        guard let layoutState, let comments = commenting?.comments, let comment = DiffReveal.claim(among: comments) else { return }
+        let rows = DiffCommentAnchoring.rows(
+            showing: [currentAnchor(of: comment, in: layoutState)], in: layoutState.rows, unified: presentation == .inline, document: layoutState.document
+        )
+        guard let row = rows.first else { return }
+        if bounds.height > 0 { reveal(row, isOld: comment.side == .old) } else { pendingRow = (row, comment.side == .old) }
+    }
+
+    /// Puts the row a third down the view, where the eye is, with its fold open.
+    private func reveal(_ row: Int, isOld: Bool) {
+        guard let layoutState, let item = unfold(row), let clip = panes.last?.scrollView.contentView else { return }
+        let height = layoutState.metrics.lineHeight
+        scroll(toY: max(0, CGFloat(item) * height - (clip.bounds.height / 3).rounded()))
+        select(row: row, isOld: isOld, columns: nil)
+    }
+
+    /// The item showing the row, after opening the fold it may be in.
+    private func unfold(_ row: Int) -> Int? {
+        guard let layoutState else { return nil }
+        if let item = DiffFolding.item(holding: row, in: layoutState.items), case .fold = layoutState.items[item] { expandFold(at: item) }
+        return DiffFolding.item(holding: row, in: layoutState.items)
     }
 
     func configureHunkDrag(path: String?) {
@@ -241,12 +344,120 @@ final class DiffContainerView: NSView {
         updateCommentMarkers()
         // The layout object stays the same, so the panes' own check for a new one does not fire,
         // and both sides of side by side gained lines.
+        postValueChanged()
+    }
+
+    private func postValueChanged() {
         for pane in panes {
             NSAccessibility.post(element: pane.view, notification: .valueChanged)
         }
     }
 
+    // MARK: Find
+
+    func performFind(_ action: NSTextFinder.Action) {
+        guard layoutState != nil else { return NSSound.beep() }
+        usesFinder = true
+        finder.perform(action)
+    }
+
+    /// Here rather than in the panes, so the keys also work from the find bar's field.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard let responder = window?.firstResponder as? NSView, responder.isDescendant(of: self) else { return super.performKeyEquivalent(with: event) }
+        let action: NSTextFinder.Action? = switch (event.modifierFlags.intersection(.deviceIndependentFlagsMask), event.charactersIgnoringModifiers?.lowercased()) {
+        case ([.command], "f"): .showFindInterface
+        case ([.command], "g"): .nextMatch
+        case ([.command, .shift], "g"): .previousMatch
+        case ([.command], "e") where responder is DiffPaneView: .setSearchString
+        default: nil
+        }
+        guard let action else { return super.performKeyEquivalent(with: event) }
+        performFind(action)
+        return true
+    }
+
+    func pane(showingOld isOld: Bool) -> DiffPaneView? {
+        (isOld ? panes.first : panes.last)?.view
+    }
+
+    /// The rows on screen, from the first to the one after the last.
+    var visibleRows: Range<Int> {
+        guard let layoutState, !layoutState.items.isEmpty, let clip = panes.last?.scrollView.contentView else { return 0..<0 }
+        let height = layoutState.metrics.lineHeight
+        let last = layoutState.items.count - 1
+        func rows(at y: CGFloat) -> Range<Int> {
+            switch layoutState.items[min(max(0, Int(y / height)), last)] {
+            case .row(let row): row..<(row + 1)
+            case .fold(let range): range
+            }
+        }
+        let first = rows(at: clip.bounds.minY).lowerBound
+        return first..<max(first, rows(at: clip.bounds.maxY).upperBound)
+    }
+
+    /// Only one side has a selection as far as Find goes: the one with the keys, or whichever has one.
+    var selectionForFind: (range: (start: DiffTextPosition, end: DiffTextPosition), isOld: Bool)? {
+        let views = panes.map(\.view)
+        guard let layoutState, let view = views.first(where: { $0 === window?.firstResponder && $0.selectedRange != nil }) ?? views.first(where: { $0.selectedRange != nil }),
+              let range = view.selectedRange, layoutState.rows.indices.contains(range.start.row)
+        else { return nil }
+        let isOld = layoutState.line(for: layoutState.rows[range.start.row], role: view.role)?.isOld ?? (view.role == .old)
+        return (range, isOld)
+    }
+
+    /// Nil columns select the whole line.
+    func select(row: Int, isOld: Bool, columns: Range<Int>?) {
+        let shown = pane(showingOld: isOld)
+        for pane in panes where pane.view !== shown { pane.view.clearSelection() }
+        shown?.select(row: row, columns: columns)
+    }
+
+    func scrollToVisible(row: Int, isOld: Bool, columns: Range<Int>) {
+        guard let layoutState, let item = unfold(row), let pane = pane(showingOld: isOld), let clip = pane.enclosingScrollView?.contentView else { return }
+        let height = layoutState.metrics.lineHeight
+        let y = CGFloat(item) * height
+        // Away from the edges, so there is something to read around it.
+        if y < clip.bounds.minY + height || y + height > clip.bounds.maxY - height {
+            scroll(toY: max(0, y - (clip.bounds.height / 3).rounded()))
+        }
+        if let rect = pane.rect(row: row, columns: columns) { pane.scrollToVisible(rect.insetBy(dx: -DiffLineRenderer.textInset, dy: 0)) }
+    }
+
+    func showFindMatches(_ matches: [DiffFindText.Line: [Range<Int>]]) {
+        for pane in panes {
+            pane.view.findMatches = Dictionary(
+                matches.lazy.filter { self.pane(showingOld: $0.key.isOld) === pane.view }.map { (DiffPaneView.FindLine(row: $0.key.row, isOld: $0.key.isOld), $0.value) }
+            ) { first, _ in first }
+        }
+    }
+
+    var findBarView: NSView? {
+        willSet { findBarView?.removeFromSuperview() }
+        didSet { findBarViewDidChangeHeight() }
+    }
+
+    var isFindBarVisible = false {
+        didSet {
+            guard isFindBarVisible != oldValue else { return }
+            if let findBarView {
+                if isFindBarVisible {
+                    addSubview(findBarView)
+                } else {
+                    // Closing the bar gives the keys back to the diff.
+                    if (window?.firstResponder as? NSView)?.isDescendant(of: findBarView) == true { window?.makeFirstResponder(panes.last?.view) }
+                    findBarView.removeFromSuperview()
+                }
+            }
+            findBarViewDidChangeHeight()
+        }
+    }
+
+    func findBarViewDidChangeHeight() {
+        needsLayout = true
+    }
+
     private func refreshPanes() {
+        if usesFinder { finder.linesMoved() }
         for pane in panes {
             pane.view.updateSize()
             pane.view.needsDisplay = true
@@ -256,6 +467,12 @@ final class DiffContainerView: NSView {
 
     override func layout() {
         super.layout()
+        var top: CGFloat = 0
+        if isFindBarVisible, let findBarView {
+            top = findBarView.frame.height
+            findBarView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: top)
+        }
+        let height = max(0, bounds.height - top)
         let columns: [(CGFloat, CGFloat)]
         if panes.count == 2 {
             let left = (bounds.width / 2).rounded(.down)
@@ -265,13 +482,20 @@ final class DiffContainerView: NSView {
         }
         for (pane, (x, width)) in zip(panes, columns) {
             let gutterWidth = pane.gutter.thickness
-            pane.gutter.frame = NSRect(x: x, y: 0, width: gutterWidth, height: bounds.height)
-            pane.scrollView.frame = NSRect(x: x + gutterWidth, y: 0, width: max(0, width - gutterWidth), height: bounds.height)
+            pane.gutter.frame = NSRect(x: x, y: top, width: gutterWidth, height: height)
+            pane.scrollView.frame = NSRect(x: x + gutterWidth, y: top, width: max(0, width - gutterWidth), height: height)
             pane.view.updateSize()
         }
+        if usesFinder { finder.linesMoved() }
+        // SwiftUI can lay a new view out before it has a size.
+        guard height > 0 else { return }
         if let place = pendingPlace {
             pendingPlace = nil
             restore(place)
+        }
+        if let pendingRow {
+            self.pendingRow = nil
+            reveal(pendingRow.row, isOld: pendingRow.isOld)
         }
     }
 
@@ -285,12 +509,13 @@ final class DiffContainerView: NSView {
     /// across without scrolling each half separately.
     @objc private func clipViewScrolled(_ notification: Notification) {
         guard let source = notification.object as? NSClipView else { return }
+        if usesFinder { finder.linesMoved() }
         for pane in panes where pane.scrollView.contentView === source {
             pane.gutter.needsDisplay = true
             // Scrolling under a resting mouse sends no mouseMoved, so the add button would stay on the old row.
             if pane.gutter.hoveredItem != nil, let window {
                 let point = pane.view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                pane.view.onHover?(pane.view.visibleRect.contains(point) ? Int(point.y / EditorTheme.lineHeight) : nil)
+                pane.view.onHover?(pane.view.visibleRect.contains(point) ? Int(point.y / pane.view.metrics.lineHeight) : nil)
             }
         }
         guard !isSyncing else { return }
@@ -311,7 +536,10 @@ final class DiffContainerView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil { commentEditor?.dismiss() }
+        guard newWindow == nil else { return }
+        commentEditor?.dismiss()
+        // Takes the mark on the current hit along, and stops a search that is still running.
+        if isFindBarVisible { performFind(.hideFindInterface) }
     }
 
     // MARK: Comments
@@ -356,7 +584,7 @@ final class DiffContainerView: NSView {
     }
 
     private func editComment(at item: Int, in gutter: DiffGutterView, role: DiffPaneRole) {
-        guard let commenting, let (anchor, text) = commentAnchor(at: item, role: role) else { return }
+        guard let commenting, let document = layoutState?.document, let (anchor, text) = commentAnchor(at: item, role: role) else { return }
         let existing = commenting.comments.first { $0.anchor == anchor }
         let store = commenting.store
         let root = commenting.root
@@ -365,12 +593,16 @@ final class DiffContainerView: NSView {
             title: String(localized: "Comment on \(Self.lineDescription(anchor))"),
             code: existing?.lineText ?? text,
             body: existing?.body
-        ) { outcome in
+        ) { [weak self] outcome in
             switch (outcome, existing) {
             case (.save(let body), let existing?):
                 store.update(existing.id, body: body, in: root)
             case (.save(let body), nil):
-                store.add(ReviewComment(path: commenting.path, staged: commenting.staged, side: anchor.side, line: anchor.line, lineText: text, body: body), in: root)
+                var comment = ReviewComment(path: commenting.path, staged: commenting.staged, side: anchor.side, line: anchor.line, lineText: text, body: body)
+                comment.lineIsUnique = DiffCommentAnchoring.onlyLine(reading: text, on: anchor.side, in: document) == anchor.line
+                store.add(comment, in: root)
+                // The agent may have moved the line while the comment was being written.
+                if let current = self?.layoutState?.document { store.follow(current, path: comment.path, staged: comment.staged, in: root) }
             case (.delete, let existing?):
                 store.remove(existing.id, in: root)
             case (.delete, nil):
@@ -401,6 +633,34 @@ final class DiffContainerView: NSView {
 #Preview("Review Comments") {
     DiffPreview(PreviewSamples.mixed, commenting: PreviewSamples.commenting(PreviewSamples.comments(3)))
         .frame(width: 900, height: 480)
+}
+
+#Preview("Find") {
+    FindPreview()
+        .frame(width: 900, height: 480)
+}
+
+/// Marks the hits itself. Typing into the bar would replace what the user last searched for in every app.
+private struct FindPreview: NSViewRepresentable {
+    func makeNSView(context: Context) -> DiffContainerView {
+        let view = DiffContainerView()
+        let document = DiffDocument(diff: PreviewSamples.mixed)
+        view.configure(document: document, version: 1, presentation: .sideBySide, showsAllLines: false, highlights: nil)
+        let text = DiffFindText(rows: document.sideBySide, document: document)
+        var matches: [DiffFindText.Line: [Range<Int>]] = [:]
+        for line in text.lines {
+            let code = (text.string as NSString).substring(with: NSRange(location: line.start, length: line.length)) as NSString
+            let range = code.range(of: "items")
+            if range.length > 0 { matches[line] = [range.location..<NSMaxRange(range)] }
+        }
+        DispatchQueue.main.async {
+            view.performFind(.showFindInterface)
+            view.showFindMatches(matches)
+        }
+        return view
+    }
+
+    func updateNSView(_ view: DiffContainerView, context: Context) {}
 }
 
 #Preview("Additions Only") {

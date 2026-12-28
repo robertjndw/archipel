@@ -1,5 +1,6 @@
 #if DEBUG
 import GitKit
+import RemoteFolderKit
 import SwiftUI
 
 /// Sample data for the EditorUI previews. Every path points into a folder that does not exist, and
@@ -7,6 +8,7 @@ import SwiftUI
 @MainActor
 enum PreviewSamples {
     static let root = URL(filePath: "/tmp/archipel-preview/repo", directoryHint: .isDirectory)
+    static let remoteRoot = RemotePath(machine: UUID(), absolutePath: "/home/me/repo")!.url(isDirectory: true)
 
     static func url(_ path: String) -> URL {
         root.appending(path: path)
@@ -213,7 +215,7 @@ enum PreviewSamples {
     }
 
     static func review(comments: Int, targets: Int = 1) -> DiffReview {
-        DiffReview(store: Self.comments(comments), targets: Array(Self.targets.prefix(targets)), onSend: { _ in })
+        DiffReview(store: Self.comments(comments), targets: Array(Self.targets.prefix(targets)), onSend: { _ in }, onOpen: { _ in })
     }
 
     static func commenting(_ store: ReviewCommentStore, path: String = mixedPath, staged: Bool = false) -> DiffCommentContext {
@@ -279,6 +281,16 @@ enum PreviewSamples {
         > Sessions keep running when you switch islands.
 
         See [the docs](https://example.invalid/docs) for more.
+
+        """
+
+    static let longMarkdownSource = """
+        # Plan
+
+        The session store keeps every open session in memory and writes the whole list whenever one of them changes. With a few hundred archived worktrees that is a megabyte of JSON for a renamed tab, so each worktree gets a file of its own.
+
+        - Read the old file once, split it, and leave it in place until the new files have been written and read back.
+        - Write at most every two seconds.
 
         """
 

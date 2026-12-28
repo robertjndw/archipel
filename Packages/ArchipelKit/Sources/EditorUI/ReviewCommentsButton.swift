@@ -6,6 +6,31 @@ struct DiffReview {
     let store: ReviewCommentStore
     let targets: [ReviewTarget]
     let onSend: (ReviewTarget.ID) -> Void
+    /// Shows a comment's line. Nil when the host has no way to.
+    var onOpen: ((ReviewComment) -> Void)?
+}
+
+/// The worktree's pending comments for a place other than a diff. They outlive the diffs they were
+/// made in, whose tabs get closed and whose files get committed, and would otherwise be out of reach.
+/// Shows nothing while there are none.
+public struct ReviewCommentsMenu: View {
+    private let root: URL
+    private let review: DiffReview
+
+    public init(
+        root: URL,
+        comments: ReviewCommentStore,
+        targets: [ReviewTarget],
+        onSend: @escaping (ReviewTarget.ID) -> Void,
+        onOpen: @escaping (ReviewComment) -> Void
+    ) {
+        self.root = root
+        review = DiffReview(store: comments, targets: targets, onSend: onSend, onOpen: onOpen)
+    }
+
+    public var body: some View {
+        ReviewCommentsButton(root: root, review: review)
+    }
 }
 
 /// The diff header's count of the worktree's comments, opening the list of them and the send control.
@@ -112,16 +137,22 @@ private struct ReviewCommentsList: View {
 
     private func row(_ comment: ReviewComment) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: location(comment))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                Text(verbatim: comment.body)
-                    .lineLimit(4)
+            if let open = review.onOpen {
+                Button {
+                    dismiss()
+                    open(comment)
+                } label: {
+                    summary(comment)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help("Show the line")
+            } else {
+                summary(comment)
                     .textSelection(.enabled)
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
             Button("Delete Comment", systemImage: "trash") {
                 review.store.remove(comment.id, in: root)
             }
@@ -129,6 +160,27 @@ private struct ReviewCommentsList: View {
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
             .help("Delete Comment")
+        }
+    }
+
+    private func summary(_ comment: ReviewComment) -> some View {
+        let code = comment.lineText.trimmingCharacters(in: .whitespaces)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: location(comment))
+                    .monospacedDigit()
+                    .layoutPriority(1)
+                if !code.isEmpty {
+                    Text(verbatim: code)
+                        .fontDesign(.monospaced)
+                        .truncationMode(.tail)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            Text(verbatim: comment.body)
+                .lineLimit(4)
         }
     }
 

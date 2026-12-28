@@ -60,7 +60,8 @@ private struct FileEditorContent: View {
                             message: error,
                             isUnconfirmed: buffer.isSaveUnconfirmed,
                             // A failed attempt shows its own error in this bar.
-                            saveAsUTF8: buffer.saveFailedOnEncoding ? { try? buffer.saveAsUTF8() } : nil
+                            saveAsUTF8: buffer.saveFailedOnEncoding ? { try? buffer.saveAsUTF8() } : nil,
+                            overwrite: buffer.saveFailedOnReadOnly ? { try? buffer.save(overwritingReadOnly: true) } : nil
                         ) { buffer.saveError = nil }
                         Divider()
                     }
@@ -252,6 +253,7 @@ private struct SaveErrorBar: View {
     /// The save may have worked, so the bar must not say that it didn't.
     var isUnconfirmed = false
     var saveAsUTF8: (() -> Void)?
+    var overwrite: (() -> Void)?
     let dismiss: () -> Void
 
     var body: some View {
@@ -264,6 +266,11 @@ private struct SaveErrorBar: View {
                     .buttonStyle(.glass)
                     .help("Save the file in UTF-8, which can hold every character")
             }
+            if let overwrite {
+                Button("Overwrite", action: overwrite)
+                    .buttonStyle(.glass)
+                    .help("Save anyway and keep the file read-only")
+            }
             Button("Dismiss", systemImage: "xmark", action: dismiss)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
@@ -272,7 +279,7 @@ private struct SaveErrorBar: View {
     }
 }
 
-private struct InlineBar<Message: View, Actions: View>: View {
+struct InlineBar<Message: View, Actions: View>: View {
     let systemImage: String
     let tint: Color
     /// Each change wiggles the symbol once.
@@ -354,6 +361,25 @@ private func previewEditor(_ buffer: TextBuffer) -> some View {
         edit: "// TODO: pause animation\n",
         saveError: "You don't have permission to save the file \u{201C}ActivityBadge.swift\u{201D} in the folder \u{201C}Sources\u{201D}."
     ))
+}
+
+#Preview("Read-Only") {
+    previewEditor(.previewSample(
+        url: sampleURL,
+        text: PreviewSamples.swiftSource,
+        edit: "// TODO: pause animation\n",
+        saveError: "ActivityBadge.swift is read-only.",
+        saveFailedOnReadOnly: true
+    ))
+}
+
+#Preview("Zoomed") {
+    previewEditor(.previewSample(url: sampleURL, text: PreviewSamples.swiftSource))
+        .environment(\.contentZoom, 1.5)
+}
+
+#Preview("Long Lines in Markdown") {
+    previewEditor(.previewSample(url: PreviewSamples.url("PLAN.md"), text: PreviewSamples.longMarkdownSource))
 }
 
 #Preview("Save Not Confirmed") {
