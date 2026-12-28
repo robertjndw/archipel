@@ -70,6 +70,8 @@ public enum AttemptFailure: Codable, Equatable, Hashable, Sendable {
     case cancelled
     case timedOut
     case signInRequired
+    /// The worker finished, but git refused to record what it did.
+    case checkpointRejected(String)
 
     private enum CodingKeys: String, CodingKey { case kind, message }
 
@@ -86,6 +88,7 @@ public enum AttemptFailure: Codable, Equatable, Hashable, Sendable {
         case "cancelled": self = .cancelled
         case "timedOut": self = .timedOut
         case "signInRequired": self = .signInRequired
+        case "checkpointRejected": self = .checkpointRejected(message)
         // A failure is still a failure: this keeps the attempt counted as failed and keeps the
         // original kind in view, rather than turning it into a success or dropping it.
         default: self = .turnFailed("Unknown failure: \(kind)")
@@ -107,6 +110,9 @@ public enum AttemptFailure: Codable, Equatable, Hashable, Sendable {
         case .cancelled: try c.encode("cancelled", forKey: .kind)
         case .timedOut: try c.encode("timedOut", forKey: .kind)
         case .signInRequired: try c.encode("signInRequired", forKey: .kind)
+        case .checkpointRejected(let message):
+            try c.encode("checkpointRejected", forKey: .kind)
+            try c.encode(message, forKey: .message)
         }
     }
 }

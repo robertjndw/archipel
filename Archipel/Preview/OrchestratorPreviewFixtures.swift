@@ -12,6 +12,7 @@ enum OrchestratorPreviews {
     static let schemaSessionID = UUID(uuidString: "00000000-0000-0000-0000-0000000E0201")!
     static let migrationSessionID = UUID(uuidString: "00000000-0000-0000-0000-0000000E0202")!
     static let fixSessionID = UUID(uuidString: "00000000-0000-0000-0000-0000000E0203")!
+    static let replaySessionID = UUID(uuidString: "00000000-0000-0000-0000-0000000E0204")!
     static let reviewSessionID = UUID(uuidString: "00000000-0000-0000-0000-0000000E0301")!
     static let secondReviewSessionID = UUID(uuidString: "00000000-0000-0000-0000-0000000E0302")!
 
@@ -239,6 +240,16 @@ extension OrchestratorRun {
             case .finished:
                 plan = P.withStatuses(["T4": .done, "T5": .done], in: plan)
                 run.finishedAt = P.start.addingTimeInterval(94 * 60)
+                run.counters.reportedCost = 6.42
+                run.counters.costCurrency = "USD"
+                plan.milestones[1].tasks.append(PlanTask(id: "T8", title: "Cache the server's answers", status: .dropped))
+                run.attempts.append(P.attempt("T8", session: P.replaySessionID, minutes: 60, handoff: P.failingHandoff))
+                run.agentSessions.append(P.session(P.replaySessionID, .worker, task: "T8", minutes: 60, ended: 66))
+                run.agentSessions[run.agentSessions.count - 1].isReady = true
+                run.notes = [
+                    RunNote(date: P.start.addingTimeInterval(17 * 60), message: "Claude Code doesn't offer the model \"opus-9\", so it uses Sonnet.", taskID: "T2"),
+                    RunNote(date: P.start.addingTimeInterval(24 * 60), message: "Queue writes made offline was retried in a fresh session. The agent process exited.", taskID: "T2"),
+                ]
                 run.reviews.append(ReviewRound(milestoneID: nil, round: 1, sessionID: P.secondReviewSessionID, verdict: .pass, summary: "Ready to commit."))
             case .stopped:
                 plan = P.withStatuses(["T4": .interrupted], in: plan)

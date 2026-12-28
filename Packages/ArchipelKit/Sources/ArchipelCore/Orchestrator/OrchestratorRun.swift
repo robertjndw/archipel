@@ -47,6 +47,9 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
     /// The folder the run works in. Kept with the run so that what it left there, its snapshot
     /// refs, can be removed once the run itself is, when no tab says where that was any more.
     public var workspaceRoot: URL?
+    /// The branch the run started on. Nil before its base checkpoint, for a worktree that was on no
+    /// branch, and for a run from before this was kept; such a run is not held to any.
+    public var branch: String?
 
     public init(
         formatVersion: Int = OrchestratorRun.baseFormatVersion,
@@ -72,7 +75,8 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         draftEdited: Bool = false,
         newerProposalAvailable: Bool = false,
         pendingCheckpoint: PendingCheckpoint? = nil,
-        workspaceRoot: URL? = nil
+        workspaceRoot: URL? = nil,
+        branch: String? = nil
     ) {
         self.formatVersion = formatVersion
         self.id = id
@@ -98,6 +102,7 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         self.newerProposalAvailable = newerProposalAvailable
         self.pendingCheckpoint = pendingCheckpoint
         self.workspaceRoot = workspaceRoot
+        self.branch = branch
     }
 
     public init(from decoder: any Decoder) throws {
@@ -126,6 +131,7 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         newerProposalAvailable = try c.decodeIfPresent(Bool.self, forKey: .newerProposalAvailable) ?? false
         pendingCheckpoint = try c.decodeIfPresent(PendingCheckpoint.self, forKey: .pendingCheckpoint)
         workspaceRoot = try c.decodeIfPresent(URL.self, forKey: .workspaceRoot)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
     }
 
     private static let maxTitleLength = 60
@@ -154,6 +160,41 @@ public struct OrchestratorRun: Codable, Equatable, Identifiable, Sendable {
         case .completed, .stopped: false
         default: true
         }
+    }
+
+    /// When the first agent went to work. `createdAt` is when the empty tab was opened.
+    public var startedAt: Date {
+        agentSessions.map(\.startedAt).min() ?? createdAt
+    }
+
+    /// The user paused, and a turn that was under way still goes on to its end.
+    public var isPausing: Bool {
+        hold == .userPaused && agentSessions.contains { $0.endedAt == nil && $0.awaitingReply }
+    }
+
+    /// Whether the planner can be asked for a revision now: the plan executes and nothing is at work on it.
+    public var canRevisePlan: Bool {
+        phase == .executing && RunScheduler.runningTaskIDs(plan).isEmpty && pendingCheckpoint == nil
+    }
+
+    /// Whether a worker can be sent back to a task that git refused to commit.
+    public var canFixCheckpoint: Bool {
+        guard case .checkpointFailed(let taskID, _) = hold, settings.checkpointMode == .commits,
+              pendingCheckpoint?.taskID == taskID, let task = plan.task(id: taskID)
+        else { return false }
+        return task.status != .dropped && attempts.contains { $0.taskID == taskID }
+    }
+
+    /// Write tasks a revision dropped after an agent had worked on them. What that agent changed is
+    /// still in the worktree, though no task says so.
+    public var droppedTasksThatRan: [PlanTask] {
+        plan.allTasks.filter { task in
+            task.status == .dropped && task.kind == .write && attempts.contains { $0.taskID == task.id && ranAgent($0) }
+        }
+    }
+
+    func ranAgent(_ attempt: TaskAttempt) -> Bool {
+        agentSession(attempt.sessionID)?.isReady == true
     }
 
     public func attempts(for taskID: String) -> [TaskAttempt] {

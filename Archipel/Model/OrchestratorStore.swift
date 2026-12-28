@@ -20,6 +20,8 @@ final class OrchestratorViewState {
     var listWidth: CGFloat = 264
     /// The goal field takes the cursor whenever this changes.
     private(set) var goalFocusRequests = 0
+    /// The sheet that asks what the planner should change is open.
+    var asksForChanges = false
     /// The hold `present(_:)` saw last. Kept here and not in the view, so coming back to the tab
     /// does not count as the hold arriving again.
     @ObservationIgnored private var presentedHold: RunHold?

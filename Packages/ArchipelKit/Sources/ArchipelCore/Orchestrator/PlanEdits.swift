@@ -1,7 +1,8 @@
 import Foundation
 
-/// What the user can do to a draft plan before approving it. Each edit leaves a valid plan valid:
-/// the only structural change, deleting a task, also removes every dependency on it.
+/// What the user can do to a draft plan before approving it. Deleting a task also removes every
+/// dependency on it. A milestone that loses its last task stays, so tasks can be added back to it;
+/// approving the plan leaves it out.
 public enum PlanEdits {
     public static func renameTask(_ id: String, to title: String, in plan: inout Plan) {
         updateTask(id, in: &plan) { $0.title = title }

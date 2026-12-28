@@ -111,7 +111,9 @@ public enum RuntimeEvent: Sendable {
     case activity(sessionID: UUID)
     case agentSessionIDConfirmed(sessionID: UUID, id: String)
     case sessionEnded(sessionID: UUID)
-    /// A turn the user started by typing into the session's own composer.
+    /// The user typed into the session's own composer, and the agent is at work on it.
+    case userTurnStarted(sessionID: UUID)
+    /// Such a turn ended.
     case userTurnFinished(sessionID: UUID, result: TurnResult)
 }
 
@@ -133,10 +135,13 @@ public enum RunRuntimeError: Error, Equatable, Sendable {
 
 public protocol RunWorkspace: Sendable {
     var root: URL { get }
-    func branch() async -> String?
+    /// The branch the worktree is on, nil when it is on none. Throws when that can't be told.
+    func branch() async throws -> String?
     /// A SHA naming the working tree's current state, recorded per the run's checkpoint mode. When the
     /// calling task is cancelled nobody wants it any more, and nothing should be started for it.
     func checkpoint(mode: CheckpointMode, runID: UUID, index: Int, message: String) async throws -> String
+    /// The files that differ between two checkpoints, nil when that can't be told.
+    func changedFiles(from: String, to: String) async -> [String]?
     /// Whether the machine the worktree is on can be reached, now and with every change. Nil for this Mac.
     func reachability() -> AsyncStream<Bool>?
     /// For a worktree on another machine, where the root and then each of `paths` lead there, as
@@ -145,6 +150,7 @@ public protocol RunWorkspace: Sendable {
 }
 
 extension RunWorkspace {
+    public func changedFiles(from: String, to: String) async -> [String]? { nil }
     public func reachability() -> AsyncStream<Bool>? { nil }
     public func places(of paths: [String]) async -> [[String]?] { [] }
 }

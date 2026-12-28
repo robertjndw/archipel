@@ -17,9 +17,11 @@ public enum RunAttentionState: Equatable, Sendable {
 /// unread mark and its rules stay in one place.
 public enum RunAttention {
     /// `pendingPermission` is what the oldest unanswered permission request wants to do, and
-    /// `pendingQuestion` what the oldest question an agent asked in its chat says.
+    /// `pendingQuestion` what the oldest question an agent asked in its chat says. `userTurns` are
+    /// the sessions at work on something the user typed, which the run itself does not record.
     public static func state(
-        of run: OrchestratorRun, pendingPermission: String?, pendingQuestion: String? = nil, persistenceFailed: Bool = false
+        of run: OrchestratorRun, pendingPermission: String?, pendingQuestion: String? = nil, persistenceFailed: Bool = false,
+        userTurns: Set<UUID> = []
     ) -> RunAttentionState {
         if persistenceFailed { return .waiting(.question, String(localized: "This run couldn't be saved, so it has stopped.")) }
         switch run.phase {
@@ -35,11 +37,16 @@ public enum RunAttention {
         if let pendingPermission { return .waiting(.permission, pendingPermission) }
         // A question holds its agent's turn the same way, until it is answered in the chat.
         if let pendingQuestion { return .waiting(.question, pendingQuestion) }
-        if let hold = run.hold { return state(for: hold, in: run) }
+        if run.hold != nil {
+            guard let hold = run.openHold(userTurns: userTurns), !run.isPausing else { return .working }
+            let state = state(for: hold, in: run)
+            // A paused run is quiet, but a chat of it that the user typed into is not.
+            return state == .idle && !userTurns.isEmpty ? .working : state
+        }
         switch run.phase {
         case .planning:
             guard let planner = run.agentSessions.last(where: { $0.role == .planner }) else { return .idle }
-            return isWorking(planner) ? .working : .replied(nil)
+            return isWorking(planner) || userTurns.contains(planner.id) ? .working : .replied(nil)
         case .awaitingPlanApproval:
             let count = run.plan.allTasks.count
             return .waiting(.question, String(localized: "Plan ready: \(count) \(count == 1 ? String(localized: "task") : String(localized: "tasks"))"))
@@ -96,6 +103,26 @@ public enum RunAttention {
     }
 }
 
+extension OrchestratorRun {
+    /// The hold as far as it still asks something of the user. Nil while the agent is at work on
+    /// their answer: the run holds until that turn has ended, but not for them.
+    public func openHold(userTurns: Set<UUID>) -> RunHold? {
+        guard let hold else { return nil }
+        let answeredIn: UUID? = switch hold {
+        case .blocker(let taskID, _): attempts.last { $0.taskID == taskID }?.sessionID
+        case .plannerNeedsUser: agentSessions.last { $0.role == .planner && $0.endedAt == nil }?.id
+        default: nil
+        }
+        guard let answeredIn, isAnswering(answeredIn, userTurns: userTurns) else { return hold }
+        return nil
+    }
+
+    /// The engine's own turn counts as well: a reply it could not read is sent back once more.
+    func isAnswering(_ session: UUID, userTurns: Set<UUID>) -> Bool {
+        userTurns.contains(session) || agentSession(session)?.awaitingReply == true
+    }
+}
+
 extension RunHold {
     /// What the run is held for, in a sentence or two. The run's own bar and everything that
     /// announces the run outside its tab say the same thing.
@@ -138,6 +165,10 @@ extension RunHold {
             return String(localized: "The \(agent)'s agent isn't available.")
         case .plannerNeedsUser(let question):
             return question.isEmpty ? String(localized: "The planner has a question for you.") : String(localized: "The planner asks: \(question)")
+        case .branchChanged(let expected, let current):
+            return current.isEmpty
+                ? String(localized: "This run works on \(expected), but the worktree isn't on a branch now.")
+                : String(localized: "This run works on \(expected), but the worktree is on \(current) now.")
         }
     }
 }

@@ -176,7 +176,8 @@ public struct RunLimits: Codable, Equatable, Hashable, Sendable {
     public static func defaults(for effort: RunEffort) -> RunLimits {
         var limits = RunLimits()
         switch effort {
-        case .economy: limits.reviewRounds = 1
+        // Never one: what the first round finds would then stop the run before anything was fixed.
+        case .economy: limits.reviewRounds = 2
         case .balanced: limits.reviewRounds = 2
         case .thorough: limits.reviewRounds = 3
         }

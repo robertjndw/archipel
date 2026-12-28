@@ -94,6 +94,17 @@ final class GitCheckpointTests {
         #expect(try await git("rev-list", "--count", "HEAD") == "1")
     }
 
+    @Test func theFilesBetweenCheckpointsAreWhatATaskChanged() async throws {
+        let start = try await client.snapshotCheckpoint(ref: GitClient.checkpointRef(runID: runID, index: 0), message: "start", in: repo)
+        // Nothing to commit names an older commit, which must not count as this task's.
+        let unchanged = try await client.commitCheckpoint(message: "nothing", in: repo)
+        #expect(try await client.changedFiles(from: start, to: unchanged, in: repo) == [])
+        try write("two\n", to: "tracked.txt")
+        try write("new\n", to: "a new file.txt")
+        let commit = try await client.commitCheckpoint(message: "T1", in: repo)
+        #expect(try await client.changedFiles(from: start, to: commit, in: repo).sorted() == ["a new file.txt", "tracked.txt"])
+    }
+
     @Test func aRejectingHookFailsTheCommitCheckpointWithItsMessage() async throws {
         let hook = repo.appending(path: ".git/hooks/pre-commit")
         try "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)

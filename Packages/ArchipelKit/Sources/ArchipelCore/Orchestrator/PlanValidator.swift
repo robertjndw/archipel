@@ -1,8 +1,9 @@
 import Foundation
 
 public enum PlanValidator {
-    /// Every problem, as sentences an agent can act on. Empty means valid.
-    public static func problems(in plan: Plan, limits: RunLimits) -> [String] {
+    /// Every problem, as sentences an agent can act on. Empty means valid. `name` is what a task is
+    /// called in them: an agent knows it by its id, which the user never sees.
+    public static func problems(in plan: Plan, limits: RunLimits, name: (PlanTask) -> String = { "Task \($0.id)" }) -> [String] {
         var problems: [String] = []
         let tasks = plan.allTasks
 
@@ -49,10 +50,10 @@ public enum PlanValidator {
 
         for (mIndex, milestone) in plan.milestones.enumerated() {
             for task in milestone.tasks where !task.id.isEmpty {
-                if task.title.isEmpty { problems.append("Task \(task.id) has no title.") }
-                if task.instructions.isEmpty { problems.append("Task \(task.id) has no instructions.") }
+                if task.title.isEmpty { problems.append("\(name(task)) has no title.") }
+                if task.instructions.isEmpty { problems.append("\(name(task)) has no instructions.") }
                 if task.acceptanceChecks.isEmpty {
-                    problems.append("Task \(task.id) has no acceptance checks. Add at least one runnable command or observable fact.")
+                    problems.append("\(name(task)) has no acceptance checks. Add at least one runnable command or observable fact.")
                 }
                 for dependency in task.dependsOn {
                     if dependency == task.id {

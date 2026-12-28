@@ -1254,6 +1254,7 @@ final class CommandPaletteModel {
         if work.agents > 0 {
             parts.append(work.agents == 1 ? String(localized: "an agent is working here") : String(localized: "\(work.agents) agents are working here"))
         }
+        if work.restingRuns > 0 { parts.append(String(localized: "an unfinished run works on this branch")) }
         if !work.commands.isEmpty {
             let names = work.commands.formatted(.list(type: .and))
             parts.append(work.commands.count == 1 ? String(localized: "\(names) is running here") : String(localized: "\(names) are running here"))

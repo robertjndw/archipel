@@ -1590,7 +1590,7 @@ final class AppModel {
         var removal = workspace.removal(ofWorktree: id)
         // The status poll drops comments of worktrees that are gone; undo has to bring them back.
         let comments = reviewComments.comments(in: worktree.path)
-        if isGone || (deleteFolder && !folderExists) { await stopRuns(in: worktree) }
+        if isGone || (deleteFolder && !folderExists) { await suspendRuns(in: worktree) }
         if isGone {
             // git still lists the worktree, and its branch counts as checked out there, so it could
             // not be used anywhere else. Asked whatever `deleteFolder` says, since there is no folder
@@ -1605,7 +1605,7 @@ final class AppModel {
             try await git.removeWorktree(
                 repository: project.folderURL, path: worktree.path, force: force, includingSubmodules: includingSubmodules,
                 endSessions: {
-                    await stopRuns(in: worktree)
+                    await suspendRuns(in: worktree)
                     removal = workspace.removal(ofWorktree: id)
                     state?.holdReads()
                     removingWorktreePaths.insert(key)
@@ -1624,6 +1624,7 @@ final class AppModel {
                 }
             )
         }
+        if isGone || deleteFolder { await removeSnapshots(ofRuns: worktree.orchestratorRunIDs, in: project.folderURL) }
         // Edits to files that no longer exist cannot be saved anywhere. Kept, they would make every
         // Save All fail and hold up quitting with a prompt nothing can satisfy. Forgotten rather
         // than closed, because a file opened under two paths (`CLAUDE.md` linking to `AGENTS.md`)

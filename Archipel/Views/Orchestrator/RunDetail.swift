@@ -8,7 +8,10 @@ struct RunDetail: View {
     let runtime: ChatRunRuntime
     let viewState: OrchestratorViewState
     let run: OrchestratorRun
+    /// The run's hold unless the agent is at work on the user's answer to it.
+    let hold: RunHold?
     let outline: RunOutline
+    let planProblems: [String]
     let selection: RunItemID
     let worktreeID: Worktree.ID
     let worktreeRoot: URL
@@ -16,6 +19,10 @@ struct RunDetail: View {
     /// Rows other than this one with a permission request that no hold already names.
     let waitingForPermission: [RunItemID]
     let select: (RunItemID) -> Void
+
+    /// Optional, so the previews can go without one.
+    @Environment(WindowModel.self) private var window: WindowModel?
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         let viewState = viewState
@@ -28,8 +35,13 @@ struct RunDetail: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 RunBars(
                     engine: engine,
-                    hold: run.hold,
+                    hold: hold,
                     phase: run.phase,
+                    isPausing: run.isPausing,
+                    recordsCommits: run.settings.checkpointMode == .commits,
+                    canFixCheckpoint: run.canFixCheckpoint,
+                    canRevisePlan: run.canRevisePlan,
+                    planProblems: planProblems,
                     draftEdited: run.draftEdited,
                     newerProposalAvailable: run.newerProposalAvailable,
                     persistenceError: engine.persistenceError,
@@ -40,6 +52,8 @@ struct RunDetail: View {
                     selection: selection,
                     shownTranscript: shownTranscript,
                     select: select,
+                    requestChanges: { viewState.asksForChanges = true },
+                    switchBack: { branch in switchBack(to: branch) },
                     showTranscript: { item in
                         select(item)
                         viewState.showTranscript(of: item)
@@ -54,6 +68,19 @@ struct RunDetail: View {
             // A question is answered in the chat, so a hold that asks one opens it, once: what the
             // user picks after that stands, also across switching tabs.
             .onChange(of: run.hold, initial: true) { _, hold in viewState.present(hold) }
+    }
+
+    private func switchBack(to branch: String) {
+        let (model, engine, worktreeID) = (model, engine, worktreeID)
+        let window = window ?? model.activeWindow
+        Task {
+            switch await model.attemptBranchSwitch(of: worktreeID, to: .local(branch), askingIn: window) {
+            case .switched: engine.resume()
+            case .refused(let message): model.reportBranchSwitchRefusal(message)
+            // The bar stays, and Resume or Switch Back goes on once the question is answered.
+            case .awaitingRelease, .cancelled: break
+            }
+        }
     }
 
     /// The row whose conversation the detail shows, for a bar that would otherwise lead there.
@@ -74,7 +101,7 @@ struct RunDetail: View {
     @ViewBuilder
     private var content: some View {
         if !run.hasStarted {
-            RunGoalView(engine: engine, viewState: viewState, settings: run.settings, isFocused: isFocused)
+            RunGoalView(engine: engine, viewState: viewState, settings: run.settings, isFocused: isFocused, sharesWorktree: model.sharesWorktree(run: run.id))
         } else {
             switch selection {
             case .planner:

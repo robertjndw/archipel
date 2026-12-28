@@ -146,15 +146,39 @@ extension AppModel {
         await OrphanedRuns.remove(from: store, keeping: kept, writtenBefore: cutoff, in: place, git: git)
     }
 
-    /// Stops every run of `worktree` and waits for their agents to be gone. Their snapshots are
-    /// removed here, while the folder git is asked through still exists.
-    func stopRuns(in worktree: Worktree) async {
+    /// Ends the agents of `worktree`'s runs and waits for them to be gone, because its folder is
+    /// about to be deleted. The runs themselves are only cut off, as by a quit: archived with the
+    /// worktree, or put back with it when git refuses, they can be resumed.
+    func suspendRuns(in worktree: Worktree) async {
         for id in worktree.orchestratorRunIDs {
             guard let entry = orchestrator.entry(for: id) else { continue }
-            entry.engine.stop()
+            await entry.engine.terminate()
             await entry.runtime.endAll()
-            try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: worktree.path)
+            // Here, while the folder git is asked through still exists. An unfinished run needs its own.
+            if !entry.engine.run.isActive { await removeSnapshots(ofRuns: [id], in: worktree.path) }
         }
+    }
+
+    /// Loads the runs of a worktree again that stayed after `suspendRuns`.
+    func reviveRuns(in worktreeID: Worktree.ID) {
+        guard let worktree = workspace.worktree(id: worktreeID) else { return }
+        for id in worktree.orchestratorRunIDs {
+            // The run that takes its place starts from nothing to say, so this one's last word must go.
+            if let entry = orchestrator.entry(for: id) { report(.idle, of: id, entry: entry) }
+            orchestrator.release(id)
+        }
+        loadOrchestratorRuns()
+    }
+
+    /// `folder` is any checkout of the repository; the snapshots of all its worktrees are in one place.
+    func removeSnapshots(ofRuns ids: [UUID], in folder: URL) async {
+        for id in ids { try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: folder) }
+    }
+
+    /// Whether anything else is at work in the worktree of a run.
+    func sharesWorktree(run id: UUID) -> Bool {
+        guard let worktree = workspace.worktree(containingRun: id) else { return false }
+        return !idsAtWork(in: [worktree]).subtracting([id]).isEmpty
     }
 
     /// Removes the snapshots of a run that is over and has left the workspace. They hold a copy
@@ -295,23 +319,13 @@ extension AppModel {
     /// What the run has to say right now, read from everything that can change it.
     private func attention(of entry: OrchestratorStore.Entry) -> RunAttentionState {
         let engine = entry.engine
-        let state = RunAttention.state(
+        return RunAttention.state(
             of: engine.run,
             pendingPermission: engine.pendingPermissions.first?.ask.title,
             pendingQuestion: engine.pendingQuestions.first.map { $0.message.isEmpty ? String(localized: "The planner has a question.") : $0.message },
-            persistenceFailed: engine.persistenceError != nil
+            persistenceFailed: engine.persistenceError != nil,
+            userTurns: engine.userTurns
         )
-        // The planner's chat is also typed into by the user, and the run only hears of such a turn
-        // when it ends. While it runs, the chat itself is what knows.
-        switch state {
-        case .replied, .idle:
-            let plannerIsBusy = engine.run.agentSessions.contains { session in
-                session.role == .planner && session.endedAt == nil && entry.runtime.chat(for: session.id)?.isTurnRunning == true
-            }
-            return plannerIsBusy ? .working : state
-        default:
-            return state
-        }
     }
 
     /// Reports the run's attention whenever it changes, for as long as the run is loaded.
@@ -453,7 +467,7 @@ extension OrchestratorTab {
         case .stalled:
             // A quiet agent is still at its turn; the run's bar offers waiting on it.
             return .pause
-        case .userPaused, .interrupted, .limit, .checkpointFailed, .agentUnavailable:
+        case .userPaused, .interrupted, .limit, .checkpointFailed, .agentUnavailable, .branchChanged:
             return .resume
         case .plannerNeedsUser:
             // Answered in the planner's chat. With no chat left to answer in, Resume reopens it.

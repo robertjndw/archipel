@@ -8,12 +8,15 @@ import UISupport
 /// that conversation takes over this place once it is sent.
 struct RunGoalView: View {
     @Environment(AppModel.self) private var model
+    /// Optional, so the previews can go without one.
     @Environment(WindowModel.self) private var window: WindowModel?
     @Environment(\.openSettings) private var openSettings
     let engine: RunEngine
     let viewState: OrchestratorViewState
     let settings: RunSettings
     let isFocused: Bool
+    /// Another agent or run is at work in the same worktree.
+    let sharesWorktree: Bool
 
     @State private var goal = ""
     @State private var textHeight: CGFloat = 0
@@ -48,6 +51,12 @@ struct RunGoalView: View {
             footnote(canStart: canStart)
                 .padding(.top, 12)
                 .frame(maxWidth: 560)
+
+            if sharesWorktree, canStart {
+                sharingNotice
+                    .padding(.top, 20)
+                    .frame(maxWidth: 560)
+            }
 
             // A little more room below than above, like the chat's welcome: the optical middle is
             // above the real one.
@@ -138,6 +147,27 @@ struct RunGoalView: View {
         .disabled(!canStart)
     }
 
+    private var sharingNotice: some View {
+        VStack(spacing: 6) {
+            Label {
+                Text("Another agent is working in this worktree. Both may change the same files.")
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.orange)
+            }
+            .foregroundStyle(.secondary)
+            Button("New Worktree…") {
+                guard let window, window.readyForSheet(), let worktree = model.workspace.worktree(containingRun: engine.run.id) else { return }
+                window.addWorktreeProjectID = model.workspace.project(containingWorktree: worktree.id)?.id
+            }
+            .buttonStyle(.link)
+        }
+        .font(.callout)
+        .accessibilityIdentifier("orchestrator.sharesWorktree")
+    }
+
     @ViewBuilder
     private func footnote(canStart: Bool) -> some View {
         if canStart {
@@ -181,14 +211,21 @@ struct RunGoalView: View {
 
 #if DEBUG
 #Preview("Goal") {
-    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, viewState: OrchestratorViewState(), settings: OrchestratorPreviews.settings, isFocused: true)
+    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, viewState: OrchestratorViewState(), settings: OrchestratorPreviews.settings, isFocused: true, sharesWorktree: false)
+        .environment(AppModel.preview())
+        .frame(width: 760, height: 520)
+        .background(Color(nsColor: .textBackgroundColor))
+}
+
+#Preview("Goal, Shared Worktree") {
+    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, viewState: OrchestratorViewState(), settings: OrchestratorPreviews.settings, isFocused: true, sharesWorktree: true)
         .environment(AppModel.preview())
         .frame(width: 760, height: 520)
         .background(Color(nsColor: .textBackgroundColor))
 }
 
 #Preview("Goal, Dark") {
-    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, viewState: OrchestratorViewState(), settings: OrchestratorPreviews.settings, isFocused: false)
+    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, viewState: OrchestratorViewState(), settings: OrchestratorPreviews.settings, isFocused: false, sharesWorktree: false)
         .environment(AppModel.preview())
         .frame(width: 760, height: 520)
         .background(Color(nsColor: .textBackgroundColor))

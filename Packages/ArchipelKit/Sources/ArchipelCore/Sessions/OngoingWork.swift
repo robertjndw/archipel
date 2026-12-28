@@ -14,11 +14,14 @@ public struct OngoingWork: Equatable, Sendable {
     /// The busy sessions, by title.
     public private(set) var sessions: [(title: String, kind: Kind)] = []
     public private(set) var runs = 0
+    /// Runs with nothing at work: paused, or waiting for the user. Taking their worktree away still
+    /// cuts them short.
+    public private(set) var restingRuns = 0
 
     public init() {}
 
     public static func == (lhs: OngoingWork, rhs: OngoingWork) -> Bool {
-        lhs.runs == rhs.runs && lhs.sessions.elementsEqual(rhs.sessions) { $0 == $1 }
+        lhs.runs == rhs.runs && lhs.restingRuns == rhs.restingRuns && lhs.sessions.elementsEqual(rhs.sessions) { $0 == $1 }
     }
 
     /// - Parameters:
@@ -37,16 +40,18 @@ public struct OngoingWork: Equatable, Sendable {
     }
 
     /// A run counts as one, however many agents it has going: it is one thing to interrupt.
-    public mutating func addRun(isActive: Bool) {
-        if isActive { runs += 1 }
+    public mutating func addRun(isActive: Bool, isAtWork: Bool = true) {
+        guard isActive else { return }
+        if isAtWork { runs += 1 } else { restingRuns += 1 }
     }
 
     public mutating func add(_ other: OngoingWork) {
         sessions += other.sessions
         runs += other.runs
+        restingRuns += other.restingRuns
     }
 
-    public var isEmpty: Bool { sessions.isEmpty && runs == 0 }
+    public var isEmpty: Bool { sessions.isEmpty && runs == 0 && restingRuns == 0 }
 
     public var agents: Int { sessions.count { $0.kind == .agent } + runs }
 

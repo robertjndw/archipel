@@ -310,7 +310,7 @@ extension AppModel {
         }
         // A session still starting may be about to take its first prompt.
         check.busySessions += worktree.sessions.filter { activity(for: $0.id).status == .starting && !activity(for: $0.id).hasWorkInFlight }.map(\.displayTitle)
-        check.activeRuns = work.runs
+        check.activeRuns = work.runs + work.restingRuns
         return check
     }
 

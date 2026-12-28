@@ -56,14 +56,22 @@ public struct RunOutline: Equatable, Sendable {
 
     public var allRows: [Row] { sections.flatMap(\.rows) }
 
-    /// `plannerAsks` is whether the planner has a question open in its chat, which the run
-    /// itself does not record.
-    public init(_ run: OrchestratorRun, plannerAsks: Bool = false) {
+    /// The run itself records none of the rest: `plannerAsks` is whether the planner has a question
+    /// open in its chat, `waiting` the rows with a permission request open, and `userTurns` the
+    /// sessions at work on something the user typed.
+    public init(_ run: OrchestratorRun, plannerAsks: Bool = false, waiting: Set<RunItemID> = [], userTurns: Set<UUID> = []) {
+        let answering = Set(run.plan.allTasks.filter { task in
+            guard task.status == .blocked, let session = run.attempts.last(where: { $0.taskID == task.id })?.sessionID else { return false }
+            return run.isAnswering(session, userTurns: userTurns)
+        }.map(\.id))
+        var run = run
+        run.hold = run.openHold(userTurns: userTurns)
+
         var sections = [Section(id: "planner", rows: [Self.plannerRow(run, asks: plannerAsks)])]
 
         for milestone in run.plan.milestones {
             let tasks = milestone.tasks.filter { $0.status != .dropped }
-            var rows = tasks.map { Self.taskRow($0, hold: run.hold) }
+            var rows = tasks.map { Self.taskRow($0, hold: run.hold, isAnswering: answering.contains($0.id)) }
             let rounds = run.reviews.filter { $0.milestoneID == milestone.id }
             rows += rounds.map { Self.reviewRow($0, latest: $0.round == rounds.map(\.round).max(), run: run) }
             // A revision can drop every task of a milestone. While editing a draft the section stays,
@@ -102,7 +110,27 @@ public struct RunOutline: Equatable, Sendable {
         }
         if !closing.isEmpty { sections.append(Section(id: "closing", title: String(localized: "Wrap-up"), rows: closing)) }
 
+        for s in sections.indices {
+            for r in sections[s].rows.indices where waiting.contains(sections[s].rows[r].id) {
+                sections[s].rows[r].status = .needsUser
+            }
+        }
         self.sections = sections
+    }
+
+    /// The rows with a permission request open, oldest first.
+    public static func items(waitingFor pending: [PendingPermission], in run: OrchestratorRun) -> [RunItemID] {
+        var items: [RunItemID] = []
+        for permission in pending {
+            let item: RunItemID? = switch permission.role {
+            case .planner: .planner
+            case .worker: permission.taskID.map { .task($0) }
+            case .reviewer: run.reviews.last { $0.sessionID == permission.ask.sessionID }
+                .map { .review(milestoneID: $0.milestoneID, round: $0.round) }
+            }
+            if let item, !items.contains(item) { items.append(item) }
+        }
+        return items
     }
 
     /// The row the run is busy with or waiting on, for a selection that follows the work: the task or review
@@ -205,14 +233,14 @@ public struct RunOutline: Equatable, Sendable {
         }
     }
 
-    private static func taskRow(_ task: PlanTask, hold: RunHold?) -> Row {
+    private static func taskRow(_ task: PlanTask, hold: RunHold?, isAnswering: Bool) -> Row {
         var status: RunItemStatus
         switch task.status {
         case .pending: status = .queued
         case .running: status = .working
         case .done: status = .done
         case .failed: status = .failed
-        case .blocked: status = .blocked
+        case .blocked: status = isAnswering ? .working : .blocked
         case .interrupted: status = .interrupted
         case .dropped: status = .queued
         }
