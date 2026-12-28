@@ -72,7 +72,7 @@ public struct WorkspaceActivityState: Codable, Hashable, Sendable {
     public static let titleLimit = 40
     public static let subtitleLimit = 60
     public static let detailLimit = 80
-    /// About what fits the two lines it gets.
+    /// The most that fits above Allow and Deny without being cut off.
     public static let messageLimit = 100
     /// ActivityKit refuses attributes plus state beyond 4 KB. The character limits above keep
     /// ordinary text far below that, but one `Character` can be dozens of bytes (a family emoji,

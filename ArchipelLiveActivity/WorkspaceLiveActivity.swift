@@ -14,12 +14,7 @@ struct WorkspaceLiveActivity: Widget {
                 // All in the bottom region, the only one that spans the width with or without a
                 // camera housing to make room for.
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ActivityHeader(state: state)
-                        if !state.entries.isEmpty {
-                            ActivityEntryList(state: state, row: Self.link, answer: Self.button)
-                        }
-                    }
+                    ActivityPanel(state: state, row: Self.link, answer: Self.button)
                 }
             } compactLeading: {
                 ActivityCompactLeading(state: state)
