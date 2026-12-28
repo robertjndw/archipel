@@ -1,0 +1,311 @@
+import Foundation
+import Synchronization
+import TestSupport
+import Testing
+@testable import RemoteKit
+
+/// The real helper on this Mac, without ssh: its bridge is a child process, and killing that is
+/// what a dropped connection looks like to the sessions.
+@MainActor final class LocalHelper {
+    nonisolated static let program: URL? = {
+        let url = Products.release.appending(path: "macos-aarch64/archipel-remote")
+        #if arch(arm64)
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+        #else
+        return nil
+        #endif
+    }()
+
+    let folder: ShortFolder
+    let machine: RemoteMachine
+    final class WireSlot: Sendable { let wire = Mutex<ProcessWire?>(nil) }
+    private let slot: WireSlot
+
+    init() throws {
+        folder = try ShortFolder()
+        let folder = folder.path
+        let slot = WireSlot()
+        self.slot = slot
+        machine = RemoteMachine(
+            Machine(name: "local", destination: SSHDestination("local")!),
+            timing: .init(delays: [.milliseconds(1)]), helperFolder: folder + "/helper",
+            onQuestion: { _ in nil }
+        ) { _, _ in
+            let wire = ProcessWire(Launch(
+                executable: LocalHelper.program!.path, arguments: ["bridge", "--dir", folder + "/run"],
+                environment: ["HOME": folder, "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "MACHINE_ONLY": "yes"]
+            ))
+            let link = Link(wire, hasSetup: false)
+            try link.start()
+            let system = try await link.greet()
+            slot.wire.withLock { $0 = wire }
+            return (link, system)
+        }
+    }
+
+    /// Ends every session afterwards, also when the test fails: they would outlive the tests.
+    static func run(_ body: @MainActor (LocalHelper) async throws -> Void) async throws {
+        let helper = try LocalHelper()
+        try await helper.connected()
+        let result: Result<Void, any Error>
+        do { result = .success(try await body(helper)) } catch { result = .failure(error) }
+        try await helper.connected()
+        for session in try await helper.machine.sessions() { try await helper.machine.endSession(session.id) }
+        helper.machine.disconnect()
+        try await killLeftovers(in: helper.folder.path)
+        try result.get()
+    }
+
+    func connected() async throws {
+        machine.connect()
+        for await phase in Observations({ self.machine.phase }) where phase.isConnected { return }
+    }
+
+    /// Kills the connection the hard way and waits for the next one.
+    func cut() async throws {
+        let old = slot.wire.withLock { $0?.pid }
+        if let old { kill(old, SIGKILL) }
+        let slot = slot
+        try await eventually("a new connection") { slot.wire.withLock { $0?.pid } != old }
+        try await connected()
+    }
+
+    func file(_ name: String) -> String { folder.path + "/" + name }
+    func lines(of name: String) throws -> [String] {
+        try String(contentsOfFile: file(name), encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+}
+
+/// Collects a session's output in the background.
+private final class Reader: Sendable {
+    private let received = Mutex(Data())
+    let task: Task<Void, Never>
+
+    init(_ next: @escaping @Sendable () async -> Data?) {
+        let sink = Promise<@Sendable (Data) -> Void>()
+        task = Task {
+            guard let add = try? await sink.value() else { return }
+            while let bytes = await next() { add(bytes) }
+        }
+        sink.settle(.success { [self] bytes in received.withLock { $0 += bytes } })
+    }
+
+    var bytes: Data { received.withLock { $0 } }
+    var count: Int { received.withLock { $0.count } }
+}
+
+@MainActor @Suite(
+    .enabled(if: LocalHelper.program != nil, "RemoteHelper/zig-out/release/macos-aarch64/archipel-remote is missing, or this Mac cannot run it. Build it with `zig build release`."),
+    .timeLimit(.minutes(2))
+)
+struct HelperTests {
+    /// Numbered lines both ways through 20 kills at random places in the stream.
+    @Test func stdioLosesAndRepeatsNothing() async throws {
+        try await LocalHelper.run { helper in
+            let count = 60_000
+            let script = "exec 3<&0; cat <&3 >\"$1\" & i=0; while [ $i -lt \(count) ]; do echo \"n $i\"; i=$((i+1)); done; wait; echo bye >&2; exit 7"
+            try await helper.machine.createSession(.init(id: "s", kind: .stdio, argv: ["sh", "-c", script, "sh", helper.file("in")]))
+            let stdio = try await helper.machine.attachStdio("s", window: 16 * 1024)
+            let reader = Reader { await stdio.next() }
+            let expected = (0..<count).map { "n \($0)\n" }.joined()
+            let cuts = (0..<20).map { _ in Int.random(in: 0..<expected.utf8.count * 9 / 10) }.sorted()
+            var said = 0
+            for cut in cuts {
+                try await eventually("output goes on") { reader.count >= cut }
+                for _ in 0..<Int.random(in: 1...30) {
+                    try await stdio.send(Data("said \(said)\n".utf8))
+                    said += 1
+                }
+                try await helper.cut()
+            }
+            stdio.closeInput()
+            await reader.task.value
+            #expect(stdio.end == .exited(.exited(7)))
+            #expect(reader.bytes == Data(expected.utf8))
+            #expect(try helper.lines(of: "in") == (0..<said).map { "said \($0)" })
+        }
+    }
+
+    @Test func keysArriveOnceAndInOrder() async throws {
+        try await LocalHelper.run { helper in
+            try await helper.machine.createSession(.init(id: "k", kind: .terminal, argv: ["sh", "-c", "stty -echo; echo ready; exec cat >\"$1\"", "sh", helper.file("keys")]))
+            let terminal = try await helper.machine.attachTerminal("k", size: TerminalSize(columns: 80, rows: 24))
+            let reader = Reader { await terminal.next()?.bytes }
+            try await eventually("the program runs") { reader.bytes.text.contains("ready") }
+            var typed = 0
+            func type() throws {
+                try terminal.send(Data("key \(typed)\n".utf8))
+                typed += 1
+            }
+            for _ in 0..<20 {
+                for _ in 0..<Int.random(in: 1...5) { try type() }
+                async let cut: Void = helper.cut()
+                for _ in 0..<Int.random(in: 0...5) {
+                    try type()
+                    await Task.yield()
+                }
+                try await cut
+            }
+            try terminal.send(Data("\u{4}".utf8))
+            await reader.task.value
+            #expect(terminal.end == .exited(.exited(0)))
+            #expect(try helper.lines(of: "keys") == (0..<typed).map { "key \($0)" })
+        }
+    }
+
+    /// While the output isn't read the program has to wait, and nothing is lost.
+    @Test func aSlowReaderSlowsTheProgramDown() async throws {
+        try await LocalHelper.run { helper in
+            let total = 40 << 20
+            try await helper.machine.createSession(.init(id: "b", kind: .stdio, argv: ["head", "-c", "\(total)", "/dev/zero"]))
+            let stdio = try await helper.machine.attachStdio("b")
+            try await eventually("the program is stopped by the full buffer") {
+                try await helper.machine.sessions().first?.isBlocked == true
+            }
+            #expect(stdio.channel.heldBytes == 128 * 1024)
+            var count = 0
+            while let bytes = await stdio.next() { count += bytes.count }
+            #expect(count == total && stdio.end == .exited(.exited(0)))
+        }
+    }
+
+    @Test func aTerminalFloodStopsAtTheWindow() async throws {
+        try await LocalHelper.run { helper in
+            try await helper.machine.createSession(.init(id: "y", kind: .terminal, argv: ["yes"]))
+            let terminal = try await helper.machine.attachTerminal("y", size: TerminalSize(columns: 80, rows: 24), window: 64 * 1024)
+            try await eventually("the window is full") { terminal.channel.heldBytes == 64 * 1024 }
+            // The connection stays free for others.
+            #expect(try await helper.machine.run(["echo", "hi"]).stdoutText == "hi\n")
+            var count = 0
+            while count < 1 << 20, let output = await terminal.next() { count += output.bytes.count }
+            #expect(terminal.channel.heldBytes <= 64 * 1024)
+        }
+    }
+
+    /// The program waits for a key first, or it could ask before we are there to answer.
+    @Test func questionsAreAnsweredByTheTerminal() async throws {
+        try await LocalHelper.run { helper in
+            let script = "stty raw -echo; echo ready; head -c 1 >\"$1\"; for i in 1 2 3; do printf 'where?\\033[6n'; head -c 6 >>\"$1\"; done"
+            try await helper.machine.createSession(.init(id: "q", kind: .terminal, argv: ["sh", "-c", script, "sh", helper.file("answers")]))
+            let terminal = try await helper.machine.attachTerminal("q", size: TerminalSize(columns: 80, rows: 24))
+            var shown = ""
+            var asked = 0
+            while let output = await terminal.next() {
+                if asked == 0, !shown.contains("ready") {
+                    shown += output.bytes.text
+                    if shown.contains("ready") { try terminal.send(Data("g".utf8)) }
+                }
+                guard let question = output.question else { continue }
+                asked += 1
+                let reply = Data("\u{1B}[7;\(asked)R".utf8)
+                Task { try? terminal.answer(question, with: reply) }
+            }
+            let answers = try String(contentsOfFile: helper.file("answers"), encoding: .utf8)
+            #expect(answers == "g\u{1B}[7;1R\u{1B}[7;2R\u{1B}[7;3R")
+        }
+    }
+
+    @Test func commands() async throws {
+        try await LocalHelper.run { helper in
+            let machine = helper.machine
+            let all = try await machine.run(
+                ["sh", "-c", "echo out; echo err >&2; pwd; echo \"$A|$MACHINE_ONLY|$HOME\"; exit 3"], in: "/", environment: ["A": "x y", "HOME": nil]
+            )
+            #expect(all.stdoutText == "out\n/\nx y|yes|\n" && all.stderrText == "err\n" && all.status == 3)
+            let names = try await machine.run(["/usr/bin/env"]).stdoutText.split(separator: "\n").map { $0.prefix { $0 != "=" } }
+            #expect(Set(names).isSubset(of: ["HOME", "PATH", "SHELL", "MACHINE_ONLY", "__CF_USER_TEXT_ENCODING"]), "\(names)")
+
+            for word in ShellTests.nasty { #expect(try await machine.run(["printf", "%s", word]).stdoutText == word) }
+            let blob = Data((0..<1_500_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) })
+            #expect(try await machine.run(["cat"], stdin: blob).stdout == blob)
+            await #expect(throws: RemoteError.refused(code: "SpawnFailed", message: "exec: NOENT")) { try await machine.run(["no-such-program"]) }
+            await #expect(throws: RemoteError.tooLarge) { try await machine.run(["echo", String(repeating: "a", count: 300_000)]) }
+            await #expect(throws: RemoteError.outputTooLarge(limit: 1 << 20)) { try await machine.run(["yes"], outputLimit: 1 << 20) }
+
+            let task = Task { try await machine.run(["sh", "-c", "echo $$ >\"$1\"; sleep 1000", "sh", helper.file("pid")]) }
+            let path = helper.file("pid")
+            try await eventually("it runs") { (try? String(contentsOfFile: path, encoding: .utf8).isEmpty == false) ?? false }
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            let pid = try #require(Int32(helper.lines(of: "pid")[0]))
+            try await eventually("it is stopped") { kill(pid, 0) != 0 }
+        }
+    }
+
+    @Test func sessionsAreListedTakenOverAndEnded() async throws {
+        try await LocalHelper.run { helper in
+            let machine = helper.machine
+            try await machine.createSession(.init(id: "a", kind: .terminal, argv: ["sh", "-c", "printf '\\033]2;Title\\007'; exec cat"], size: TerminalSize(columns: 90, rows: 30), theme: TerminalTheme(background: [1, 2, 3], dark: true), note: "tab 1"))
+            await #expect(throws: RemoteError.self) { try await machine.createSession(.init(id: "a", kind: .terminal)) }
+            await #expect(throws: RemoteError.self) { try await machine.createSession(.init(id: "../a", kind: .terminal)) }
+            try await eventually("the title is known") { try await machine.sessions().first?.title == "Title" }
+            let session = try #require(try await machine.sessions().first)
+            #expect(session.id == "a" && session.isRunning && session.isOurs && session.note == "tab 1" && !session.isAttached)
+
+            let first = try await machine.attachTerminal("a", size: TerminalSize(columns: 80, rows: 24))
+            let second = try await machine.attachTerminal("a", size: TerminalSize(columns: 80, rows: 24))
+            while await first.next() != nil {}
+            #expect(first.end == .takenOver)
+            await #expect(throws: RemoteError.self) { try await machine.attachStdio("a") }
+            // Mixing up the kinds let go of it, or it was refused. Either way it still runs.
+            let third = try await machine.attachTerminal("a", size: TerminalSize(columns: 80, rows: 24))
+            _ = second
+            try await machine.endSession("a")
+            while await third.next() != nil {}
+            if case .exited = third.end {} else { Issue.record("\(String(describing: third.end))") }
+            #expect(try await machine.sessions().isEmpty)
+            await #expect(throws: RemoteError.refused(code: "NoSuchSession", message: "")) { try await machine.attachStdio("a") }
+        }
+    }
+
+    /// Like the app after a restart: it gets the output that was not read before.
+    @Test func anotherReaderStartsWithWhatWasNotTaken() async throws {
+        try await LocalHelper.run { helper in
+            try await helper.machine.createSession(.init(id: "r", kind: .stdio, argv: ["sh", "-c", "echo first; read line; echo \"second $line\"; read line"]))
+            let one = try await helper.machine.attachStdio("r")
+            #expect(await one.next()?.text == "first\n")
+            let done = Task { await one.next() }
+            try await one.send(Data("x\n".utf8))
+            #expect(await done.value?.text == "second x\n")
+            one.detach()
+            #expect(await one.next() == nil && one.end == .detached)
+            let two = try await helper.machine.attachStdio("r")
+            #expect(await two.next()?.text == "second x\n")
+        }
+    }
+
+    /// A dev server left in the background writes for as long as it runs. It has the output of the shell
+    /// that is gone, which must not keep the tab or a command open.
+    @Test(.timeLimit(.minutes(1))) func aChattyBackgroundJobDoesNotKeepItOpen() async throws {
+        try await LocalHelper.run { helper in
+            // More than a pipe holds, so the end is still unread when the program exits.
+            let script = "(i=0; while [ $i -lt 150 ]; do sleep 0.2; echo tick; i=$((i+1)); done) & head -c 60000 /dev/zero | tr '\\0' x; echo last"
+            let start = ContinuousClock.now
+            async let command = helper.machine.run(["sh", "-c", script])
+            try await helper.machine.createSession(.init(id: "p", kind: .stdio, argv: ["sh", "-c", script]))
+            try await helper.machine.createSession(.init(id: "t", kind: .terminal, argv: ["sh", "-c", script]))
+            let stdio = try await helper.machine.attachStdio("p")
+            let terminal = try await helper.machine.attachTerminal("t", size: TerminalSize(columns: 80, rows: 24))
+            async let shown: Void = { while await terminal.next() != nil {} }()
+            var text = ""
+            while let bytes = await stdio.next() { text += bytes.text }
+            await shown
+            #expect(stdio.end == .exited(.exited(0)) && terminal.end == .exited(.exited(0)))
+            #expect(text.contains("xlast\n"))
+            let output = try await command
+            #expect(output.status == 0 && output.stdout.text.contains("xlast\n"))
+            // The job goes on for 30 s.
+            #expect(ContinuousClock.now - start < .seconds(20))
+        }
+    }
+
+    @Test func leavingTakesTheHelperAlong() async throws {
+        let helper = try LocalHelper()
+        try await helper.connected()
+        try await helper.machine.createSession(.init(id: "u", kind: .stdio, argv: ["cat"]))
+        try helper.folder.write("x", to: "helper/archipel-remote")
+        try await helper.machine.uninstall()
+        #expect(helper.machine.phase == .idle)
+        #expect(!FileManager.default.fileExists(atPath: helper.file("helper")))
+    }
+}

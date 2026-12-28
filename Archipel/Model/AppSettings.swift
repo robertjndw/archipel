@@ -394,6 +394,14 @@ final class AppSettings {
         didSet { defaults.set(worktreeBoundariesEnabled, forKey: Key.worktreeBoundariesEnabled) }
     }
 
+    // MARK: Remote Machines
+
+    /// Experimental, so off unless turned on. Off means nothing connects anywhere; the machines
+    /// stay in the list. Set it through `AppModel.setRemoteMachines(enabled:)`.
+    var remoteMachinesEnabled: Bool {
+        didSet { defaults.set(remoteMachinesEnabled, forKey: Key.remoteMachinesEnabled) }
+    }
+
     // MARK: Pull Request Fixes
 
     /// On by default, unlike the other features: sending failing checks to an agent was there before
@@ -572,6 +580,7 @@ final class AppSettings {
         suggestsNotificationText = bool(Key.suggestsNotificationText, true)
         pullRequestFixesEnabled = bool(Key.pullRequestFixesEnabled, true)
         worktreeBoundariesEnabled = bool(Key.worktreeBoundariesEnabled, false)
+        remoteMachinesEnabled = bool(Key.remoteMachinesEnabled, false)
         fixChecksInstructions = defaults.string(forKey: Key.fixChecksInstructions) ?? ""
         resolveConflictsStrategy = defaults.string(forKey: Key.resolveConflictsStrategy).flatMap(ConflictPrompt.Strategy.init) ?? .merge
         resolveConflictsInstructions = defaults.string(forKey: Key.resolveConflictsInstructions) ?? ""
@@ -656,6 +665,7 @@ final class AppSettings {
         static let pullRequestFixesEnabled = "settings.fixChecks.enabled"
         static let fixChecksInstructions = "settings.fixChecks.instructions"
         static let worktreeBoundariesEnabled = "settings.worktreeBoundaries.enabled"
+        static let remoteMachinesEnabled = "settings.remoteMachines.enabled"
         static let resolveConflictsStrategy = "settings.resolveConflicts.strategy"
         static let resolveConflictsInstructions = "settings.resolveConflicts.instructions"
     }

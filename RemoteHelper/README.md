@@ -1,7 +1,7 @@
 # archipel-remote
 
-The program Archipel will copy to a remote machine. It keeps terminals and agents
-running there while the connection comes and goes. Nothing in the app uses it yet.
+The program Archipel copies to a remote machine. It keeps terminals and agents
+running there while the connection comes and goes.
 
 - `session`: one process per terminal or agent. A terminal's screen is kept by
   Ghostty's terminal core and written out again when a window attaches. An agent's

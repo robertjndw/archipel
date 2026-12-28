@@ -1,0 +1,54 @@
+import Foundation
+
+/// A terminal on another machine that a window is attached to. Stays the same object across
+/// reconnects: after one, the session draws its whole screen again and output goes on from there.
+/// Keys typed in the meantime arrive once and in order.
+///
+/// Attached until `detach()`, the end of the session, or another window attaching to it.
+public final class RemoteTerminal: Sendable, Identifiable {
+    public struct Output: Sendable {
+        public let bytes: Data
+        /// When set, the program asked the terminal something in these bytes. Once the terminal has
+        /// processed them, hand what it replied to `answer(_:with:)`, even if that is nothing.
+        public let question: TerminalQuestion?
+    }
+
+    static let defaultWindow = 128 * 1024
+    /// Room for a large paste into a program that is slow to read it, or while offline.
+    private static let inputLimit = 8 << 20
+
+    public var id: String { channel.id }
+    let channel: SessionChannel
+
+    init(id: String, size: TerminalSize, theme: TerminalTheme?, window: Int) {
+        channel = SessionChannel(id: id, kind: .terminal, window: window, inputLimit: Self.inputLimit, size: size, theme: theme)
+    }
+
+    /// The next output, or nil when nothing more will come (see `end`) or the task is cancelled.
+    /// Asking for it says that the previous one is processed, which is what lets the program send
+    /// more. For one reader at a time.
+    public func next() async -> Output? {
+        await channel.next().map { Output(bytes: $0.bytes, question: $0.question) }
+    }
+
+    /// Set once nothing more will come.
+    public var end: RemoteSessionEnd? { channel.end }
+
+    /// What the user types. Throws `inputFull` when the session takes none for too long.
+    public func send(_ bytes: Data) throws(RemoteError) { try channel.send(bytes) }
+
+    /// Any time later is fine, but in the order the questions came: an answer also tells the session
+    /// that all earlier questions are settled. Ignored for a question from before a reconnect,
+    /// which the session has answered itself.
+    public func answer(_ question: TerminalQuestion, with reply: Data) throws(RemoteError) {
+        try channel.answer(question, with: reply)
+    }
+
+    public func resize(to size: TerminalSize) { channel.resize(to: size) }
+
+    /// Used from the next reconnect on.
+    public func setTheme(_ theme: TerminalTheme?) { channel.setTheme(theme) }
+
+    /// Lets go of the session, which keeps running.
+    public func detach() { channel.detach() }
+}

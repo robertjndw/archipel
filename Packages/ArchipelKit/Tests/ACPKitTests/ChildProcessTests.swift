@@ -1,6 +1,7 @@
 @testable import ACPKit
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 /// A minimal ACP agent in Perl, which macOS ships with JSON::PP. Logs to stderr, answers
@@ -268,6 +269,37 @@ final class ChildProcessTests {
         let start = clock.now
         #expect(await process.shutdown(gracePeriod: .milliseconds(100), terminateTimeout: .milliseconds(300)) == .signaled(SIGKILL))
         #expect(clock.now - start < .seconds(8))
+    }
+
+    @Test func shutdownEndsAStoppedChild() async throws {
+        let child = try ChildProcess(executable: "/bin/sleep", arguments: ["100"])
+        #expect(kill(child.pid, SIGSTOP) == 0)
+        // Long enough for the waiting thread to notice the stop, which it must not take for the end.
+        #expect(await child.waitForExit(timeout: .milliseconds(200)) == nil)
+        #expect(await child.shutdown(gracePeriod: .zero, terminateTimeout: .milliseconds(50)) != nil)
+    }
+
+    @Test func aSynchronousReaderHoldsTheChildBack() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let received = Mutex(Data())
+        let child = try ChildProcess(executable: "/usr/bin/head", arguments: ["-c", "2000000", "/dev/zero"]) { chunk in
+            if received.withLock({ $0.isEmpty }) { gate.wait() }
+            received.withLock { $0 += chunk }
+        }
+        // It cannot finish while nobody takes what it writes.
+        #expect(await child.waitForExit(timeout: .milliseconds(100)) == nil)
+        gate.signal()
+        for await _ in child.output { Issue.record("output went to the stream") }
+        #expect(received.withLock { $0.count } == 2_000_000)
+    }
+
+    @Test func queuedWritesKeepTheirOrder() async throws {
+        let child = try ChildProcess(executable: "/bin/cat", arguments: [])
+        for number in 0..<200 { child.enqueue(Data("\(number)\n".utf8)) { #expect($0 == nil) } }
+        child.closeInput()
+        var output = Data()
+        for await chunk in child.output { output += chunk }
+        #expect(String(decoding: output, as: UTF8.self) == (0..<200).map { "\($0)\n" }.joined())
     }
 
     @Test func shutdownKillsGrandchildrenWithTheGroup() async throws {

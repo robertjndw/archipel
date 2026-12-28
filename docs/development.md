@@ -12,6 +12,13 @@ open Archipel.xcodeproj      # then build and run the Archipel scheme
 The script clones Ghostty at a pinned tag into `Vendor/ghostty` and builds
 `GhosttyKit.xcframework` plus Ghostty's runtime resources. Both are ignored by git.
 
+For Remote Machines the app also needs `archipel-remote`, the program it installs on them.
+Without it the app still builds, with a warning, but can't connect to a machine.
+
+```sh
+cd RemoteHelper && zig build release   # once, and after changing it
+```
+
 ## Signing
 
 The project builds without an Apple Developer account: by default everything is
@@ -50,7 +57,8 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
   `ChatUI` (the chat view), `SuggestionKit` (the text Smart Suggestions writes),
   `InspectorUI` (the Files and Changes sidebar), `EditorUI` (the file editor
   and the side-by-side diff view; syntax highlighting comes from highlight.js
-  through the HighlighterSwift package), `UISupport` (view helpers those two
+  through the HighlighterSwift package), `RemoteFolderKit` (URLs for folders on another
+  machine), `RemoteKit` (the ssh connection to one), `UISupport` (view helpers those two
   share) and the `archipel-hook` and `archipel-cli` helpers, which agents and
   terminals call. Run `swift test` here. `editor-demo` opens an editor or diff
   in a window of its own.
@@ -59,6 +67,8 @@ open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
   `./scripts/ui-tests.sh`; see [CONTRIBUTING.md](../CONTRIBUTING.md#ui-tests).
 - `Packages/TerminalKit` - the only code that talks to Ghostty. Includes
   `terminal-demo`, a one-window harness for testing a surface in isolation.
+- `RemoteHelper/` - `archipel-remote`, a Zig program that keeps terminals and agents
+  running on a remote machine. See its [README](../RemoteHelper/README.md).
 - `scripts/` - `build-ghostty.sh`, `install.sh`, `ui-tests.sh`,
   `render-app-icons.sh` for the alternate app icons, and `build-dmg.sh`,
   `notarize.sh` and `build-appcast.py`, which the release workflows use.
