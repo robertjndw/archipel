@@ -98,6 +98,11 @@ extension ChatTranscript {
                 if let id = update.linkableToolCallID { linkReferences(ofToolCall: id, in: child) }
             }
         }
+        switch target {
+        case .dropped: break
+        case .main: keepToLimits(after: update, in: nil)
+        case let .subagent(child): keepToLimits(after: update, in: child)
+        }
         return target
     }
 
@@ -215,6 +220,9 @@ extension ChatTranscript {
     /// row to belong to. Codex asks before it announces the call.
     public mutating func ensureToolCall(_ update: ToolCallUpdate, in session: String?) {
         guard toolCall(id: update.toolCallId, in: session) == nil else { return }
+        var update = update
+        if let limits { update.shorten(to: limits.text) }
+        defer { noteGrowth(SessionUpdate.toolCallUpdate(update).weight) }
         guard let key = ownKey(session) else { return apply(.toolCallUpdate(update)) }
         modifySubagentTranscript(key) { $0.apply(.toolCallUpdate(update)) }
     }
@@ -230,6 +238,7 @@ extension ChatTranscript {
         if let existing = subagentIndices[id] {
             index = existing
         } else {
+            guard depth(of: parent) < Self.subagentDepth, subagents.count < limits?.subagents ?? .max else { return }
             let anchor = parent.flatMap { subagentTranscripts[$0]?.items } ?? items
             subagents.append(ChatSubagent(id: id, parentSessionId: parent, anchorIndex: anchor.count, anchorItemID: anchor.last?.id))
             index = subagents.count - 1
@@ -325,6 +334,12 @@ extension ChatTranscript {
             sessionMessageIndices[messageId] = index
         }
         body(&sessionMessages[index])
+    }
+
+    mutating func removeFirstSessionMessages(_ count: Int) {
+        guard count > 0 else { return }
+        sessionMessages.removeFirst(count)
+        sessionMessageIndices = sessionMessageIndices.compactMapValues { $0 < count ? nil : $0 - count }
     }
 
     // MARK: Ending
@@ -487,6 +502,16 @@ extension ChatTranscript {
     private func ownKey(_ session: String?) -> String? {
         guard let session, session != sessionID else { return nil }
         return session
+    }
+
+    /// How many subagents there are from `session` up.
+    private func depth(of session: String?) -> Int {
+        var (depth, current) = (0, session)
+        while let next = current, depth < Self.subagentDepth {
+            depth += 1
+            current = subagent(id: next)?.parentSessionId
+        }
+        return depth
     }
 
     private func isAncestor(_ id: String, of session: String?) -> Bool {

@@ -43,14 +43,22 @@ extension ChatSession {
             for await event in events {
                 guard inbox.append(event) else { continue }
                 Task { @MainActor [weak self] in
-                    self?.drain(inbox)
+                    let events = inbox.takeAll()
+                    self?.fold(events, from: inbox)
+                    // Also what nobody wants any more. The agent waits for it.
+                    for case let .read(bytes) in events { client.handled(bytes) }
                 }
             }
         }
     }
 
     func drain(_ inbox: EventInbox) {
-        let events = inbox.takeAll()
+        fold(inbox.takeAll(), from: inbox)
+    }
+
+    private func fold(_ all: [ACPEvent], from inbox: EventInbox) {
+        // Most of a long message's pieces come with nothing else, and nothing changes then.
+        let events = all.filter { if case .read = $0 { false } else { true } }
         guard inbox === self.inbox, !events.isEmpty else { return }
 
         // Folded on a uniquely held copy and stored once, so observers see one change per drain
@@ -62,26 +70,57 @@ extension ChatSession {
         var effects: [Event] = []
         var reportedActivity = false
         let workBefore = BackgroundWork(working)
+        let missed = catchUp
         let wasTurnRunning = isTurnRunning
+        let isBehind = past != nil || catchUp != nil
         var activeSubagents: Set<String> = []
-        var followUp = FollowUp()
+        var followUp = past?.followUp ?? catchUp?.followUp ?? FollowUp()
         for event in events {
+            let runningBefore = isBehind ? Self.backgroundCalls(changedBy: event, in: working) : []
+            let wasInTurn = isTurnRunning
             fold(event, into: &working, effects: &effects, reportedActivity: &reportedActivity, activeSubagents: &activeSubagents)
-            note(event, in: &followUp, transcript: working)
+            if isBehind {
+                noteMissed(event, runningBefore: runningBefore, wasInTurn: wasInTurn, in: &followUp, transcript: working)
+            } else {
+                note(event, in: &followUp, transcript: working)
+            }
         }
-        // Claude starts replying on its own when a background task ends between turns. During a
-        // turn it may handle the end right there.
         let work = BackgroundWork(working)
-        if work.hasEnded(since: workBefore) {
-            if wasTurnRunning { hasUnseenEnd = true } else { followUp.goesOn = true }
+        if past != nil {
+            past?.followUp = followUp
+            effects = []
+        } else if catchUp != nil {
+            catchUp?.withheld += effects
+            catchUp?.followUp = followUp
+            effects = []
+        } else if isBehind {
+            if followUp.goesOn, !isTurnRunning, closeReason == nil {
+                // The end of the turn before the reply is old news. The reply has its own.
+                effects.removeAll {
+                    switch $0 {
+                    case .agent(.turnFinished), .agent(.turnFailed): true
+                    default: false
+                    }
+                }
+            }
+            settle(work, since: missed?.reportedWork ?? workBefore, active: activeSubagents, followUp: followUp, afterTurn: false, into: &effects)
+            if !isTurnRunning, followUpTask == nil { record(.reported) }
+        } else {
+            // Claude starts replying on its own when a background task ends between turns. During a
+            // turn it may handle the end right there.
+            if work.hasEnded(since: workBefore) {
+                if wasTurnRunning { hasUnseenEnd = true } else { followUp.goesOn = true }
+            }
+            if wasTurnRunning, !isTurnRunning {
+                lastTurnEnd = Date()
+                if hasUnseenEnd, !followUp.goesOn, working.lastStopReason == .endTurn { holdTurnEnd(in: &effects) }
+                hasUnseenEnd = false
+            }
+            settle(work, since: workBefore, active: activeSubagents, followUp: followUp, afterTurn: wasTurnRunning, into: &effects)
+            if wasTurnRunning, !isTurnRunning, followUpTask == nil { record(.reported) }
         }
-        if wasTurnRunning, !isTurnRunning {
-            lastTurnEnd = Date()
-            if hasUnseenEnd, !followUp.goesOn, working.lastStopReason == .endTurn { holdTurnEnd(in: &effects) }
-            hasUnseenEnd = false
-        }
-        settle(work, since: workBefore, active: activeSubagents, followUp: followUp, afterTurn: wasTurnRunning, into: &effects)
         transcript = working
+        if transcript.isMissingBeginning, !isHistoryUnavailable { isHistoryUnavailable = true }
         refreshPermissionToolCalls()
         reportTitleAndUsage(into: &effects)
         emit(effects)
@@ -91,16 +130,64 @@ extension ChatSession {
     private func holdTurnEnd(in effects: inout [Event]) {
         guard let index = effects.lastIndex(where: { if case .agent(.turnFinished) = $0 { true } else { false } }) else { return }
         effects.remove(at: index)
+        record(.held)
         followUpWait = .pickup
         scheduleFollowUpEnd()
     }
 
     /// What a drain contained about a reply without a prompt.
-    private struct FollowUp {
+    struct FollowUp {
         var goesOn = false
         var isDone = false
         /// The end may already have been handled in the last turn.
         var isUncertain = false
+    }
+
+    /// The calls that `event` is about and that run in the background.
+    private static func backgroundCalls(changedBy event: ACPEvent, in transcript: ChatTranscript) -> Set<String> {
+        guard case let .sessionUpdate(notification) = event, !transcript.isReplaying else { return [] }
+        if case .subagent = notification.update { return BackgroundWork(transcript).subagents }
+        guard let id = notification.update.toolCallID, let call = transcript.toolCall(id: id) else { return [] }
+        // A subagent's last call is what ends the one that started it.
+        let calls = [call, call.parentToolCallId.flatMap { transcript.toolCall(id: $0) }].compactMap(\.self)
+        return Set(calls.filter { $0.isRunningInBackground || $0.startsSubagent && !$0.status.isFinished }.map(\.toolCallId))
+    }
+
+    /// The same as `note` and `fold(_:from:)` do for what happens now, for a recording and the time
+    /// nobody was there. Whole turns can come in one drain then, so this goes event by event.
+    private func noteMissed(_ event: ACPEvent, runningBefore: Set<String>, wasInTurn: Bool, in followUp: inout FollowUp, transcript: ChatTranscript) {
+        // A new prompt leaves nothing of what was before it.
+        if wasInTurn { followUp = FollowUp() }
+        switch event {
+        case .recorded(.promptSent):
+            followUp = FollowUp()
+            return
+        case let .recorded(.note(Self.replyKey, data?)):
+            // What the run before made of it counts, not what can be told from the events.
+            switch ReplyState(data) {
+            case .reported?, nil:
+                followUp = FollowUp()
+            case .open? where !isTurnRunning, .held? where !isTurnRunning:
+                mayFollowUp = true
+                followUp = FollowUp(goesOn: true, isDone: followUp.isDone, isUncertain: ReplyState(data) == .held)
+            default:
+                break
+            }
+            return
+        default:
+            break
+        }
+        let running = Self.backgroundCalls(changedBy: event, in: transcript)
+        if !running.isEmpty { mayFollowUp = true }
+        note(event, in: &followUp, transcript: transcript)
+        if !runningBefore.isSubset(of: running) {
+            if isTurnRunning { hasUnseenEnd = true } else { followUp = FollowUp(goesOn: true) }
+        }
+        if wasInTurn, !isTurnRunning {
+            lastTurnEnd = Date()
+            if hasUnseenEnd, transcript.lastStopReason == .endTurn { followUp = FollowUp(goesOn: true, isUncertain: true) }
+            hasUnseenEnd = false
+        }
     }
 
     private func note(_ event: ACPEvent, in followUp: inout FollowUp, transcript: ChatTranscript) {
@@ -138,6 +225,7 @@ extension ChatSession {
             return
         }
         let begins = followUp.goesOn && !isTurnRunning && followUpTask == nil
+        if begins { record(followUp.isUncertain ? .held : .open) }
         if begins, !afterTurn { changes.insert(.agent(.activity), at: 0) }
         // Before the other events, in case the turn ends in the same drain.
         effects = changes + effects
@@ -162,10 +250,16 @@ extension ChatSession {
         }
         followUpTask = Task { [weak self] in
             while true {
+                let outages = self?.outages
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self else { return }
-                if !self.isMidFollowUp {
+                if self.hadOutage(since: outages) {
+                    // The rest of the reply may be waiting on the other machine.
+                    await self.waitUntilReachable()
+                    guard !Task.isCancelled else { return }
+                } else if !self.isMidFollowUp {
                     self.endFollowUp()
+                    self.record(.reported)
                     self.emit(.agent(.turnFinished(message: self.transcript.lastAgentText)))
                     return
                 }
@@ -178,7 +272,7 @@ extension ChatSession {
     public func backgroundTasksEnded(_ ends: [TaskEnd]) {
         let old = BackgroundWork(transcript)
         let known = ends.filter { end in old.tasks.contains { $0.id == end.id } }
-        guard !known.isEmpty, closeReason == nil else { return }
+        guard !known.isEmpty, closeReason == nil, past == nil, catchUp == nil else { return }
         transcript.endBackgroundTasks(Set(known.map(\.id)))
         let news = isTurnRunning ? [] : known.filter { !$0.wasStopped && $0.date > (lastFollowUpEnd ?? .distantPast) }
         let isUncertain = news.allSatisfy { $0.date <= (lastTurnEnd ?? .distantPast) }
@@ -204,6 +298,7 @@ extension ChatSession {
         reportedActivity: inout Bool,
         activeSubagents: inout Set<String>
     ) {
+        if past != nil, foldPast(event, transcript: &transcript) { return }
         switch event {
         case let .sessionUpdate(notification):
             let target = transcript.apply(notification.update, from: notification.sessionId)
@@ -220,7 +315,7 @@ extension ChatSession {
             if case let .subagent(update) = notification.update, !transcript.isReplaying {
                 subagentChanged(update, transcript: &transcript)
             }
-            if target == .main, case let .notice(notice) = notification.update, !transcript.isReplaying {
+            if target == .main, case let .notice(notice) = notification.update, !transcript.isReplaying, past == nil {
                 let shown = ChatAgentNotice(severity: notice.severity, title: notice.title, description: notice.description)
                 agentNotices.append(shown)
                 agentNotices.removeFirst(max(0, agentNotices.count - Self.maximumAgentNotices))
@@ -285,8 +380,18 @@ extension ChatSession {
             if transcript.isReplaying { transcript.endReplay() }
             replayEnded()
 
-        case .authStatus:
+        case let .promptDelivered(sessionId):
+            guard isOwnSession(sessionId), isTurnRunning else { return }
+            promptDelivered()
+
+        case .authStatus, .pastEnded, .read:
             break
+
+        case let .recorded(action):
+            foldRecorded(action, transcript: &transcript)
+
+        case .caughtUp:
+            caughtUp(effects: &effects)
 
         case let .closed(reason):
             connectionClosed(reason, transcript: &transcript, effects: &effects)
@@ -339,8 +444,12 @@ extension ChatSession {
             transcript.endTurn(nil)
             let prompt = runningPrompt
             endTurnState(transcript: &transcript)
-            if let prompt { pendingRetry = .prompt(prompt) }
+            if let prompt, let blocks = prompt.blocks { pendingRetry = .prompt(blocks, prompt.source) }
             let failure = signInFailure()
+            if past != nil {
+                past?.failure = failure
+                return
+            }
             phase = .failed(failure)
             reportUnfinishedSignIn()
             effects.append(.failed(failure))
@@ -374,7 +483,10 @@ extension ChatSession {
     /// Takes `transcript` because a drain folds into a copy, and this has to record the
     /// questions it ends in that copy.
     func endTurnState(continuesWithQueue: Bool = false, transcript: inout ChatTranscript) {
-        if continuesWithQueue, !queuedPrompts.isEmpty {
+        if past != nil {
+            // Whatever became of the queue is recorded too, or is settled at the recording's end.
+            if !continuesWithQueue { past?.returnQueue(&queuedPrompts) }
+        } else if continuesWithQueue, !queuedPrompts.isEmpty {
             // After the events at hand: they are still being applied to the transcript the next
             // prompt's bubble goes into.
             Task { [weak self] in
@@ -421,9 +533,15 @@ extension ChatSession {
         transcript.endBackgroundWork()
         if transcript.isReplaying { transcript.endReplay() }
         replayEnded()
-        if isTurnRunning { transcript.endTurn(nil) }
+        endPast()
+        if isTurnRunning {
+            takeBackUndeliveredPrompt(transcript: &transcript)
+            transcript.endTurn(nil)
+        }
         endTurnState(transcript: &transcript)
         dropAllRequests(transcript: &transcript)
+        // Nothing comes after this, so there is nothing left to catch up with.
+        defer { if catchUp != nil { caughtUp(effects: &effects) } }
         // While starting, the step that was waiting on the agent fails and reports it, and a
         // failure already on screen says more than "it quit".
         switch phase {
@@ -500,7 +618,7 @@ extension ChatSession {
     /// Reports title and usage when they changed, but not before the chat is ready: replayed
     /// values go out once, after `.sessionStarted`.
     func reportTitleAndUsage(into effects: inout [Event]) {
-        guard !transcript.isReplaying, !isReplayPending else { return }
+        guard !transcript.isReplaying, !isReplayPending, past == nil, catchUp == nil else { return }
         if case .starting = phase { return }
         if let title = transcript.title, title != reportedTitle {
             reportedTitle = title
@@ -543,11 +661,13 @@ extension ChatSession {
 
 /// What the agent has running besides its turn, as the owner hears of it: the same events a
 /// terminal session's hooks report, so tabs and the sidebar badge a chat alike.
-private struct BackgroundWork {
+struct BackgroundWork {
     var tasks: [BackgroundTask] = []
     var subagents: Set<String> = []
 
     var isEmpty: Bool { tasks.isEmpty && subagents.isEmpty }
+
+    init() {}
 
     init(_ transcript: ChatTranscript) {
         // Replayed history says what was started once, not what is running.

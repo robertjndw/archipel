@@ -1079,7 +1079,7 @@ private struct NewSessionMenu: View {
             if !model.canStartOrchestrator { run.toolTip = OrchestratorTab.unavailableHint }
             menu.addItem(run)
         }
-        if !model.historyAgents.isEmpty {
+        if !model.historyAgents(on: model.machineID(ofWorktree: worktree)).isEmpty {
             menu.addItem(.separator())
             let history = actions.item(String(localized: "History…")) { [window] in window.showHistory() }
             history.identifier = NSUserInterfaceItemIdentifier("pane.newSession.history")

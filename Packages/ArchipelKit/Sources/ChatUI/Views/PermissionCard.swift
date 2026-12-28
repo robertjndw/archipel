@@ -84,6 +84,8 @@ struct PermissionCard: View {
     /// The command is what is being approved, so it is shown whole: wrapped rather than cut,
     /// and scrolling only when it is a script of its own.
     @ViewBuilder private func commandText(_ command: String) -> some View {
+        // Except for one longer than anybody reads, which says where something is missing.
+        let command = command.withoutMiddle(over: 50_000)
         let lines = LineDiff.splitLines(command).count
         if lines <= 8, command.count <= 600 {
             Text(verbatim: command)

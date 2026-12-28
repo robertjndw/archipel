@@ -15,6 +15,8 @@ struct SignInRun {
     /// Set once the command exited with anything but 0. The terminal then stays, so its output
     /// can be read.
     var exitCode: Int32?
+    /// Set when it runs on another machine.
+    var remote: RemoteSignIn?
 }
 
 extension AppModel {
@@ -39,21 +41,28 @@ extension AppModel {
                   let terminalApp, let worktree = workspace.worktree(containing: id)
             else { return }
             let terminal: TerminalSession
+            var remote: RemoteSignIn?
             do {
-                terminal = try terminalApp.makeSession(.init(
-                    workingDirectory: worktree.path,
-                    command: launch.shellCommandLine,
-                    environment: launch.terminalEnvironment(),
-                    // The output of a sign-in that failed is all the user has to go on.
-                    waitAfterCommand: true
-                ))
+                if let place = worktree.path.machineID {
+                    guard let machine = remoteMachines.machine(place) else { return }
+                    let started = try remoteSignIn(method, launch: launch, on: machine, for: id)
+                    (terminal, remote) = (started.terminal, started.run)
+                } else {
+                    terminal = try terminalApp.makeSession(.init(
+                        workingDirectory: worktree.path,
+                        command: launch.shellCommandLine,
+                        environment: launch.terminalEnvironment(),
+                        // The output of a sign-in that failed is all the user has to go on.
+                        waitAfterCommand: true
+                    ))
+                }
             } catch {
                 chat.showHostNotice(String(localized: "Couldn't open a terminal to sign in. \(error.localizedDescription)"))
                 return
             }
             endSignIn(of: id)
             chat.dismissNotice()
-            signIns[id] = SignInRun(terminal: terminal, method: method, summary: TerminalSignInSummary(method: method))
+            signIns[id] = SignInRun(terminal: terminal, method: method, summary: TerminalSignInSummary(method: method), remote: remote)
             terminal.setOccluded(!sessionIDsOnScreen.contains(id))
             watchSignIn(terminal, of: chat, for: id)
         }
@@ -73,7 +82,13 @@ extension AppModel {
     /// Closes the sign-in terminal of `id`, if it has one, whatever state it is in.
     func endSignIn(of id: Session.ID) {
         signInWatches.removeValue(forKey: id)?.cancel()
-        signIns.removeValue(forKey: id)?.terminal.close()
+        closeSignIn(of: id)
+    }
+
+    private func closeSignIn(of id: Session.ID) {
+        guard let run = signIns.removeValue(forKey: id) else { return }
+        run.remote.map(endRemoteSignIn)
+        run.terminal.close()
     }
 
     private func watchSignIn(_ terminal: TerminalSession, of chat: ChatSession, for id: Session.ID) {
@@ -88,7 +103,7 @@ extension AppModel {
                     }
                     // Not through `endSignIn`, which would cancel this task and with it the retry.
                     self.signInWatches[id] = nil
-                    self.signIns.removeValue(forKey: id)?.terminal.close()
+                    self.closeSignIn(of: id)
                     guard self.chats[id] === chat else { return }
                     await chat.retry(afterSignIn: true)
                     return

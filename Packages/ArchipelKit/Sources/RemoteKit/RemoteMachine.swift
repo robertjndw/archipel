@@ -1,3 +1,4 @@
+import ACPKit
 import Foundation
 import Observation
 
@@ -350,14 +351,37 @@ public final class RemoteMachine {
     }
 
     /// The same as a transport for `ACPKit`. Closing it ends the agent.
-    public func attachAgent(_ id: String, window: Int = 128 * 1024) async throws -> RemoteStdioTransport {
+    ///
+    /// The larger `window` is for loading a long conversation from a machine that is far away, which
+    /// gets no further than one window in each round trip. A terminal's is small so that Ctrl-C is quick.
+    public func attachAgent(_ id: String, window: Int = 1 << 20) async throws -> RemoteStdioTransport {
         let stdio = try await attachStdio(id, window: window)
         return RemoteStdioTransport(stdio) { [weak self] in _ = try? await self?.endSession(id) }
     }
 
+    /// Goes on with the agent `journal` is about at the byte where `recording`, its content, ends,
+    /// and keeps recording. The agent gets what was recorded as sent and never reached it.
+    ///
+    /// Throws `refused` when that isn't possible because the agent is gone or has said or heard
+    /// something the journal doesn't have. Trying again won't help then.
+    public func attachAgent(recordedIn journal: ACPJournal, after recording: ACPRecording = ACPRecording(), window: Int = 1 << 20) async throws -> RemoteStdioTransport {
+        let id = journal.agent
+        let start = recording.receivedEnd
+        guard let session = try await session(id), session.kind == .stdio else {
+            throw RemoteError.refused(code: "NoSuchSession", message: "")
+        }
+        guard session.oldestOutput <= start, start <= session.outputEnd else { throw RemoteError.refused(code: "OutOfStep", message: "") }
+        let stdio = RemoteStdio(id: id, from: start, window: window, knownInput: (recording.sentStart, recording.sentBytes))
+        try await attach(stdio.channel)
+        // The session can't hold more than this. A larger number would only put off the end of the past.
+        let backlog = min(session.outputEnd - start, UInt64(RemoteSession.outputLimit))
+        return RemoteStdioTransport(stdio, journal: journal, backlog: Int(backlog)) { [weak self] in _ = try? await self?.endSession(id) }
+    }
+
     private func attach(_ channel: SessionChannel) async throws {
         let link = try liveLink()
-        channels.removeAll { $0.end != nil }
+        // The ones held are for `endSession` to let go of.
+        channels.removeAll { $0.end != nil && !$0.isHeldAfterExit }
         channels.append(channel)
         channel.attach(to: link, busyRetry: timing.busy)
         do {
@@ -380,6 +404,7 @@ public final class RemoteMachine {
             doomed.remove(id)
             let exit = try Wording.decode(ExitMessage.self, from: answer).exit
             attached.forEach { $0.finish(.exited(exit)) }
+            forget(attached)
         } catch let error as RemoteError {
             // Tried again on the next connection if the machine never answered, and on this one if
             // the session didn't.
@@ -387,8 +412,14 @@ public final class RemoteMachine {
             guard case let .refused(code, _) = error, !error.isBusySession else { throw error }
             doomed.remove(id)
             attached.forEach { $0.finish(.lost(error)) }
+            forget(attached)
             guard ["NoSuchSession", "SessionDied"].contains(code) else { throw error }
         }
+    }
+
+    private func forget(_ ended: [SessionChannel]) {
+        ended.forEach { $0.release() }
+        channels.removeAll { channel in ended.contains { $0 === channel } }
     }
 
     private func endDoomedLater() {

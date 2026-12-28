@@ -118,6 +118,10 @@ final class AppModel {
     let gitRelay: GitRelay
     /// The sessions on other machines that have a terminal here.
     var remoteSessions: [Session.ID: RemoteSessionState] = [:]
+    /// What is known here of chats whose agents run on machines, for going on with them.
+    let remoteChatsDirectory: URL
+    /// The machines looked through for agents of closed tabs since the app started.
+    @ObservationIgnored var sweptMachines: Set<UUID> = []
     /// Set while a look at what an agent there did is planned. Not part of `remoteSessions`, which every
     /// visible pane observes: an agent reports several times a second.
     @ObservationIgnored var remoteLooks: [Session.ID: Task<Void, Never>] = [:]
@@ -359,6 +363,7 @@ final class AppModel {
         gitRelay = GitRelay(
             root: support.appending(path: "remote-git", directoryHint: .isDirectory), approvals: RemoteMachineStore.approvedAddresses(in: .standard)
         )
+        remoteChatsDirectory = support.appending(path: "remote-chats", directoryHint: .isDirectory)
         makeSuggestionGenerator = SuggestionGeneratorFactory.live(for:)
         store = WorkspaceStore(fileURL: support.appending(path: "workspace.json"))
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
@@ -468,6 +473,7 @@ final class AppModel {
         remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
         GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress($0) }
         connectMachinesInUse()
+        if !workspace.allSessionIDs.isEmpty { RemoteChatAgent.removeJournals(in: remoteChatsDirectory, keeping: workspace.allSessionIDs) }
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
         watchSessionInteraction()
@@ -523,6 +529,7 @@ final class AppModel {
         mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
         remoteMachines = RemoteMachineStore(defaults: defaults)
         gitRelay = GitRelay(root: scratch.appending(path: "remote-git"))
+        remoteChatsDirectory = scratch.appending(path: "remote-chats", directoryHint: .isDirectory)
         makeSuggestionGenerator = { _ in FakeGenerator(reply: SuggestionGeneratorFactory.fakeReply) }
         stableHookURL = nil
         userSettingsHooks = Self.makeUserSettingsHooks(
@@ -1737,8 +1744,7 @@ final class AppModel {
             title: Session.numberedTitle(baseTitle, among: siblings),
             agent: AgentKind(rawValue: agent.id),
             arguments: preset?.arguments,
-            // Chats don't reach other machines yet.
-            interface: worktree.path.isRemote ? .terminal : .forNewSession(
+            interface: .forNewSession(
                 of: agent,
                 preferred: interface ?? settings.interface(for: agent.id),
                 usesPreset: preset != nil
@@ -2039,6 +2045,9 @@ final class AppModel {
         ensureRunning(id)
     }
 
+    /// For a session that is about to start again although it had ended.
+    func forgetActivity(of id: Session.ID) { activities[id] = nil }
+
     func activity(for id: Session.ID) -> SessionActivity {
         activities[id] ?? SessionActivity()
     }
@@ -2083,7 +2092,7 @@ final class AppModel {
               let worktree = workspace.worktree(containing: id)
         else { return }
         // Before anything is asked or started for it on this Mac, and for chats and scripts as well.
-        if worktree.path.isRemote, terminalApp != nil {
+        if worktree.path.isRemote {
             if session.agentSessionID != nil { initialPrompts[id] = nil }
             if scriptSessions[id] == nil, session.agent.adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
             launchFailures[id] = nil
@@ -2345,6 +2354,7 @@ final class AppModel {
         terminals.removeValue(forKey: id)?.close()
         // Its chat is going away either way, and a restarted chat asks for a sign-in afresh.
         endSignIn(of: id)
+        dropRemote(id)
         let closedChat = chats.removeValue(forKey: id)
         if let closedChat {
             if restarting {
@@ -2795,7 +2805,6 @@ final class AppModel {
         controlServer?.stop()
         boundedControlServer?.stop()
         stopGitWatching()
-        remoteMachines.disconnectAll()
         for terminal in terminals.values { terminal.close() }
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
         // terminal's process, nothing else would end a chat's agent when the app goes.
@@ -2806,5 +2815,7 @@ final class AppModel {
         // Chats already let go of, by a restart, a switch or a closed tab, may still be waiting
         // for their agent to exit.
         ChatSession.terminateAllAgents()
+        // Last, or an agent on a machine that is just being ended would never hear of it.
+        remoteMachines.disconnectAll()
     }
 }

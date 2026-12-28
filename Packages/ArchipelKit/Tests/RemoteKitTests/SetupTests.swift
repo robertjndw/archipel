@@ -185,13 +185,24 @@ private struct Home {
         func remove() async throws -> Int32 {
             try await runProcess(URL(filePath: "/bin/sh"), ["-c", HelperSetup.removal(folder: nil)], environment: ["HOME": folder.path, "PATH": "/usr/bin:/bin"]).status
         }
-        for name in ["archipel-remote", "archipel-hook", "upload-12", "run/.lock"] { try folder.write("x", to: ".archipel-remote/\(name)") }
+        for name in ["archipel-remote", "archipel-hook", "upload-12", "run/.lock", "agents/codex/1.0@a/program", "agents/codex/1.0@a/.running/999999", "agents/codex/.staging-b/archive", "agents/.scratch/history/x"] { try folder.write("x", to: ".archipel-remote/\(name)") }
         #expect(try await remove() == 0)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
 
         for name in ["archipel-remote", "mine.txt"] { try folder.write("x", to: ".archipel-remote/\(name)") }
+        // Whoever moved the adapters to a larger disk loses the link and not that folder.
+        try folder.write("x", to: "elsewhere/kept")
+        try FileManager.default.createSymbolicLink(atPath: folder.path + "/.archipel-remote/agents", withDestinationPath: folder.path + "/elsewhere")
         #expect(try await remove() == 0)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path + "/.archipel-remote") == ["mine.txt"])
+        #expect(FileManager.default.fileExists(atPath: folder.path + "/elsewhere/kept"))
+        // A chat of another Mac.
+        try FileManager.default.removeItem(atPath: folder.path + "/elsewhere")
+        for name in ["agents/codex/2.0@b/program", "agents/codex/2.0@b/.running/\(getpid())", "agents/codex/1.0@a/program", "archipel-remote"] {
+            try folder.write("x", to: ".archipel-remote/\(name)")
+        }
+        #expect(try await remove() == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path + "/.archipel-remote/agents/codex") == ["2.0@b"])
         // Without a home there is no telling what the paths would mean.
         let lost = try await runProcess(URL(filePath: "/bin/sh"), ["-c", HelperSetup.removal(folder: nil)], environment: ["HOME": "", "PATH": "/usr/bin:/bin"])
         #expect(lost.status != 0)

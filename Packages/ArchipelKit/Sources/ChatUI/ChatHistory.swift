@@ -182,12 +182,15 @@ public final class ChatHistory {
 
     // MARK: Turning the agent's list into records
 
-    /// The conversations of `directory`, newest first. The directory is also sent with the
-    /// request, but an agent may list everything anyway.
+    /// The conversations of `directory`, a folder as the app knows it, newest first. The directory is
+    /// also sent with the request, but an agent may list everything anyway.
     public static func records(from sessions: [SessionInfo], in directory: String) -> [Record] {
-        let directory = standardized(directory)
+        let folder = ChatFolder(directory)
+        // Standardizing asks this Mac's disk, which knows nothing of a path from another machine.
+        func key(_ path: String) -> String? { folder.isRemote ? folder.url(ofAgentPath: path)?.absoluteString : standardized(path) }
+        guard let wanted = key(folder.agentPath) else { return [] }
         let records = sessions.lazy
-            .filter { standardized($0.cwd) == directory }
+            .filter { key($0.cwd) == wanted }
             .map { session in
                 let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines)
                 return Record(id: session.sessionId, title: title?.isEmpty == false ? title : nil, updatedAt: session.updatedDate)

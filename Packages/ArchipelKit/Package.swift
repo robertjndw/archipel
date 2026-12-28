@@ -28,6 +28,8 @@ let package = Package(
         .package(url: "https://github.com/smittytone/HighlighterSwift.git", exact: "4.0.0"),
         // CommonMark plus GitHub's extensions (tables, task lists, strikethrough) for the Markdown preview.
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
+        // What swift-markdown parses with, to look at a document before it does.
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", exact: "0.9.0"),
     ],
     targets: [
         // How a folder on another machine is written as a URL, the error for code that needs it on
@@ -41,8 +43,8 @@ let package = Package(
         // its repository's git directory and a few more paths. No other target and no git calls.
         .target(name: "SandboxKit"),
         // The Agent Client Protocol client: wire types, the connection to an agent process, and
-        // the registry its adapter programs are installed from. No UI and no other target.
-        .target(name: "ACPKit"),
+        // the registry its adapter programs are installed from, on this Mac or another machine. No UI.
+        .target(name: "ACPKit", dependencies: ["RemoteFolderKit"]),
         // Short text suggestions (branch names, commit messages, titles) from a small language model.
         // No other target, so the app, the inspector and the tests can all reach it.
         .target(name: "SuggestionKit"),
@@ -57,10 +59,13 @@ let package = Package(
                 "UISupport",
                 .product(name: "Highlighter", package: "HighlighterSwift"),
                 .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
             ]
         ),
-        // The native chat: one conversation with an agent over ACP, and how its process is launched.
-        .target(name: "ChatUI", dependencies: ["ACPKit", "AgentKit", "ArchipelCore", "EditorUI", "GitKit", "RemoteFolderKit", "UISupport"]),
+        // The native chat: one conversation with an agent over ACP, and how its process is launched, here
+        // or on another machine.
+        .target(name: "ChatUI", dependencies: ["ACPKit", "AgentKit", "ArchipelCore", "EditorUI", "GitKit", "RemoteFolderKit", "RemoteKit", "UISupport"]),
         // Manual verification harness; see Sources/editor-demo/main.swift for usage.
         .executableTarget(name: "editor-demo", dependencies: ["EditorUI"]),
         .executableTarget(name: "archipel-hook"),
@@ -88,14 +93,15 @@ let package = Package(
         // runs one target after the other.
         .testTarget(name: "GitKitRemoteTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "SandboxKitTests", dependencies: ["SandboxKit", "TestSupport"]),
-        .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit", "TestSupport"]),
         // The executables are dependencies so that they are built before the tests that run them.
-        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "ChatUI", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),
-        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "RemoteFolderKit", "TestSupport"]),
+        // RemoteKit and its executable for the tests that install real adapters on a real machine.
+        .testTarget(name: "ChatUITests", dependencies: ["ACPKit", "ChatUI", "RemoteFolderKit", "RemoteKit", "archipel-askpass", "TestSupport"]),
         .testTarget(name: "SuggestionKitTests", dependencies: ["SuggestionKit"]),
     ],
     swiftLanguageModes: [.v6]

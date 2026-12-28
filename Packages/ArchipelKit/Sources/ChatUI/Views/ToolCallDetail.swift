@@ -91,12 +91,12 @@ struct ToolCallDetail: View {
         return VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(shown.enumerated()), id: \.offset) { _, location in
                 Button {
-                    openFile(location.url, location.line)
+                    if let url = location.url(in: workingDirectory) { openFile(url, location.line) }
                 } label: {
                     Label {
                         SearchableText(text: location.displayLabel(relativeTo: workingDirectory))
                     } icon: {
-                        Image(systemName: FileSymbol.name(for: location.url.lastPathComponent))
+                        Image(systemName: FileSymbol.name(for: (location.path as NSString).lastPathComponent))
                     }
                     .lineLimit(1)
                     .truncationMode(.middle)

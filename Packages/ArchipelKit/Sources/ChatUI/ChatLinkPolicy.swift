@@ -26,6 +26,23 @@ public enum ChatLinkPolicy {
         "fileloc", "inetloc",
     ]
 
+    /// The file on another machine that a link in a reply from an agent there means, for a chat in the
+    /// remote `folder`. Agents write `file:` addresses and paths relative to where they work. Only a
+    /// place to look, which nobody has checked: open it in the editor and nowhere else.
+    ///
+    /// Web and mail links are for `destination(for:)`, which must not see any other link of such a
+    /// chat, as it looks for the file on this Mac.
+    public static func remoteFile(for url: URL, in folder: ChatFolder) -> (url: URL, position: MarkdownFilePosition?)? {
+        guard folder.isRemote, url.isFileURL || url.scheme == nil, ["", "localhost"].contains(url.host() ?? "") else { return nil }
+        var path = url.path(percentEncoded: false)
+        var position = url.fragment(percentEncoded: false).flatMap(MarkdownFilePosition.init(fragment:))
+        if let match = path.firstMatch(of: /:([0-9]{1,9})(?::([0-9]{1,9}))?$/), let line = Int(match.1), line > 0 {
+            path = String(path[..<match.range.lowerBound])
+            position = MarkdownFilePosition(line: line, column: match.2.flatMap { Int($0) })
+        }
+        return folder.url(ofAgentPath: path).map { ($0, position) }
+    }
+
     /// Where `url` goes, or nil when it goes nowhere: an unknown scheme, a web link without a
     /// host, a file that does not exist, or one that is neither a regular file nor a folder.
     @MainActor

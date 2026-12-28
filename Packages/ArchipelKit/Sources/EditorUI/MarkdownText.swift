@@ -10,16 +10,25 @@ import UISupport
 public struct MarkdownText: View {
     private let source: String
     @State private var parser = StreamParserBox()
+    /// How much of a text that is too long to lay out as a whole is shown.
+    @State private var pages = 1
     @Environment(\.markdownPathLinker) private var paths
+    @Environment(\.textHighlight) private var highlight
 
     public init(_ source: String) {
         self.source = source
     }
 
     public var body: some View {
-        MarkdownBlockStack(blocks: parser.blocks(for: source, paths: paths), spacing: MarkdownMetrics.blockSpacing)
-            .zoomedFont(.body)
-            .textSelection(.enabled)
+        let shown = parser.start(of: source, paths: paths, pages: pages, upToPiece: highlight?.current?.piece)
+        VStack(alignment: .leading, spacing: MarkdownMetrics.blockSpacing) {
+            MarkdownBlockStack(blocks: shown.blocks, spacing: MarkdownMetrics.blockSpacing)
+                .zoomedFont(.body)
+                .textSelection(.enabled)
+            if !shown.isWhole {
+                ShowMoreButton { pages = shown.pages + 1 }
+            }
+        }
     }
 }
 
@@ -34,6 +43,22 @@ private final class StreamParserBox {
         if parser.paths !== paths { parser = MarkdownStreamParser(paths: paths) }
         return parser.update(source)
     }
+
+    /// The first `pages`, or more when the piece Find is on is further down.
+    func start(of source: String, paths: MarkdownPathLinker?, pages: Int, upToPiece piece: Int?) -> (blocks: [MarkdownBlock], isWhole: Bool, pages: Int) {
+        let blocks = blocks(for: source, paths: paths)
+        var pages = pages
+        while true {
+            let (start, isWhole) = MarkdownBlock.start(of: blocks, weights: parser.weights, within: TextExcerpt.page * pages)
+            // The last piece may have been cut, and Find marks nothing in part of one.
+            let isReached = piece.map { $0 < MarkdownBlock.pieceCount(of: start) - 1 } ?? true
+            if isWhole || isReached || pages >= Self.pagesForFind { return (start, isWhole, pages) }
+            pages += 1
+        }
+    }
+
+    /// Following a hit any further down would hold up the app as much as showing all of it.
+    private static let pagesForFind = 10
 }
 
 enum MarkdownMetrics {
@@ -571,6 +596,23 @@ private struct StreamingPreview: View {
     }
     .frame(width: 680, height: 900)
     .preferredColorScheme(.dark)
+}
+
+#Preview("Too Long") {
+    ScrollView {
+        MarkdownText(String(repeating: "A *short* paragraph.\n\n", count: 2000))
+            .padding(20)
+    }
+    .defaultScrollAnchor(.bottom)
+    .frame(width: 680, height: 400)
+}
+
+#Preview("Nested Too Deeply") {
+    ScrollView {
+        MarkdownText("# Title\n\nThis is shown as it is written.\n\n" + String(repeating: ">", count: 3000))
+            .padding(20)
+    }
+    .frame(width: 680, height: 400)
 }
 
 #Preview("Streaming") {

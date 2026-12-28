@@ -1,3 +1,4 @@
+@testable import ACPKit
 import Foundation
 import Synchronization
 import TestSupport
@@ -360,6 +361,81 @@ private extension FakeHelper {
         #expect(await transport.closeReason() == .exited(code: 3))
         await transport.close()
         #expect(hasEnded.withLock { $0 })
+    }
+
+    /// Whatever moment the app dies in, the journal has what the machine has.
+    @Test func recordsBeforeItSendsAndConfirms() async throws {
+        let folder = try ShortFolder()
+        let url = folder.url.appending(path: "a.journal")
+        let journal = try ACPJournal.create(at: url, agent: "s")
+        let (link, helper) = try await FakeHelper.link()
+        let stdio = RemoteStdio(id: "s", from: 0, window: 32 * 1024)
+        let transport = RemoteStdioTransport(stdio, journal: journal) {}
+        stdio.channel.attach(to: link)
+        let (channel, _) = try await helper.accept("stdio")
+        let seen = Mutex<[String]>([])
+        helper.watch { frame in
+            let recording = ACPJournal.peek(at: url) ?? ACPRecording()
+            switch frame.type {
+            case .dataAt: seen.withLock { $0.append("sent \(recording.sentBytes.count)") }
+            // Attaching confirms once more what was confirmed before, here nothing.
+            case .ack where frame.payload != Data(count: 8): seen.withLock { $0.append("confirmed \(frame.payload.littleEndian(UInt64.self)!) of \(recording.receivedEnd)") }
+            default: break
+            }
+        }
+        try await transport.send(Data("{}".utf8))
+        helper.send(.dataAt, channel, .number(0, "one"))
+        helper.send(.dataAt, channel, .number(3, "two"))
+        var incoming = transport.incoming.makeAsyncIterator()
+        #expect(await incoming.next()?.text == "one")
+        #expect(seen.withLock { $0 } == ["sent 3"])
+        #expect(await incoming.next()?.text == "two")
+        #expect(seen.withLock { $0 } == ["sent 3", "confirmed 3 of 6"] || seen.withLock { $0 } == ["sent 3", "confirmed 3 of 3"])
+        // Let go of in the middle: what comes now is neither recorded nor confirmed, and nothing is sent.
+        helper.send(.dataAt, channel, .number(6, "three"))
+        try await eventually("it is there") { stdio.channel.heldBytes == 8 }
+        transport.detach()
+        #expect(await incoming.next() == nil)
+        await #expect(throws: ACPTransportClosed.self) { try await transport.send(Data("[]".utf8)) }
+        #expect(seen.withLock { $0.count } == 2 && helper.sent(.dataAt).count == 1)
+        let recording = try #require(ACPJournal.open(at: url)?.recording)
+        #expect(recording.receivedEnd == 6 && recording.sentBytes.text == "{}\n")
+        #expect(await transport.closeReason() == .closedByClient)
+    }
+
+    @Test func lettingGoOrLosingItToAnotherWindowEndsNothing() async throws {
+        for isTaken in [false, true] {
+            let (link, helper) = try await FakeHelper.link()
+            let stdio = RemoteStdio(id: "s", from: 0, window: 32 * 1024)
+            let hasEnded = Mutex(false)
+            let transport = RemoteStdioTransport(stdio) { hasEnded.withLock { $0 = true } }
+            stdio.channel.attach(to: link)
+            let (channel, _) = try await helper.accept("stdio")
+            if isTaken { helper.send(.detached, channel, json: #"{"reason":"taken"}"#) } else { transport.detach() }
+            for await _ in transport.incoming {}
+            await transport.close()
+            #expect(!hasEnded.withLock { $0 } && transport.isOver)
+            #expect(await transport.waitUntilClosed(for: .seconds(5)))
+        }
+    }
+
+    /// Input of an earlier run: the part the session has is not sent again, wherever that ends.
+    @Test func goesOnInTheMiddleOfKnownInput() async throws {
+        for (has, sent) in [(10, "abcdef"), (13, "def"), (16, nil), (9, nil), (17, nil)] as [(UInt64, String?)] {
+            let (link, helper) = try await FakeHelper.link()
+            let session = SessionChannel(id: "s", kind: .stdio, window: 32 * 1024, inputLimit: 100, from: 5, knownInput: (10, Data("abcdef".utf8)))
+            session.attach(to: link)
+            let (_, request) = try await helper.accept("stdio", inNext: has)
+            #expect(request["resume_from"] as? Int == 5)
+            if (10...16).contains(has) {
+                try await session.attached()
+                if let sent { #expect(try await helper.next(.dataAt).payload == .number(has, sent)) } else { #expect(helper.sent(.dataAt).isEmpty) }
+            } else {
+                await #expect(throws: RemoteError.refused(code: "OutOfStep", message: "")) { try await session.attached() }
+                #expect(!link.isClosed)
+            }
+            session.detach()
+        }
     }
 }
 

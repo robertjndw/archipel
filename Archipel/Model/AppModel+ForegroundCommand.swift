@@ -73,7 +73,7 @@ extension AppModel {
     /// How many sessions quitting would cut short: the ones closing a tab asks about.
     var sessionsWithWorkInFlight: Int {
         // What runs on another machine goes on without the app.
-        let elsewhere = Set(remoteSessions.lazy.filter { $0.value.relay != nil }.map(\.key))
+        let elsewhere = Set(remoteSessions.lazy.filter { $0.value.relay != nil || $0.value.isChat }.map(\.key))
         let sessions = workspace.allSessionIDs.subtracting(elsewhere).filter { activities[$0]?.hasWorkInFlight == true || foregroundCommand(of: $0) != nil }.count
         // A run counts once, however many agents it has going.
         return sessions + workspace.allOrchestratorRunIDs.filter { activities[$0]?.hasWorkInFlight == true }.count

@@ -34,11 +34,23 @@ public protocol ACPTransport: Sendable {
     /// Writes one message followed by a newline. `line` must not contain a newline itself.
     func send(_ line: Data) async throws
 
+    /// Like `send`, for a transport that records what it sends. `note` is for the record only.
+    func send(_ line: Data, note: ACPNote?) async throws
+
+    /// Waits until everything sent so far is where the agent runs, so that the agent gets it whatever
+    /// becomes of the connection. False when that will never be known.
+    func delivered() async -> Bool
+
     /// Why input ended. Asked once, after `incoming` finished.
     func closeReason() async -> ACPCloseReason
 
     /// Stops the transport, and the agent behind it. Safe to call more than once.
     func close() async
+}
+
+extension ACPTransport {
+    public func send(_ line: Data, note: ACPNote?) async throws { try await send(line) }
+    public func delivered() async -> Bool { false }
 }
 
 public struct ACPTransportClosed: Error, Sendable, Equatable, CustomStringConvertible {

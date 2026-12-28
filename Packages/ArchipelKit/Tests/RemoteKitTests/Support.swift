@@ -26,6 +26,7 @@ final class FakeHelper: Wire {
         var frames: [Frame] = []
         var isStopped = false
         var answersPings = true
+        var onFrame: (@Sendable (Frame) -> Void)?
     }
 
     private let state = Mutex(State())
@@ -45,6 +46,8 @@ final class FakeHelper: Wire {
     }
 
     var isStopped: Bool { state.withLock { $0.isStopped } }
+    /// Called while the client sends, before it goes on.
+    func watch(_ onFrame: @escaping @Sendable (Frame) -> Void) { state.withLock { $0.onFrame = onFrame } }
     func goSilent() { state.withLock { $0.answersPings = false } }
 
     func start(onBytes: @escaping @Sendable (Data) -> Void, onEnd: @escaping @Sendable (WireEnd) -> Void) {
@@ -56,6 +59,7 @@ final class FakeHelper: Wire {
         state.withLock { state in
             state.decoder.feed(data)
             while let frame = try? state.decoder.next() {
+                state.onFrame?(frame)
                 switch frame.type {
                 case .hello: sendRaw(try! Frame(type: .helloOK, channel: 0, payload: Data(#"{"proto":1,"version":"9","os":"linux","arch":"aarch64","home":"/home/me","shell":"/bin/sh","max_payload":262144}"#.utf8)).encoded())
                 case .ping: if state.answersPings { sendRaw(try! Frame(type: .pong, channel: 0, payload: frame.payload).encoded()) }

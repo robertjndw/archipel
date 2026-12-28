@@ -118,7 +118,9 @@ struct RemoteSessionOverlay: View {
     /// Nil while all is well.
     let obstacle: RemoteSessionObstacle?
     let machineName: String
-    let background: Color
+    /// Nil over a chat, which still takes a prompt while its machine is away. The line is at the top
+    /// there, clear of the composer.
+    let background: Color?
     let connect: () -> Void
     let useHere: () -> Void
     /// Only previews change it.
@@ -128,9 +130,9 @@ struct RemoteSessionOverlay: View {
     @State private var shown: RemoteSessionObstacle?
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: background == nil ? .top : .bottomTrailing) {
             // The text under it can still be selected and scrolled.
-            background
+            (background ?? .clear)
                 .opacity(shown == nil ? 0 : 0.4)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
