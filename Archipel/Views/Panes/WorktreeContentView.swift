@@ -25,17 +25,23 @@ struct WorktreeContentView: View {
             let style = model.settings.paneStyle
             Group {
                 if #available(macOS 27.2, *) {
-                    HSplitView {
-                        ForEach(worktree.panes) { pane in
-                            paneView(pane, in: worktree, style: style)
-                                .frame(minWidth: minimumPaneWidth, maxWidth: .infinity, maxHeight: .infinity)
-                                .ignoresSafeArea(.container, edges: .top)
-                                .centersSplitDivider(
-                                    enabled: pane.id == worktree.panes.first?.id,
-                                    panes: worktree.panes.map(\.id),
-                                    shares: worktree.paneWidthShares
-                                ) { model.setPaneWidthShares($0, in: worktree.id) }
-                                .hidesSplitDivider(style == .comfortable)
+                    // The reader reports no minimum width to the columns around it. Told that two
+                    // panes need more room than they have, those would leave the window on both
+                    // sides. The panes share what there is instead.
+                    GeometryReader { proxy in
+                        let minimumWidth = min(minimumPaneWidth, (proxy.size.width / CGFloat(worktree.panes.count)).rounded(.down) - 1)
+                        HSplitView {
+                            ForEach(worktree.panes) { pane in
+                                paneView(pane, in: worktree, style: style)
+                                    .frame(minWidth: max(0, minimumWidth), maxWidth: .infinity, maxHeight: .infinity)
+                                    .ignoresSafeArea(.container, edges: .top)
+                                    .centersSplitDivider(
+                                        enabled: pane.id == worktree.panes.first?.id,
+                                        panes: worktree.panes.map(\.id),
+                                        shares: worktree.paneWidthShares
+                                    ) { model.setPaneWidthShares($0, in: worktree.id) }
+                                    .hidesSplitDivider(style == .comfortable)
+                            }
                         }
                     }
                 } else {
@@ -174,7 +180,8 @@ extension EnvironmentValues {
 
 /// Stands in for `HSplitView` before macOS 27.2. On 27.0.1 an `HSplitView` in the detail column
 /// asks for more room than the window has once a second pane is open, and the sidebar ends up
-/// partly outside the window. 27.2.1 lays it out fine; 27.1 was never tried, so it gets this too.
+/// partly outside the window. 27.2.1 lays it out fine in a reader; 27.1 was never tried, so it
+/// gets this too.
 ///
 /// The GeometryReader is what prevents it: the panes inside report no minimum width to the
 /// columns around them.
@@ -405,7 +412,7 @@ private struct PaneView: View {
         case .web(let url):
             if let tab = pane.selectedTab { WebTabView(tabID: tab.id, url: url) }
         case .orchestrator(let runID):
-            if let tab = pane.selectedTab { OrchestratorTabView(runID: runID, tabID: tab.id, worktree: worktree, isFocused: isFocused) }
+            if let tab = pane.selectedTab { OrchestratorTabView(runID: runID, tabID: tab.id, worktree: worktree, isFocused: isFocused).id(runID) }
         case nil:
             ContentUnavailableView {
                 Label("No Tabs", systemImage: "terminal")
@@ -544,6 +551,9 @@ private struct SessionContent: View {
                     isFocused: isFocused
                 )
                 .equatable()
+                // Two chat tabs of a pane follow one another here, and neither's scroll place,
+                // open rows or half-made choices are the other's.
+                .id(ObjectIdentifier(chat))
                 .overlay {
                     if let remote = model.remoteSessions[sessionID] {
                         RemoteSessionLayer(sessionID: sessionID, state: remote, chat: chat)

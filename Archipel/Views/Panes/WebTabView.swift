@@ -30,7 +30,7 @@ struct WebTabView: View {
     }
 }
 
-/// The page, or why a page of a server on another machine isn't there.
+/// The page, or why it isn't there.
 private struct WebTabContent: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var window
@@ -49,9 +49,14 @@ private struct WebTabContent: View {
             .background(.background)
         } else if let obstacle = obstacle(awaited: awaited) {
             WebTabNotice(obstacle: obstacle) { model.webPages.reload(tabID) }
+                // Also when it comes on screen: the server may have started while another tab was in front.
+                .onChange(of: isServerAnnounced, initial: true) { _, isAnnounced in
+                    if isAnnounced { model.webPages.reload(tabID) }
+                }
         } else {
             WebView(page)
                 .webViewBackForwardNavigationGestures(.enabled)
+                .findNavigator(isPresented: Binding { model.webPages.isFinding(in: tabID) } set: { model.webPages.setFinding($0, in: tabID) })
         }
     }
 
@@ -61,13 +66,25 @@ private struct WebTabContent: View {
 
     /// Everything but a missing connection, which has a button of its own.
     private func obstacle(awaited: Machine.ID?) -> WebTabObstacle? {
-        switch model.webPages.failure(of: tabID) {
-        case .leadsTo(let machine, let port)?: .leadsElsewhere(port: port, machine: name(of: machine))
-        // A page of this Mac fails as it always did.
-        case .noAnswer?: awaited.map { .noAnswer(port: LoopbackAddress(url)?.port ?? 0, machine: name(of: $0)) }
-        case .other(let message)?: awaited.map { _ in .failed(message) }
-        case nil: nil
+        guard let failure = model.webPages.failure(of: tabID) else { return nil }
+        if case .leadsTo(let machine, let port) = failure { return .leadsElsewhere(port: port, machine: name(of: machine)) }
+        // A page of this Mac that is there stays, even when it could not be reloaded: one that
+        // reloads itself once its server is back would never be seen again behind a notice.
+        guard awaited != nil || !model.webPages.isShown(tabID) else { return nil }
+        switch failure {
+        case .noAnswer:
+            guard let port = LoopbackAddress(url)?.port else {
+                return .failed(String(localized: "\(url.host() ?? url.absoluteString) didn't answer."))
+            }
+            return .noAnswer(port: port, machine: awaited.map(name(of:)))
+        case .other(let message): return .failed(message)
+        case .leadsTo: return nil
         }
+    }
+
+    private var isServerAnnounced: Bool {
+        guard let port = LoopbackAddress(url)?.port else { return false }
+        return model.devServers.links.values.joined().contains { $0.port == port }
     }
 
     private func isConnected(_ machine: Machine.ID) -> Bool { model.remoteMachines.connections[machine]?.system != nil }
@@ -77,9 +94,10 @@ private struct WebTabContent: View {
     }
 }
 
-/// Why a web tab shows no page although nothing is wrong with the connection.
+/// Why a web tab shows no page although nothing is wrong with the connection to its machine.
 private enum WebTabObstacle: Equatable {
-    case noAnswer(port: Int, machine: String)
+    /// `machine` is nil for a server on this Mac.
+    case noAnswer(port: Int, machine: String?)
     /// The address is one of this Mac, and its port leads to a machine for now.
     case leadsElsewhere(port: Int, machine: String)
     case failed(String)
@@ -110,7 +128,8 @@ private struct WebTabNotice: View {
     /// Ports as text, or they would get a thousands separator.
     private var title: String {
         switch obstacle {
-        case .noAnswer(let port, let machine): String(localized: "Nothing answers on port \(String(port)) of \(machine)")
+        case .noAnswer(let port, let machine?): String(localized: "Nothing answers on port \(String(port)) of \(machine)")
+        case .noAnswer(let port, nil): String(localized: "Nothing answers on port \(String(port))")
         case .leadsElsewhere(let port, let machine): String(localized: "Port \(String(port)) leads to \(machine) right now")
         case .failed: String(localized: "The page can't be opened")
         }
@@ -118,7 +137,8 @@ private struct WebTabNotice: View {
 
     private var explanation: String {
         switch obstacle {
-        case .noAnswer: String(localized: "Start the server there, then try again.")
+        case .noAnswer(_, _?): String(localized: "Start the server there, then try again.")
+        case .noAnswer(_, nil): String(localized: "Start the server, then try again.")
         case .leadsElsewhere(_, let machine): String(localized: "This tab is for a server on this Mac. Open the one on \(machine) from its project.")
         case .failed(let message): message
         }
@@ -140,6 +160,17 @@ private func previewNotices() -> some View {
 #Preview("No page") { previewNotices() }
 
 #Preview("No page, dark") { previewNotices().preferredColorScheme(.dark) }
+
+private func previewTab(_ url: URL, failure: WebPageStore.Failure) -> some View {
+    let model = AppModel.preview()
+    let tab = UUID()
+    model.webPages.showFailureForPreview(failure, in: tab, url: url)
+    return WebTabView(tabID: tab, url: url)
+        .previewEnvironment(model)
+        .frame(width: 600, height: 320)
+}
+
+#Preview("Server Not Running Here") { previewTab(URL(string: "http://localhost:5173/")!, failure: .noAnswer) }
 
 #Preview("Not connected") {
     VStack(spacing: 0) {
@@ -163,17 +194,13 @@ private struct WebToolbar: View {
     var body: some View {
         let shownURL = page.url ?? fallbackURL
         HStack(spacing: 4) {
-            Button("Back", systemImage: "chevron.backward") {
-                if let item = page.backForwardList.backList.last { model.webPages.go(to: item, in: tabID) }
-            }
-            .disabled(page.backForwardList.backList.isEmpty)
-            .help("Back")
+            Button("Back", systemImage: "chevron.backward") { model.webPages.goBack(in: tabID) }
+                .disabled(!model.webPages.canGoBack(in: tabID))
+                .help("Back")
 
-            Button("Forward", systemImage: "chevron.forward") {
-                if let item = page.backForwardList.forwardList.first { model.webPages.go(to: item, in: tabID) }
-            }
-            .disabled(page.backForwardList.forwardList.isEmpty)
-            .help("Forward")
+            Button("Forward", systemImage: "chevron.forward") { model.webPages.goForward(in: tabID) }
+                .disabled(!model.webPages.canGoForward(in: tabID))
+                .help("Forward")
 
             // One button whose symbol is replaced, so the swap can animate instead of cutting.
             Button(

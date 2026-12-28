@@ -1,16 +1,35 @@
 import AppKit
 import ArchipelCore
+import ChatUI
 import Darwin
 import Foundation
 import Observation
 import RemoteKit
 import TerminalKit
 
+/// A session's program, as far as its dev servers go.
+protocol DevServerSource: AnyObject {
+    /// Runs on another machine.
+    var isRemote: Bool { get }
+    var hasExited: Bool { get }
+    func readRecentText() -> String
+}
+
+extension TerminalSession: DevServerSource {
+    func readRecentText() -> String { readVisibleText() }
+}
+
+extension ChatSession: DevServerSource {
+    var hasExited: Bool { if case .ended = phase { true } else { false } }
+    func readRecentText() -> String { recentOutput }
+}
+
 /// Finds dev servers that sessions announce in their output, for the
 /// link pill on their tabs.
 ///
 /// Ghostty has no output callback, so this polls each live terminal's
-/// viewport every couple of seconds and only scans text that changed. Every
+/// viewport every couple of seconds and only scans text that changed. Of a
+/// chat it reads the last command output and replies. Every
 /// session is polled, not just visible ones, because tabs in the background
 /// show pills too and a banner can scroll away before the tab is selected.
 /// A URL only becomes a pill once something accepts connections on its port,
@@ -35,8 +54,8 @@ final class DevServerMonitor {
     @ObservationIgnored private var resumedAt: ContinuousClock.Instant?
 
     private struct ScanState {
-        /// A restarted session gets a new terminal, and its old servers must not carry over.
-        var terminalID: TerminalSession.ID
+        /// A restarted session gets a new terminal or chat, and its old servers must not carry over.
+        var source: ObjectIdentifier
         var servers = DevServerScan()
     }
 
@@ -50,13 +69,15 @@ final class DevServerMonitor {
 
     private static let interval: Duration = .seconds(2)
 
-    /// `processIDs` says which processes belong to each session, to tell whose listener a port is.
+    /// `processIDs` says which processes belong to each terminal, to tell whose listener a port is.
+    /// `agentProcesses` has a chat's agent, whose children are looked up when that matters.
     /// `remote` is nil for a session whose program is out of reach, and its servers then stay as they are.
     /// `forwardedPorts` are the ones here that lead to a machine, and so are no server of this Mac.
     func start(
-        terminals: @escaping () -> [Session.ID: TerminalSession],
+        sources: @escaping () -> [Session.ID: any DevServerSource],
         remote: @escaping (Session.ID) -> Remote? = { _ in nil },
         processIDs: @escaping () -> [Session.ID: [Int32]] = { [:] },
+        agentProcesses: @escaping () -> [Session.ID: Int32] = { [:] },
         forwardedPorts: @escaping () -> Set<Int> = { [] }
     ) {
         task?.cancel()
@@ -74,15 +95,18 @@ final class DevServerMonitor {
                     try? await Task.sleep(for: Self.interval)
                 }
                 guard !Task.isCancelled, let self else { return }
-                await self.scan(terminals(), remote: remote, processIDs: processIDs(), forwarded: forwardedPorts(), recheckConfirmed: resumed)
+                await self.scan(
+                    sources(), remote: remote, processIDs: processIDs(), agentProcesses: agentProcesses(), forwarded: forwardedPorts(),
+                    recheckConfirmed: resumed
+                )
                 resumed = false
             }
         }
     }
 
     private func scan(
-        _ terminals: [Session.ID: TerminalSession], remote: (Session.ID) -> Remote?, processIDs: [Session.ID: [Int32]],
-        forwarded: Set<Int>, recheckConfirmed: Bool
+        _ sources: [Session.ID: any DevServerSource], remote: (Session.ID) -> Remote?, processIDs: [Session.ID: [Int32]],
+        agentProcesses: [Session.ID: Int32], forwarded: Set<Int>, recheckConfirmed: Bool
     ) async {
         guard !isScanning else { return }
         isScanning = true
@@ -90,19 +114,17 @@ final class DevServerMonitor {
         tick += 1
 
         for id in Set(states.keys).union(links.keys) {
-            let terminal = terminals[id]
-            if terminal == nil || terminal?.hasExited == true || states[id]?.terminalID != terminal?.id {
-                forget(id)
-            }
+            if let source = sources[id], !source.hasExited, states[id]?.source == ObjectIdentifier(source) { continue }
+            forget(id)
         }
 
         var probes: [Session.ID: [DevServerLink]] = [:]
         var remotes: [Session.ID: Remote] = [:]
-        for (id, terminal) in terminals where !terminal.hasExited {
-            var state = states[id] ?? ScanState(terminalID: terminal.id)
-            state.servers.read(terminal.readVisibleText())
+        for (id, source) in sources where !source.hasExited {
+            var state = states[id] ?? ScanState(source: ObjectIdentifier(source))
+            state.servers.read(source.readRecentText())
             states[id] = state
-            if terminal.isRemote {
+            if source.isRemote {
                 guard let place = remote(id) else { continue }
                 remotes[id] = place
             }
@@ -114,13 +136,13 @@ final class DevServerMonitor {
         }
         guard !probes.isEmpty else { return }
 
-        askMachines(probes, remotes, terminals)
-        await scanThisMac(probes.filter { remotes[$0.key] == nil }, terminals, processIDs, except: forwarded)
+        askMachines(probes, remotes, sources)
+        await scanThisMac(probes.filter { remotes[$0.key] == nil }, sources, processIDs, agentProcesses, except: forwarded)
     }
 
     private func scanThisMac(
-        _ probes: [Session.ID: [DevServerLink]], _ terminals: [Session.ID: TerminalSession], _ processIDs: [Session.ID: [Int32]],
-        except forwarded: Set<Int>
+        _ probes: [Session.ID: [DevServerLink]], _ sources: [Session.ID: any DevServerSource], _ processIDs: [Session.ID: [Int32]],
+        _ agentProcesses: [Session.ID: Int32], except forwarded: Set<Int>
     ) async {
         guard !probes.isEmpty else { return }
         // Not even asked, which would open a connection on the machine every time.
@@ -130,10 +152,10 @@ final class DevServerMonitor {
             let open = listening[id] ?? []
             return states[id]?.servers.candidates.contains { open.contains($0.port) } == true
         }
-        let listeners = hasOpenCandidate ? await Self.listenerPorts(of: processIDs) : [:]
+        let listeners = hasOpenCandidate ? await Self.listenerPorts(of: processIDs, agentProcesses: agentProcesses) : [:]
         let now = ContinuousClock.now
         for (id, probed) in probes {
-            update(id, terminals[id], probed: probed, open: listening[id] ?? [], now: now) { port, since in
+            update(id, sources[id], probed: probed, open: listening[id] ?? [], now: now) { port, since in
                 let settled = DevServerAttribution.isSettled(openSince: since, resumedAt: self.resumedAt, now: now)
                 return DevServerAttribution.verdict(for: id, port: port, listeners: listeners, isSettled: settled)
             }
@@ -143,18 +165,18 @@ final class DevServerMonitor {
     /// One question per machine, for all of its sessions together. Not waited for: a machine that is
     /// slow to answer must not hold up the pills of others. It is asked again once it has answered.
     private func askMachines(
-        _ probes: [Session.ID: [DevServerLink]], _ remotes: [Session.ID: Remote], _ terminals: [Session.ID: TerminalSession]
+        _ probes: [Session.ID: [DevServerLink]], _ remotes: [Session.ID: Remote], _ sources: [Session.ID: any DevServerSource]
     ) {
         let sessions = Dictionary(grouping: remotes.filter { probes[$0.key] != nil }) { ObjectIdentifier($0.value.machine) }
         for (machine, sessions) in sessions where asked.insert(machine).inserted {
             Task {
-                await scan(sessions.map { ($0.key, $0.value) }, probes, terminals)
+                await scan(sessions.map { ($0.key, $0.value) }, probes, sources)
                 asked.remove(machine)
             }
         }
     }
 
-    private func scan(_ sessions: [(id: Session.ID, place: Remote)], _ probes: [Session.ID: [DevServerLink]], _ terminals: [Session.ID: TerminalSession]) async {
+    private func scan(_ sessions: [(id: Session.ID, place: Remote)], _ probes: [Session.ID: [DevServerLink]], _ sources: [Session.ID: any DevServerSource]) async {
         guard let machine = sessions.first?.place.machine else { return }
         let ports = Set(sessions.flatMap { probes[$0.id] ?? [] }.map(\.port))
         let needsOwners = sessions.contains { states[$0.id]?.servers.candidates.isEmpty == false }
@@ -163,7 +185,7 @@ final class DevServerMonitor {
         var listeners: [String: Set<Int>] = [:]
         for (port, owners) in found { for owner in owners { listeners[owner, default: []].insert(port) } }
         for (id, place) in sessions {
-            update(id, terminals[id], probed: probes[id] ?? [], open: Set(found.keys)) { port, _ in
+            update(id, sources[id], probed: probes[id] ?? [], open: Set(found.keys)) { port, _ in
                 // The machine looked at its processes just now, so there is no later scan to wait for.
                 DevServerAttribution.verdict(for: place.session, port: port, listeners: listeners, isSettled: true)
             }
@@ -171,11 +193,11 @@ final class DevServerMonitor {
     }
 
     private func update(
-        _ id: Session.ID, _ terminal: TerminalSession?, probed: [DevServerLink], open: Set<Int>, now: ContinuousClock.Instant = .now,
+        _ id: Session.ID, _ source: (any DevServerSource)?, probed: [DevServerLink], open: Set<Int>, now: ContinuousClock.Instant = .now,
         verdict: (Int, ContinuousClock.Instant) -> DevServerAttribution.Verdict
     ) {
         // The session may have closed or restarted while the probes ran.
-        guard let terminal, !terminal.hasExited, states[id]?.terminalID == terminal.id else { return }
+        guard let source, !source.hasExited, states[id]?.source == ObjectIdentifier(source) else { return }
         states[id]?.servers.update(probed: probed, open: open, now: now, verdict: verdict)
         let current = states[id]?.servers.links ?? []
         if current != (links[id] ?? []) { links[id] = current.isEmpty ? nil : current }
@@ -208,8 +230,18 @@ final class DevServerMonitor {
     }
 
     /// The ports each session's processes listen on.
-    nonisolated private static func listenerPorts(of sessions: [Session.ID: [Int32]]) async -> [Session.ID: Set<Int>] {
+    nonisolated private static func listenerPorts(
+        of terminals: [Session.ID: [Int32]], agentProcesses: [Session.ID: Int32]
+    ) async -> [Session.ID: Set<Int>] {
         await Task.detached(priority: .utility) {
+            var sessions = terminals
+            if !agentProcesses.isEmpty {
+                let table = ProcessSampler.processes()
+                let owners = agentProcesses.map { id, pid in
+                    ProcessAttribution.Owner(key: id, unixSessionID: nil, members: Set(table.lazy.filter { $0.pid == pid }.map(\.identity)))
+                }
+                for (id, found) in ProcessAttribution.attribute(owners, among: table) { sessions[id] = found.map(\.pid) }
+            }
             var result: [Session.ID: Set<Int>] = [:]
             for (id, pids) in sessions {
                 result[id] = pids.reduce(into: Set<Int>()) { $0.formUnion(ProcessSampler.listeningPorts(of: $1)) }
@@ -261,7 +293,7 @@ final class DevServerMonitor {
 
 #if DEBUG
 extension DevServerMonitor {
-    /// Pills to show without scanning any terminal.
+    /// Pills to show without scanning any session.
     func showForPreview(_ links: [Session.ID: [DevServerLink]]) {
         self.links = links
     }

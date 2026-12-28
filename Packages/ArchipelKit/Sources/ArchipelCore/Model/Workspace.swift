@@ -597,6 +597,20 @@ public struct Workspace: Codable, Equatable, Sendable {
         return edit(worktreeID) { $0.splitTab(id: id) } ?? nil
     }
 
+    /// Adds the session in a new pane right after the one `tab` is in, for a pane whose only tab
+    /// `splitTab` would leave empty. False when the tab is gone.
+    @discardableResult
+    public mutating func addSession(_ session: Session, splittingFrom tab: Tab.ID) -> Bool {
+        guard let worktreeID = worktree(containingTab: tab)?.id else { return false }
+        return edit(worktreeID) { worktree in
+            guard let (p, _) = worktree.tabLocation(id: tab) else { return }
+            let left = worktree.panes[p].selectedTabID
+            worktree.addSession(session, pane: worktree.panes[p].id)
+            if let added = worktree.tabShowing(session.id) { _ = worktree.splitTab(id: added.id) }
+            worktree.panes[p].selectedTabID = left
+        } != nil
+    }
+
     /// The sessions shown by each pane's selected tab, in pane order.
     public func visibleSessionIDs(in worktreeID: Worktree.ID) -> [Session.ID] {
         worktree(id: worktreeID)?.panes.compactMap { sessionID(of: $0.selectedTab) } ?? []

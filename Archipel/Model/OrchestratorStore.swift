@@ -18,6 +18,8 @@ final class OrchestratorViewState {
     /// A review shows its findings; this flips it to the reviewer's chat.
     var reviewShowsTranscript = false
     var listWidth: CGFloat = 264
+    /// The goal as typed so far, until it is sent.
+    var goalDraft = ""
     /// The goal field takes the cursor whenever this changes.
     private(set) var goalFocusRequests = 0
     /// The sheet that asks what the planner should change is open.

@@ -60,6 +60,11 @@ struct PaneTabBar: View {
     /// With one pane there is nothing to tell apart, so it always reads as active.
     private var isActive: Bool { isFocused || worktree.panes.count == 1 }
 
+    /// ⌘R is Reload Page while a web tab has the focus.
+    private var isReloadKey: Bool {
+        if case .web? = worktree.focusedPane?.selectedTab?.content { true } else { false }
+    }
+
     private static let controlSpacing: CGFloat = 6
 
     /// How much of the row's start the tabs leave free: nothing while the sidebar is next to the
@@ -241,7 +246,7 @@ struct PaneTabBar: View {
                     // the project settings; ⌘R still leads there.
                     if model.project(ofWorktree: worktree.id)?.scripts.runCommand != nil {
                         Button("Run", systemImage: "play") { model.runProject(in: worktree.id) }
-                            .help("Run this project's run script (⌘R)")
+                            .help(isReloadKey ? "Run this project's run script" : "Run this project's run script (⌘R)")
                     }
                     Button(window.showsInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing") { window.showsInspector.toggle() }
                         // The one tinted button in the group: it is a toggle, and the tint is its "on".
@@ -317,8 +322,8 @@ struct PaneTabBar: View {
 
     @ViewBuilder
     private func tabMenu(_ tab: ArchipelCore.Tab) -> some View {
-        Button("Split Right", systemImage: "rectangle.split.2x1") { model.split(tab: tab.id) }
-            .disabled(pane.tabs.count < 2)
+        Button("Split Right", systemImage: "rectangle.split.2x1") { model.splitRight(tab: tab.id) }
+            .disabled(!model.canSplit(pane, in: worktree.id))
         movesToPane(tab)
         if tab.isPreview {
             Button("Keep Open", systemImage: "pin") { model.pin(tab: tab.id) }
@@ -328,6 +333,7 @@ struct PaneTabBar: View {
             SidebarMenuContent(entries: SessionMenuEntries.entries(window: window, session: session, renaming: $renaming) {
                 window.select(tab: tab.id)
             })
+            DevServerMenuItems(sessionID: id)
         }
         if case .file(let url) = tab.content {
             Divider()
@@ -532,6 +538,8 @@ private struct TabButtonContent: View, Equatable {
     private static let iconSlot: CGFloat = 18
     /// The narrowest tab that still shows its badges and dev server link next to a readable title.
     private static let badgeWidth: CGFloat = 170
+    /// The narrowest one with room for the globe alone.
+    private static let globeWidth: CGFloat = 125
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tab == rhs.tab && lhs.label == rhs.label && lhs.isSelected == rhs.isSelected
@@ -624,13 +632,15 @@ private struct TabButtonContent: View, Equatable {
     /// title instead of shifting it.
     private var trailing: some View {
         HStack(spacing: 4) {
-            // A narrow tab keeps only the status glyph. The counts and the dev server link would
-            // take all of its room; the sidebar row and VoiceOver still report them.
-            if width >= Self.badgeWidth {
-                if !label.devServers.isEmpty, case .session(let sessionID) = tab.content {
-                    DevServerPill(links: label.devServers, sessionID: sessionID)
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
-                }
+            // A narrow tab keeps only the status glyph, and the selected one a way to its server while
+            // that leaves it a title. The counts would take all of its room; the sidebar row and
+            // VoiceOver still report them, and every tab's menu has its servers.
+            let isWide = width >= Self.badgeWidth
+            if isWide || isSelected && width >= Self.globeWidth, !label.devServers.isEmpty, case .session(let sessionID) = tab.content {
+                DevServerPill(links: label.devServers, sessionID: sessionID, isCompact: !isWide)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
+            }
+            if isWide {
                 BackgroundTaskBadge(count: label.activity?.backgroundTasks ?? 0)
                 SubagentBadge(count: label.activity?.subagents.count ?? 0)
             }
@@ -684,6 +694,7 @@ private struct TabButtonContent: View, Equatable {
             label.isBoundedBySession ? Boundary.boundedDescription : nil,
             tasks > 0 ? BackgroundTaskBadge.description(tasks) : nil,
             subagents > 0 ? SubagentBadge.description(subagents) : nil,
+            label.devServers.last.map { String(localized: "Server at \($0.label)") },
         ].compactMap(\.self).joined(separator: ", ")
     }
 }
@@ -961,6 +972,14 @@ private func previewTabBars() -> some View {
 #Preview("Overflowing") {
     PaneTabBarPreview(model: PanePreviews.model(selecting: PanePreviews.mixedTabs()))
         .frame(width: 520)
+}
+
+#Preview("Narrow with a Dev Server") {
+    var worktree = PanePreviews.mixedTabs()
+    let _ = worktree.panes[0].selectedTabID = worktree.panes[0].tabs[5].id
+    let _ = worktree.panes[0].tabs.removeSubrange(0..<4)
+    PaneTabBarPreview(model: PanePreviews.model(selecting: worktree))
+        .frame(width: 800)
 }
 
 #Preview("Split, Focused and Not") {

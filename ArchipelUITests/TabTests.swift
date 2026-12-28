@@ -71,16 +71,38 @@ final class TabTests: ArchipelUITestCase {
             try sandbox.savedWorkspace().allWorktrees[0].panes.map { $0.tabs.count } == [1, 1]
         }
 
-        // A pane with a single tab has nothing left to split off.
-        app.menuBars.menuBarItems["View"].click()
-        XCTAssertFalse(menuItem("View", "Split Right").isEnabled)
-        app.typeKey(.escape, modifierFlags: [])
-
         // The new pane has the focus, so closing its only tab closes the pane with it.
         chooseMenu("File", "Close Tab")
         waitUntil("the emptied pane is gone") { self.panes.count == 1 }
         assertExists(tab("One"), "The other pane's tab should stay.")
         assertGone(tab("Two"), "The closed tab should be gone.")
+    }
+
+    /// The only tab stays, and a new session of the default agent goes next to it.
+    func testSplittingAPaneWithOneTabStartsASession() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try launch(with: repository.workspace(sessions: [.shell("One")]))
+
+        assertExists(tab("One"), "The seeded session should have a tab.")
+        chooseMenu("View", "Split Right")
+        waitUntil("there are two panes") { self.panes.count == 2 }
+        assertExists(tab("One"), "The tab that was there should stay in its pane.")
+        waitUntil("both panes have a session") {
+            try sandbox.savedWorkspace().allWorktrees[0].panes.map { $0.tabs.count } == [1, 1]
+        }
+    }
+
+    func testSelectingTabsByNumber() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        try launch(with: repository.workspace(sessions: [.shell("One"), .shell("Two"), .shell("Three")]))
+
+        assertExists(tab("Two"), "The seeded sessions should have tabs.")
+        app.typeKey("2", modifierFlags: .command)
+        waitUntil("the second tab is selected") { self.tab("Two").isSelected }
+        app.typeKey("9", modifierFlags: .command)
+        waitUntil("the last tab is selected") { self.tab("Three").isSelected }
+        app.typeKey("1", modifierFlags: .command)
+        waitUntil("the first tab is selected") { self.tab("One").isSelected }
     }
 
     func testUndoingCloseTabAndSplit() throws {

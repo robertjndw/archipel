@@ -87,6 +87,10 @@ struct StatusBarStrip<Item: View>: View {
                     item(entry).transition(Self.transition)
                 }
             }
+            // The first to give way, cut off at its end.
+            .frame(minWidth: 0, alignment: .leading)
+            .clipped()
+            .layoutPriority(-1)
             Spacer(minLength: 8)
             ForEach(slots.filter { !$0.isLeading }) { entry in
                 item(entry)
@@ -99,6 +103,10 @@ struct StatusBarStrip<Item: View>: View {
         .monospacedDigit()
         // Extra room at the edges because the window's bottom corners are rounded.
         .padding(.horizontal, 14)
+        // Takes the width it is given, even one its items don't fit in. A strip that insisted on
+        // them would push the sidebar and the inspector out of a narrow window.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+        .clipped()
     }
 
     private static var transition: AnyTransition { .opacity.combined(with: .scale(scale: 0.8)) }

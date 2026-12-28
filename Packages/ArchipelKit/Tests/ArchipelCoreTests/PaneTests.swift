@@ -309,6 +309,47 @@ struct PaneTests {
         _ = m
     }
 
+    @Test func addingASessionNextToAnOnlyTabSplits() throws {
+        var (ws, _, other) = fixture()
+        let solo = makeSession("solo"), new = makeSession("new")
+        ws.addSession(solo, to: other)
+        let left = wt(ws, other).panes[0]
+        let isAdded = ws.addSession(new, splittingFrom: left.tabs[0].id)
+        #expect(isAdded)
+        #expect(wt(ws, other).panes.map { titles(ws, $0) } == [["solo"], ["new"]])
+        #expect(wt(ws, other).panes[0].id == left.id)
+        #expect(ws.focusedSessionID(in: other) == new.id)
+        #expect(invariantsHold(ws))
+    }
+
+    @Test func addingASessionInANewPaneKeepsTheSelectionOfTheOldOne() throws {
+        var (ws, m, _) = fixture()
+        let tab = try #require(ws.tab(showing: a.id))
+        ws.selectTab(id: tab.id)
+        let new = makeSession("new")
+        let isAdded = ws.addSession(new, splittingFrom: tab.id)
+        #expect(isAdded)
+        #expect(wt(ws, m).panes.map { titles(ws, $0) } == [["a", "b", "c"], ["new"]])
+        #expect(wt(ws, m).panes[0].selectedTabID == tab.id)
+
+        let before = ws
+        let isLostAdded = ws.addSession(makeSession("lost"), splittingFrom: .init())
+        #expect(!isLostAdded)
+        #expect(ws == before)
+    }
+
+    @Test func numberKeysPickTabsByPositionAndNineTheLast() {
+        let tabs = (0..<11).map { Tab(content: .web(URL(string: "http://localhost:\(3000 + $0)")!)) }
+        let pane = Pane(tabs: tabs)
+        #expect((1...8).map { pane.tab(forNumberKey: $0)?.id } == tabs.prefix(8).map(\.id))
+        #expect(pane.tab(forNumberKey: 9)?.id == tabs.last?.id)
+        let short = Pane(tabs: Array(tabs.prefix(2)))
+        #expect(short.tab(forNumberKey: 3) == nil)
+        #expect(short.tab(forNumberKey: 9)?.id == tabs[1].id)
+        #expect(short.tab(forNumberKey: 0) == nil)
+        #expect(Pane().tab(forNumberKey: 9) == nil)
+    }
+
     @Test func selectTabReachesWorktreeAndIsland() throws {
         var (ws, m, other) = fixture()
         let home = ws.islands[0].id

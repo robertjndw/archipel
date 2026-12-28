@@ -18,7 +18,6 @@ struct RunGoalView: View {
     /// Another agent or run is at work in the same worktree.
     let sharesWorktree: Bool
 
-    @State private var goal = ""
     @State private var textHeight: CGFloat = 0
     @State private var minimumHeight: CGFloat = 51
     @State private var showsSettings = false
@@ -76,11 +75,12 @@ struct RunGoalView: View {
     }
 
     private func field(canStart: Bool) -> some View {
+        let goal = viewState.goalDraft
         let isEmpty = goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(alignment: .bottom, spacing: 8) {
             // The editor is as tall as its text, measured by a hidden copy laid out at the same
             // width: three lines to start with, growing a line at a time, then scrolling.
-            TextEditor(text: $goal)
+            TextEditor(text: Bindable(viewState).goalDraft)
                 .font(.body)
                 .scrollContentBackground(.hidden)
                 // Left alone, the editor draws a scroll bar even over three empty lines. Only a
@@ -203,7 +203,7 @@ struct RunGoalView: View {
     }
 
     private func submit() {
-        let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = viewState.goalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, model.canStartOrchestrator(on: engine.run.workspaceRoot?.machineID) else { return }
         engine.submitGoal(text)
     }

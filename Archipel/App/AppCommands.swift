@@ -232,18 +232,26 @@ struct AppActions {
         model.webPages.reload(tab.id)
     }
 
+    func goBackInFocusedPage() {
+        if let tab = focusedWebTab { model.webPages.goBack(in: tab.id) }
+    }
+
+    func goForwardInFocusedPage() {
+        if let tab = focusedWebTab { model.webPages.goForward(in: tab.id) }
+    }
+
     // MARK: Zoom
 
     enum ZoomStep {
         case zoomIn, zoomOut, actualSize
     }
 
-    /// What Zoom In and Zoom Out change: the focused tab's chat, terminal, file or diff. Nil for a
-    /// web tab, where the menu's items are off and their keys go on to the tab.
+    /// What Zoom In and Zoom Out change: the focused tab's chat, terminal, file, diff or page.
     enum ZoomTarget {
         case chat
         case editor
         case terminal(TerminalSession)
+        case page
     }
 
     var zoomTarget: ZoomTarget? {
@@ -252,6 +260,7 @@ struct AppActions {
             if window.focusedRunID != nil { return .chat }
             switch window.focusedTab?.content {
             case .file, .diff: return .editor
+            case .web: return .page
             default: return nil
             }
         }
@@ -272,11 +281,11 @@ struct AppActions {
     }
 
     /// Whether `step` would change anything. Chats and files stop at the ends of `ChatZoom`'s stops. A
-    /// terminal does not say what size it is at, so its items stay on.
+    /// terminal does not say what size it is at, and a page's is not observed, so their items stay on.
     func canZoom(_ step: ZoomStep) -> Bool {
         switch zoomTarget {
         case nil: false
-        case .terminal: true
+        case .terminal, .page: true
         case .chat: zoom(after: step, from: storedZoom(LayoutDefaults.chatZoom)) != nil
         case .editor: zoom(after: step, from: storedZoom(LayoutDefaults.editorZoom)) != nil
         }
@@ -297,6 +306,11 @@ struct AppActions {
             case .zoomOut: terminal.changeFontSize(.decrease)
             case .actualSize: terminal.changeFontSize(.reset)
             }
+        case .page:
+            // The page alone, for as long as its tab is open: how large a site draws its text says
+            // nothing about the next one.
+            guard let page = window.focusedPageView else { return NSSound.beep() }
+            if let zoom = zoom(after: step, from: page.pageZoom) { page.pageZoom = zoom }
         }
     }
 
@@ -579,10 +593,11 @@ private struct SaveMenuItems: View {
     }
 }
 
-/// Edit > Find. A focused chat searches its conversation and a focused terminal its scrollback,
-/// whatever has the keyboard. Everything else gets the standard text finder actions up the
-/// responder chain, which the file editor's text view and a diff answer with their find bar. Those
-/// two take the shortcuts themselves before the menu sees them; a terminal hands them to the menu first.
+/// Edit > Find. A focused chat searches its conversation, a focused terminal its scrollback and a
+/// web tab its page, whatever has the keyboard. Everything else gets the standard text finder
+/// actions up the responder chain, which the file editor's text view and a diff answer with their
+/// find bar. Those two take the shortcuts themselves before the menu sees them; a terminal hands
+/// them to the menu first.
 private struct FindMenu: View {
     let model: AppModel
     let actions: AppActions
@@ -610,7 +625,7 @@ private struct FindMenu: View {
 
     private func find() {
         if chatHasFocus { return actions.findInChat() }
-        if actions.window.startTerminalSearch() { return }
+        if actions.window.startTerminalSearch() || actions.window.startPageFind() { return }
         // A diff opened from the inspector is in front, but the list still has the keyboard.
         if Self.send(.showFindInterface) || actions.window.focusDiffForFind() && Self.send(.showFindInterface) { return }
         NSSound.beep()
@@ -623,7 +638,7 @@ private struct FindMenu: View {
         let forward = action == .nextMatch
         if chatHasFocus {
             actions.stepFindInChat(forward: forward)
-        } else if !actions.window.stepTerminalSearch(forward: forward) {
+        } else if !actions.window.stepTerminalSearch(forward: forward), !actions.window.stepPageFind(forward: forward) {
             sendOrBeep(action)
         }
     }
@@ -659,10 +674,10 @@ private struct SplitMenuItem: View {
     var body: some View {
         let window = model.activeWindow
         Button("Split Right", systemImage: "rectangle.split.2x1") {
-            if let tab = window.focusedTab { actions.inMainWindow { model.split(tab: tab.id) } }
+            if let tab = window.focusedTab { actions.inMainWindow { model.splitRight(tab: tab.id) } }
         }
         .keyboardShortcut("\\")
-        .disabled((window.openWorktree?.focusedPane?.tabs.count ?? 0) < 2)
+        .disabled(!model.canSplit(window.openWorktree?.focusedPane, in: window.openWorktree?.id))
     }
 }
 
@@ -683,7 +698,7 @@ private struct InspectorMenuItems: View {
     }
 }
 
-/// View > Actual Size, Zoom In and Zoom Out, for the focused chat, terminal, file or diff.
+/// View > Actual Size, Zoom In and Zoom Out, for the focused chat, terminal, file, diff or page.
 ///
 /// Ghostty binds the same three keys to its font size and lets the menu have them first, so for a
 /// terminal the items hand the change back to it.
@@ -715,6 +730,7 @@ private struct GoMenuItems: View {
     var body: some View {
         let window = model.activeWindow
         let hasOtherPane = (window.openWorktree?.panes.count ?? 0) > 1
+        let hasPageKeys = !hasOtherPane && actions.focusedWebTab != nil
         let islands = model.workspace.islands
         Button("Go to…", systemImage: "arrow.right.circle") { actions.present(.goTo) }
             .keyboardShortcut("k")
@@ -737,13 +753,15 @@ private struct GoMenuItems: View {
             actions.switcher.commit()
         }
         .keyboardShortcut(.tab, modifiers: .control)
+        SelectTabMenu(model: model, actions: actions)
         Divider()
-        // The keys Ghostty and Terminal use for moving between splits.
+        // The keys Ghostty and Terminal use for moving between splits. With nothing to move between
+        // they are the ones of a browser, for a web tab; see `PageMenuItems`.
         Button("Focus Next Pane", systemImage: "arrow.right.square") { actions.inMainWindow { actions.window.focusAdjacentPane(offset: 1) } }
-            .keyboardShortcut("]", modifiers: .command)
+            .keyboardShortcut(hasPageKeys ? nil : KeyboardShortcut("]", modifiers: .command))
             .disabled(!hasOtherPane)
         Button("Focus Previous Pane", systemImage: "arrow.left.square") { actions.inMainWindow { actions.window.focusAdjacentPane(offset: -1) } }
-            .keyboardShortcut("[", modifiers: .command)
+            .keyboardShortcut(hasPageKeys ? nil : KeyboardShortcut("[", modifiers: .command))
             .disabled(!hasOtherPane)
         Divider()
         Button("Next Session Needing Attention", systemImage: "bell.badge") { actions.inMainWindow { actions.window.selectNextNeedingAttention() } }
@@ -764,6 +782,26 @@ private struct GoMenuItems: View {
     }
 }
 
+/// The focused pane's tabs by position, on the keys Safari and Terminal have for them. Numbered and
+/// not named: agents retitle their sessions all the time, and each time would rebuild the menu.
+private struct SelectTabMenu: View {
+    let model: AppModel
+    let actions: AppActions
+
+    var body: some View {
+        let count = model.activeWindow.openWorktree?.focusedPane?.tabs.count ?? 0
+        Menu("Select Tab", systemImage: "number") {
+            ForEach(1..<10) { number in
+                Button(number == 9 ? String(localized: "Last Tab") : String(localized: "Tab \(number)")) {
+                    actions.inMainWindow { actions.window.selectTab(forNumberKey: number) }
+                }
+                .keyboardShortcut(KeyEquivalent(Character(String(number))))
+                .disabled(number == 9 ? count == 0 : number > count)
+            }
+        }
+    }
+}
+
 private struct ProjectMenuItems: View {
     let model: AppModel
     let actions: AppActions
@@ -776,7 +814,9 @@ private struct ProjectMenuItems: View {
         Button("Run", systemImage: "play") {
             if let worktree { actions.inMainWindow { model.runProject(in: worktree.id) } }
         }
-        .keyboardShortcut("r")
+        // In a web tab the key reloads the page, as in a browser. Running the project instead could
+        // restart the very server the page comes from.
+        .keyboardShortcut(actions.focusedWebTab == nil ? KeyboardShortcut("r") : nil)
         .disabled(!canRun)
         Button("Run Setup Script", systemImage: "wrench.and.screwdriver") {
             if let worktree { actions.inMainWindow { model.startScript(.setup, in: worktree.id) } }
@@ -876,8 +916,31 @@ private struct SessionMenuItems: View {
                 .disabled(pause == nil)
             }
         }
-        Divider()
-        Button("Reload Page", systemImage: "arrow.clockwise") { actions.reloadFocusedPage() }
-            .disabled(actions.focusedWebTab == nil)
+        PageMenuItems(model: model, actions: actions)
+    }
+}
+
+/// The page in the focused web tab. Its keys belong to other items in every other kind of tab, so
+/// only one of the two has them at a time.
+private struct PageMenuItems: View {
+    let model: AppModel
+    let actions: AppActions
+
+    var body: some View {
+        let tab = actions.focusedWebTab?.id
+        // Moving between the panes comes first: the page has its own buttons and swipes for this.
+        let hasOtherPane = (model.activeWindow.openWorktree?.panes.count ?? 0) > 1
+        let hasKeys = tab != nil && !hasOtherPane
+        Section("Page") {
+            Button("Back", systemImage: "chevron.backward") { actions.goBackInFocusedPage() }
+                .keyboardShortcut(hasKeys ? KeyboardShortcut("[") : nil)
+                .disabled(tab.map { !model.webPages.canGoBack(in: $0) } ?? true)
+            Button("Forward", systemImage: "chevron.forward") { actions.goForwardInFocusedPage() }
+                .keyboardShortcut(hasKeys ? KeyboardShortcut("]") : nil)
+                .disabled(tab.map { !model.webPages.canGoForward(in: $0) } ?? true)
+            Button("Reload Page", systemImage: "arrow.clockwise") { actions.reloadFocusedPage() }
+                .keyboardShortcut(tab == nil ? nil : KeyboardShortcut("r"))
+                .disabled(tab == nil)
+        }
     }
 }

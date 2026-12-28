@@ -67,6 +67,20 @@ extension AppModel {
         webPages.open(tab, url: url, of: machine, websites: websites, server: server)
     }
 
+    /// A link of a page that asks for a window of its own.
+    func openLink(_ url: URL, fromWebTab tab: Tab.ID) {
+        let worktree = workspace.worktree(containingTab: tab)?.id
+        // The new tab is a preview one, which would take the place of the page it was opened from.
+        if settings.webLinkDestination == .archipel { pin(tab: tab) }
+        openWebLink(url, in: worktree, window: worktree.flatMap { workspace.window(holding: $0)?.id })
+    }
+
+    /// The window with the web tab on screen, if one has it.
+    func windowShowing(webTab tab: Tab.ID) -> NSWindow? {
+        guard let worktree = workspace.worktree(containingTab: tab), worktree.panes.contains(where: { $0.selectedTab?.id == tab }) else { return nil }
+        return workspace.window(holding: worktree.id).flatMap { window(id: $0.id) }?.nsWindow
+    }
+
     /// The ports of this Mac that lead to a machine.
     var forwardedPorts: Set<Int> {
         remoteMachines.connections.values.reduce(into: []) { $0.formUnion($1.remote?.ports.localPorts ?? []) }
