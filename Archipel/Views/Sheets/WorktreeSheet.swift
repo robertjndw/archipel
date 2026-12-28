@@ -94,7 +94,15 @@ struct WorktreeSheet: View {
                     }
                 }
             } else {
-                Label("\(project.name) isn't a git repository, so it can't have worktrees.", systemImage: "exclamationmark.triangle")
+                Section {
+                    Label("\(project.name) isn't a git repository, so it can't have worktrees yet.", systemImage: "arrow.triangle.branch")
+                } footer: {
+                    if let failure {
+                        SheetFailureLabel(failure)
+                    } else {
+                        Text("Creating one leaves your files as they are. Commit them in Changes, and each worktree starts with a copy.")
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -122,8 +130,14 @@ struct WorktreeSheet: View {
                     .untinted()
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(actionTitle(for: selected)) { startAdd() }
-                        .disabled(!canAdd(selected) || isWorking)
+                    if isRepository {
+                        Button(actionTitle(for: selected)) { startAdd() }
+                            .disabled(!canAdd(selected) || isWorking)
+                    } else {
+                        Button("Create Git Repository", action: createRepository)
+                            .disabled(isWorking)
+                            .accessibilityIdentifier("addWorktree.createRepository")
+                    }
                 }
             }
         }
@@ -372,7 +386,7 @@ struct WorktreeSheet: View {
         guard model.readsIssues else {
             return SheetSearchUnavailable(
                 title: String(localized: "Issues Are Turned Off"), symbol: Suggestion.issueSymbol, message: message,
-                action: (String(localized: "Turn On Pull Requests"), {
+                action: (String(localized: "Turn On"), {
                     model.settings.showsPullRequests = true
                     retryIssues()
                 })
@@ -658,6 +672,20 @@ struct WorktreeSheet: View {
 
     // MARK: Git
 
+    private func createRepository() {
+        isWorking = true
+        failure = nil
+        Task {
+            defer { isWorking = false }
+            do {
+                try await model.createRepository(in: project, window: window)
+                dismiss()
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
     private func load() async {
         defer { keepingPickedRow { isLoaded = true } }
         // Every call below would bring up the system's install dialog.
@@ -671,7 +699,7 @@ struct WorktreeSheet: View {
             issuesLoaded = true
         }
         // Without an answer, loading the branches below fails too and says why.
-        isRepository = (try? await model.git.checkIsRepository(project.folderURL)) ?? true
+        isRepository = (try? await model.git.repositoryKind(of: project.folderURL)) != GitClient.RepositoryKind.none
         guard isRepository else { return }
         // Before the branches: with those listed but no row to create one yet, Return would take
         // the closest existing branch instead of the name that was typed.

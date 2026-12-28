@@ -42,18 +42,42 @@ public struct GitClient: Sendable {
     /// connected or has no git, or git refuses the repository, as it does one of another user.
     /// Whoever forgets something about a folder that is no repository needs to know the difference.
     public func checkIsRepository(_ folder: URL) async throws -> Bool {
+        try await repositoryKind(of: folder) == .checkedOut
+    }
+
+    public enum RepositoryKind: Sendable {
+        case none
+        /// No files of its own, but it can have worktrees. Also a folder whose `.git` file points to a
+        /// bare repository next to the worktrees.
+        case bare
+        case checkedOut
+    }
+
+    /// Throws like `checkIsRepository`.
+    public func repositoryKind(of folder: URL) async throws -> RepositoryKind {
         do {
             // The message is looked at below, so it has to be in English.
             let environment = folder.isRemote ? [:] : ["LC_ALL": "C"]
             let result = try await GitProcess.run(["rev-parse", "--is-inside-work-tree"], in: folder, readOnly: true, environment: environment, reach: .anyMachine)
-            if result.status == 0 { return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true" }
-            if result.stderr.contains("not a git repository") { return false }
+            if result.status == 0 { return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true" ? .checkedOut : .bare }
+            if result.stderr.contains("not a git repository") { return .none }
             throw GitError(command: "git rev-parse", output: result)
         } catch is GitError where !folder.isRemote && !FileManager.default.fileExists(atPath: folder.path) {
-            return false
+            return .none
         } catch RemoteCommandError.folderNotFound {
-            return false
+            return .none
         }
+    }
+
+    /// Makes `folder` a repository, unless it is one. Nothing in it is added or committed.
+    public func createRepository(in folder: URL) async throws {
+        // `git init` on a bare repository makes it one with files.
+        guard try await repositoryKind(of: folder) == .none else { return }
+        // Without a name of the user's own, git still starts on `master`. As a setting and not with
+        // `-b`, which an old git on another machine would refuse.
+        let configured = try await run(["config", "--get", "init.defaultBranch"], in: folder, acceptedExitCodes: [0, 1], reach: .anyMachine)
+        let branch = configured.allSatisfy(\.isWhitespace) ? ["-c", "init.defaultBranch=main"] : []
+        _ = try await run(branch + ["init", "-q"], in: folder, readOnly: false, reach: .anyMachine)
     }
 
     public func currentBranch(in folder: URL) async -> String? {

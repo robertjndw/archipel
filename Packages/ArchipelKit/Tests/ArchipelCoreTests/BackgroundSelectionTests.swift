@@ -25,6 +25,37 @@ struct BackgroundSelectionTests {
         #expect(ws.selectedWorktreeID == added.id)
     }
 
+    @Test func selectingAnotherWorktreeOpensItsProject() throws {
+        var (ws, project, main, other, _) = fixture()
+        let feature = makeWorktree("p-feature", branch: "feature")
+        ws.updateProject(id: project.id) { $0.isExpanded = false }
+        ws.addWorktree(feature, to: project.id, select: false)
+        #expect(ws.project(id: project.id)?.isExpanded == false)
+
+        // Closed around the selected worktree, it stays closed when that is picked again.
+        ws.selectWorktree(main.id)
+        #expect(ws.project(id: project.id)?.isExpanded == false)
+
+        ws.selectWorktree(feature.id)
+        #expect(ws.project(id: project.id)?.isExpanded == true)
+
+        // Going to the island is not going to the worktree it remembers; a jump to that one is.
+        ws.updateProject(id: project.id) { $0.isExpanded = false }
+        ws.selectIsland(other.id)
+        ws.selectIsland(ws.islands[0].id)
+        #expect(ws.project(id: project.id)?.isExpanded == false)
+        ws.selectIsland(other.id)
+        ws.selectWorktree(feature.id)
+        #expect(ws.project(id: project.id)?.isExpanded == true)
+    }
+
+    @Test func addingAWorktreeOpensItsProject() {
+        var (ws, project, _, _, _) = fixture()
+        ws.updateProject(id: project.id) { $0.isExpanded = false }
+        ws.addWorktree(makeWorktree("p-new", branch: "new"), to: project.id)
+        #expect(ws.project(id: project.id)?.isExpanded == true)
+    }
+
     @Test func addingWithoutSelectingChangesNoSelection() {
         var (ws, project, main, other, otherProject) = fixture()
         ws.selectIsland(other.id)

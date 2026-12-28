@@ -26,8 +26,7 @@ struct WelcomeView: View {
     struct Checks: Equatable {
         var agents: [Agent]
         var isGitInstalled: Bool
-        /// Nil while the lookup is still running.
-        var isGitHubCLIInstalled: Bool?
+        var gitHubCLI: GitHubAccess
         /// Launched from the DMG or Downloads, so macOS runs it from a randomized read-only path.
         var isTranslocated: Bool
 
@@ -136,11 +135,22 @@ struct WelcomeView: View {
                         }
                     }
                     section(String(localized: "Tools")) {
-                        toolRow("Git", symbol: "terminal", installed: checks.isGitInstalled,
-                                missing: String(localized: "Run xcode-select --install in Terminal."), installURL: nil)
-                        toolRow("GitHub CLI", symbol: "link", installed: checks.isGitHubCLIInstalled,
-                                missing: String(localized: "Optional. Shows pull requests, their checks and the repository's issues."),
-                                installURL: URL(string: "https://cli.github.com"))
+                        toolRow("Git", symbol: "terminal", note: checks.isGitInstalled ? nil : String(localized: "Needed for branches and worktrees. Part of Apple's Command Line Tools.")) {
+                            if checks.isGitInstalled {
+                                badge(String(localized: "Installed"))
+                            } else {
+                                Button("Install") { DeveloperTools.install() }
+                                    .buttonStyle(.link)
+                            }
+                        }
+                        toolRow("GitHub CLI", symbol: "link", note: gitHubNote) {
+                            switch checks.gitHubCLI {
+                            case .notInstalled: Link("Install", destination: URL(string: "https://cli.github.com")!)
+                            case .signedOut: Text("Not signed in").foregroundStyle(.orange)
+                            case .unknown: OrbitIndicator().controlSize(.small)
+                            case .signedIn, .turnedOff, .failed: badge(String(localized: "Installed"))
+                            }
+                        }
                     }
                     if checks.isTranslocated {
                         note(String(localized: "Move Archipel to the Applications folder and open it from there. Run from the disk image or Downloads, it can't update itself or report status from shell tabs."))
@@ -212,7 +222,7 @@ struct WelcomeView: View {
             SidebarRowsPreview(settings: settings)
             HStack(spacing: 18) {
                 Toggle("Git status", isOn: $settings.showsGitStatusInSidebar)
-                Toggle("Pull requests", isOn: $settings.showsPullRequests)
+                Toggle("Pull requests", isOn: $settings.showsPullRequestsInSidebar)
                 Toggle("Agent messages", isOn: $settings.showsAgentMessagesInSidebar)
             }
             .toggleStyle(.checkbox)
@@ -297,7 +307,15 @@ struct WelcomeView: View {
         .opacity(agent.isInstalled ? 1 : 0.7)
     }
 
-    private func toolRow(_ name: String, symbol: String, installed: Bool?, missing: String, installURL: URL?) -> some View {
+    private var gitHubNote: String? {
+        switch checks.gitHubCLI {
+        case .notInstalled: String(localized: "Optional. Shows pull requests, their checks and the repository's issues.")
+        case .signedOut: String(localized: "Run “gh auth login” in Terminal to see pull requests and issues.")
+        case .unknown, .signedIn, .turnedOff, .failed: nil
+        }
+    }
+
+    private func toolRow<Status: View>(_ name: String, symbol: String, note: String?, @ViewBuilder status: () -> Status) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: symbol)
                 .foregroundStyle(.secondary)
@@ -305,23 +323,15 @@ struct WelcomeView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                if installed == false {
-                    Text(missing)
+                if let note {
+                    Text(note)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 12)
-            switch installed {
-            case nil:
-                OrbitIndicator().controlSize(.small)
-            case true?:
-                badge(String(localized: "Installed"))
-            case false?:
-                if let installURL { Link("Install", destination: installURL) }
-                else { Text("Not installed").foregroundStyle(.orange) }
-            }
+            status()
         }
     }
 
@@ -536,7 +546,7 @@ struct WelcomeScreen: View {
     let onAddProject: () -> Void
     let onCloneRepository: () -> Void
 
-    @State private var isGitHubCLIInstalled: Bool?
+    @State private var gitHubCLI = GitHubAccess.unknown
 
     var body: some View {
         WelcomeView(
@@ -554,7 +564,8 @@ struct WelcomeScreen: View {
                 if step == .ready { model.settings.hasSeenWelcome = true }
             }
         )
-        .task { await lookForGitHubCLI() }
+        // Again when the login shell turns out to have another PATH than at launch.
+        .task(id: model.loginPATH) { await lookForGitHubCLI() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await lookForGitHubCLI() }
         }
@@ -572,7 +583,7 @@ struct WelcomeScreen: View {
                 )
             },
             isGitInstalled: model.isGitAvailable,
-            isGitHubCLIInstalled: isGitHubCLIInstalled,
+            gitHubCLI: gitHubCLI,
             isTranslocated: Bundle.main.bundlePath.contains("/AppTranslocation/")
         )
     }
@@ -591,9 +602,8 @@ struct WelcomeScreen: View {
     }
 
     private func lookForGitHubCLI() async {
-        let path = await model.loginPATH.value
-        let found = await Task.detached(priority: .utility) { GitHubClient(searchPATH: path) != nil }.value
-        if found != isGitHubCLIInstalled { isGitHubCLIInstalled = found }
+        let found = await model.gitHubCLIAccess()
+        if !Task.isCancelled, found != gitHubCLI { gitHubCLI = found }
     }
 }
 
@@ -616,7 +626,7 @@ private struct WelcomePreview: View {
     var step: WelcomeView.Step = .welcome
     var installed: Set<String> = ["claude", "codex"]
     var isGitInstalled = true
-    var isGitHubCLIInstalled: Bool? = true
+    var gitHubCLI = GitHubAccess.signedIn
     var isTranslocated = false
     var size = CGSize(width: 900, height: 760)
 
@@ -629,7 +639,7 @@ private struct WelcomePreview: View {
             checks: .init(
                 agents: previewAgents(installed: installed, default: defaultAgent),
                 isGitInstalled: isGitInstalled,
-                isGitHubCLIInstalled: isGitHubCLIInstalled,
+                gitHubCLI: gitHubCLI,
                 isTranslocated: isTranslocated
             ),
             settings: model.settings,
@@ -644,16 +654,16 @@ private struct WelcomePreview: View {
 }
 
 #Preview("1 Welcome") { WelcomePreview(step: .welcome) }
-#Preview("2 Agents and Tools") { WelcomePreview(step: .setup, installed: ["claude"], isGitHubCLIInstalled: false) }
+#Preview("2 Agents and Tools") { WelcomePreview(step: .setup, installed: ["claude"], gitHubCLI: .signedOut) }
 #Preview("2 Nothing Installed") {
-    WelcomePreview(step: .setup, installed: [], isGitInstalled: false, isGitHubCLIInstalled: false, isTranslocated: true)
+    WelcomePreview(step: .setup, installed: [], isGitInstalled: false, gitHubCLI: .notInstalled, isTranslocated: true)
 }
 #Preview("3 Chat or Terminal") { WelcomePreview(step: .interface) }
 #Preview("4 Sidebar") { WelcomePreview(step: .sidebar) }
 #Preview("5 Panes") { WelcomePreview(step: .panes) }
 #Preview("6 Add Project") { WelcomePreview(step: .ready) }
 #Preview("Short Window") {
-    WelcomePreview(step: .setup, isGitHubCLIInstalled: nil, size: CGSize(width: 700, height: 480))
+    WelcomePreview(step: .setup, gitHubCLI: .unknown, size: CGSize(width: 700, height: 480))
 }
 #Preview("Dark") {
     WelcomePreview(step: .interface)

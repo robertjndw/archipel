@@ -14,6 +14,7 @@ struct SidebarView: View {
     @State private var swipe = IslandSwipeState()
     @State private var peek = SidebarPeekModel()
     @State private var reorder = ProjectReorderState()
+    @State private var revealer = SidebarRowRevealer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -32,12 +33,18 @@ struct SidebarView: View {
         }
         .environment(\.sidebarDensity, model.settings.sidebarDensity)
         .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
-        .background { SidebarPeekKeyMonitor(peek: peek, model: window) }
+        .background { SidebarPeekKeyMonitor(peek: peek, model: window, revealer: revealer) }
         .background { MachinePresenceTracker(presence: window.machinePresence, store: model.remoteMachines) }
         .environment(peek)
         .onChange(of: window.selectedIsland?.id) { peek.close() }
         // The other list has other rows; a peek left on one of them would pop up there by itself.
         .onChange(of: window.showsOnlyNeedsMe) { peek.close() }
+        // One place for every way to select a worktree that isn't a click on its row.
+        .onChange(of: window.rowToReveal, initial: true) {
+            guard let id = window.rowToReveal else { return }
+            window.rowToReveal = nil
+            revealer.revealSoon(id, in: window)
+        }
         // Tips show in the active window only. TipKit shows each tip once, wherever it is attached.
         .popoverTip(window.isActive ? SidebarTips.group.currentTip as? PeekTip : nil, arrowEdge: .trailing)
         .tipViewStyle(CompactTipStyle())
@@ -109,6 +116,7 @@ struct SidebarView: View {
                 }
             }
         }
+        .revealsRows(of: island?.id, with: revealer)
         .projectDragSource(island: island?.id)
         .sidebarDropTarget()
         // Here as well as on the sidebar: each page of the pager is a hosting view of its own,
@@ -172,6 +180,7 @@ struct SidebarView: View {
                 }
             }
         }
+        .revealsRows(of: nil, with: revealer)
         .accessibilityIdentifier("sidebar")
         .onDeleteCommand(perform: removeSelection)
         .overlay {
@@ -228,6 +237,8 @@ struct SidebarView: View {
                     // Deselecting down to nothing leaves the shown worktree selected, as before.
                     let picked = ids.first ?? selected
                     window.select(worktree: picked, keyboard: picked == selected || isMovedByKeys ? .browsing : .wentToTab)
+                    // The row is under the pointer, and the arrow keys scroll by themselves.
+                    window.rowToReveal = nil
                 }
             }
         )
@@ -367,7 +378,8 @@ private struct SidebarHeader: View {
                     }
             }
             .help(needsMeHelp(attention))
-            .popoverTip(window.isActive ? SidebarTips.group.currentTip as? NeedsMeTip : nil, arrowEdge: .bottom)
+            // Beside the sidebar. Below the bell it would lie on the very rows it is about.
+            .popoverTip(window.isActive ? SidebarTips.group.currentTip as? NeedsMeTip : nil, arrowEdge: .trailing)
             .tipViewStyle(CompactTipStyle())
             .accessibilityIdentifier("sidebar.needsMe")
             .accessibilityValue(needsMeValue(attention))

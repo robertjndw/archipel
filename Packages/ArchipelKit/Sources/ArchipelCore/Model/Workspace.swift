@@ -658,9 +658,13 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Selects the worktree and switches to the island that owns it. The active window takes the
     /// worktree from any other that shows it, even when it had it selected already, because
     /// picking it is how the user asks to see it here.
+    ///
+    /// A collapsed project opens for a worktree that was not selected before, or the sidebar would
+    /// highlight nothing. One the user closed around the selected worktree stays closed.
     public mutating func selectWorktree(_ id: Worktree.ID) {
         guard let loc = locate(worktreeID: id) else { return }
         let islandID = islands[loc.island].id
+        if activeWindow.selectedWorktreeID != id { islands[loc.island].projects[loc.project].isExpanded = true }
         var window = activeWindow
         window.selectedIslandID = islandID
         window.selectedWorktreeIDByIsland[islandID] = id

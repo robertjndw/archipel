@@ -17,6 +17,10 @@ struct MCPServerSheet: View {
     @State private var hasTriedToSave = false
     @State private var saveError: String?
     @State private var confirmsRemove = false
+    @State private var confirmsDiscard = false
+    /// State like the draft, because init runs again with every change behind the sheet, and gives a
+    /// new server another id each time.
+    @State private var initial: Contents
 
     init(store: MCPServerStore, server: MCPServerConfig? = nil) {
         self.store = store
@@ -30,6 +34,29 @@ struct MCPServerSheet: View {
             loaded[variable.id] = store.value(for: variable, of: initial)
         }
         _values = State(initialValue: loaded)
+        _initial = State(initialValue: Contents(
+            draft: initial, environment: _environment.wrappedValue, headers: _headers.wrappedValue, values: loaded
+        ))
+    }
+
+    /// Everything that can be typed here, the lists of both types included.
+    private struct Contents: Equatable {
+        var draft: MCPServerConfig
+        var variables: [[String]]
+
+        init(draft: MCPServerConfig, environment: [MCPServerConfig.Variable], headers: [MCPServerConfig.Variable], values: [MCPServerConfig.Variable.ID: String]) {
+            self.draft = draft
+            // The two lists have it.
+            self.draft.variables = []
+            // A row that was added and left empty is nothing to lose.
+            variables = [environment, headers].map { list in
+                list.map { [$0.name, values[$0.id] ?? ""] }.filter { $0 != ["", ""] }.flatMap(\.self)
+            }
+        }
+    }
+
+    private var hasChanges: Bool {
+        Contents(draft: draft, environment: environment, headers: headers, values: values) != initial
     }
 
     private var isCommand: Bool { draft.transport == .stdio }
@@ -106,9 +133,11 @@ struct MCPServerSheet: View {
         .fixedSize(horizontal: false, vertical: true)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-                    .untinted()
-                    .accessibilityIdentifier("settings.mcp.sheet.cancel")
+                Button("Cancel") {
+                    if hasChanges { confirmsDiscard = true } else { dismiss() }
+                }
+                .untinted()
+                .accessibilityIdentifier("settings.mcp.sheet.cancel")
             }
             if !isNew {
                 ToolbarItem(placement: .destructiveAction) {
@@ -123,6 +152,10 @@ struct MCPServerSheet: View {
             }
         }
         .sheetButtons()
+        .confirmationDialog("Discard your changes?", isPresented: $confirmsDiscard) {
+            Button("Discard Changes", role: .destructive) { dismiss() }
+            Button("Keep Editing", role: .cancel) {}
+        }
         .confirmationDialog("Remove “\(draft.name.isEmpty ? String(localized: "Untitled") : draft.name)”?", isPresented: $confirmsRemove) {
             Button("Remove Server", role: .destructive) {
                 store.remove(draft.id)

@@ -224,6 +224,17 @@ extension WindowModel {
         return (selectedIsland?.projects ?? []).filter(\.isExpanded).flatMap(\.worktrees)
     }
 
+    /// Every row of the list, in its order: the worktree it shows, or nil for a header and the like.
+    var sidebarListRows: [Worktree.ID?] {
+        if showsOnlyNeedsMe {
+            return needsMeGroups().flatMap { [nil] + $0.projects.flatMap { [nil] + $0.worktrees.map(\.id) } }
+        }
+        return (selectedIsland?.projects ?? []).flatMap { project -> [Worktree.ID?] in
+            guard project.isExpanded else { return [nil] }
+            return [nil] + project.worktrees.map(\.id) + (app.suggestedWorktrees(for: project).isEmpty ? [] : [nil])
+        }
+    }
+
     func isListedInSidebar(_ id: Worktree.ID) -> Bool {
         sidebarRows.contains { $0.id == id }
     }

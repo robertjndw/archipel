@@ -30,7 +30,33 @@ struct DetectedWorktreesRow: View {
         .popover(isPresented: $isPresented, arrowEdge: .trailing) { list }
     }
 
-    private var list: some View {
+    /// More rows than this scroll. A popover as tall as the screen is cut off, buttons first.
+    private static let maximumRows = 8
+
+    fileprivate var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if entries.count > Self.maximumRows {
+                ScrollView { rows.padding(14) }
+                    .frame(height: 360)
+            } else {
+                rows.padding(14)
+            }
+            if entries.count > 1 {
+                Divider()
+                HStack {
+                    Button("Don't Suggest These") { model.dismissSuggestedWorktrees(entries, in: project.id) }
+                        .accessibilityIdentifier("detectedWorktrees.dismissAll")
+                    Spacer(minLength: 12)
+                    Button("Add All") { model.addExistingWorktrees(entries, to: project.id) }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+        .frame(width: 340)
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(entries, id: \.path) { entry in
                 HStack(spacing: 8) {
@@ -47,7 +73,7 @@ struct DetectedWorktreesRow: View {
                     Spacer(minLength: 12)
                     Button("Add") { model.addExistingWorktrees([entry], to: project.id) }
                     Button("Don't suggest this worktree again", systemImage: "xmark") {
-                        model.dismissSuggestedWorktree(entry, in: project.id)
+                        model.dismissSuggestedWorktrees([entry], in: project.id)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
@@ -55,14 +81,7 @@ struct DetectedWorktreesRow: View {
                     .help("Don't suggest this worktree again")
                 }
             }
-            if entries.count > 1 {
-                Divider()
-                Button("Add All") { model.addExistingWorktrees(entries, to: project.id) }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
         }
-        .padding(14)
-        .frame(width: 340)
     }
 }
 
@@ -88,5 +107,14 @@ struct DetectedWorktreesRow: View {
     .listStyle(.sidebar)
     .frame(width: 260, height: 200)
     .environment(AppModel.preview())
+}
+
+#Preview("Many") {
+    let worktrees = PreviewFixtures.root.appending(path: "orbit-worktrees", directoryHint: .isDirectory)
+    let entries = (1...40).map { number in
+        GitWorktreeEntry(path: worktrees.appending(path: "agent-\(number)", directoryHint: .isDirectory), branch: "agent/task-\(number)", isMain: false)
+    }
+    return DetectedWorktreesRow(project: PreviewFixtures.appProject, entries: entries).list
+        .environment(AppModel.preview())
 }
 #endif

@@ -96,6 +96,7 @@ extension AppModel {
                     // greyed out until the user happens to switch apps and back. On a machine, closing
                     // the shell it was installed in is what looks again.
                     self.refreshAgentAvailability()
+                    self.refreshLoginEnvironmentIfProfilesChanged()
                 }
             }
         }
@@ -149,7 +150,7 @@ extension AppModel {
         }
         let options = WorktreeRowContent.Options(
             showsGitStatus: settings.showsGitStatusInSidebar,
-            showsPullRequests: settings.showsPullRequests,
+            showsPullRequests: settings.showsPullRequests && settings.showsPullRequestsInSidebar,
             showsMessages: settings.showsAgentMessagesInSidebar
         )
         let subject = rowSubject(of: worktree.attentionIDs, activities: activities)

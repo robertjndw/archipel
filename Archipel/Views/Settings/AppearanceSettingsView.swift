@@ -202,7 +202,7 @@ extension AppSettings.Appearance {
     let model = AppModel.preview()
     model.settings.sidebarDensity = .compact
     model.settings.showsGitStatusInSidebar = false
-    model.settings.showsPullRequests = false
+    model.settings.showsPullRequestsInSidebar = false
     model.settings.showsAgentMessagesInSidebar = false
     return AppearanceSettingsView()
         .environment(model)

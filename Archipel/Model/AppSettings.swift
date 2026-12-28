@@ -195,8 +195,10 @@ final class AppSettings {
     var sidebarDensity: SidebarDensity { didSet { defaults.set(sidebarDensity.rawValue, forKey: Key.sidebarDensity) } }
     var paneStyle: PaneStyle { didSet { defaults.set(paneStyle.rawValue, forKey: Key.paneStyle) } }
     var showsGitStatusInSidebar: Bool { didSet { defaults.set(showsGitStatusInSidebar, forKey: Key.showsGitStatusInSidebar) } }
-    /// Also decides whether `gh` is asked at all.
+    /// Whether `gh` is asked at all: about pull requests, issues and the repositories to clone.
     var showsPullRequests: Bool { didSet { defaults.set(showsPullRequests, forKey: Key.showsPullRequests) } }
+    /// Only whether the sidebar's rows show them.
+    var showsPullRequestsInSidebar: Bool { didSet { defaults.set(showsPullRequestsInSidebar, forKey: Key.showsPullRequestsInSidebar) } }
     var showsAgentMessagesInSidebar: Bool { didSet { defaults.set(showsAgentMessagesInSidebar, forKey: Key.showsAgentMessagesInSidebar) } }
     var usageDisplay: UsageDisplay { didSet { defaults.set(usageDisplay.rawValue, forKey: Key.usageDisplay) } }
     var usageBarFill: UsageBarFill { didSet { defaults.set(usageBarFill.rawValue, forKey: Key.usageBarFill) } }
@@ -522,6 +524,7 @@ final class AppSettings {
         paneStyle = defaults.string(forKey: Key.paneStyle).flatMap(PaneStyle.init) ?? .comfortable
         showsGitStatusInSidebar = bool(Key.showsGitStatusInSidebar, true)
         showsPullRequests = bool(Key.showsPullRequests, true)
+        showsPullRequestsInSidebar = bool(Key.showsPullRequestsInSidebar, true)
         showsAgentMessagesInSidebar = bool(Key.showsAgentMessagesInSidebar, true)
         usageDisplay = defaults.string(forKey: Key.usageDisplay).flatMap(UsageDisplay.init) ?? .numbers
         usageBarFill = defaults.string(forKey: Key.usageBarFill).flatMap(UsageBarFill.init) ?? .used
@@ -619,6 +622,7 @@ final class AppSettings {
         static let paneStyle = "settings.paneStyle"
         static let showsGitStatusInSidebar = "settings.showsGitStatusInSidebar"
         static let showsPullRequests = "settings.showsPullRequests"
+        static let showsPullRequestsInSidebar = "settings.showsPullRequestsInSidebar"
         static let showsAgentMessagesInSidebar = "settings.showsAgentMessagesInSidebar"
         static let usageDisplay = "settings.usageDisplay"
         static let usageBarFill = "settings.usageBarFill"

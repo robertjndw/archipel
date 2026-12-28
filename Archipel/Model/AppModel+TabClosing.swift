@@ -126,6 +126,12 @@ extension WindowModel {
         app.restartSessionNow(id, fresh: fresh)
     }
 
+    /// Try Again on a session that couldn't start.
+    func startAgain(_ id: Session.ID) {
+        guard app.launchFailures[id] != nil, app.workspace.worktree(containing: id)?.path.isRemote == false else { return restartSession(id) }
+        Task { await app.startAgain(id) }
+    }
+
     /// Switches, asking first when that would stop a turn.
     func requestInterfaceSwitch(_ interface: SessionInterface, for id: Session.ID) {
         guard app.canSwitchInterface(id), app.workspace.session(id: id)?.effectiveInterface != interface else { return }

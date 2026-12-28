@@ -59,6 +59,42 @@ final class GitClientTests {
         try? FileManager.default.removeItem(at: base)
     }
 
+    @Test func createsARepository() async throws {
+        let folder = base.appending(path: "plain", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: folder.appending(path: "notes.txt"))
+        #expect(try await git.checkIsRepository(folder) == false)
+
+        try await git.createRepository(in: folder)
+
+        #expect(try await git.checkIsRepository(folder))
+        #expect(await git.currentBranch(in: folder)?.isEmpty == false)
+        // Left for the user to commit.
+        #expect(try await git.status(in: folder).unstaged.map(\.path) == ["notes.txt"])
+    }
+
+    /// The layout with the repository in `.bare` and its worktrees next to it.
+    @Test func aBareRepositoryBehindAGitFileIsLeftAlone() async throws {
+        try write("a.txt", "a\n")
+        try await sh("add", ".")
+        try await sh("commit", "-qm", "first")
+        let folder = base.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await sh("clone", "-q", "--bare", repo.path, folder.appending(path: ".bare").path)
+        try Data("gitdir: ./.bare\n".utf8).write(to: folder.appending(path: ".git"))
+        let config = folder.appending(path: ".bare/config")
+        let before = try String(contentsOf: config, encoding: .utf8)
+
+        #expect(try await git.repositoryKind(of: folder) == .bare)
+        #expect(try await git.checkIsRepository(folder) == false)
+        try await git.createRepository(in: folder)
+        #expect(try String(contentsOf: config, encoding: .utf8) == before)
+
+        let worktree = folder.appending(path: "topic", directoryHint: .isDirectory)
+        try await git.addWorktree(repository: folder, path: worktree, branch: "topic", createBranch: true, base: "main")
+        #expect(try await git.repositoryKind(of: worktree) == .checkedOut)
+    }
+
     @Test func reportsStagedUnstagedUntrackedRenamedAndDeleted() async throws {
         try write("keep.txt", "one\n")
         try write("old name.txt", "rename me\n")

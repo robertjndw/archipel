@@ -125,7 +125,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: AnyHashable(settings.orchestratorEnabled)
         case .suggestions: AnyHashable(settings.suggestionsAvailabilityKey)
-        case .pullRequestFixes: AnyHashable(settings.pullRequestFixesEnabled)
+        case .pullRequestFixes: AnyHashable([settings.pullRequestFixesEnabled, settings.showsPullRequests])
         case .worktreeBoundaries: AnyHashable(settings.worktreeBoundariesEnabled)
         case .remoteMachines: AnyHashable(settings.remoteMachinesEnabled)
         }
@@ -137,7 +137,7 @@ enum Feature: String, CaseIterable, Identifiable {
         switch self {
         case .orchestrator: return nil
         case .suggestions: return await model.suggestionsUnavailableReason()
-        case .pullRequestFixes: return nil
+        case .pullRequestFixes: return model.settings.pullRequestFixesEnabled ? await model.gitHubUnavailableReason() : nil
         case .worktreeBoundaries: return nil
         case .remoteMachines: return nil
         }
@@ -152,6 +152,8 @@ struct FeatureSettingsView: View {
     var body: some View {
         Form {
             ForEach(Feature.allCases) { feature in
+                // Before the feature that has nothing to work on without it.
+                if feature == .pullRequestFixes { GitHubSection(settings: model.settings) }
                 Section {
                     FeatureCard(feature: feature, settings: model.settings) { optionsFor = feature }
                 }
@@ -164,6 +166,22 @@ struct FeatureSettingsView: View {
     }
 }
 
+/// Not a feature of its own but what several parts of the app read from, so it has no card.
+private struct GitHubSection: View {
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $settings.showsPullRequests) {
+                Text("Pull requests and issues from GitHub")
+                Text("Shows the pull request of each branch, issues in Add Worktree and your repositories in Clone Repository. Uses the GitHub CLI (gh), which isn't asked for anything while this is off.")
+            }
+            .toggleStyle(.switch)
+            .accessibilityIdentifier("settings.gitHub.enabled")
+        }
+    }
+}
+
 private struct FeatureCard: View {
     let feature: Feature
     @Bindable var settings: AppSettings
@@ -171,6 +189,8 @@ private struct FeatureCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var unavailableReason: String?
+    /// Counts the returns to the app. The cause may have been put right in Terminal.
+    @State private var activations = 0
 
     var body: some View {
         let isOn = settings[keyPath: feature.isOn]
@@ -210,8 +230,11 @@ private struct FeatureCard: View {
         .padding(.vertical, 6)
         .animation(reduceMotion ? nil : Motion.disclosure, value: isOn)
         .animation(reduceMotion ? nil : Motion.disclosure, value: unavailableReason)
-        .task(id: feature.availabilityKey(settings)) {
+        .task(id: [feature.availabilityKey(settings), AnyHashable(activations)]) {
             unavailableReason = await feature.unavailableReason(in: model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if unavailableReason != nil { activations += 1 }
         }
     }
 }
@@ -860,6 +883,21 @@ private nonisolated struct HorizontalLine: Shape {
         }
     }
     .formStyle(.grouped)
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(width: 640)
+}
+
+#Preview("Pull Request Fixes card, GitHub turned off") {
+    let model = AppModel.preview()
+    model.settings.showsPullRequests = false
+    return Form {
+        GitHubSection(settings: model.settings)
+        Section {
+            FeatureCard(feature: .pullRequestFixes, settings: model.settings) {}
+        }
+    }
+    .formStyle(.grouped)
+    .environment(model)
     .fixedSize(horizontal: false, vertical: true)
     .frame(width: 640)
 }

@@ -112,7 +112,27 @@ final class GitWorktreeStateTests {
         await state.refresh()
         #expect(state.status == nil)
         #expect(state.isRepository == false)
+        #expect(!state.isBare)
         #expect(state.refreshError == nil)
+
+        try await GitClient().run(["init", "-q", "--bare"], in: outside, readOnly: false)
+        await state.refresh()
+        #expect(state.isRepository == false)
+        #expect(state.isBare)
+    }
+
+    @Test func turningLookupsOffForgetsThePullRequest() async throws {
+        try await git("remote", "add", "origin", "https://example.invalid/o/r.git")
+        let host = StubCodeHost(pullRequest: GitPullRequest(
+            number: 7, url: URL(string: "https://example.invalid/o/r/pull/7")!, title: "Stub", state: .open, isDraft: false
+        ))
+        var isOn = true
+        let state = GitWorktreeState(root: repo, environment: GitStateEnvironment(looksUpPullRequests: { isOn }, codeHost: { _ in host }))
+        await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
+        try await waitUntil("the lookup is back", timeout: .seconds(20)) { state.pullRequestLookup != nil }
+        isOn = false
+        await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
+        #expect(state.pullRequestLookup == nil)
     }
 
     @Test func theLookupGoesThroughTheInjectedCodeHost() async throws {

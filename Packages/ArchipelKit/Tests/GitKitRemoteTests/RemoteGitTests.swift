@@ -56,6 +56,15 @@ struct RemoteGitTests {
         #expect(try await git.summary(in: repository).changedFiles == 3)
     }
 
+    @Test func createsARepository() async throws {
+        try await machine.sh("mkdir plain; echo notes > plain/notes")
+        let folder = try machine.url("plain")
+        #expect(try await !git.checkIsRepository(folder))
+        try await git.createRepository(in: folder)
+        #expect(try await git.checkIsRepository(folder))
+        #expect(try await git.status(in: folder).unstaged.map(\.path) == ["notes"])
+    }
+
     @Test(arguments: ["tree", "it's a \"tree\" $x", "größe 日本語", "-dash"]) func addsAndRemovesAWorktree(_ name: String) async throws {
         // Leading folders are git's to make.
         let path = try machine.url("trees/\(name)")

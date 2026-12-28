@@ -88,16 +88,36 @@ final class SidebarPeekModel {
         // A row of a page the sidebar is only passing through (mid-swipe) has no popover to show.
         guard window.isListedInSidebar(hovered.worktreeID) else { return false }
         target = hovered
+        closeUnlessShown()
         SidebarTips.peeked()
         return true
     }
 
-    func step(by offset: Int, in window: WindowModel) {
+    /// A target whose popover never comes up would leave the keys to the list, and the popover would
+    /// open by itself whenever its row scrolls into view.
+    private func closeUnlessShown() {
+        let requested = target
+        Task { [weak self] in
+            // Longer than the grace the keys get: on a busy Mac a popover can come up late.
+            try? await Task.sleep(for: .seconds(3 * SessionPeek.Presentation.grace))
+            guard let self, target == requested, !isPresented else { return }
+            close()
+        }
+    }
+
+    func step(by offset: Int, in window: WindowModel, revealer: SidebarRowRevealer?) {
         guard let target else { return }
         let targets = SessionPeek.targets(in: window.sidebarRows) { window.app.peekSession(in: $0) }
         let next = SessionPeek.step(from: target, by: offset, in: targets) ?? target
-        if next.worktreeID != target.worktreeID { presentation.moving(to: next.worktreeID) }
+        guard next.worktreeID != target.worktreeID else {
+            self.target = next
+            return
+        }
+        // The list has no view for a row out of sight, and without one there is no popover.
+        revealer?.reveal(next.worktreeID, in: window)
+        presentation.moving(to: next.worktreeID)
         self.target = next
+        closeUnlessShown()
     }
 
     /// Opens the peeked session, growing the peek into the pane that shows it when there is a
@@ -425,22 +445,26 @@ private struct ChatPeekTail: View {
 struct SidebarPeekKeyMonitor: NSViewRepresentable {
     let peek: SidebarPeekModel
     let model: WindowModel
+    let revealer: SidebarRowRevealer
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
         view.peek = peek
         view.model = model
+        view.revealer = revealer
         return view
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.peek = peek
         view.model = model
+        view.revealer = revealer
     }
 
     final class MonitorView: LocalKeyMonitorView {
         weak var peek: SidebarPeekModel?
         weak var model: WindowModel?
+        weak var revealer: SidebarRowRevealer?
 
         private enum Key {
             static let space: UInt16 = 49
@@ -472,8 +496,8 @@ struct SidebarPeekKeyMonitor: NSViewRepresentable {
                 }
                 switch event.keyCode {
                 case Key.space, Key.escape: peek.close()
-                case Key.up: peek.step(by: -1, in: model)
-                case Key.down: peek.step(by: 1, in: model)
+                case Key.up: peek.step(by: -1, in: model, revealer: revealer)
+                case Key.down: peek.step(by: 1, in: model, revealer: revealer)
                 case Key.returnKey, Key.enter: peek.openTarget(in: model, window: window)
                 default:
                     peek.close()

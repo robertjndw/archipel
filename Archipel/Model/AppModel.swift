@@ -333,6 +333,9 @@ final class AppModel {
     /// One title request per session and conversation; see `suggestTitle(for:fromPrompt:)`.
     @ObservationIgnored var titleSuggestionRequests: [Session.ID: UUID] = [:]
     private(set) var loginPATH: Task<String, Never>
+    /// See `refreshLoginEnvironment(force:)`.
+    @ObservationIgnored private var loginShellRefresh = LoginShellRefresh(profiles: [:])
+    @ObservationIgnored private var loginShellRequest: Task<Void, Never>?
     var eventTasks: [Session.ID: Task<Void, Never>] = [:]
     private var saveTask: Task<Void, Never>?
     /// When the oldest change not yet on disk was made.
@@ -407,6 +410,7 @@ final class AppModel {
         self.loginPATH = loginPATH
         // git starts hooks, git-lfs and gpg, which a Dock launch does not find any more than `gh`.
         GitClient.resolveSearchPATH { await loginPATH.value }
+        loginShellRefresh = LoginShellRefresh(profiles: Self.shellProfiles())
         #if UITESTS
         // The tests discard real files. Kept inside the throwaway support folder, they go away
         // with it instead of piling up in the Trash of whoever runs the tests.
@@ -459,7 +463,8 @@ final class AppModel {
         if settings.commandLineToolEnabled, let failure = startControlServer() { problems.append(failure) }
         // Before anything below starts git. A few milliseconds, once.
         isGitAvailable = DeveloperTools.isGitInstalled()
-        if !isGitAvailable { problems.append(Self.gitMissingMessage) }
+        // On first launch the tour says it, with a button to install it.
+        if !isGitAvailable, settings.hasSeenWelcome || !workspace.islands.allSatisfy(\.projects.isEmpty) { problems.append(Self.gitMissingMessage) }
         problem = Self.startupMessage(for: problems)
         activeWindowID = workspace.activeWindowID
         windowModels = workspace.windows.map { WindowModel(id: $0.id, app: self) }
@@ -848,6 +853,7 @@ final class AppModel {
         // An editor or an agent may have been installed while the user was away.
         refreshInstalledEditors()
         refreshAgentAvailability()
+        Task { await refreshLoginEnvironment() }
         refreshAgentAvailabilityOnMachines()
         if !isGitAvailable { lookForGitAgain() }
         refreshBranches()
@@ -959,6 +965,64 @@ final class AppModel {
                 self.settings.suggestDefaultAgent(first.id)
             }
         }
+    }
+
+    /// Asks the login shell again for the PATH and whatever else it exports, when something may have
+    /// been installed since the last time, or always with `force`. Running sessions keep what they
+    /// started with.
+    func refreshLoginEnvironment(force: Bool = false) async {
+        if let loginShellRequest {
+            await loginShellRequest.value
+            // That one may have been asked before the change this is about.
+            guard force else { return }
+        }
+        let profiles = Self.shellProfiles()
+        let agents = agentRegistry.adapters.filter(\.capabilities.acceptsPrompts)
+        let installed = agents.filter { agentAvailability.onThisMac.contains($0.id) }.count
+        let found: LoginShellRefresh.Found = installed == 0 ? .nothing : installed < agents.count ? .some : .everything
+        guard force || loginShellRefresh.isDue(found: found, profiles: profiles) else { return }
+        loginShellRefresh.asked(profiles: profiles)
+        let request = Task {
+            let hasChanged = await LoginEnvironment.askAgain()
+            // Starting a shell can write to its files, fish's variables for one, which is no news.
+            loginShellRefresh.asked(profiles: Self.shellProfiles())
+            guard hasChanged else { return }
+            let path = Task.detached { await LoginEnvironment.resolvePATH() }
+            loginPATH = path
+            GitClient.resolveSearchPATH { await path.value }
+            refreshAgentAvailability()
+        }
+        loginShellRequest = request
+        await request.value
+        if loginShellRequest == request { loginShellRequest = nil }
+    }
+
+    /// For the status timer: while the app stays in front, only a changed startup file is reason
+    /// enough to run them all.
+    func refreshLoginEnvironmentIfProfilesChanged() {
+        guard loginShellRequest == nil, loginShellRefresh.hasChanged(Self.shellProfiles()) else { return }
+        Task { await refreshLoginEnvironment() }
+    }
+
+    private static func shellProfiles() -> [String: Date] {
+        LoginShellRefresh.profiles(home: FileManager.default.homeDirectoryForCurrentUser, environment: ProcessInfo.processInfo.environment)
+    }
+
+    /// The PATH, after a login shell that is being asked right now has answered.
+    func latestLoginPATH() async -> String {
+        await loginShellRequest?.value
+        return await loginPATH.value
+    }
+
+    /// Try Again on a session that could not start: the missing tool may have been installed into a
+    /// folder only a new shell has on its PATH. The pane shows progress meanwhile, as for any start.
+    func startAgain(_ id: Session.ID) async {
+        launchFailures[id] = nil
+        let launch = launchGenerations[id]
+        await refreshLoginEnvironment(force: true)
+        // Closed, or started by other means in the meantime.
+        guard workspace.session(id: id) != nil, launchGenerations[id] == launch else { return }
+        restartSessionNow(id)
     }
 
     /// `machine` is where the agent would run, nil for this Mac.
@@ -1398,6 +1462,12 @@ final class AppModel {
         let window = window ?? activeWindowID
         Task {
             defer { placeholderCreations.remove(project.id) }
+            // The sheet explains and offers to create a repository. If git gives no answer, creating
+            // the worktree below fails with the reason.
+            if isGitAvailable, (try? await git.repositoryKind(of: project.folderURL)) == GitClient.RepositoryKind.none {
+                if let window = self.window(id: window) ?? windowModels.first, window.readyForSheet() { window.addWorktreeProjectID = project.id }
+                return
+            }
             do {
                 // Without a sheet there is nobody to tell that the base could not be fetched, and
                 // nothing to press Cancel on, so the fetch gets the switch's deadline and a stale
@@ -1409,6 +1479,19 @@ final class AppModel {
                 problem = String(localized: "The worktree couldn't be created. \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Makes a plain folder a repository and shows its files in Changes, where the first commit is made:
+    /// a worktree starts from a commit, and without one it would come out empty.
+    func createRepository(in project: Project, window: WindowModel) async throws {
+        try requireGit()
+        try await git.createRepository(in: project.folderURL)
+        refreshBranches()
+        refreshWorktreeDiscovery()
+        refreshGitStatus(lookingUpPullRequests: false)
+        syncGitWatchers(retryingUnwatchable: true)
+        if let main = workspace.project(id: project.id)?.worktrees.first(where: \.isMain) { window.select(worktree: main.id) }
+        window.revealInspector(.changes)
     }
 
     /// Every name a new branch could collide with: local branches, and remote ones without their

@@ -66,6 +66,26 @@ extension AppModel {
         }
     }
 
+    /// The state of gh on this Mac: `.notInstalled`, `.signedOut` or `.signedIn`.
+    func gitHubCLIAccess() async -> GitHubAccess {
+        guard let gitHub = GitHubClient(searchPATH: await latestLoginPATH()) else { return .notInstalled }
+        return await gitHub.isSignedIn() ? .signedIn : .signedOut
+    }
+
+    /// Why there are no pull requests to work on, in the words of the place that can change it.
+    func gitHubUnavailableReason() async -> String? {
+        guard settings.showsPullRequests else { return String(localized: "Pull requests and issues from GitHub are turned off above.") }
+        #if DEBUG
+        // Previews never ask gh.
+        if chatAgents == nil { return nil }
+        #endif
+        return switch await gitHubCLIAccess() {
+        case .notInstalled: String(localized: "Install the GitHub CLI (gh) to see pull requests.")
+        case .signedOut: CodeHostProblem.signedOut.localizedDescription
+        default: nil
+        }
+    }
+
     /// Reads the origin of every project not looked at yet. Once per project: a remote that is
     /// changed later only makes the sheet offer a clone of something already here, and the project
     /// menu link to the old repository until the next launch.

@@ -33,12 +33,12 @@ struct IssueTracker: Sendable {
 }
 
 extension AppModel {
-    /// The same switch that keeps the sidebar and the clone sheet from asking about pull requests:
+    /// The same switch that keeps the app from asking about pull requests and what there is to clone:
     /// someone who turned it off does not want the app talking to the tracker at all.
     var readsIssues: Bool { settings.showsPullRequests }
 
     static var issuesTurnedOffMessage: String {
-        String(localized: "Issues follow the Pull Requests setting, which is turned off.")
+        String(localized: "Pull requests and issues from GitHub are turned off in Settings > Features.")
     }
 
     func issueTracker(for project: Project) async -> IssueTracker {
