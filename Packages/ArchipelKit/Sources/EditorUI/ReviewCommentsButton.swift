@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 
 /// What a DiffViewer needs to take comments, given by the app through its commenting initializer.
 struct DiffReview {
@@ -59,7 +60,7 @@ struct ReviewCommentsButton: View {
                             .symbolEffect(.bounce, value: reduceMotion ? 0 : count)
                     }
                     .labelStyle(.titleAndIcon)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: count)
+                    .animation(reduceMotion ? nil : Motion.change, value: count)
                 }
                 // The only glass control in the diff header, so the comments stand out.
                 .buttonStyle(.glass)
@@ -76,7 +77,7 @@ struct ReviewCommentsButton: View {
                     .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: count > 0)
+        .animation(reduceMotion ? nil : Motion.crossfade, value: count > 0)
     }
 
     private var restoreSent: some View {

@@ -257,7 +257,7 @@ struct WorkingStatusLine: View {
         .zoomedFrame(height: ChatMetrics.activityRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         // A spring, since a phrase of another length moves the time beside it.
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: shown)
+        .animation(reduceMotion ? nil : Motion.change, value: shown)
         .task(id: phrase) {
             guard phrase != shown else { return }
             // Stopping is the answer to a click, so it shows at once.

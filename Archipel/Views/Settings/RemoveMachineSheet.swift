@@ -36,15 +36,15 @@ struct RemoveMachineSheet: View {
             switch step {
             case .confirming:
                 MachineStep(title: String(localized: "Remove \(machine.name)?"), message: consequences) {}
-                    .transition(.opacity)
+                    .transition(.crossfade)
             case .connecting:
                 if let connection {
                     MachineConnectingSteps(connection: connection, name: machine.name, secret: $secret)
-                        .transition(.opacity)
+                        .transition(.crossfade)
                 }
             case .removing:
                 MachineStep(title: String(localized: "Removing \(machine.name)…")) { OrbitIndicator() }
-                    .transition(.opacity)
+                    .transition(.crossfade)
             case .failed(let reason):
                 MachineStep(title: String(localized: "The helper is still on the machine"), message: reason) {
                     Text(([String(localized: "You can remove \(machine.name) from the list anyway. The helper and any sessions stay where they are.")] + projectsLeft)
@@ -59,7 +59,7 @@ struct RemoveMachineSheet: View {
                         .foregroundStyle(.tint)
                         .accessibilityIdentifier("settings.remoteMachines.remove.retry")
                 }
-                .transition(.opacity)
+                .transition(.crossfade)
             }
         }
         .animation(reduceMotion ? nil : Motion.crossfade, value: step)

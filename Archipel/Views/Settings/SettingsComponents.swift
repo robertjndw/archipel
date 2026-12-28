@@ -2,6 +2,7 @@ import AgentKit
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 import UniformTypeIdentifiers
 
 /// A row of picture tiles with a caption under each, like the appearance choice in System Settings.

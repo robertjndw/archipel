@@ -254,7 +254,7 @@ public struct ChatView: View {
                     // A view per notice, so each gets its own countdown, and the next one rises
                     // into the place of the last instead of only changing its words.
                     .id(notice.id)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 8)))
+                    .transition(reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 8)))
             }
             if let permission {
                 PermissionCard(
@@ -295,7 +295,7 @@ public struct ChatView: View {
     }
 
     private var askTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 12))
+        reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 12))
     }
 
     /// With the glass morphing, the container moves and reshapes the glass, and only the card's

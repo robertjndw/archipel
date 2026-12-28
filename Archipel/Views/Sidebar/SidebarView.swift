@@ -4,6 +4,7 @@ import ArchipelCore
 import GitKit
 import SwiftUI
 import TipKit
+import UISupport
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
@@ -84,14 +85,12 @@ struct SidebarView: View {
     /// The filter flips with no animation around it. Each transition brings its own, so only the
     /// lists' and the switcher's opacity move; animating the change itself would also animate the
     /// rows of the list coming in.
-    private var listSwap: AnyTransition {
-        reduceMotion ? .identity : .opacity.animation(Motion.crossfade)
-    }
+    private var listSwap: AnyTransition { .crossfade }
 
     /// The inset it leaves closes at once, under the cross-fading lists, while the switcher
     /// sinks a little and fades.
     private var switcherSwap: AnyTransition {
-        reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)).animation(Motion.crossfade)
+        reduceMotion ? .crossfade : .opacity.combined(with: .offset(y: 6)).animation(Motion.crossfade)
     }
 
     /// One island's page of the pager. Its neighbours are drawn with it while the sidebar moves
@@ -127,8 +126,10 @@ struct SidebarView: View {
         // which comes in expanded, is not animated by it.
         .animation(reduceMotion ? nil : Motion.disclosure, value: collapsedProjects(of: island))
         // Rows close up behind an archived worktree and make room for a restored one. Keyed on the
-        // archive for the same reason: nothing else that changes the rows is animated by it.
+        // archive, and the modifier below on the worktrees, so that a project that comes, goes or
+        // moves is not animated by either.
         .animation(reduceMotion ? nil : Motion.archive, value: archivedWorktrees(of: island))
+        .modifier(WorktreeListMotion(listing: WorktreeListing(island?.projects ?? []), isHeld: reorder.lifted != nil))
         .accessibilityIdentifier("sidebar")
         .onDeleteCommand(perform: removeSelection)
         .overlay {
@@ -181,6 +182,8 @@ struct SidebarView: View {
             }
         }
         .revealsRows(of: nil, with: revealer)
+        // An answered row closes up instead of vanishing from under the pointer.
+        .animation(reduceMotion ? nil : Motion.archive, value: needsMe.flatMap(\.projects).flatMap(\.worktrees).map(\.id))
         .accessibilityIdentifier("sidebar")
         .onDeleteCommand(perform: removeSelection)
         .overlay {
@@ -292,6 +295,29 @@ struct SidebarView: View {
     }
 }
 
+/// Rows make room for a new worktree and close up behind a removed one.
+private struct WorktreeListMotion: ViewModifier {
+    let listing: WorktreeListing
+    /// While a project is dragged the list belongs to the drag, which measures its rows.
+    let isHeld: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = Shown()
+
+    /// A reference, so that noting what is on screen does not draw the list a second time.
+    private final class Shown {
+        var listing: WorktreeListing?
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .animation(
+                !reduceMotion && !isHeld && listing.isSameProjectsWithOtherWorktrees(than: shown.listing) ? Motion.archive : nil,
+                value: listing
+            )
+            .onChange(of: listing, initial: true) { _, listing in shown.listing = listing }
+    }
+}
+
 extension View {
     /// For the empty part of the list. Rows and project headers bring their own menus, which a
     /// list-wide selection menu would replace on the headers.
@@ -367,7 +393,7 @@ private struct SidebarHeader: View {
                 Label("Show Only What Needs Me", systemImage: window.needsMeFilterSymbol)
                     .contentTransition(.symbolEffect(.replace))
                     .foregroundStyle(window.showsOnlyNeedsMe ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    .symbolEffect(.bounce, options: .nonRepeating, value: waiting)
+                    .bounceOnArrival(of: waiting)
                     // The toggle runs outside any animation, and a content transition only plays
                     // inside one: without this the bell swaps and recolors in a single frame.
                     .animation(reduceMotion ? nil : Motion.disclosure, value: window.showsOnlyNeedsMe)

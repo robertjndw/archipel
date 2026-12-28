@@ -197,11 +197,11 @@ struct ConnectMachineSheet: View {
         ZStack {
             if let failure {
                 MachineFailureStep(name: name, error: failure)
-                    .transition(.opacity)
+                    .transition(.crossfade)
                     .accessibilityIdentifier("connectMachine.failure")
             } else {
                 MachineConnectingSteps(connection: connection, name: name, secret: $secret)
-                    .transition(.opacity)
+                    .transition(.crossfade)
             }
         }
         .animation(reduceMotion ? nil : Motion.crossfade, value: connection.asked)

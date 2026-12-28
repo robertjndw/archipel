@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import QuartzCore
 import SwiftUI
+import UISupport
 
 /// The island picker at the bottom of the sidebar. Built like the inspector's Files/Changes
 /// switcher: one glass capsule with a tinted fill under the selected island, which shows its name
@@ -78,9 +79,10 @@ struct IslandSwitcher: View {
                 .onAppear {
                     if let selectedID { proxy.scrollTo(selectedID, anchor: .center) }
                 }
-                .onChange(of: selectedID) {
-                    guard let selectedID else { return }
-                    withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(selectedID, anchor: .center) }
+                // With the names and the highlight, for the reason at `drawnID`.
+                .onChange(of: drawnID) {
+                    guard let drawnID else { return }
+                    withAnimation(reduceMotion ? nil : Motion.page) { proxy.scrollTo(drawnID, anchor: .center) }
                 }
             }
         }
@@ -297,7 +299,7 @@ private struct IslandButton: View {
                 }
                 // A slow pulse on an island you are not looking at says agents are busy there.
                 .symbolEffect(.pulse, options: .repeating, isActive: summary.working > 0 && !isSelected && appearsActive)
-                .symbolEffect(.bounce, options: .nonRepeating, value: summary.needsAttention)
+                .bounceOnArrival(of: summary.needsAttention)
                 // A small dip and settle on the island you switch to: it happens on every switch, so
                 // it stays quiet. Plain scale keyframes rather than .symbolEffect(.bounce) to stay
                 // clear of symbol effect rendering mid-reflow.
@@ -382,10 +384,10 @@ struct StatusDot: View {
                             .fill(Chrome.windowSurface)
                             .padding(-1.5)
                     }
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
+                    .transition(reduceMotion ? .crossfade : .scale(scale: 0.4).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: color)
+        .animation(reduceMotion ? nil : Motion.status, value: color)
         .accessibilityHidden(true)
     }
 

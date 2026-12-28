@@ -1,6 +1,7 @@
 import ArchipelCore
 import GitKit
 import SwiftUI
+import UISupport
 
 extension View {
     /// Folders dragged from Finder become projects of the selected island, project headers dragged

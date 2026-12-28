@@ -1,5 +1,6 @@
 import SwiftUI
 import TerminalKit
+import UISupport
 
 /// Floats in the terminal's top trailing corner while Ghostty's scrollback search is open.
 /// Return and Shift-Return step through the matches, Escape closes it and hands the keyboard back
@@ -21,7 +22,7 @@ struct TerminalSearchBar: View {
                     previous: search.previous,
                     close: search.close
                 )
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                .transition(reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
         }
         // Aligned in here rather than by the overlay outside, so that when the match count widens

@@ -3,6 +3,7 @@ import ArchipelCore
 import InspectorUI
 import GitKit
 import SwiftUI
+import UISupport
 import UniformTypeIdentifiers
 
 /// The Ctrl-Tab panel: a row of recent tabs centered in the window, on glass like the app switcher.
@@ -30,7 +31,7 @@ struct TabSwitcher: View {
         // Leaving is instant on purpose: once Control is up the user is already looking at the
         // tab they picked. Animating the removal at all, even with an identity transition,
         // keeps the panel up for the animation's length with its state already reset.
-        .animation(switcher.showsPanel ? (reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22)) : nil, value: switcher.showsPanel)
+        .animation(switcher.showsPanel ? Motion.panel(reduceMotion: reduceMotion) : nil, value: switcher.showsPanel)
     }
 
     private var transition: AnyTransition {
@@ -295,7 +296,7 @@ private struct SwitcherCard: View {
                     .padding(6)
             }
         }
-        .animation(.smooth(duration: 0.3), value: content == nil)
+        .animation(reduceMotion ? Motion.crossfade : Motion.change, value: content == nil)
     }
 
     /// `.ts` and `.mts` are video to UTType, which would put a movie icon on TypeScript. Sniffing the

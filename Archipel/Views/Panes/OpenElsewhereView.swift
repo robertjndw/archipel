@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// Stands in for the panes while another window shows the selected worktree. A terminal is one view
 /// and can only be in one window, so this offers to bring the worktree here or to go to the window

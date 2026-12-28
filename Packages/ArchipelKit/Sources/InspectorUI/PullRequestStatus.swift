@@ -80,7 +80,7 @@ struct PullRequestRing: View {
     }
 
     private var symbolTransition: AnyTransition {
-        reduceMotion ? .opacity : .asymmetric(
+        reduceMotion ? .crossfade : .asymmetric(
             insertion: AnyTransition(.symbolEffect(.drawOn)), removal: .opacity.animation(Motion.hover)
         )
     }
@@ -201,7 +201,7 @@ struct PullRequestStatusLine: View {
                     }
                 }
                 .contentTransition(reduceMotion ? .interpolate : .numericText())
-                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: overview)
+                .animation(reduceMotion ? nil : Motion.change, value: overview)
                 Spacer(minLength: 0)
             }
             .contentShape(.rect)

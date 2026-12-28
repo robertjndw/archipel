@@ -51,7 +51,7 @@ struct PullRequestTab: View {
     }
 
     private var bottomBarTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom))
+        reduceMotion ? .crossfade : .opacity.combined(with: .move(edge: .bottom))
     }
 
     /// A new head commit means new checks and possibly outdated threads, so it refetches at once
@@ -148,7 +148,7 @@ struct PullRequestTab: View {
                 EmptyView()
             }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: bottomBar?.kind)
+        .animation(reduceMotion ? nil : Motion.change, value: bottomBar?.kind)
         .animation(reduceMotion ? nil : Motion.disclosure, value: problem)
         .background {
             // Its own identity per key, so a new head commit restarts the polling with a fetch.
@@ -242,7 +242,8 @@ struct PullRequestTab: View {
                     }
                     Spacer(minLength: 4)
                     if isFirstLoad, conflicts.isLoading {
-                        LateOrbit(label: "Loading conflicts")
+                        LateOrbitIndicator("Loading conflicts")
+                            .controlSize(.mini)
                     }
                 }
                 // Lines up with the Review Comments header below.
@@ -298,7 +299,8 @@ struct PullRequestTab: View {
                     Spacer(minLength: 4)
                     // Never next to the send button, which only shows once comments are listed.
                     if isFirstLoad, threads.isLoading {
-                        LateOrbit(label: "Loading comments")
+                        LateOrbitIndicator("Loading comments")
+                            .controlSize(.mini)
                     }
                     // Not when the button below already sends these.
                     if let step, !Self.sendsOnlyComments(step), let sendMenu, !listed.isEmpty {
@@ -493,23 +495,6 @@ private struct QuietLine: View {
         Text(text)
             .font(.callout)
             .foregroundStyle(.secondary)
-    }
-}
-
-/// Waits half a second before showing, so a quick load doesn't flash an indicator.
-private struct LateOrbit: View {
-    let label: LocalizedStringKey
-    @State private var isShown = false
-
-    var body: some View {
-        OrbitIndicator()
-            .controlSize(.mini)
-            .opacity(isShown ? 1 : 0)
-            .accessibilityHidden(!isShown)
-            .accessibilityLabel(label)
-            .onAppear {
-                withAnimation(.easeIn(duration: 0.2).delay(0.5)) { isShown = true }
-            }
     }
 }
 

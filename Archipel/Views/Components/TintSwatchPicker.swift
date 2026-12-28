@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// A row of swatches for choosing a tint. With `automaticLabel` set, the first swatch is a dashed
 /// circle that stands for "no tint chosen" and selects nil. The last swatch picks any color with

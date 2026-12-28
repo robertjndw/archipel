@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 
 struct AboutSettingsView: View {
     @Environment(Updater.self) private var updater

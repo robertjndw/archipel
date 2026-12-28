@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The bars under the detail: why the run is not moving and what can be done about it, rows
 /// waiting for a permission, a draft plan that has news, and a save that failed. Each is a

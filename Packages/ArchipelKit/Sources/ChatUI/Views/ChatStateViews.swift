@@ -288,7 +288,7 @@ private struct FailureDetails: View {
                 }
                 .background(.quinary, in: .rect(cornerRadius: ChatMetrics.blockRadius, style: .continuous))
                 .frame(maxWidth: 440)
-                .transition(reduceMotion ? .opacity : CenteredReveal.transition)
+                .transition(reduceMotion ? .fadeIn : CenteredReveal.transition)
             }
         }
         .zoomedFont(.callout)

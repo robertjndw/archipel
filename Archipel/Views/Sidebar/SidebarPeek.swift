@@ -293,7 +293,7 @@ struct SessionPeekView: View {
             }
             Spacer(minLength: 8)
             if let activity, activity.status != .notStarted {
-                StatusGlyph(activity: activity)
+                StatusGlyph(activity: activity, of: session?.id)
             }
         }
         .padding(.horizontal, 14)

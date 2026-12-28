@@ -130,7 +130,7 @@ private struct QuestionStepLabel: View {
 
     /// The tick draws itself in as the answer is given, and goes the same way when it is cleared.
     private var checkTransition: AnyTransition {
-        reduceMotion ? .opacity : AnyTransition(.symbolEffect(.drawOn)).combined(with: .opacity)
+        reduceMotion ? .fadeIn : AnyTransition(.symbolEffect(.drawOn)).combined(with: .opacity)
     }
 
     @ViewBuilder private var fill: some View {

@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 import UniformTypeIdentifiers
 
 /// Files and text dropped on a tab get pasted into its session. Moving tabs is handled by the

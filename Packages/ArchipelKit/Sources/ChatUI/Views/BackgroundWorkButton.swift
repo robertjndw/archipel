@@ -51,7 +51,7 @@ struct BackgroundWorkButton: View {
                 cancel: cancel
             )
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: label)
+        .animation(reduceMotion ? nil : Motion.status, value: label)
     }
 
     /// "1 command and 2 subagents running in the background", and how many of them wait on the

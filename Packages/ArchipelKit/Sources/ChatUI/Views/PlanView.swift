@@ -74,7 +74,7 @@ struct PlanView: View {
                     // The steps are laid out in full at once. The pill is docked at its bottom, so
                     // the header rises as they open, and they are clipped at an edge that rises
                     // with it rather than drawn under it.
-                    .transition(reduceMotion ? .opacity : .risingDisclosure)
+                    .transition(reduceMotion ? .fadeIn : .risingDisclosure)
             }
         }
         .padding(.horizontal, 12)

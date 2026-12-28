@@ -317,8 +317,8 @@ private struct DiffHeader: View {
             }
         }
         .monospacedDigit()
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: document.additions)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: document.deletions)
+        .animation(reduceMotion ? nil : Motion.change, value: document.additions)
+        .animation(reduceMotion ? nil : Motion.change, value: document.deletions)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(document.additions) lines added, \(document.deletions) lines removed")
     }

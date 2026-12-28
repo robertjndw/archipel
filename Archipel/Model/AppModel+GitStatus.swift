@@ -160,6 +160,7 @@ extension AppModel {
         return WorktreeRowContent(
             worktree: worktree,
             activity: activity,
+            of: subject,
             git: git,
             options: options,
             agentOverrides: agentOverrides,

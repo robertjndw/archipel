@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The focused session's model, how full its context window is, and how long its prompt cache stays
 /// warm. Only Claude's terminal sessions and chats report the window and the cache, and only after

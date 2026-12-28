@@ -80,7 +80,7 @@ struct CompactionDivider: View {
         .contentShape(.rect)
         // On the whole line: words of another width move the hairlines on both sides, which
         // would otherwise jump while the words change.
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: compaction.status)
+        .animation(reduceMotion ? nil : Motion.change, value: compaction.status)
     }
 
     private var words: some View {

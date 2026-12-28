@@ -186,12 +186,12 @@ struct SubagentGlyph: View {
                 Image(systemName: symbol)
                     .zoomedFont(size: 11, weight: .medium)
                     .foregroundStyle(style)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
+                    .transition(reduceMotion ? .crossfade : .scale(scale: 0.5).combined(with: .opacity))
             }
         }
         .zoomedFrame(width: 16, height: 16)
         .contentShape(.rect)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: symbol)
+        .animation(reduceMotion ? nil : Motion.status, value: symbol)
         .help(SubagentStatus.help(for: phase))
         .accessibilityHidden(true)
     }

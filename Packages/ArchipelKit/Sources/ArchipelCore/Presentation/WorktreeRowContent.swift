@@ -198,14 +198,17 @@ public struct WorktreeRowContent: Equatable, Sendable {
     public var detail: Detail?
     public var isUnread: Bool
     public var trailing: Trailing
+    /// The session or run `trailing` is about.
+    public var subject: UUID?
     private var metadataBehindMessage: [[MetadataItem]] = []
 
     /// `agentOverrides` names the agent a session acts as right now where that differs from the one
     /// it was created with, such as Claude started by hand in a shell tab. `attentionLine` says how to
-    /// show the last message of `activity`.
+    /// show the last message of `activity`, which is that of `subject`.
     public init(
         worktree: Worktree,
         activity: SessionActivity?,
+        of subject: UUID? = nil,
         git: WorktreeGitState?,
         options: Options = .all,
         agentOverrides: [Session.ID: AgentKind] = [:],
@@ -217,6 +220,7 @@ public struct WorktreeRowContent: Equatable, Sendable {
             : nil
         isUnread = activity.map { $0.unread && !$0.isLastKnown } ?? false
         trailing = activity.map(Trailing.status) ?? .none
+        self.subject = subject
 
         let items = Self.metadataItems(worktree: worktree, git: git, options: options)
         if options.showsMessages, let activity, let message = Self.messageWorthShowing(activity, line: attentionLine) {

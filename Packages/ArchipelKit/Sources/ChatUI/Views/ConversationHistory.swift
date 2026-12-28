@@ -317,7 +317,7 @@ struct ConversationHistoryPanel: View {
                             )
                             .zoomedFrame(height: Self.rowHeight)
                             .id(entry.id)
-                            .transition(reduceMotion ? .opacity : .disclosure)
+                            .transition(reduceMotion ? .fadeIn : .disclosure)
                         }
                         if model.hasMore {
                             // Asks for the next page as it scrolls into view.
@@ -609,7 +609,7 @@ private struct ConversationHistoryOverlay: ViewModifier {
                     )
                     // Above the composer without taking room, as the command list sits.
                     .offset(y: -(ConversationHistoryPanel.height(rows: rows, zoom: zoom) + 8))
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
+                    .transition(reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
                 }
             }
             .animation(reduceMotion ? nil : Motion.disclosure, value: isShown)
