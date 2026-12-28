@@ -51,9 +51,18 @@ extension WorkspaceActivityState {
     }
 }
 
+extension WorkspaceActivityState.Entry {
+    /// The subtitle without the agent's name.
+    var location: String {
+        subtitle.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
+    }
+}
+
 /// The app's islands, without a container, in the color of what is going on.
 struct ActivityGlyph: View {
     let phase: WorkspaceActivityState.Phase
+    /// Defaults to the color of the phase.
+    var color: Color?
 
     var body: some View {
         // On macOS 27.3 the menu bar leaves a compact or minimal view blank unless it holds a
@@ -65,7 +74,7 @@ struct ActivityGlyph: View {
             .opacity(0.02)
             .overlay {
                 Image("archipel.islands")
-                    .foregroundStyle(phase.tint)
+                    .foregroundStyle(color ?? phase.tint)
             }
             .accessibilityHidden(true)
     }
@@ -167,15 +176,15 @@ enum ActivityMetrics {
     static let bannerWidth: CGFloat = 408
 }
 
-/// The islands on a circle tinted in the color of the phase.
+/// White islands on a circle in the color of the phase.
 struct ActivityEmblem: View {
     let phase: WorkspaceActivityState.Phase
 
     var body: some View {
-        ActivityGlyph(phase: phase)
+        ActivityGlyph(phase: phase, color: .white)
             .font(.system(size: 25, weight: .semibold))
             .frame(width: ActivityMetrics.emblem, height: ActivityMetrics.emblem)
-            .background(phase.tint.opacity(0.2), in: .circle)
+            .background(phase.tint.gradient, in: .circle)
     }
 }
 
@@ -281,10 +290,13 @@ struct ActivityEntryRow: View {
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("\(status) \(Text("· \(entry.subtitle)").foregroundStyle(.secondary))")
-                        .lineLimit(1)
-                        // Keeps the branch at the end.
-                        .truncationMode(.middle)
+                    // Drops the agent's name if the line gets too long.
+                    ViewThatFits(in: .horizontal) {
+                        statusLine(entry.subtitle)
+                        statusLine(entry.location)
+                            // So the branch stays visible.
+                            .truncationMode(.middle)
+                    }
                 }
             }
         } else {
@@ -308,6 +320,11 @@ struct ActivityEntryRow: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(entry.title), \(entry.detail)")
         }
+    }
+
+    private func statusLine(_ place: String) -> some View {
+        Text("\(status) \(Text("· \(place)").foregroundStyle(.secondary))")
+            .lineLimit(1)
     }
 
     private var status: Text {
