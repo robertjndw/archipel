@@ -11,6 +11,7 @@ struct RemoteMachinesSettingsView: View {
     private enum SheetTarget: Identifiable {
         case add
         case edit(Machine)
+        case addresses(Machine)
         case remove(Machine)
         case question(Machine)
 
@@ -18,6 +19,7 @@ struct RemoteMachinesSettingsView: View {
             switch self {
             case .add: "add"
             case .edit(let machine): "edit-\(machine.id)"
+            case .addresses(let machine): "addresses-\(machine.id)"
             case .remove(let machine): "remove-\(machine.id)"
             case .question(let machine): "question-\(machine.id)"
             }
@@ -37,6 +39,7 @@ struct RemoteMachinesSettingsView: View {
                         connect: { store.connect(machine) },
                         disconnect: { store.disconnect(machine.id) },
                         edit: { sheet = .edit(machine) },
+                        showAddresses: { sheet = .addresses(machine) },
                         remove: { sheet = .remove(machine) }
                     )
                 }
@@ -56,6 +59,10 @@ struct RemoteMachinesSettingsView: View {
                     model.activeWindow.addRemoteProject(on: machine)
                 }
             case .edit(let machine): EditMachineSheet(store: store, machine: machine)
+            case .addresses(let machine):
+                MachineAddressesSheet(
+                    machineName: machine.name, approvals: model.gitRelay.approvals.filter { $0.machine == machine.id }, remove: model.forgetAddress
+                )
             case .remove(let machine): RemoveMachineSheet(store: store, machine: machine, projectCount: model.projectCount(on: machine.id))
             case .question(let machine): ConnectMachineSheet(name: machine.name, connection: store.connection(to: machine))
             }
@@ -102,6 +109,7 @@ private struct MachineRow: View {
     let connect: () -> Void
     let disconnect: () -> Void
     let edit: () -> Void
+    let showAddresses: () -> Void
     let remove: () -> Void
 
     var body: some View {
@@ -169,6 +177,8 @@ private struct MachineRow: View {
     @ViewBuilder
     private var menuItems: some View {
         Button("Edit…", action: edit)
+        Button("Approved Addresses…", action: showAddresses)
+            .accessibilityIdentifier("settings.remoteMachines.machine.\(machine.name).addresses")
         Button("Remove…", role: .destructive, action: remove)
     }
 

@@ -279,6 +279,10 @@ struct HelperTests {
             for word in ShellTests.nasty { #expect(try await machine.run(["printf", "%s", word]).stdoutText == word) }
             let blob = Data((0..<1_500_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) })
             #expect(try await machine.run(["cat"], stdin: blob).stdout == blob)
+            #expect(try await machine.run(["cat"], stdin: blob, window: 1 << 20).stdout == blob)
+            // Its input is on the way before anyone knows that there is nobody to read it.
+            await #expect(throws: RemoteError.refused(code: "SpawnFailed", message: "exec: NOENT")) { try await machine.run(["no-such-program"], stdin: blob) }
+            #expect(try await machine.run(["wc", "-c"], stdin: Data("four".utf8)).stdoutText.contains("4"))
             await #expect(throws: RemoteError.refused(code: "SpawnFailed", message: "exec: NOENT")) { try await machine.run(["no-such-program"]) }
             await #expect(throws: RemoteError.tooLarge) { try await machine.run(["echo", String(repeating: "a", count: 300_000)]) }
             await #expect(throws: RemoteError.outputTooLarge(limit: 1 << 20)) { try await machine.run(["yes"], outputLimit: 1 << 20) }

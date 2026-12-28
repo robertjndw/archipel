@@ -80,7 +80,10 @@ extension AppModel {
         try requireGit()
         let current = try await self.issue(issue.id, for: project, from: tracker)
         try Task.checkCancellation()
-        let prompt = current.prompt(readMoreCommand: tracker.source.readMoreCommand(for: current.id))
+        let prompt = current.prompt(
+            // Agents on a machine have no login to read it with.
+            readMoreCommand: project.folderURL.isRemote ? nil : tracker.source.readMoreCommand(for: current.id)
+        )
         creating()
 
         let project = workspace.project(id: project.id) ?? project

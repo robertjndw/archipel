@@ -1,4 +1,5 @@
 import GitKit
+import RemoteFolderKit
 import SwiftUI
 import UISupport
 
@@ -205,19 +206,42 @@ final class ChangesModel {
         Dictionary(changes.map { ($0.path, FileStamp(of: root.appending(path: $0.path))) }) { first, _ in first }
     }
 
+    /// The same for a worktree on another machine, which has to be asked.
+    func remoteStamps(of changes: [GitFileChange]) async throws -> [String: FileStamp] {
+        let stamps = try await RemoteFiles.stamps(of: Array(Set(changes.map(url(for:)))))
+        return Dictionary(changes.compactMap { change in stamps[url(for: change)].map { (change.path, FileStamp($0)) } }) { first, _ in first }
+    }
+
+    /// `discard` or `discardAll` for a worktree on another machine. `seen` was asked for when the
+    /// question went up and can still be on its way.
+    func discardRemotely(_ request: DiscardRequest, seen: Task<[String: FileStamp], any Error>?) async {
+        do {
+            guard let seen = try await seen?.value else { return }
+            let now = try await remoteStamps(of: request.changes)
+            switch request {
+            case .file(let change, let staged, _): discard(change, staged: staged, seen: seen, now: now)
+            case .allUnstaged(let changes): discardAll(changes, seen: seen, now: now)
+            }
+        } catch {
+            // Without knowing what is there now nothing gets thrown away.
+            actionError = String(localized: "Nothing was discarded. \(error.localizedDescription)")
+        }
+    }
+
     /// An agent can rewrite a file while the confirmation is open without its entry changing at
-    /// all, and what it wrote was never agreed to.
-    private func isUntouched(_ change: GitFileChange, since seen: [String: FileStamp]?) -> Bool {
+    /// all, and what it wrote was never agreed to. `now` is what another machine said just before.
+    private func isUntouched(_ change: GitFileChange, since seen: [String: FileStamp]?, now: [String: FileStamp]?) -> Bool {
         guard let seen else { return true }
+        if root.isRemote { return seen[change.path] != nil && seen[change.path] == now?[change.path] }
         return seen[change.path] == FileStamp(of: root.appending(path: change.path))
     }
 
-    func discard(_ change: GitFileChange, staged: Bool, seen: [String: FileStamp]? = nil) {
+    func discard(_ change: GitFileChange, staged: Bool, seen: [String: FileStamp]? = nil, now: [String: FileStamp]? = nil) {
         // The poll keeps running while the confirmation is open. An entry that has since gone or
         // changed kind is not the one that was agreed to, as in `discardAll`.
         guard change.isDiscardable else { return }
         let listed = staged ? status.staged : status.unstaged
-        guard listed.contains(change), isUntouched(change, since: seen) else {
+        guard listed.contains(change), isUntouched(change, since: seen, now: now) else {
             // Otherwise the dialog closes and nothing says why the file is as it was.
             let name = (change.path as NSString).lastPathComponent
             if listed.contains(where: { $0.path == change.path }) {
@@ -246,10 +270,10 @@ final class ChangesModel {
     /// open, so the section may have grown since; anything new was never agreed to. Entries that
     /// went away or changed kind in the meantime are dropped rather than discarded blind, and so
     /// are files written to since `seen` was taken.
-    func discardAll(_ confirmed: [GitFileChange], seen: [String: FileStamp]? = nil) {
+    func discardAll(_ confirmed: [GitFileChange], seen: [String: FileStamp]? = nil, now: [String: FileStamp]? = nil) {
         let current = Dictionary(status.unstaged.map { ($0.path, $0) }) { first, _ in first }
         let agreed = confirmed.filter(\.isDiscardable)
-        let changes = agreed.filter { current[$0.path] == $0 && isUntouched($0, since: seen) }
+        let changes = agreed.filter { current[$0.path] == $0 && isUntouched($0, since: seen, now: now) }
         let gone = agreed.count { current[$0.path] == nil }
         let notice = Self.skippedNotice(changed: agreed.count - changes.count - gone, gone: gone, discardedAny: !changes.isEmpty)
         guard !changes.isEmpty else {
@@ -289,12 +313,22 @@ final class ChangesModel {
         return type == .typeDirectory
     }
 
+    /// The question to ask about discarding `change` on another machine. Only the kind of entry whose
+    /// wording depends on whether it is a folder waits for the answer.
+    func remoteDiscardRequest(for change: GitFileChange, staged: Bool) async throws -> DiscardRequest {
+        guard staged, !change.isDirectory, change.kind == .added || change.kind == .copied else {
+            return .file(change, staged: staged, isFolder: change.isDirectory)
+        }
+        let item = url(for: change)
+        return .file(change, staged: staged, isFolder: try await RemoteFiles.stamps(of: [item])[item]?.kind == .folder)
+    }
+
     func commit() {
         let control = commitControl
         guard control.isEnabled else { return }
         let text = message
         let offered = control.mode
-        run(.commit) { [git, root] in
+        run(.commit) { [git, root] _ in
             // Asked now, with the stages queued before this commit done. The status on screen can
             // still be the one from before a stage click, with nothing staged, and going by that
             // would turn "commit the file I just staged" into "commit everything".
@@ -311,7 +345,9 @@ final class ChangesModel {
             if stagesFirst { try await git.stage(Self.pathsToStageAll(status.unstaged), in: root) }
             do {
                 try await git.commit(message: text, in: root)
-            } catch where stagesFirst {
+            } catch let error as GitError where stagesFirst {
+                // Only what git itself said is a failure. A machine that stopped answering may have
+                // made the commit, and that error says so in its own words.
                 // Without this the user would see only the hook output and not know the files moved to staged.
                 throw GitError(message: String(localized: "All changes were staged, but the commit failed. They remain staged.") + "\n\(error.localizedDescription)")
             }
@@ -384,7 +420,8 @@ final class ChangesModel {
 
     func push() {
         guard syncState.canPush else { return }
-        run(.push) { [git, root] in try await git.push(in: root) } onSuccess: { [self] in
+        let expected = GitPushExpectation(status)
+        run(.push) { [git, root] in try await git.push(in: root, expecting: expected, progress: $0) } onSuccess: { [self] in
             // A push can create the remote branch a pull request is opened from.
             await sendOffArrow(.up) { await state.refresh(GitRefreshRequest(readsRemotes: true, pullRequestAge: .zero)) }
         }
@@ -392,7 +429,7 @@ final class ChangesModel {
 
     func pull() {
         guard syncState.canPull else { return }
-        run(.pull) { [git, root] in try await git.pull(in: root) } onSuccess: { [self] in
+        run(.pull) { [git, root] in try await git.pull(in: root, progress: $0) } onSuccess: { [self] in
             await sendOffArrow(.down) {}
         }
     }
@@ -408,14 +445,14 @@ final class ChangesModel {
 
     func fetch() {
         guard syncState.canFetch else { return }
-        run(.fetch) { [git, root] in try await git.fetch(in: root, userInitiated: true) } onSuccess: {}
+        run(.fetch) { [git, root] in try await git.fetch(in: root, userInitiated: true, progress: $0) } onSuccess: {}
     }
 
     /// One action at a time per worktree, counting those started from the menus; the checks and
     /// the work share a single task so nothing can interleave.
     private func run(
         _ activity: Activity,
-        work: @escaping @Sendable () async throws -> Void,
+        work: @escaping @Sendable (@escaping @Sendable (GitRelayProgress) -> Void) async throws -> Void,
         onSuccess: @escaping () async -> Void
     ) {
 #if DEBUG
@@ -425,11 +462,12 @@ final class ChangesModel {
         runsOperation = true
         actionError = nil
         let previous = pendingChange
-        let outcome = Task { () -> (any Error)? in
+        let outcome = Task { [state] () -> (any Error)? in
             // A commit right after a quick stage click would otherwise race it for the index.
             await previous?.value
             do {
-                try await work()
+                // A commit must not be stopped halfway.
+                if activity == .commit { try await work { _ in } } else { try await state.runTransfer(work) }
                 return nil
             } catch {
                 return error
@@ -441,7 +479,8 @@ final class ChangesModel {
         pendingChange = Task { _ = await outcome.value }
         Task {
             if let error = await outcome.value {
-                actionError = error.localizedDescription
+                // Such as a no to the question whether to sign in at an address.
+                if !(error is CancellationError) { actionError = error.localizedDescription }
             } else {
                 await onSuccess()
             }
@@ -513,7 +552,9 @@ final class ChangesModelStore {
         let root = state.root
         if let model = kept[root.pathKey] {
             // The path alone does not make it the same worktree: one that was removed, whether
-            // or not anyone said so, can have a successor in the same place.
+            // or not anyone said so, can have a successor in the same place. One on another machine
+            // can't be looked at from here, but it gets a new state with the new worktree.
+            if root.isRemote, model.state === state { return model }
             if model.state === state, let folder = FolderIdentity(of: root), folder == model.folder { return model }
             forget(root)
         }
@@ -600,6 +641,13 @@ struct FileStamp: Equatable {
     var modified: Date?
     var size: Int?
 
+    /// Of a file on another machine, in its own terms.
+    private var remote: RemoteFiles.Stamp?
+
+    init(_ remote: RemoteFiles.Stamp) {
+        self.remote = remote
+    }
+
     init(of url: URL) {
         let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
         modified = values?.contentModificationDate
@@ -665,6 +713,8 @@ struct ChangesTab: View {
     @State private var discardRequest: DiscardRequest?
     /// The files of `discardRequest` as they were when the question was asked.
     @State private var discardStamps: [String: FileStamp] = [:]
+    /// Instead of `discardStamps` for a worktree on another machine.
+    @State private var remoteDiscardStamps: Task<[String: FileStamp], any Error>?
     @State private var shownListing = ShownListing()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -691,6 +741,9 @@ struct ChangesTab: View {
         // The banner pushes the list down, so its arrival only animates without Reduce Motion.
         .animation(reduceMotion ? nil : Motion.disclosure, value: bannerMessage != nil)
         .refreshing(every: .seconds(3)) { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
+            if RemoteFiles.isAbout(change, model.root) { refresh() }
+        }
         .task { await model.refreshRemoteInfo() }
         .onChange(of: model.status.branch) { refreshRemoteInfo() }
         .onChange(of: model.status.upstream) { refreshRemoteInfo() }
@@ -702,6 +755,10 @@ struct ChangesTab: View {
             presenting: discardRequest
         ) { request in
             Button("Discard", role: .destructive) {
+                if model.root.isRemote {
+                    Task { [remoteDiscardStamps] in await model.discardRemotely(request, seen: remoteDiscardStamps) }
+                    return
+                }
                 switch request {
                 case .file(let change, let staged, _): model.discard(change, staged: staged, seen: discardStamps)
                 case .allUnstaged(let changes): model.discardAll(changes, seen: discardStamps)
@@ -711,7 +768,26 @@ struct ChangesTab: View {
             Text(request.message)
         }
         .onChange(of: discardRequest) { _, request in
-            if let request { discardStamps = model.stamps(of: request.changes) }
+            guard let request else { return }
+            if model.root.isRemote {
+                remoteDiscardStamps = Task { try await model.remoteStamps(of: request.changes) }
+            } else {
+                discardStamps = model.stamps(of: request.changes)
+            }
+        }
+    }
+
+    private func askToDiscard(_ change: GitFileChange, staged: Bool) {
+        guard model.root.isRemote else {
+            discardRequest = .file(change, staged: staged, isFolder: model.isFolder(change))
+            return
+        }
+        Task {
+            do {
+                discardRequest = try await model.remoteDiscardRequest(for: change, staged: staged)
+            } catch {
+                model.actionError = error.localizedDescription
+            }
         }
     }
 
@@ -800,7 +876,7 @@ struct ChangesTab: View {
             .contextMenu(forSelectionType: ChangeID.self) { ids in
                 if let id = ids.first, let change = model.change(for: id) {
                     ChangeContextMenu(change: change, staged: id.staged, model: model, actions: actions) {
-                        discardRequest = .file(change, staged: id.staged, isFolder: model.isFolder(change))
+                        askToDiscard(change, staged: id.staged)
                     }
                 }
             } primaryAction: { ids in
@@ -828,7 +904,7 @@ struct ChangesTab: View {
                     // exactly one row.
                     HStack {
                         ChangeRow(change: row.change, staged: staged, model: model) {
-                            discardRequest = .file(row.change, staged: staged, isFolder: model.isFolder(row.change))
+                            askToDiscard(row.change, staged: staged)
                         }
                     }
                     .tag(row.id)
@@ -983,13 +1059,16 @@ private struct ChangeRow: View {
     }
 }
 
-/// A deleted file has nothing on disk to hand over.
-private struct FileDragModifier: ViewModifier {
+/// A deleted file has nothing on disk to hand over. One on another machine is handed over as its path
+/// there, as text: another app would take the URL for a file it can open.
+struct FileDragModifier: ViewModifier {
     let url: URL?
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let url {
+        if let url, url.isRemote {
+            content.draggable(url.shownPath)
+        } else if let url {
             content.draggable(url)
         } else {
             content
@@ -1014,10 +1093,12 @@ private struct ChangeContextMenu: View {
         Divider()
         Button("Open File", systemImage: "doc") { actions.openFile(model.url(for: change), false) }
             .disabled(change.kind == .deleted)
-        Button("Open in Default App", systemImage: "arrow.up.forward.app") { FileActions.open([model.url(for: change)]) }
-            .disabled(change.kind == .deleted)
-        Button("Show in Finder", systemImage: "folder") { FileActions.reveal([model.url(for: change)]) }
-            .disabled(change.kind == .deleted)
+        if !model.root.isRemote {
+            Button("Open in Default App", systemImage: "arrow.up.forward.app") { FileActions.open([model.url(for: change)]) }
+                .disabled(change.kind == .deleted)
+            Button("Show in Finder", systemImage: "folder") { FileActions.reveal([model.url(for: change)]) }
+                .disabled(change.kind == .deleted)
+        }
         Button("Copy Relative Path", systemImage: "document.on.document") { FileActions.copy([change.path]) }
     }
 }
@@ -1136,6 +1217,7 @@ extension ChangesModel {
         root: URL = PreviewSamples.root,
         message: String = "",
         activity: Activity? = nil,
+        progress: GitRelayProgress? = nil,
         hasRemote: Bool = true,
         pullRequest: GitPullRequest? = nil,
         refreshError: String? = nil,
@@ -1150,7 +1232,8 @@ extension ChangesModel {
             pullRequest: pullRequest.flatMap { pullRequest in
                 status.branch.map { PullRequestLookup(branch: $0, pullRequest: pullRequest, checkedAt: .now) }
             },
-            operation: activity
+            operation: activity,
+            transfer: progress.flatMap { progress in activity.map { GitTransfer($0, progress: progress) } }
         )
         let model = ChangesModel(state: state)
         model.isPreviewSample = true

@@ -29,10 +29,10 @@ struct RemoteFolderGitTests {
         await #expect(throws: RemoteCommandError.notConnected) { try await git.status(in: folder) }
         await #expect(throws: RemoteCommandError.notConnected) { try await git.worktrees(of: folder) }
         await #expect(throws: RemoteCommandError.notConnected) { try await git.checkIsRepository(folder) }
-        await #expect(throws: RemoteFolderError()) { try await git.listFiles(in: folder) }
-        await #expect(throws: RemoteFolderError()) { try await git.stageAll(in: folder) }
-        await #expect(throws: RemoteFolderError()) { try await git.commit(message: "x", in: folder) }
-        await #expect(throws: RemoteFolderError()) { try await git.discardUnstaged([change], in: folder) }
+        await #expect(throws: RemoteCommandError.notConnected) { try await git.listFiles(in: folder) }
+        await #expect(throws: RemoteCommandError.notConnected) { try await git.stageAll(in: folder) }
+        await #expect(throws: GitCommitOutcomeUnknownError.self) { try await git.commit(message: "x", in: folder) }
+        await #expect(throws: RemoteCommandError.notConnected) { try await git.discardUnstaged([change], in: folder) }
         await #expect(throws: RemoteFolderError()) { try await git.fetch(in: folder) }
         // Reports every failure to read the worktree in words of its own.
         await #expect(throws: (any Error).self) { try await git.saveForArchive(id: UUID(), in: folder) }

@@ -272,6 +272,11 @@ private struct PalettePanel: View {
             } else {
                 Text("Nothing in the archive matches \u{201C}\(palette.query)\u{201D}")
             }
+        } else if palette.mode == .openFile, let failure = palette.filesFailure {
+            Text(verbatim: failure)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
         } else {
             Text(emptyMessage)
         }
@@ -684,6 +689,17 @@ private func previewPalette(_ query: String) -> some View {
 
 #Preview("No Results") {
     previewPalette("qwxz")
+}
+
+#Preview("Files, Machine Not Connected") {
+    let model = AppModel.preview()
+    let palette = model.activeWindow.palette
+    palette.previewFiles(app: model, failure: "The machine isn't connected.")
+    return CommandPalette()
+        .environment(palette)
+        .previewEnvironment(model)
+        .frame(width: 900, height: 600, alignment: .top)
+        .background(.windowBackground)
 }
 
 private func previewBranches(_ query: String = "", switchingTo: String? = nil, failure: String? = nil) -> some View {

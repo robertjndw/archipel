@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import RemoteFolderKit
 
 /// Looks up a path named by untrusted text without letting it reach places where a lookup alone
 /// has side effects.
@@ -39,7 +40,7 @@ public enum SafeFileLookup {
     /// Where `path` leads, followed as far as it safely can be. `lookUp` is this walk for
     /// callers that only want existing files and folders.
     static func walk(_ path: String, refusing: [String], allowing: [String] = []) -> Walk {
-        guard path.hasPrefix("/"), !containsControlCharacters(path) else { return .refused(path) }
+        guard path.hasPrefix("/"), !containsControlCharacters(path), !RemotePath.isRemote(path: path) else { return .refused(path) }
         // The folders above an allowed one are on the way to it, so `/Volumes` itself has to
         // pass for a project in `/Volumes/Work` to be reached.
         let isAllowed = { (candidate: String) in
@@ -112,6 +113,7 @@ public enum SafeFileLookup {
     /// `path` and the real path it leads to, for checking that one folder holds another however
     /// either is spelled. Only for paths the user chose, since it follows links freely.
     public static func spellings(of path: String) -> [String] {
+        if RemotePath.isRemote(path: path) { return [path] }
         var spellings = [NSString(string: path).standardizingPath]
         if let real = realpath(path, nil) {
             spellings.append(String(cString: real))

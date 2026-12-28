@@ -281,7 +281,8 @@ public final class RemoteMachine {
     ///
     /// With `onOutput` the output goes there piece by piece, and the program waits while one is
     /// handled. Otherwise it is collected, and the command is stopped if there is more than
-    /// `outputLimit`. Cancelling the task stops the command and everything it started.
+    /// `outputLimit`. `window` is how much of it may be on its way at once: more is faster over a long
+    /// distance, and on a slow line everything else waits behind it. Cancelling the task stops the command and everything it started.
     ///
     /// A command does not survive a lost connection. It fails, and may or may not have done its work.
     public func run(
@@ -289,11 +290,13 @@ public final class RemoteMachine {
         in folder: String? = nil,
         environment: [String: String?] = [:],
         stdin: Data = Data(),
+        window: Int = 256 << 10,
         outputLimit: Int = 64 << 20,
         onOutput: (@Sendable (RemoteOutputStream, Data) async -> Void)? = nil
     ) async throws -> RemoteOutput {
         try await CommandChannel.run(
-            argv, on: try liveLink(), folder: folder, environment: environment, stdin: stdin, outputLimit: outputLimit, onOutput: onOutput
+            argv, on: try liveLink(), folder: folder, environment: environment, stdin: stdin, window: window, outputLimit: outputLimit,
+            onOutput: onOutput
         )
     }
 

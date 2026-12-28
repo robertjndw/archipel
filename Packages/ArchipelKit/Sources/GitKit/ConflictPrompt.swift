@@ -14,10 +14,13 @@ public enum ConflictPrompt {
     /// `conflicts` nil means the checkout could not be asked, for example without a connection.
     /// The agent is then told the base branch only and finds the files itself.
     ///
+    /// `canFetch` is false where the agent has no login for the server. The app fetches for it then,
+    /// and the prompt says so if that didn't work.
+    ///
     /// `instructions` are the user's own words for resolving conflicts. They close the prompt,
     /// where agents weigh them most.
     public static func text(
-        request: GitPullRequest, conflicts: BranchConflicts?, strategy: Strategy = .merge, instructions: String? = nil
+        request: GitPullRequest, conflicts: BranchConflicts?, strategy: Strategy = .merge, canFetch: Bool = true, instructions: String? = nil
     ) -> String {
         let name = "\(request.host.changeRequestNoun) \(request.displayNumber)"
         let branch = conflicts?.branch ?? request.baseBranch
@@ -30,13 +33,13 @@ public enum ConflictPrompt {
                 ?? "\(subject) has conflicts with its base branch, so it can't be merged. Please resolve them."
         )
         lines.append("")
-        let fetch = branch.map { "`git fetch \(remote) \($0)`" } ?? "fetching it"
+        let fetch = !canFetch ? "" : (branch.map { "`git fetch \(remote) \($0)`" } ?? "fetching it") + ", then "
         let target = base ?? "the base branch"
         switch strategy {
         case .merge:
-            lines.append("Merge \(target) into this branch (\(fetch), then `git merge \(target)`) and commit the merge once every conflict is resolved.")
+            lines.append("Merge \(target) into this branch (\(fetch)`git merge \(target)`) and commit the merge once every conflict is resolved.")
         case .rebase:
-            lines.append("Rebase this branch onto \(target) (\(fetch), then `git rebase \(target)`), resolving the conflicts of each commit as it is replayed. The rebase rewrites the branch, so a later push needs `git push --force-with-lease`.")
+            lines.append("Rebase this branch onto \(target) (\(fetch)`git rebase \(target)`), resolving the conflicts of each commit as it is replayed. The rebase rewrites the branch, so a later push needs `git push --force-with-lease`.")
         }
         lines.append("Commit or stash uncommitted changes first. Read both sides of each conflict and keep what both were meant to do: don't drop the changes from \(branch ?? "the base branch") to make a conflict go away. Then make sure the project still builds and its tests pass.")
 
@@ -49,6 +52,12 @@ public enum ConflictPrompt {
                 lines += conflicts.files.prefix(maxFiles).map { "- \($0)" }
                 if conflicts.files.count > maxFiles { lines.append("- and \(conflicts.files.count - maxFiles) more") }
             }
+        }
+        if !canFetch {
+            let state = conflicts?.isCurrent == true
+                ? "was just fetched"
+                : "could not be fetched just now and may be out of date, so say so when you are done"
+            lines += ["", "This machine has no login for the server, so don't fetch or push. \(base.map { "`\($0)`" } ?? "The base branch") \(state)."]
         }
         if let instructions = instructions?.trimmingCharacters(in: .whitespacesAndNewlines), !instructions.isEmpty {
             lines.append("")

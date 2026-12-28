@@ -26,8 +26,18 @@ const outbox_high = 64 * 1024;
 const inbound_limit = 1024 * 1024;
 /// How long a session may take until its program runs.
 const create_limit_ms = 10_000;
-/// Input a client may send right behind `exec`, without waiting for `exec_ok`.
+/// How much input a command takes before it has read any of it.
 const exec_window = 256 * 1024;
+/// Of `exec_window`, what a client may use before `exec_ok` told it the window.
+/// `CommandChannel.earlyInput` in RemoteKit is the same number.
+///
+/// - `data`, `eof`, `window` and `signal` may all come before `exec_ok`. They
+///   are kept, in order, for a command that is still being started.
+/// - They are dropped without a word when it could not be started.
+const exec_early = 64 * 1024;
+comptime {
+    std.debug.assert(exec_early <= exec_window);
+}
 const exec_low = 64 * 1024;
 
 const Channel = struct {

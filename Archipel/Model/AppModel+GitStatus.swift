@@ -26,7 +26,12 @@ extension AppModel {
             git: git,
             countsLines: { [weak self] in self?.settings.showsGitStatusInSidebar ?? false },
             looksUpPullRequests: { [weak self] in self?.settings.showsPullRequests ?? false },
-            searchPATH: { [weak self] in await self?.toolSearchPATH() ?? "" }
+            searchPATH: { [weak self] in await self?.toolSearchPATH() ?? "" },
+            codeHost: { [weak self] root in
+                guard let self else { return nil }
+                let path = await toolSearchPATH()
+                return root.isRemote ? gitRelay.codeHost(searchPATH: path) : GitHubClient(searchPATH: path)
+            }
         )
         let store = GitStateStore<Worktree.ID>(environment: environment)
         store.onStatusRead = { [weak self] id, status in self?.followBranch(of: id, to: status.branch) }
@@ -106,7 +111,7 @@ extension AppModel {
     func fetchRemotesIfDue() {
         guard settings.fetchesAutomatically, isGitAvailable else { return }
         let islands = Set(windowModels.compactMap { $0.place?.selectedIslandID })
-        for project in workspace.islands.filter({ islands.contains($0.id) }).flatMap(\.projects) where !project.folderURL.isRemote {
+        for project in workspace.islands.filter({ islands.contains($0.id) }).flatMap(\.projects) {
             if let last = gitRefresh.fetchedAt[project.id], last.duration(to: .now) < Self.fetchInterval { continue }
             guard !gitRefresh.fetchesInFlight.contains(project.id) else { continue }
             // Without an upstream anywhere there is nothing a fetch could make "behind".

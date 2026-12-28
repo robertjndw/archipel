@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import Foundation
+import GitKit
 import RemoteFolderKit
 import RemoteKit
 import TerminalKit
@@ -51,6 +52,7 @@ extension AppModel {
         let worktrees = workspace.allWorktrees.filter { $0.path.machineID == id }
         refreshGitStatus(of: worktrees.map(\.id), lookingUpPullRequests: false)
         refreshWorktreeDiscovery()
+        RemoteFiles.changed(on: id)
         refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
@@ -101,6 +103,50 @@ extension AppModel {
         dropRemote(id)
         eventTasks.removeValue(forKey: id)?.cancel()
         terminals.removeValue(forKey: id)?.close()
+    }
+
+    func machineRemoved(_ id: Machine.ID) {
+        try? gitRelay.remove(machine: id)
+        remoteMachines.setApprovedAddresses(gitRelay.approvals)
+    }
+
+    /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.
+    func forgetRelay(of project: Project) {
+        guard project.folderURL.isRemote, !workspace.islands.flatMap(\.projects).contains(where: { $0.folderURL == project.folderURL }) else { return }
+        Task {
+            try? await gitRelay.remove(repository: project.folderURL)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        }
+    }
+
+    /// The machine says where its remote is, and this Mac would sign in there. Nil when there is no
+    /// window to ask in.
+    func askAboutAddress(_ approval: GitRelayApproval) async -> Bool? {
+        let window = activeWindow
+        // The sheet that led here, to name the branch for example, may still be closing.
+        for _ in 0..<20 where !window.readyForSheet() { try? await Task.sleep(for: .milliseconds(100)) }
+        guard window.nsWindow != nil, window.readyForSheet(), window.addressRequest == nil else { return nil }
+        return await askAboutAddress(approval) { window.addressRequest = $0 }
+    }
+
+    /// For a sheet that asks by itself, over its own content. `show` presents the request.
+    func askAboutAddress(_ approval: GitRelayApproval, show: (AddressRequest) -> Void) async -> Bool {
+        let machine = remoteMachines.machine(approval.machine)?.name ?? String(localized: "the machine")
+        let isApproved = await withCheckedContinuation { continuation in
+            show(AddressRequest(
+                approval: approval, earlier: gitRelay.earlierAddress(than: approval), machineName: machine, answer: AddressRequest.Answer(continuation)
+            ))
+        }
+        if isApproved {
+            gitRelay.approve(approval)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        }
+        return isApproved
+    }
+
+    func forgetAddress(_ approval: GitRelayApproval) {
+        gitRelay.revoke(approval)
+        remoteMachines.setApprovedAddresses(gitRelay.approvals)
     }
 
     // MARK: Starting
@@ -266,10 +312,25 @@ extension AppModel {
             if let message = await HookMessage.read(fromMachine: id, source: report.source, payload: report.payload) {
                 guard !Task.isCancelled else { return }
                 cost = ContinuousClock().measure { receive(message) }
+                if message.decoded.event != nil { lookSoon(afterReportOf: id) }
             }
             // An agent sends a few a second at most. A machine that floods us must not take the main
             // thread with it, whatever its reports cost.
             try? await Task.sleep(for: max(.milliseconds(5), cost * 4))
+        }
+    }
+
+    /// No file events come from another machine, but an agent that reports has probably just done
+    /// something. Several reports in a row lead to one look.
+    private func lookSoon(afterReportOf id: Session.ID) {
+        guard remoteLooks[id] == nil else { return }
+        remoteLooks[id] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            remoteLooks[id] = nil
+            guard let worktree = workspace.worktree(containing: id), let machine = worktree.path.machineID else { return }
+            RemoteFiles.changed(on: machine)
+            if gitStatusTargets.contains(worktree.id) { refreshGitStatus(of: [worktree.id], lookingUpPullRequests: false) }
         }
     }
 
@@ -385,6 +446,7 @@ extension AppModel {
         guard let state = remoteSessions.removeValue(forKey: id) else { return }
         state.launch?.cancel()
         state.reports?.cancel()
+        remoteLooks.removeValue(forKey: id)?.cancel()
         state.relay?.stop()
     }
 }

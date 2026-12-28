@@ -91,7 +91,7 @@ struct PaneTabBar: View {
     private var subtitles: [ArchipelCore.Tab.ID: String] {
         let paths: [(id: ArchipelCore.Tab.ID, path: String, staged: Bool?)] = pane.tabs.compactMap { tab in
             switch tab.content {
-            case .file(let url): (tab.id, url.path, nil)
+            case .file(let url): (tab.id, url.pathOnItsMachine, nil)
             case .diff(let path, let staged): (tab.id, path, staged)
             case .session, .web, .orchestrator: nil
             }
@@ -344,8 +344,10 @@ struct PaneTabBar: View {
         if case .diff(let path, _) = tab.content {
             let url = worktree.path.appending(path: path)
             Divider()
-            // The editor only opens files of this Mac so far.
-            if !url.isRemote {
+            if url.isRemote {
+                // Whether it was deleted only its machine knows, and the editor says so.
+                Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
+            } else {
                 Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
                     // A deleted file has nothing to open or reveal.
                     .disabled(!FileManager.default.fileExists(atPath: url.path))
