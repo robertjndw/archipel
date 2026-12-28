@@ -118,12 +118,21 @@ final class DevServerMonitor {
             forget(id)
         }
 
+        var texts: [Session.ID: String] = [:]
+        for (id, source) in sources where !source.hasExited {
+            let text = source.readRecentText()
+            if states[id, default: ScanState(source: ObjectIdentifier(source))].servers.isNew(text) { texts[id] = text }
+        }
+        // Off the main actor, since many busy terminals can take longer than a frame. A machine may
+        // answer meanwhile, so the states are looked up again afterwards.
+        if !texts.isEmpty {
+            for (id, detected) in await DevServerDetector.links(inEach: texts) { states[id]?.servers.read(detected) }
+        }
+
         var probes: [Session.ID: [DevServerLink]] = [:]
         var remotes: [Session.ID: Remote] = [:]
         for (id, source) in sources where !source.hasExited {
-            var state = states[id] ?? ScanState(source: ObjectIdentifier(source))
-            state.servers.read(source.readRecentText())
-            states[id] = state
+            guard let state = states[id] else { continue }
             if source.isRemote {
                 guard let place = remote(id) else { continue }
                 remotes[id] = place

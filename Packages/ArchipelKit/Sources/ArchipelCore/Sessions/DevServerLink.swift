@@ -69,6 +69,12 @@ public enum DevServerDetector {
         return links
     }
 
+    /// The same for the texts of many sessions, off the caller's actor.
+    @concurrent
+    public static func links<ID: Hashable & Sendable>(inEach texts: [ID: String]) async -> [ID: [DevServerLink]] {
+        texts.mapValues(links(in:))
+    }
+
     /// Folds a fresh scan into what is already known. Known ports keep their
     /// place, so text scrolling around never reorders them; new ones go last,
     /// which makes the last element the most recently started server.

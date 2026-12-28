@@ -125,4 +125,46 @@ struct SubagentRosterTests {
         #expect(activity.status == .working)
         #expect(!activity.unread)
     }
+
+    /// Views observe the whole activity, and a busy subagent reports every tool call twice.
+    @Test func repeatedToolCallsLeaveTheActivityAsItIs() {
+        var activity = working()
+        activity.apply(.subagentStarted(id: "a"), isBeingViewed: false, at: start)
+        activity.apply(.turnFinished(message: nil, subagents: ["a"]), isBeingViewed: false, at: start)
+        activity.apply(.subagentActivity(id: "b"), isBeingViewed: false, at: start)
+        var writes = 0
+        for second in 1...180 {
+            let before = activity
+            activity.apply(.subagentActivity(id: "b"), isBeingViewed: false, at: start + Double(second))
+            if activity != before { writes += 1 }
+        }
+        #expect(writes == 2)
+    }
+
+    /// Also when the last call left the roster as it was.
+    @Test(arguments: [0, 1, 59, 60, 61, 119.5]) func aSubagentKeepsItsTenMinutesFromTheLastToolCall(last: TimeInterval) throws {
+        var activity = working()
+        activity.apply(.subagentStarted(id: "a"), isBeingViewed: false, at: start)
+        activity.apply(.turnFinished(message: nil), isBeingViewed: false, at: start)
+        for time in stride(from: 0, to: last, by: 0.5) {
+            activity.apply(.subagentActivity(id: "a"), isBeingViewed: false, at: start + time)
+        }
+        activity.apply(.subagentActivity(id: "a"), isBeingViewed: false, at: start + last)
+        let expiry = try #require(activity.subagents.nextExpiry)
+        let earliest = start + last + SubagentRoster.quietLimit
+        #expect(expiry >= earliest && expiry <= earliest + SubagentRoster.activityStep)
+        activity.expireSubagents(at: earliest - 1)
+        #expect(activity.subagents.count == 1)
+        activity.expireSubagents(at: expiry)
+        #expect(activity.subagents.count == 0)
+        #expect(activity.unread)
+    }
+
+    @Test func aClockSetBackDoesNotKeepALostSubagent() {
+        var activity = working()
+        activity.apply(.subagentActivity(id: "a"), isBeingViewed: false, at: start + 24 * 60 * 60)
+        activity.apply(.subagentActivity(id: "a"), isBeingViewed: false, at: start)
+        activity.expireSubagents(at: start + SubagentRoster.quietLimit + SubagentRoster.activityStep)
+        #expect(activity.subagents.count == 0)
+    }
 }
