@@ -48,6 +48,32 @@ struct CommitControlTests {
         #expect(CommitControl(status: status(staged: [GitFileChange(path: ".claude/worktrees/x", kind: .added)], unstaged: [nested]), message: "m", isBusy: false).isEnabled)
     }
 
+    @Test func aSubmoduleWithOnlyChangesInsideIsNothingToCommit() {
+        let inside = GitFileChange(path: "vendor", kind: .modified, submodule: .content)
+        let moved = GitFileChange(path: "vendor", kind: .modified, submodule: .commit)
+        #expect(!CommitControl(status: status(unstaged: [inside]), message: "m", isBusy: false).isEnabled)
+        #expect(CommitControl(status: status(unstaged: [moved]), message: "m", isBusy: false).isEnabled)
+        #expect(ChangesModel.pathsToStageAll([inside, modified]) == ["a.txt"])
+        #expect(ChangesModel.pathsToStageAll([moved]) == ["vendor"])
+        // Neither is something `git restore` takes back. A deleted submodule is.
+        #expect(!inside.isDiscardable && !moved.isDiscardable)
+        #expect(GitFileChange(path: "vendor", kind: .deleted, submodule: .commit).isDiscardable)
+    }
+
+    @Test func aMergeCanBeConcludedWithoutAnyChange() {
+        func merging(_ changes: [GitFileChange]) -> GitStatus {
+            GitStatus(branch: "main", staged: [], unstaged: changes, upstream: "origin/main", ahead: 1, unfinishedOperation: .merge)
+        }
+        let control = CommitControl(status: merging([]), message: "m", isBusy: false)
+        #expect(control.isEnabled && control.mode == .commit && !control.hasChanges)
+        // Before pushing what is there already.
+        #expect(PrimaryAction(commit: control, sync: SyncState(status: merging([]), remotes: ["origin"], isBusy: false)) == .commit(control))
+        #expect(!CommitControl(status: merging([]), message: "", isBusy: false).isEnabled)
+        #expect(!CommitControl(status: merging([conflict]), message: "m", isBusy: false).isEnabled)
+        let rebasing = GitStatus(branch: nil, staged: [], unstaged: [], unfinishedOperation: .rebase)
+        #expect(!CommitControl(status: rebasing, message: "m", isBusy: false).isEnabled)
+    }
+
     @Test func anUnmergedPathDisablesCommitInEitherMode() {
         // With nothing staged, Commit All would stage the conflict markers and commit them.
         let all = CommitControl(status: status(unstaged: [modified, conflict]), message: "m", isBusy: false)

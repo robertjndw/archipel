@@ -670,7 +670,8 @@ struct WorktreeSheet: View {
             issues = last
             issuesLoaded = true
         }
-        isRepository = await model.git.isRepository(project.folderURL)
+        // Without an answer, loading the branches below fails too and says why.
+        isRepository = (try? await model.git.checkIsRepository(project.folderURL)) ?? true
         guard isRepository else { return }
         // Before the branches: with those listed but no row to create one yet, Return would take
         // the closest existing branch instead of the name that was typed.

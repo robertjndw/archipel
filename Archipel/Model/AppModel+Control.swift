@@ -158,7 +158,7 @@ extension AppModel {
             return try await createPlaceholderWorktree(in: project, select: select)
         }
         let folder = project.folderURL
-        guard await git.isRepository(folder) else {
+        guard try await git.checkIsRepository(folder) else {
             throw ControlError("\(project.name) isn't a git repository, so it can't have worktrees.")
         }
         let local = Set(try await git.localBranches(in: folder))

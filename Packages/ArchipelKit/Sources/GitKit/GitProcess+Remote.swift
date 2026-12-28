@@ -112,7 +112,7 @@ extension GitProcess {
 
     /// Error messages end up in front of the user. Line breaks and tabs stay, which the messages of
     /// `switch` and `worktree add` are taken apart by.
-    private static func readable(_ stderr: Data) -> String {
+    static func readable(_ stderr: Data) -> String {
         let half = 8 << 10
         // Both ends: a hook can print a lot before git gets to say what went wrong.
         let shown = stderr.count > 2 * half ? stderr.prefix(half) + Data("\n...\n".utf8) + stderr.suffix(half) : stderr
@@ -142,6 +142,7 @@ extension GitClient {
     /// Everything a poll needs in one round trip. The commands about the upstream are what
     /// `status(in:)` adds only when the upstream is missing. Here they cost less than asking again.
     func machineSnapshot(in folder: URL, countsLines: Bool) async throws -> MachineSnapshot {
+        let markers = GitUnfinishedOperation.allCases.flatMap(\.markers).joined(separator: " ")
         let script = #"""
             g status --porcelain=v2 -z --branch --untracked-files=all || exit
             printf '\000'
@@ -153,16 +154,25 @@ extension GitClient {
             printf '\000'
             if [ "$1" = 1 ]; then g diff --shortstat --no-color --no-ext-diff --no-textconv --no-renames HEAD -- 2>/dev/null && printf counted; fi
             printf '\000'
+            dir=$(g rev-parse --git-dir) || exit
+            for marker in \#(markers); do
+              if [ -e "$dir/$marker" ]; then printf %s "$marker"; break; fi
+            done
+            printf '\000'
+            if [ -f "$dir/MERGE_HEAD" ] && [ -f "$dir/MERGE_MSG" ]; then head -c 65536 "$dir/MERGE_MSG" | tr -d '\000'; fi
+            printf '\000'
             """#
         let output = try await self.script(script, [countsLines ? "1" : "0"], in: folder)
         guard let (head, rest) = GitParser.cutAtEmptyField(output) else { throw RemoteCommandError.unexpectedAnswer }
         let fields = Substring(rest).unicodeScalars.split(separator: "\0", omittingEmptySubsequences: false).map { GitParser.string($0) }
-        guard fields.count == 4 else { throw RemoteCommandError.unexpectedAnswer }
+        guard fields.count == 6 else { throw RemoteCommandError.unexpectedAnswer }
         var status = GitParser.status(head)
         if let missing = status.goneUpstream, fields[1] == "none" {
             status.goneUpstream = nil
             status.pendingUpstream = missing
         }
+        status.unfinishedOperation = GitUnfinishedOperation(marker: fields[3])
+        if status.unfinishedOperation == .merge { status.mergeMessage = GitParser.preparedMessage(fields[4]) }
         return MachineSnapshot(
             status: status, remotes: fields[0].split(whereSeparator: \.isNewline).map(String.init),
             diffStat: fields[2].hasSuffix("counted") ? GitParser.shortstat(fields[2]) : nil
@@ -370,7 +380,7 @@ extension GitClient {
     }
 
     @discardableResult
-    private func script(
+    func script(
         _ script: String, _ arguments: [String], in folder: URL, readOnly: Bool = true, stdin: Data = Data(), limits: GitProcess.MachineLimits = .list
     ) async throws -> String {
         let result = try await GitProcess.runScript(script, arguments, in: folder, readOnly: readOnly, stdin: stdin, limits: limits)
@@ -410,7 +420,9 @@ extension GitError {
             let details = stderr.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("fatal: ") }.prefix(5).joined(separator: "\n")
             self.init(message: String(localized: "The machine couldn't sign the commit. Archipel can't ask for a passphrase there, so a locked key has to be unlocked on the machine first.") + "\n" + details)
         } else {
-            self.init(command: "git commit", output: output)
+            var output = output
+            output.stdout = GitProcess.readable(Data(output.stdout.utf8))
+            self.init(commitFailure: output)
         }
     }
 }

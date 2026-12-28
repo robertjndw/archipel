@@ -38,14 +38,18 @@ public struct GitClient: Sendable {
         (try? await checkIsRepository(folder)) ?? false
     }
 
-    /// Like `isRepository`, but throws when nobody could be asked: the machine the folder is on
-    /// isn't connected, or has no git. Whoever forgets something about a folder that is no
-    /// repository needs to know the difference.
+    /// Like `isRepository`, but throws when there was no answer: the machine the folder is on isn't
+    /// connected or has no git, or git refuses the repository, as it does one of another user.
+    /// Whoever forgets something about a folder that is no repository needs to know the difference.
     public func checkIsRepository(_ folder: URL) async throws -> Bool {
         do {
-            let output = try await run(["rev-parse", "--is-inside-work-tree"], in: folder, reach: .anyMachine)
-            return output.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
-        } catch is GitError {
+            // The message is looked at below, so it has to be in English.
+            let environment = folder.isRemote ? [:] : ["LC_ALL": "C"]
+            let result = try await GitProcess.run(["rev-parse", "--is-inside-work-tree"], in: folder, readOnly: true, environment: environment, reach: .anyMachine)
+            if result.status == 0 { return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true" }
+            if result.stderr.contains("not a git repository") { return false }
+            throw GitError(command: "git rev-parse", output: result)
+        } catch is GitError where !folder.isRemote && !FileManager.default.fileExists(atPath: folder.path) {
             return false
         } catch RemoteCommandError.folderNotFound {
             return false
@@ -397,7 +401,13 @@ public struct GitClient: Sendable {
     /// that too: a huge untracked folder is nearly always ignored, and an ignored folder costs
     /// nothing either way.
     public func status(in folder: URL) async throws -> GitStatus {
-        try await status(in: folder, untracked: "all", reach: .anyMachine)
+        if folder.isRemote { return try await machineSnapshot(in: folder, countsLines: false).status }
+        var status = try await status(in: folder, untracked: "all", reach: .thisMac)
+        if let unfinished = Self.unfinishedOperation(in: folder) {
+            status.unfinishedOperation = unfinished.operation
+            status.mergeMessage = unfinished.message
+        }
+        return status
     }
 
     /// The status of `status(in:)` boiled down, with the same count.
@@ -441,7 +451,8 @@ public struct GitClient: Sendable {
     /// `GitCommitOutcomeUnknownError` when it stopped answering in between.
     public func commit(message: String, in folder: URL) async throws {
         if folder.isRemote { return try await commitOnMachine(message: message, in: folder) }
-        try await run(["commit", "-m", message], in: folder, readOnly: false)
+        let result = try await GitProcess.run(["commit", "-m", message], in: folder, readOnly: false)
+        guard result.status == 0 else { throw GitError(commitFailure: result) }
     }
 
     /// The URL of `origin`, or nil without one.
@@ -621,16 +632,22 @@ public struct GitClient: Sendable {
         try await run(["add", "-A"], in: folder, readOnly: false, reach: .anyMachine)
     }
 
+    /// By path, because a bare `git reset` also ends a merge or cherry-pick in progress and takes its
+    /// conflicts for ordinary changes, markers and all.
     public func unstageAll(in folder: URL) async throws {
-        try await run(["reset", "-q"], in: folder, readOnly: false, reach: .anyMachine)
+        let staged = try await status(in: folder).staged
+        try await unstage(staged.flatMap { [$0.path] + [$0.originalPath].compactMap(\.self) }, in: folder)
     }
 
     /// Throws away the working tree edits of unstaged entries, leaving the index alone. Untracked
     /// files have no copy in git, so they go to the Trash where they can still be recovered.
     /// Conflicted entries are skipped: picking a side is a merge decision, not a discard. So is a
-    /// folder, which is a nested repository or linked worktree and not one change to throw away.
+    /// folder, which is a nested repository or linked worktree and not one change to throw away, and
+    /// a modified submodule, whose folder `git restore` leaves as it is.
+    ///
+    /// Throws before anything changed when a file git has no copy of is in the way of one it would restore.
     public func discardUnstaged(_ changes: [GitFileChange], in folder: URL) async throws {
-        let changes = changes.filter { $0.kind != .conflicted && !$0.isDirectory }
+        let changes = changes.filter { $0.kind != .conflicted && !$0.isDirectory && !$0.isModifiedSubmodule }
         // An unstaged addition is an intent-to-add entry (`git add -N`). Its index entry is empty, so
         // `restore --worktree` would "restore" the file to zero bytes and report success. The only
         // copy is the one on disk, exactly as for an untracked file.
@@ -648,19 +665,21 @@ public struct GitClient: Sendable {
         // bring back a file that never had content in git, empty. Dropping the entry is all there is to undo.
         let abandoned = try await intentToAddEntries(among: changes.filter { $0.kind == .deleted }.map(\.path), in: folder)
         intended += abandoned
+        // A rename also took the old name away, which is tracked and comes back like any deletion.
+        var tracked: [RestoredPath] = changes.compactMap { change in
+            switch change.kind {
+            case .untracked, .added, .copied: return nil
+            case .renamed: return change.originalPath.map { RestoredPath(oldNameOf: change, $0) }
+            default: return abandoned.contains(change.path) ? nil : RestoredPath(change)
+            }
+        }
+        if let first = try await overwrites(restoring: tracked.filter(\.mayBeReplaced), trashed: unversioned.map(\.path), in: folder).first { throw first.error }
         if !intended.isEmpty {
             try await unstage(intended, in: folder)
         }
         let leftovers = if let top { try await trash(unversioned.map(\.path), top: top) } else { Leftovers() }
-        // A rename also took the old name away, which is tracked and comes back like any deletion.
-        let tracked: [String] = changes.compactMap { change in
-            switch change.kind {
-            case .untracked, .added, .copied: return nil
-            case .renamed: return change.originalPath
-            default: return abandoned.contains(change.path) ? nil : change.path
-            }
-        }
-        try await run(["restore", "--worktree"], paths: tracked, in: folder)
+        tracked = try await dropping(overwritesOf: leftovers.paths, from: tracked, in: folder)
+        try await run(["restore", "--worktree"], paths: tracked.map(\.path), in: folder)
         if let error = leftovers.error(unstaged: false) { throw error }
     }
 
@@ -691,10 +710,11 @@ public struct GitClient: Sendable {
     /// (added, or the new name of a rename or copy) have nothing to be reset to. They leave the
     /// index and go to the Trash, as in `discardUnstaged`: no commit holds them, so deleting them
     /// would be final. That also covers an unborn branch, where every staged entry is an addition.
+    /// Refuses like `discardUnstaged` when a file is in the way.
     public func discardStaged(_ changes: [GitFileChange], in folder: URL) async throws {
         let changes = changes.filter { $0.kind != .conflicted }
         var removed: [String] = []
-        var restored: [String] = []
+        var restored: [RestoredPath] = []
         for change in changes {
             switch change.kind {
             case .added:
@@ -702,11 +722,12 @@ public struct GitClient: Sendable {
             case .renamed, .copied:
                 removed.append(change.path)
                 // A copy leaves its source in place, so only a rename has an old name to bring back.
-                if change.kind == .renamed, let original = change.originalPath { restored.append(original) }
+                if change.kind == .renamed, let original = change.originalPath { restored.append(RestoredPath(oldNameOf: change, original)) }
             default:
-                restored.append(change.path)
+                restored.append(RestoredPath(change))
             }
         }
+        if let first = try await overwrites(restoring: restored, trashed: removed, in: folder).first { throw first.error }
         var leftovers = Leftovers()
         if !removed.isEmpty {
             let top = try await topLevel(of: folder)
@@ -714,7 +735,8 @@ public struct GitClient: Sendable {
             try await run(["rm", "--cached", "-f", "-q"], paths: removed, in: folder)
             leftovers = try await trash(removed, top: top)
         }
-        try await run(["restore", "--source=HEAD", "--staged", "--worktree"], paths: restored, in: folder)
+        restored = try await dropping(overwritesOf: leftovers.paths, from: restored, in: folder)
+        try await run(["restore", "--source=HEAD", "--staged", "--worktree"], paths: restored.map(\.path), in: folder)
         if let error = leftovers.error(unstaged: true) { throw error }
     }
 
@@ -748,7 +770,7 @@ public struct GitClient: Sendable {
         return batches
     }
 
-    private func topLevel(of folder: URL) async throws -> URL {
+    func topLevel(of folder: URL) async throws -> URL {
         let top = try await run(["rev-parse", "--show-toplevel"], in: folder, reach: .anyMachine).trimmingCharacters(in: .newlines)
         guard let url = RemotePath.folder(at: top, sameMachineAs: folder) else { throw RemoteFolderError() }
         return url
@@ -1089,6 +1111,12 @@ extension GitError {
     init(command: String, output: GitProcess.Output) {
         let stderr = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(message: stderr.isEmpty ? String(localized: "\(command) failed with exit code \(output.status)") : stderr)
+    }
+
+    /// "nothing to commit" and the reasons for it go to stdout.
+    init(commitFailure output: GitProcess.Output) {
+        let stdout = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if output.stderr.allSatisfy(\.isWhitespace), !stdout.isEmpty { self.init(message: stdout) } else { self.init(command: "git commit", output: output) }
     }
 
     /// `git worktree add` wraps its one useful line in progress output ("Preparing worktree…")

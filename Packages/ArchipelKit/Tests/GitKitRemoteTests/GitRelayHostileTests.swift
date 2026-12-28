@@ -291,7 +291,7 @@ import TestSupport
             "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS_REQUIRE", "GCM_INTERACTIVE", "LC_ALL", "LANGUAGE", "LC_MESSAGES", "GIT_OPTIONAL_LOCKS", "GIT_NO_LAZY_FETCH", "PATH",
         ]
         // Taken away over there. No value of this Mac's goes along.
-        let removed: Set<String> = ["SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY", "GPG_TTY"]
+        let removed: Set<String> = ["SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY", "GPG_TTY", "CDPATH"]
         let own = ProcessInfo.processInfo.environment
         let hidden = [RelayWorld.secret, world.base.path, NSUserName(), NSHomeDirectory(), own["SSH_AUTH_SOCK"], own["TMPDIR"]].compactMap { $0 }.filter { $0.count > 3 }
         for command in all {

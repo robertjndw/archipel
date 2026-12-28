@@ -1074,11 +1074,13 @@ final class CommandPaletteModel {
             // Without git even asking would bring up the system's install dialog.
             if !app.isGitAvailable {
                 failure = AppModel.gitMissingMessage
-            } else if !(await git.isRepository(worktree.path)) {
-                failure = String(localized: "\(worktree.path.lastPathComponent) isn't a git repository, so it has no branches.")
             } else {
                 do {
-                    loaded = try await BranchList.load(for: worktree, in: project, git: git)
+                    if try await git.checkIsRepository(worktree.path) {
+                        loaded = try await BranchList.load(for: worktree, in: project, git: git)
+                    } else {
+                        failure = String(localized: "\(worktree.path.lastPathComponent) isn't a git repository, so it has no branches.")
+                    }
                 } catch {
                     failure = error.localizedDescription
                 }

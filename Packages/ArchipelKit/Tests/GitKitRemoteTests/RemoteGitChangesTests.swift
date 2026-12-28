@@ -96,11 +96,62 @@ struct RemoteGitChangesTests {
         #expect(try await git.status(in: repository).unstaged.map(\.path).sorted() == ["nested/", "untouched"])
     }
 
+    @Test func discardingRefusesToOverwriteWhatGitDoesNotHave() async throws {
+        try await sh("git mv other moved; echo precious > other")
+        let renamed = try await git.status(in: repository).staged
+        #expect(renamed.map(\.kind) == [.renamed])
+        let error = await #expect(throws: GitError.self) { try await git.discardStaged(renamed, in: repository) }
+        #expect(error?.message == "Nothing was discarded: other is in the way and would be overwritten. Move it away first.")
+        #expect(try await sh("cat other moved") == "precious\nx")
+        #expect(try await git.status(in: repository).staged == renamed)
+
+        try await sh("git reset -q --hard; rm file; mkdir file; echo precious > 'file/a b'; rm -r sub; echo precious > sub")
+        let deleted = try await git.status(in: repository).unstaged.filter { $0.kind == .deleted }
+        #expect(deleted.map(\.path) == ["file", "sub/deep"])
+        for change in deleted {
+            await #expect(throws: GitError.self) { try await git.discardUnstaged([change], in: repository) }
+        }
+        #expect(try await sh("cat 'file/a b' sub") == "precious\nprecious")
+        // Together with the files in the way there is nothing left to lose.
+        try await git.discardUnstaged(git.status(in: repository).unstaged, in: repository)
+        #expect(try await sh("cat file sub/deep") == "one\ntwo\ny")
+        #expect(try await Set(trashed()) == ["a b", "sub"])
+    }
+
+    @Test func nothingIsDiscardedWhenAFolderInTheWayCannotBeListed() async throws {
+        try await machine.sh(#"mkdir bin; printf '#!/bin/sh\nexit 1\n' > bin/find; chmod +x bin/find; echo 'PATH="$HOME/bin:$PATH"; export PATH' > .profile"#)
+        _ = await RemoteCommandRunners.searchPATH(on: machine.id, waiting: true)
+        try await sh("rm file; mkdir file; echo precious > file/new")
+        let deletion = try #require(try await git.status(in: repository).unstaged.first { $0.kind == .deleted })
+        await #expect(throws: GitError.self) { try await git.discardUnstaged([deletion], in: repository) }
+        #expect(try await sh("cat file/new") == "precious")
+    }
+
+    @Test func aMergeIsReportedAndSurvivesUnstagingAll() async throws {
+        try await sh("""
+            git switch -q -c side; echo theirs > file; echo new > added; git add .; git commit -q -m theirs
+            git switch -q main; echo ours > file; git commit -q -am ours; git merge -q side || :
+            """)
+        var status = try await git.status(in: repository)
+        #expect(status.unfinishedOperation == .merge && status.mergeMessage == "Merge branch 'side'")
+        #expect(status.staged.map(\.path) == ["added"])
+        try await git.unstageAll(in: repository)
+        status = try await git.status(in: repository)
+        #expect(status.unfinishedOperation == .merge && status.staged.isEmpty)
+        #expect(status.unstaged.contains(GitFileChange(path: "file", kind: .conflicted)))
+        // Resolved to what was there.
+        try await sh("rm added; git checkout -q --ours file; git add file")
+        #expect(try await git.status(in: repository).changedFiles == 0)
+        try await git.commit(message: "merged", in: repository)
+        #expect(try await sh("git log -1 --format=%P | wc -w").trimmingCharacters(in: .whitespaces) == "2")
+        #expect(try await git.status(in: repository).unfinishedOperation == nil)
+    }
+
     @Test func discardingADeletedIntentToAddDoesNotBringBackAnEmptyFile() async throws {
         try await sh("echo x > 'inten ded'; git add -N 'inten ded'; rm 'inten ded' other")
         let changes = try await git.status(in: repository).unstaged
         #expect(changes.map(\.kind) == [.deleted, .deleted])
-        #expect(try await roundTrips { try await git.discardUnstaged(changes, in: repository) } == 3)
+        #expect(try await roundTrips { try await git.discardUnstaged(changes, in: repository) } == 4)
         #expect(try await sh("ls") == "file\nother\nsub")
         #expect(try await git.status(in: repository).changedFiles == 0)
     }
@@ -391,7 +442,7 @@ struct RemoteGitChangesTests {
             guard command.argv.count > 4, command.argv[2].contains("shortstat") else { throw RemoteCommandError.timedOut }
             asked.withLock { $0.append(command.argv[4]) }
             if command.argv[4] == "1" { throw RemoteCommandError.timedOut }
-            return .printed("# branch.head main\0? new\0\0origin\n\0\0\0")
+            return .printed("# branch.head main\0? new\0\0origin\n\0\0\0\0\0")
         }
         let state = GitWorktreeState(root: folder, environment: GitStateEnvironment(countsLines: { true }))
         await state.refresh()

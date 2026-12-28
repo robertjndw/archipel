@@ -50,11 +50,14 @@ public struct GitFileChange: Identifiable, Equatable, Sendable {
     public var path: String
     public var originalPath: String?
     public var kind: GitChangeKind
+    /// For a submodule that was modified or deleted, nil for everything else.
+    public var submodule: GitSubmoduleChange?
 
-    public init(path: String, originalPath: String? = nil, kind: GitChangeKind) {
+    public init(path: String, originalPath: String? = nil, kind: GitChangeKind, submodule: GitSubmoduleChange? = nil) {
         self.path = path
         self.originalPath = originalPath
         self.kind = kind
+        self.submodule = submodule
     }
 
     public var id: String { path }
@@ -62,6 +65,16 @@ public struct GitFileChange: Identifiable, Equatable, Sendable {
     /// Status lists untracked files one by one, so the only folder it reports (with a trailing
     /// slash) is one git will not look into: a nested repository or a linked worktree.
     public var isDirectory: Bool { path.hasSuffix("/") }
+
+    /// Its folder is a checkout of its own, which no command run out here takes back.
+    public var isModifiedSubmodule: Bool { submodule != nil && kind == .modified }
+}
+
+public enum GitSubmoduleChange: Sendable {
+    /// The submodule has another commit checked out, which this repository can record.
+    case commit
+    /// Only files inside it changed. `git add` takes nothing from that until it is committed in there.
+    case content
 }
 
 public struct GitStatus: Equatable, Sendable {
@@ -81,6 +94,11 @@ public struct GitStatus: Equatable, Sendable {
     /// remote has no branch at all, as in the clone of an empty repository. Unlike a gone one,
     /// nothing was ever deleted there, and the first push is what brings it into being.
     public var pendingUpstream: String?
+    /// The merge, rebase or the like that waits to be finished. The file lists can be empty all the
+    /// same, when it was resolved to what the branch already had.
+    public var unfinishedOperation: GitUnfinishedOperation?
+    /// The message git prepared for the commit that concludes a merge.
+    public var mergeMessage: String?
 
     public init(
         branch: String?,
@@ -90,7 +108,9 @@ public struct GitStatus: Equatable, Sendable {
         ahead: Int = 0,
         behind: Int = 0,
         goneUpstream: String? = nil,
-        pendingUpstream: String? = nil
+        pendingUpstream: String? = nil,
+        unfinishedOperation: GitUnfinishedOperation? = nil,
+        mergeMessage: String? = nil
     ) {
         self.branch = branch
         self.staged = staged
@@ -100,6 +120,8 @@ public struct GitStatus: Equatable, Sendable {
         self.behind = behind
         self.goneUpstream = goneUpstream
         self.pendingUpstream = pendingUpstream
+        self.unfinishedOperation = unfinishedOperation
+        self.mergeMessage = mergeMessage
     }
 
     public static let empty = GitStatus(branch: nil, staged: [], unstaged: [])
