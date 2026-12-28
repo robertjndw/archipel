@@ -15,6 +15,7 @@ extension SurfaceView {
 
     func paste(_ text: String) {
         guard let surface, !text.isEmpty else { return }
+        onInput(.text)
         text.withCString { ptr in
             ghostty_surface_paste_text(surface, ptr, UInt(text.utf8.count))
         }

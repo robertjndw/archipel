@@ -25,7 +25,7 @@ final class ChatTests: ArchipelUITestCase {
 
     private func waitUntilTheTurnHasEnded(file: StaticString = #filePath, line: UInt = #line) {
         waitUntil("the window shows the turn has ended", file: file, line: line) {
-            !self.agentsStatus.contains("working") && !self.agentsStatus.contains("waiting")
+            !self.agentIsWorking && !self.agentsStatus.contains("waiting")
         }
     }
 

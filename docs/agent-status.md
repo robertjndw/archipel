@@ -45,6 +45,8 @@ Servers are an exception, since they never end. A background command counts as a
 when it listens on a port and looks like one, for example `npm run dev`. A file watcher
 does not, so a session with one running keeps showing progress.
 
+A turn you stop yourself has no result, so it is not announced.
+
 If a turn ends in an error such as a rate limit, the session shows a red warning and the
 notification says "Stopped by an error".
 

@@ -42,8 +42,12 @@ public enum AgentEvent: Equatable, Sendable {
     case activity
     /// `subagent` is the id of the subagent that asked, or nil when the main agent did.
     /// `isPartial` says the message leaves out some of what is being asked, so reading it is not
-    /// enough to decide on the request.
-    case attentionRequested(AttentionReason, message: String?, subagent: String? = nil, isPartial: Bool = false)
+    /// enough to decide on the request. `request` is the agent's id for it, from an agent that can be
+    /// answered by id.
+    case attentionRequested(AttentionReason, message: String?, subagent: String? = nil, isPartial: Bool = false, request: String? = nil)
+    /// Nothing waits for an answer any more, and no turn is running that would go on with one. A
+    /// request answered during a turn is followed by `activity` instead.
+    case attentionSettled
     /// The agent's own notice about a request it has usually reported already, with less detail and
     /// without saying who asked. It only counts when no request is pending yet.
     case attentionReminder(AttentionReason, message: String?)
@@ -70,8 +74,8 @@ public enum AgentEvent: Equatable, Sendable {
     case backgroundTasksEnded(Set<String>)
     /// These tasks turned out to be servers.
     case backgroundTasksAreServers(Set<String>)
-    /// The user stopped the turn, or dismissed its request, at the terminal. The agent is back at
-    /// its prompt without a result.
+    /// The user stopped the turn or dismissed its request. The agent is back at its prompt without a
+    /// result.
     case turnInterrupted
     /// OSC 9 / OSC 777 desktop notification from the terminal.
     case terminalNotification(title: String, body: String)

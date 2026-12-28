@@ -60,12 +60,15 @@ public struct SessionActivity: Equatable, Sendable {
         public var requester: Requester
         /// `summary` leaves out some of what is being asked.
         public var isPartial: Bool
+        /// The agent's id for the request, when it can be answered by id.
+        public var id: String?
 
-        public init(reason: AttentionReason, summary: String?, requester: Requester, isPartial: Bool = false) {
+        public init(reason: AttentionReason, summary: String?, requester: Requester, isPartial: Bool = false, id: String? = nil) {
             self.reason = reason
             self.summary = summary
             self.requester = requester
             self.isPartial = isPartial
+            self.id = id
         }
     }
 
@@ -248,9 +251,15 @@ public struct SessionActivity: Equatable, Sendable {
             } else {
                 status = .working
             }
-        case .attentionRequested(let reason, let message, let subagent, let isPartial):
+        case .attentionRequested(let reason, let message, let subagent, let isPartial, let request):
             let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
-            ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial))
+            ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial, id: request))
+        case .attentionSettled:
+            guard status.needsUser else { return }
+            status = .finished
+            // What is left unread is how the turn before the request ended, if it did.
+            unread = unread && (completedTurn || failedTurn)
+            return
         case .attentionPrepared(let reason, let message, let subagent, let isPartial):
             let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
             preparedRequests.removeAll { $0.requester == requester }
@@ -282,7 +291,8 @@ public struct SessionActivity: Equatable, Sendable {
             completedTurn = true
             failedTurn = false
             awaitsTurnEnd = false
-            lastMessage = Self.displayed(message) ?? lastMessage
+            // An older message belongs to an earlier turn or a request.
+            lastMessage = Self.displayed(message)
             if let tasks { setTasks(tasks) }
         case .turnFailed(let message):
             preparedRequests = []
@@ -309,7 +319,9 @@ public struct SessionActivity: Equatable, Sendable {
             status = .finished
             completedTurn = false
             failedTurn = false
-            // The user did this at the terminal, so there is no result to point them to.
+            // The user did this, so there is no result to point them to, and they have seen
+            // whatever the turn was asking.
+            unread = false
             return
         case .terminalNotification(_, let body):
             lastMessage = Self.displayed(body) ?? lastMessage

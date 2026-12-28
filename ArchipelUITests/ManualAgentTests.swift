@@ -16,11 +16,6 @@ final class ManualAgentTests: ArchipelUITestCase {
     /// this is reliably readable. A shell's logo is labelled "Shell".
     private var claudeIcon: XCUIElement { mainWindow.images["Claude Code"] }
 
-    /// The summary reads "None working" when nothing is, so a plain "working" would always match.
-    private var agentIsWorking: Bool {
-        agentsStatus.contains("agent working") || agentsStatus.contains("agents working")
-    }
-
     private var settingsFile: URL { sandbox.home.appending(path: ".claude/settings.json") }
     private var hookLink: URL { sandbox.support.appending(path: "bin/archipel-hook") }
 

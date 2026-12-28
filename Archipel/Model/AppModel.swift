@@ -62,6 +62,9 @@ final class AppModel {
     /// Glows of changes that happened while Archipel was in the background. They would play behind
     /// another app where nobody sees them, so they wait for the app to come back.
     @ObservationIgnored private var pulsesAwaitingActivation: [Worktree.ID: StatusPulse] = [:]
+    /// Sessions whose result has had no glow and no banner, because another one in the worktree was
+    /// still busy. Newest last.
+    @ObservationIgnored private var unannouncedResults: [Session.ID] = []
     @ObservationIgnored private var awaitedPulsesTask: Task<Void, Never>?
     @ObservationIgnored private var subagentExpiry: (date: Date, task: Task<Void, Never>)?
     /// Shown as an alert, one message at a time. Assigning while another message is still up puts
@@ -238,6 +241,8 @@ final class AppModel {
     @ObservationIgnored var progressChecks: [Session.ID: Task<Void, Never>] = [:]
     /// See AppModel+Interruptions.
     @ObservationIgnored var interruptionWatches: [Session.ID: InterruptionWatch] = [:]
+    /// Terminals whose prompt was typed into and not sent since.
+    @ObservationIgnored var halfTypedPrompts: Set<Session.ID> = []
     /// See AppModel+BackgroundTasks.
     @ObservationIgnored var taskWatches: [Session.ID: BackgroundTaskWatch] = [:]
     @ObservationIgnored var taskWatchLoop: Task<Void, Never>?
@@ -1028,9 +1033,11 @@ final class AppModel {
     private func markViewed(_ id: Session.ID) {
         // Without hooks nothing tells us that the user dealt with a request,
         // so looking at the session has to count as dealing with it.
-        if hasUnreportedRequest(id), let before = activities[id]?.status {
-            activities[id]?.status = .finished
-            sessionStatusChanged(id, from: before, to: .finished)
+        if hasUnreportedRequest(id), let before = activities[id] {
+            var activity = before
+            activity.status = .finished
+            store(activity, replacing: before, of: id)
+            sessionStatusChanged(id, from: before.status, to: .finished)
         }
         clearUnread(id)
     }
@@ -1044,6 +1051,7 @@ final class AppModel {
     private func clearUnread(_ id: Session.ID) {
         // Observers fire on every write, equal or not, and this runs on every selection change.
         if activities[id]?.unread == true { activities[id]?.markViewed() }
+        unannouncedResults.removeAll { $0 == id }
         notifier.clear(sessionID: id)
     }
 
@@ -2296,6 +2304,7 @@ final class AppModel {
     }
 
     func observe(_ terminal: TerminalSession, for id: Session.ID) {
+        terminal.onInput = { [weak self] in self?.noteInput($0, in: id) }
         eventTasks[id] = Task { [weak self] in
             for await event in terminal.events {
                 guard let self else { return }
@@ -2375,6 +2384,8 @@ final class AppModel {
         terminalStartTimes[id] = nil
         forgetInterruptions(of: id)
         taskWatches[id] = nil
+        halfTypedPrompts.remove(id)
+        unannouncedResults.removeAll { $0 == id }
         activities[id] = nil
         forgetAttentionLine(of: id)
         launchFailures[id] = nil
@@ -2488,16 +2499,19 @@ final class AppModel {
         // Most hook events (a tool call while already working) change nothing, and writing anyway would
         // re-render every view that reads `activities`.
         guard activity != before, let subject = attentionSubject(id) else { return }
-        activities[id] = activity
-        noteRemoteStatus(activity, of: id)
-        // Before `notify`, which looks for the line this starts.
-        if activity.lastMessage != before.lastMessage { attentionMessageChanged(of: id, to: activity) }
-        scheduleSubagentExpiry()
-        watchHeldResults()
+        store(activity, replacing: before, of: id)
         let statusChanged = activity.status != before.status
         let worktree = worktree(of: subject)
-        let siblings = (worktree?.attentionIDs ?? []).lazy.filter { $0 != id }.compactMap { self.activities[$0] }
-        let pulse = StatusPulse.kind(from: before, to: activity, siblings: siblings, isOver: isOver)
+        let siblingIDs = (worktree?.attentionIDs ?? []).filter { $0 != id }
+        let siblings = siblingIDs.lazy.compactMap { self.activities[$0] }
+        let heldBack = unannouncedResults.last { siblingIDs.contains($0) && activities[$0]?.completedTurn == true }
+        let pulse = StatusPulse.kind(from: before, to: activity, siblings: siblings, releasesSibling: heldBack != nil, isOver: isOver)
+        if pulse == .finished {
+            unannouncedResults.removeAll { $0 == id || siblingIDs.contains($0) }
+        } else if pulse == nil, activity.completedTurn, StatusPulse.kind(from: before, to: activity, siblings: [], isOver: isOver) == .finished {
+            unannouncedResults.removeAll { $0 == id }
+            unannouncedResults.append(id)
+        }
         if let worktreeID = worktree?.id, activity.isUnfinished, !before.isUnfinished, pulsesAwaitingActivation[worktreeID] == .finished {
             // Working again before anyone saw the glow. The next result plays its own.
             pulsesAwaitingActivation[worktreeID] = nil
@@ -2516,16 +2530,33 @@ final class AppModel {
         if statusChanged || asksSomethingNew { notifier.invalidate(sessionID: id) }
 
         // Finished banners follow the glow, so they wait until the whole worktree is done.
-        let worthABanner = activity.status == .finished ? pulse != nil : statusChanged || asksSomethingNew
+        let hasResult = activity.completedTurn || activity.failedTurn
+        let worthABanner = activity.status == .finished ? pulse != nil && hasResult : statusChanged || asksSomethingNew
         // The session stays unread while on screen, but a banner about the thing you are looking at
         // is noise.
         if activity.unread, !viewed, worthABanner {
             notify(subject, activity: activity)
         }
+        // A stopped turn has nothing to announce, but the result that waited for it does.
+        if pulse == .finished, !activity.completedTurn, let heldBack, let held = activities[heldBack], held.unread,
+           !isBeingViewed(heldBack), let subject = attentionSubject(heldBack) {
+            notify(subject, activity: held)
+        }
         // What follows a session's status, such as delivering review comments, is about sessions.
         if statusChanged, case .session = subject {
             sessionStatusChanged(id, from: before.status, to: activity.status)
         }
+    }
+
+    /// What every change of a session's activity needs, whether an agent reported it or the app
+    /// brought it about.
+    private func store(_ activity: SessionActivity, replacing before: SessionActivity, of id: Session.ID) {
+        activities[id] = activity
+        noteRemoteStatus(activity, of: id)
+        // Before `notify`, which looks for the line this starts.
+        if activity.lastMessage != before.lastMessage { attentionMessageChanged(of: id, to: activity) }
+        scheduleSubagentExpiry()
+        watchHeldResults()
     }
 
     /// A subagent whose stop got lost keeps its worktree busy until something prunes it, and no
@@ -2590,17 +2621,17 @@ final class AppModel {
     /// For a state the app brings about itself, such as answering a prompt from a notification. No
     /// hook reports it back, or not reliably: Claude sends nothing when a request is denied.
     func resolveAttention(of id: Session.ID, to status: SessionStatus) {
-        guard var activity = activities[id] else { return }
-        let before = activity.status
+        guard let before = activities[id] else { return }
+        var activity = before
         activity.resolveRequest(to: status)
-        activities[id] = activity
+        store(activity, replacing: before, of: id)
         notifier.clear(sessionID: id)
         // Another request was waiting behind the answered one. Its banner was replaced by the
         // one just used, so without a new one nothing would say that the session still waits.
         if activity.needsUser, let session = workspace.session(id: id), !isBeingViewed(id) {
             notify(.session(session), activity: activity)
         }
-        if activity.status != before { sessionStatusChanged(id, from: before, to: activity.status) }
+        if activity.status != before.status { sessionStatusChanged(id, from: before.status, to: activity.status) }
     }
 
     /// Independent of the banner settings: it is its own opt-in. Held back while sharing the screen

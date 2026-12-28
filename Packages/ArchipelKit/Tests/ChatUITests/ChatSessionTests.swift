@@ -110,7 +110,7 @@ struct ChatSessionTests {
             .sessionStarted,
             .promptSubmitted,
             .activity,
-            .attentionRequested(.permission, message: "Edit a.swift"),
+            .attentionRequested(.permission, message: "Edit a.swift", request: "0"),
             .activity,
             .turnFinished(message: "Done."),
         ])
@@ -750,7 +750,7 @@ struct ChatSessionTests {
         #expect(harness.session.transcript.toolCall(id: "run-1")?.status == .cancelled)
         #expect(harness.session.transcript.toolCall(id: "edit-1")?.status == .pending)
         // The chat still waits on the first, so the owner is asked to look again, not told it works.
-        #expect(harness.events == [.agent(.attentionRequested(.permission, message: "Edit a.swift"))])
+        #expect(harness.events == [.agent(.attentionRequested(.permission, message: "Edit a.swift", request: "0"))])
         await harness.session.respond(to: first, optionId: "allow")
         #expect(harness.session.permissionRequests.isEmpty)
         #expect(harness.events.last == .agent(.activity))
@@ -862,7 +862,7 @@ struct ChatSessionTests {
         try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
         #expect(harness.session.transcript.toolCall(id: "edit-1")?.status == .cancelled)
         #expect(harness.session.transcript.lastStopReason == .cancelled)
-        #expect(harness.agentEvents.last == .turnFinished(message: nil))
+        #expect(harness.agentEvents.last == .turnInterrupted)
         await harness.session.shutDown()
     }
 

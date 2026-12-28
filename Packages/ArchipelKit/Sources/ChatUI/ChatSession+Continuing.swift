@@ -392,7 +392,7 @@ extension ChatSession {
         if !isTurnRunning {
             last {
                 switch $0 {
-                case .agent(.turnFinished), .agent(.turnFailed): true
+                case .agent(.turnFinished), .agent(.turnFailed), .agent(.turnInterrupted): true
                 default: false
                 }
             }
@@ -403,6 +403,8 @@ extension ChatSession {
             if isOver || request.id != catchUp.reportedRequest { effects.append(Self.attentionEvent(for: request)) }
         } else if isTurnRunning, catchUp.reportedRequest != nil || !catchUp.reportedTurn {
             effects.append(.agent(.activity))
+        } else if !isTurnRunning, !isOver, catchUp.reportedRequest != nil {
+            effects.append(.agent(.attentionSettled))
         }
     }
 

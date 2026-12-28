@@ -244,6 +244,11 @@ extension ArchipelUITestCase {
     var agentsSummary: XCUIElement { mainWindow.buttons["Agents"] }
     var agentsStatus: String { agentsSummary.value as? String ?? "" }
 
+    /// The summary reads "None working" when nothing is, so a plain "working" would always match.
+    var agentIsWorking: Bool {
+        agentsStatus.contains("agent working") || agentsStatus.contains("agents working")
+    }
+
     /// The socket the app listens on for hook events, as it hands it to every agent.
     var hookSocket: String { sandbox.support.appending(path: "hook.sock").path }
 

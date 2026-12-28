@@ -63,7 +63,7 @@ struct PartialRequestTests {
     /// user, Codex before it knows whether it will.
     private func described(_ source: String, _ payload: [String: Any]) -> (message: String?, isPartial: Bool)? {
         switch event(source, payload) {
-        case .attentionRequested(.permission, let message, nil, let isPartial) where source == "claude",
+        case .attentionRequested(.permission, let message, nil, let isPartial, _) where source == "claude",
              .attentionPrepared(.permission, let message, nil, let isPartial) where source == CodexAdapter.hooksSource:
             (message, isPartial)
         default:

@@ -44,7 +44,7 @@ struct ChatElicitationTests {
         #expect(schema.fields.map(\.name) == ["question_0", "question_0_custom"])
         #expect(harness.session.pendingRequest == .elicitation(question))
         #expect(harness.session.isAwaitingUser)
-        #expect(harness.events.contains(.agent(.attentionRequested(.question, message: "Which fruit?"))))
+        #expect(harness.events.contains(.agent(.attentionRequested(.question, message: "Which fruit?", request: "1"))))
         #expect(record(harness.session) == ChatQuestionRecord(id: "question-0", message: "Which fruit?", toolCallId: "toolu_1"))
 
         harness.clearEvents()
@@ -252,12 +252,12 @@ struct ChatElicitationTests {
         await harness.session.respond(to: first, optionId: "allow")
         let question = try #require(harness.session.elicitations.first)
         #expect(harness.session.pendingRequest == .elicitation(question))
-        #expect(harness.events == [.agent(.attentionRequested(.question, message: "Which fruit?"))])
+        #expect(harness.events == [.agent(.attentionRequested(.question, message: "Which fruit?", request: "2"))])
 
         harness.clearEvents()
         await harness.session.decline(question)
         #expect(harness.session.pendingRequest?.id == .int(3))
-        #expect(harness.events == [.agent(.attentionRequested(.permission, message: "Run test"))])
+        #expect(harness.events == [.agent(.attentionRequested(.permission, message: "Run test", request: "3"))])
         #expect(harness.session.pendingRequestCount == 1)
         await harness.session.shutDown()
     }

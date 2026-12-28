@@ -68,13 +68,22 @@ extension AppModel {
         switch activity.status {
         case .needsAttention(.permission):
             if let chat = chats[session.id] {
-                return chat.permissionRequests.first.flatMap(Self.allowAndDeny) == nil ? nil : .permission
+                guard case .permission(let request)? = chat.openRequest(activity.pendingRequest?.id) else { return nil }
+                return Self.allowAndDeny(request) == nil ? nil : .permission
             }
             // An agent whose prompt we cannot read gets a notification that only opens the session.
             guard agent.adapter.capabilities.answersApprovalsInTerminal else { return nil }
             // Claude asks its multiple choice questions through the permission hook; they have no Yes and No.
             return activity.lastMessage?.hasPrefix("AskUserQuestion") == true ? nil : .permission
-        case .needsAttention(.question), .finished:
+        case .needsAttention(.question):
+            // A chat takes no prompt while it asks something, so a reply has to be an answer. Signing in
+            // and pages to open are questions as well, and have none.
+            if let chat = chats[session.id] {
+                guard case .elicitation(let question)? = chat.openRequest(activity.pendingRequest?.id) else { return nil }
+                return question.replyField == nil ? nil : .reply
+            }
+            return .reply
+        case .finished:
             return .reply
         default:
             return nil
@@ -87,7 +96,7 @@ extension AppModel {
     /// that no longer matches what the notification was about opens the session instead, so the user
     /// sees what is really there rather than having a keypress land on a different prompt.
     func answer(_ response: AttentionNotifier.Response) {
-        guard notifier.isCurrent(response) else { return bringForward(response.sessionID) }
+        guard notifier.isCurrent(response) else { return bringForward(insteadOf: response) }
         answer(response, about: notifier.request(answeredBy: response))
     }
 
@@ -103,8 +112,8 @@ extension AppModel {
               // changing, and the key would then answer something the user never read.
               request == current.pendingRequest,
               !current.needsUser || current.canAnswerUnseen
-        else { return bringForward(id) }
-        if let chat = chats[id] { return answer(response, in: chat, status: status) }
+        else { return bringForward(insteadOf: response) }
+        if let chat = chats[id] { return answer(response, in: chat, about: request) }
         guard let terminal = terminals[id],
               // A hand-started Claude may have exited since, and the shell would run the answer as a command.
               detectedAgentHoldsTerminal(id)
@@ -133,6 +142,11 @@ extension AppModel {
             if ApprovalPrompt.trailingMenu(in: screen) != nil {
                 return bringForward(id)
             }
+            // Return would send what the user was typing along with the reply.
+            if halfTypedPrompts.contains(id), !PromptLine.isEmpty(screen: screen) {
+                terminal.sendText(" " + message)
+                return bringForward(id)
+            }
             terminal.sendText(message)
             Task { [weak self] in
                 try? await Task.sleep(for: Self.replySubmitDelay)
@@ -146,24 +160,30 @@ extension AppModel {
     }
 
     /// A chat's request carries its own options, so there is no screen to read and nothing to type.
-    private func answer(_ response: AttentionNotifier.Response, in chat: ChatSession, status: SessionStatus) {
+    private func answer(_ response: AttentionNotifier.Response, in chat: ChatSession, about request: SessionActivity.PendingRequest?) {
         let id = response.sessionID
         switch response.choice {
         case .allow, .deny:
-            guard status == .needsAttention(.permission), let request = chat.permissionRequests.first,
-                  let options = Self.allowAndDeny(request)
+            // By its id: the chat can have others open, and the user only read this one.
+            guard case .permission(let request)? = chat.openRequest(request?.id), let options = Self.allowAndDeny(request)
             else { return bringForward(id) }
             let allowing = if case .allow = response.choice { true } else { false }
             Task { await chat.respond(to: request, optionId: allowing ? options.allow : options.deny) }
             // Working either way: some agents carry on after a denial and others end the turn, and
-            // the chat reports which.
-            resolveAttention(of: id, to: .working)
+            // the chat reports which. A subagent's request can be all that is left of a turn.
+            resolveAttention(of: id, to: chat.isTurnRunning ? .working : .finished)
 
         case .reply(let text):
             let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !message.isEmpty else { return }
+            if let request {
+                guard case .elicitation(let question)? = chat.openRequest(request.id), let values = question.values(forReply: message)
+                else { return bringForward(insteadOf: response) }
+                Task { await chat.submit(question, values: values) }
+                return resolveAttention(of: id, to: chat.isTurnRunning ? .working : .finished)
+            }
             // A chat that is starting, signed out or busy takes no prompt, and the user should see why.
-            guard chat.send(text: message) else { return bringForward(id) }
+            guard chat.send(text: message) else { return bringForward(insteadOf: response) }
             resolveAttention(of: id, to: .working)
         }
     }
@@ -180,6 +200,27 @@ extension AppModel {
 
     private func bringForward(_ id: Session.ID) {
         jump(to: id)
+    }
+
+    /// For an answer that can't be given. A reply is kept in the chat's composer.
+    private func bringForward(insteadOf response: AttentionNotifier.Response) {
+        if case .reply(let text) = response.choice, let chat = chats[response.sessionID] {
+            let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !message.isEmpty { chat.addToDraft(message) }
+        }
+        bringForward(response.sessionID)
+    }
+
+    /// Keeps track of whether a terminal's prompt holds something the user has not sent.
+    func noteInput(_ input: TerminalInput, in id: Session.ID) {
+        let holdsText = input == .text
+        guard holdsText != halfTypedPrompts.contains(id) else { return }
+        // A key that answers the agent's menu leaves the prompt as it is. The status alone can't tell:
+        // without hooks, the same key press has already marked the request as seen.
+        guard activity(for: id).status != .needsAttention(.permission),
+              terminals[id]?.readActiveScreenText().flatMap(ApprovalPrompt.trailingMenu) == nil
+        else { return }
+        if holdsText { halfTypedPrompts.insert(id) } else { halfTypedPrompts.remove(id) }
     }
 
     // MARK: Holding back while sharing
