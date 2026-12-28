@@ -310,7 +310,7 @@ public struct ClaudeAdapter: AgentAdapter {
         case "PreToolUse":
             return .activity
         case "PermissionRequest":
-            let summary = ToolRequestSummary(toolName: payload["tool_name"], toolInput: payload["tool_input"])
+            let summary = ToolRequestSummary(toolName: Self.shownName(ofTool: payload["tool_name"]), toolInput: payload["tool_input"])
             return .attentionRequested(
                 .permission,
                 message: summary?.text,
@@ -355,6 +355,19 @@ public struct ClaudeAdapter: AgentAdapter {
 
     /// Subagents are kept apart from shells and monitors in `background_tasks`. Their `id` is the
     /// `agent_id` SubagentStart and SubagentStop report, and unlike a dev server they do end.
+    /// Claude on this Mac has its tools for another machine from a server of ours, under a name the
+    /// user never chose. They are shown like Claude's own, which they stand in for. Keep in step with
+    /// `RemoteTool` in RemoteClaudeKit. Any other tool of a server keeps its full name.
+    private static let remoteTools = Set(
+        ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "LS", "TaskOutput", "TaskStop"].map { remotePrefix + $0 }
+    )
+    private static let remotePrefix = "mcp__remote__"
+
+    private static func shownName(ofTool name: Any?) -> Any? {
+        guard let name = name as? String, remoteTools.contains(name) else { return name }
+        return String(name.dropFirst(remotePrefix.count))
+    }
+
     private static func isSubagent(_ task: [String: Any]) -> Bool {
         task["type"] as? String == "subagent"
     }

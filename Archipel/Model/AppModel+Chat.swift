@@ -293,6 +293,8 @@ extension AppModel {
               session.script == nil, scriptSessions[id] == nil, session.arguments == nil,
               session.effectiveInterface == .acp ? hasTerminalEngine : chatAgents != nil
         else { return false }
+        if session.effectiveInterface == .terminal, let machine = workspace.worktree(containing: id)?.path.machineID.flatMap(remoteMachines.machine),
+           keepsClaudeHere(session, on: machine) { return false }
         return ChatOpener.canCarryConversation(of: support, hasConversation: session.agentSessionID != nil)
     }
 

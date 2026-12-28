@@ -348,7 +348,7 @@ extension AppModel {
             throw ControlError("\(adapter.displayName) is turned off in Archipel's settings.")
         }
         guard isInstalled(adapter, on: machine) else {
-            if let machine { throw ControlError("\(adapter.displayName) isn't installed on \(machineName(machine)).") }
+            if let machine = home(of: adapter, workingOn: machine) { throw ControlError("\(adapter.displayName) isn't installed on \(machineName(machine)).") }
             throw ControlError("\(adapter.displayName) isn't installed, or Archipel can't find it on your PATH.")
         }
 

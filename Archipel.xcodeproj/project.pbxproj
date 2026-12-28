@@ -30,6 +30,7 @@
 		AA0000000000000000000115 /* RemoteFolderKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000210 /* RemoteFolderKit */; };
 		AA0000000000000000000116 /* archipel-askpass in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000308 /* archipel-askpass */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		AA0000000000000000000117 /* RemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000211 /* RemoteKit */; };
+		AA0000000000000000000119 /* RemoteClaudeKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000212 /* RemoteClaudeKit */; };
 		AA0000000000000000000118 /* archipel-relay in Embed Helpers */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000309 /* archipel-relay */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		FD60AF0230D9829B00227E8A /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD60AF0130D9829B00227E8A /* WidgetKit.framework */; };
 		FD60AF0430D9829B00227E8A /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD60AF0330D9829B00227E8A /* SwiftUI.framework */; };
@@ -223,6 +224,7 @@
 				AA0000000000000000000112 /* ControlKit in Frameworks */,
 				AA0000000000000000000115 /* RemoteFolderKit in Frameworks */,
 				AA0000000000000000000117 /* RemoteKit in Frameworks */,
+				AA0000000000000000000119 /* RemoteClaudeKit in Frameworks */,
 				AA000000000000000000010B /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -370,6 +372,7 @@
 				AA000000000000000000020D /* ControlKit */,
 				AA0000000000000000000210 /* RemoteFolderKit */,
 				AA0000000000000000000211 /* RemoteKit */,
+				AA0000000000000000000212 /* RemoteClaudeKit */,
 				AA0000000000000000000207 /* Sparkle */,
 			);
 			productName = Archipel;
@@ -1226,6 +1229,10 @@
 		AA0000000000000000000211 /* RemoteKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RemoteKit;
+		};
+		AA0000000000000000000212 /* RemoteClaudeKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RemoteClaudeKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

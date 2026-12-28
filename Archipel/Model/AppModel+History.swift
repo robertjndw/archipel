@@ -440,7 +440,9 @@ extension AppModel {
             agentTitle: title,
             agent: kind,
             agentSessionID: entry.id,
-            interface: interface
+            interface: interface,
+            // The list came from the machine, so that is where the conversation can be resumed.
+            runsOnThisMac: kind == .claude && worktree.path.isRemote ? false : nil
         )
         let current = sessionID.flatMap { workspace.tab(showing: $0) }
         let pane = current.flatMap { workspace.pane(containingTab: $0.id) } ?? worktree.focusedPane

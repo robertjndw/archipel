@@ -63,7 +63,11 @@ struct RemoteMachinesSettingsView: View {
                 MachineAddressesSheet(
                     machineName: machine.name, approvals: model.gitRelay.approvals.filter { $0.machine == machine.id }, remove: model.forgetAddress
                 )
-            case .remove(let machine): RemoveMachineSheet(store: store, machine: machine, projectCount: model.projectCount(on: machine.id))
+            case .remove(let machine):
+                RemoveMachineSheet(
+                    store: store, machine: machine, projectCount: model.projectCount(on: machine.id),
+                    claudesHere: { [model] in model.claudesHere(on: machine.id) }
+                )
             case .question(let machine): ConnectMachineSheet(name: machine.name, connection: store.connection(to: machine))
             }
         }

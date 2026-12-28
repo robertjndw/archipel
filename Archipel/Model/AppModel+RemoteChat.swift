@@ -15,8 +15,13 @@ extension AppModel {
         guard let session = workspace.session(id: id), let launcher = remoteChatLauncher(for: session.agent.adapter, on: machine) else {
             return failRemotely(id, String(localized: "This agent can't run as a chat."))
         }
+        guard !keepsClaudeHere(session, on: machine) else {
+            return failRemotely(id, String(localized: "Claude runs on this Mac for \(machine.name), and that only works in a terminal. Switch this session to a terminal, or change where Claude runs in Settings."))
+        }
         let connection = remoteMachines.connection(to: machine)
         guard let remote = connection.remote else { return failRemotely(id, String(localized: "\(machine.name) isn't connected.")) }
+        // Its conversation is on the machine from here on, also when it goes on in a terminal.
+        if session.agent == .claude, session.runsOnThisMac != false { mutate { $0.updateSession(id: id) { $0.runsOnThisMac = false } } }
         SidebarTips.chatOpened()
         apply(.launched, to: id)
         remoteSessions[id] = RemoteSessionState(machine: machine.id, isChat: true)

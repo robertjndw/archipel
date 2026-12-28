@@ -30,7 +30,12 @@ extension AppModel {
     /// The agents a run's roles can be given to: enabled, installed, and able to run as a chat,
     /// which is what a run drives. `machine` is where the run's worktree is, nil for this Mac.
     func orchestratorAgents(on machine: UUID?) -> [any AgentAdapter] {
-        enabledAgents.filter { $0.acp != nil && agentAvailability.has($0.id, on: machine) }
+        enabledAgents.filter { $0.acp != nil && agentAvailability.has($0.id, on: machine) && !isKeptFromRuns($0.id, on: machine) }
+    }
+
+    /// The agents of a run work on its machine, where a Claude that is set to run on this Mac has no login.
+    private func isKeptFromRuns(_ agentID: String, on machine: UUID?) -> Bool {
+        agentID == AgentKind.claude.adapter.id && machine.flatMap(remoteMachines.machine)?.claudeRunsOn == .thisMac
     }
 
     func canStartOrchestrator(on machine: UUID?) -> Bool {
@@ -242,6 +247,10 @@ extension AppModel {
         }
         guard let machine = folder.machineID.flatMap(remoteMachines.machine) else {
             throw ChatRunRuntime.StartError(message: String(localized: "The machine of this project is no longer in Settings."))
+        }
+        // The setting may have changed since the run got its agents.
+        guard resuming != nil || !isKeptFromRuns(agent.rawValue, on: machine.id) else {
+            throw ChatRunRuntime.StartError(message: String(localized: "Claude runs on this Mac for \(machine.name), and that doesn't work in a run. Choose another agent, or change where Claude runs in Settings."))
         }
         let connection = remoteMachines.connection(to: machine)
         guard let adapter = agentRegistry.adapter(id: agent.rawValue), let launcher = remoteChatLauncher(for: adapter, on: machine),

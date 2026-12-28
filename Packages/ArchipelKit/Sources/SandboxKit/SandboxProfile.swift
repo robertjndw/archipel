@@ -32,6 +32,8 @@ public struct SandboxRules: Equatable, Sendable {
 public enum SandboxProfileError: Error, Equatable {
     /// The profile name was empty or had a slash or a NUL in it.
     case invalidName(String)
+    /// A rule of a closed profile that has no safe spelling: a relative path or a control character.
+    case unwritableRule(String)
 }
 
 public struct SandboxProfile: Equatable, Sendable {
@@ -81,13 +83,7 @@ public struct SandboxProfile: Equatable, Sendable {
     /// it: a bounded process that can rewrite the profile widens the next launch that uses it.
     /// Nothing here checks that.
     public func write(to directory: URL, name: String) throws -> URL {
-        guard !name.isEmpty, !name.contains("/"), !name.contains("\0") else {
-            throw SandboxProfileError.invalidName(name)
-        }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appending(path: name + ".sb", directoryHint: .notDirectory)
-        try Data(text.utf8).write(to: url, options: .atomic)
-        return url
+        try writeProfile(text, to: directory, name: name)
     }
 
     /// What every bounded process may write: the worktree, the repository's git directory, the
@@ -135,6 +131,16 @@ public struct SandboxProfile: Equatable, Sendable {
             return URL(filePath: SandboxPath.resolvedPath(path), directoryHint: .isDirectory)
         }
     }
+}
+
+func writeProfile(_ text: String, to directory: URL, name: String) throws -> URL {
+    guard !name.isEmpty, !name.contains("/"), !name.contains("\0") else {
+        throw SandboxProfileError.invalidName(name)
+    }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appending(path: name + ".sb", directoryHint: .notDirectory)
+    try Data(text.utf8).write(to: url, options: .atomic)
+    return url
 }
 
 public enum SandboxWrap {

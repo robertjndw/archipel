@@ -32,6 +32,9 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     /// The program that runs this session on another machine, as the helper there knows it. It
     /// outlives the app, which finds it again by this. Nil on this Mac and before the first start.
     public var remoteID: String?
+    /// Whether Claude's process for a project on another machine is on this Mac. Decided when the
+    /// conversation starts, and kept: it can only be resumed where it is.
+    public var runsOnThisMac: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -46,7 +49,8 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         interface: SessionInterface = .terminal,
         createdAt: Date = Date(),
         boundary: Boundary? = nil,
-        remoteID: String? = nil
+        remoteID: String? = nil,
+        runsOnThisMac: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -61,6 +65,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         self.createdAt = createdAt
         self.boundary = boundary
         self.remoteID = remoteID
+        self.runsOnThisMac = runsOnThisMac
     }
 
     public init(from decoder: any Decoder) throws {
@@ -81,6 +86,7 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         boundary = try c.decodeIfPresent(Boundary.self, forKey: .boundary)
         remoteID = try c.decodeIfPresent(String.self, forKey: .remoteID)
+        runsOnThisMac = try c.decodeIfPresent(Bool.self, forKey: .runsOnThisMac)
     }
 
     public var displayTitle: String {

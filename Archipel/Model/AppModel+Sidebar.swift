@@ -59,7 +59,7 @@ extension AppModel {
 
     /// The tooltip on a start button that is disabled because the agent's executable is missing.
     func missingCommandHint(for agent: any AgentAdapter, on machine: UUID?) -> String {
-        guard let machine else { return String(localized: "The \"\(agent.executableName)\" command wasn't found on your PATH") }
+        guard let machine = home(of: agent, workingOn: machine) else { return String(localized: "The \"\(agent.executableName)\" command wasn't found on your PATH") }
         let name = remoteMachines.machine(machine)?.name ?? String(localized: "the machine")
         return String(localized: "The \"\(agent.executableName)\" command wasn't found on \(name)")
     }
