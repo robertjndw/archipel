@@ -12,11 +12,13 @@ extension Session {
 extension SessionInterface {
     /// The interface a new session of an agent starts with, given what the user prefers for that
     /// agent. Using a preset forces the terminal, for the same reason as in `Session.effectiveInterface`.
+    /// `onlyInTerminal` is for an agent that has no chat where the session will run.
     public static func forNewSession(
         of adapter: any AgentAdapter,
         preferred: SessionInterface,
-        usesPreset: Bool
+        usesPreset: Bool,
+        onlyInTerminal: Bool = false
     ) -> SessionInterface {
-        preferred == .acp && adapter.acp != nil && !usesPreset ? .acp : .terminal
+        preferred == .acp && adapter.acp != nil && !usesPreset && !onlyInTerminal ? .acp : .terminal
     }
 }

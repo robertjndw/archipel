@@ -175,7 +175,7 @@ enum PreviewSamples {
 
     /// `resolvesConflicts` false leaves the host's Resolve Conflicts feature off.
     static func pullRequestActions(
-        targets count: Int, archive: (@MainActor () -> Void)? = nil, resolvesConflicts: Bool = true
+        targets count: Int, archive: (@MainActor () -> Void)? = nil, remove: (@MainActor () -> Void)? = nil, resolvesConflicts: Bool = true
     ) -> PullRequestActions {
         let targets = [
             PullRequestAgentTarget(id: UUID(), title: "Claude Code", symbolName: "sparkle"),
@@ -185,7 +185,7 @@ enum PreviewSamples {
         if resolvesConflicts { resolveConflicts = { _ in } }
         return PullRequestActions(
             agentTargets: Array(targets.prefix(count)), newSessionTitle: "New Claude Code Session", isSendingFeedback: false,
-            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }, archive: archive,
+            send: { _, _, _ in }, openURL: { _ in }, openFileAtLine: { _, _ in }, archive: archive, remove: remove,
             resolveConflicts: resolveConflicts
         )
     }

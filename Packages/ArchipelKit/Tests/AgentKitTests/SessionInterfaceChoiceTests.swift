@@ -35,6 +35,10 @@ struct SessionInterfaceChoiceTests {
         #expect(SessionInterface.forNewSession(of: ClaudeAdapter(), preferred: .acp, usesPreset: true) == .terminal)
     }
 
+    @Test func aNewSessionIsATerminalWhereTheAgentHasNoChat() {
+        #expect(SessionInterface.forNewSession(of: ClaudeAdapter(), preferred: .acp, usesPreset: false, onlyInTerminal: true) == .terminal)
+    }
+
     @Test func aNewShellIsATerminal() {
         #expect(SessionInterface.forNewSession(of: ShellAdapter(), preferred: .acp, usesPreset: false) == .terminal)
     }

@@ -213,6 +213,15 @@ extension TerminalAppTests {
             try? FileManager.default.removeItem(at: folder)
         }
 
+        @Test(arguments: [
+            ("src/a.swift:42", "src/a.swift:42"), ("/etc/hosts", "/etc/hosts"), ("file:///srv/a%20b.c", "/srv/a b.c"), ("file://studio/srv/a", "/srv/a"),
+            ("https://example.com/a", nil), ("mailto:a@b.c", nil), ("vscode://file/x", nil), ("", nil),
+        ] as [(String, String?)])
+        func aPathOverThereIsHandedOnUnchecked(_ text: String, _ path: String?) {
+            #expect(TerminalLink.remotePath(in: text) == path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+
         private func until(_ isTrue: () -> Bool) async throws {
             let end = ContinuousClock.now + .seconds(20)
             while !isTrue() {

@@ -42,6 +42,9 @@ public struct PullRequestActions {
     public var openFileAtLine: @MainActor (_ url: URL, _ line: Int?) -> Void
     /// Archives the worktree. Nil when it can't be archived, like the primary checkout.
     public var archive: (@MainActor () -> Void)?
+    /// Asks about removing the worktree, for one on another machine, which can't be archived. Nil
+    /// for any other.
+    public var remove: (@MainActor () -> Void)?
     /// Whether failing checks can be sent, the host's Fix Failing Checks feature. Off, the tab still
     /// shows the checks and sends review comments.
     public var sendsChecks: Bool
@@ -58,6 +61,7 @@ public struct PullRequestActions {
         openURL: @escaping @MainActor (_ url: URL) -> Void,
         openFileAtLine: @escaping @MainActor (_ url: URL, _ line: Int?) -> Void,
         archive: (@MainActor () -> Void)? = nil,
+        remove: (@MainActor () -> Void)? = nil,
         sendsChecks: Bool = true,
         resolveConflicts: (@MainActor (_ target: PullRequestSendTarget) -> Void)? = nil
     ) {
@@ -69,6 +73,7 @@ public struct PullRequestActions {
         self.openURL = openURL
         self.openFileAtLine = openFileAtLine
         self.archive = archive
+        self.remove = remove
         self.sendsChecks = sendsChecks
         self.resolveConflicts = resolveConflicts
     }
@@ -249,16 +254,19 @@ enum PullRequestNextStep: Equatable {
 }
 
 /// The button at the bottom of the tab: send feedback while the pull request is open, archive the
-/// worktree once it is merged.
+/// worktree once it is merged, or remove it where it can't be archived.
 enum PullRequestBottomBar: Equatable {
     case nextStep(PullRequestNextStep, PullRequestSendMenu)
     case archive
+    case remove
 
-    init?(state: GitPullRequest.State, step: PullRequestNextStep?, menu: PullRequestSendMenu?, canArchive: Bool) {
+    init?(state: GitPullRequest.State, step: PullRequestNextStep?, menu: PullRequestSendMenu?, canArchive: Bool, canRemove: Bool = false) {
         if let step, let menu {
             self = .nextStep(step, menu)
         } else if state == .merged, canArchive {
             self = .archive
+        } else if state == .merged, canRemove {
+            self = .remove
         } else {
             return nil
         }
@@ -269,10 +277,11 @@ enum PullRequestBottomBar: Equatable {
         switch self {
         case .nextStep: .nextStep
         case .archive: .archive
+        case .remove: .remove
         }
     }
 
-    enum Kind { case nextStep, archive }
+    enum Kind { case nextStep, archive, remove }
 }
 
 extension CICheck {

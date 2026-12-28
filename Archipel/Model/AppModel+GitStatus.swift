@@ -93,7 +93,8 @@ extension AppModel {
                     self.refreshMissingWorktrees()
                     self.fetchRemotesIfDue()
                     // An agent installed from one of the app's own terminals should not stay
-                    // greyed out until the user happens to switch apps and back.
+                    // greyed out until the user happens to switch apps and back. On a machine, closing
+                    // the shell it was installed in is what looks again.
                     self.refreshAgentAvailability()
                 }
             }

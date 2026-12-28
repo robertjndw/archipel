@@ -100,6 +100,7 @@ struct RemoteFolderListingTests {
         let items = try ["a b", "file", "broken", "nowhere", "a"].map { try machine.url($0) }
         #expect(try await RemoteFolderListing.existing(items) == Set(items.prefix(3)))
         #expect(try await RemoteFolderListing.existing([]).isEmpty)
+        #expect(try await RemoteFolderListing.existingFiles(items) == [items[1]])
         let decoy = try RemoteDecoy()
         await #expect(throws: RemoteFolderError()) { try await RemoteFolderListing.existing([decoy.local]) }
         await #expect(throws: RemoteFolderError()) { try await RemoteFolderListing.existing(items + [decoy.remote]) }

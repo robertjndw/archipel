@@ -63,8 +63,7 @@ struct PaletteCommand: Identifiable {
             ) {
                 if let worktreeID { model.newSession(in: worktreeID, agent: agent) }
             }]
-            if agent.acp != nil {
-                let other = model.defaultInterface(for: agent).other
+            if let other = model.alternateInterface(for: agent, on: worktree?.path.machineID) {
                 commands.append(PaletteCommand(
                     id: "new-\(agent.id)-\(other.rawValue)",
                     title: other == .acp ? String(localized: "New \(agent.displayName) Chat") : String(localized: "New \(agent.displayName) Terminal Session"),
@@ -782,7 +781,7 @@ final class CommandPaletteModel {
             for entry in destinations.prefix(Self.destinationLimit) {
                 let row = row(for: entry, matches: nil, app: app)
                 switch entry.destination {
-                case .session(let id) where app.activity(for: id).needsUser, .run(let id) where app.activity(for: id).needsUser:
+                case .session(let id) where app.activity(for: id).attention == .needsUser, .run(let id) where app.activity(for: id).attention == .needsUser:
                     attention.append(row)
                 default:
                     rest.append(row)
@@ -948,8 +947,9 @@ final class CommandPaletteModel {
     ) -> PaletteRow {
         let agent = source.agent
         let model = source.model
-        let interfaces = app.historyInterfaces(for: entry.id, agent: agent)
-        let preferred = app.defaultInterface(for: agent)
+        let machine = app.machineID(ofWorktree: worktreeID)
+        let interfaces = app.historyInterfaces(for: entry.id, agent: agent, keptHere: app.keepsClaudeHere(agent, on: machine))
+        let preferred = app.defaultInterface(for: agent, on: machine)
         // Return opens where the agent usually runs, or the one place this conversation can.
         let primary = interfaces.contains(preferred) ? preferred : interfaces.first
         let alternate: SessionInterface? = !entry.isOpen && primary == preferred && interfaces.contains(preferred.other) ? preferred.other : nil

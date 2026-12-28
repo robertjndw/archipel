@@ -4,6 +4,7 @@ import AppKit
 import ArchipelCore
 import ChatUI
 import EditorUI
+import RemoteFolderKit
 import TerminalKit
 
 /// Where chat agents come from: the registry index and the adapters installed from it. One of each
@@ -276,10 +277,30 @@ extension AppModel {
 
     // MARK: Terminal or chat
 
+    /// Whether a new session of `agent` can be a chat. A Claude that works on a machine from this Mac
+    /// can't: only a terminal shows that one.
+    func canChat(with agent: any AgentAdapter, on machine: UUID?) -> Bool {
+        agent.acp != nil && !keepsClaudeHere(agent, on: machine)
+    }
+
     /// What a plain New Session of `agent` opens as. The "in Chat" and "in Terminal" items offer
-    /// the other one.
-    func defaultInterface(for agent: any AgentAdapter) -> SessionInterface {
-        .forNewSession(of: agent, preferred: settings.interface(for: agent.id), usesPreset: false)
+    /// the other one, see `alternateInterface(for:on:)`.
+    func defaultInterface(for agent: any AgentAdapter, on machine: UUID?) -> SessionInterface {
+        .forNewSession(of: agent, preferred: settings.interface(for: agent.id), usesPreset: false, onlyInTerminal: !canChat(with: agent, on: machine))
+    }
+
+    /// Nil for an agent that only runs one way there.
+    func alternateInterface(for agent: any AgentAdapter, on machine: UUID?) -> SessionInterface? {
+        canChat(with: agent, on: machine) ? defaultInterface(for: agent, on: machine).other : nil
+    }
+
+    /// Whether the session is a chat of a Claude that can only be shown in a terminal, because it runs on
+    /// this Mac for a machine.
+    func needsTerminal(_ id: Session.ID) -> Bool {
+        guard let session = workspace.session(id: id), session.effectiveInterface == .acp,
+              let machine = workspace.worktree(containing: id)?.path.machineID.flatMap(remoteMachines.machine)
+        else { return false }
+        return keepsClaudeHere(session, on: machine)
     }
 
     /// Whether the session may move between terminal and chat. Presets and scripts are terminal
@@ -315,6 +336,20 @@ extension AppModel {
         // Asked before opening, see `openSessionLink`.
         if let position { EditorReveal.request(url, line: position.line, column: position.column) }
         openFile(url, in: worktreeID, preview: true)
+    }
+
+    /// A path ⌘-clicked in a terminal on another machine. Unlike a link in a reply it may be any text that
+    /// looks like one, so nothing opens unless it is there.
+    func openRemoteTerminalPath(_ path: String, from sessionID: Session.ID) {
+        guard let worktree = workspace.worktree(containing: sessionID) else { return }
+        let places = ChatLinkPolicy.remoteFiles(named: path, in: ChatFolder(worktree.path.path(percentEncoded: false)))
+        guard !places.isEmpty else { return }
+        Task {
+            guard let files = try? await RemoteFolderListing.existingFiles(places.map(\.url)),
+                  let found = places.first(where: { files.contains($0.url) }), workspace.worktree(id: worktree.id) != nil
+            else { return }
+            openRemoteFile(found.url, at: found.position, in: worktree.id)
+        }
     }
 
     /// A link in a chat reply. Agent output is untrusted, and stricter rules than the terminal's

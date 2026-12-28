@@ -55,6 +55,23 @@ struct LaunchTests {
         #expect(launch.ignoredArguments == [])
     }
 
+    /// History lists what is there without starting anything, so it has to look where a launch works.
+    @Test func `the conversations of a project are found again`() throws {
+        let request = request()
+        let launch = try RemoteClaudeLaunch(request)
+        let folder = RemoteClaudeLaunch.workingFolder(for: request.project.folder, in: request.supportFolder)
+        #expect(folder.resolvingSymlinksInPath().path == launch.workingFolder.resolvingSymlinksInPath().path)
+        let projects = request.homeFolder.appending(path: ".claude/projects")
+        let kept = try #require(try FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil).first)
+        let id = "0b0f7a3e-1b1c-4a4e-9d39-0a8f3c2f7a11"
+        try Data(#"{"type":"custom-title","customTitle":"Fix the login"}"#.utf8).write(to: kept.appending(path: id + ".jsonl"))
+        let reader = try #require(ClaudeAdapter().localConversations)
+        let found = try #require(reader.list(folder.path(percentEncoded: false), [:], request.homeFolder))
+        #expect(found.map(\.id) == [id] && found.first?.title == "Fix the login")
+        let other = RemotePath(machine: request.project.folder.machine, absolutePath: "/srv/other")!
+        #expect(RemoteClaudeLaunch.workingFolder(for: other, in: request.supportFolder) != folder)
+    }
+
     @Test func `only known variables get through`() throws {
         let variables = variables(try RemoteClaudeLaunch(request()))
         #expect(Set(variables.keys) == [

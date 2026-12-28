@@ -23,7 +23,8 @@ extension AppModel {
         // Its conversation is on the machine from here on, also when it goes on in a terminal.
         if session.agent == .claude, session.runsOnThisMac != false { mutate { $0.updateSession(id: id) { $0.runsOnThisMac = false } } }
         SidebarTips.chatOpened()
-        apply(.launched, to: id)
+        // Launched only once there is a machine to launch on, or a chat that waits for one counts as working.
+        forgetActivity(of: id)
         remoteSessions[id] = RemoteSessionState(machine: machine.id, isChat: true)
         remoteMachines.connect(machine, asking: false)
         Task { [self] in
@@ -38,7 +39,10 @@ extension AppModel {
             let resolve = configuration.resolveLaunch
             configuration.resolveLaunch = { [weak self] progress in
                 guard let self else { throw CancellationError() }
-                return try await whenConnected(connection) { try await resolve(progress) }
+                return try await whenConnected(connection) {
+                    await self.chatLaunches(id)
+                    return try await resolve(progress)
+                }
             }
             if session.agent.adapter.acp?.deviceSignInArguments != nil {
                 let name = session.agent.adapter.displayName
@@ -56,6 +60,11 @@ extension AppModel {
             deliverPendingReview(to: id)
             await chat.start()
         }
+    }
+
+    /// Not for an agent that replaces one of the same chat, whose turn may be what brought this about.
+    private func chatLaunches(_ id: Session.ID) {
+        if chats[id] != nil, activity(for: id).status == .notStarted { apply(.launched, to: id) }
     }
 
     func remoteChatLauncher(for adapter: any AgentAdapter, on machine: Machine) -> RemoteChatLauncher? {

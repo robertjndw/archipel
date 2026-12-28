@@ -184,17 +184,21 @@ struct ProjectSettingsSheet: View {
 
         // Hidden while the experimental setting is off. The stored choice is still loaded and
         // saved back untouched, so it is there again when the setting comes back on.
-        // Also hidden for a remote project: the sandbox only works on this Mac.
-        if model.settings.worktreeBoundariesEnabled, !project.folderURL.isRemote {
+        if model.settings.worktreeBoundariesEnabled {
             Section {
-                Picker("File access", selection: $boundary) {
-                    Text("Same as Island").tag(Boundary?.none)
-                    ForEach(Boundary.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                if project.folderURL.isRemote {
+                    // What it is whatever the island says, so nothing suggests a limit that isn't there.
+                    LabeledContent("File access", value: Boundary.fullAccess.title)
+                } else {
+                    Picker("File access", selection: $boundary) {
+                        Text("Same as Island").tag(Boundary?.none)
+                        ForEach(Boundary.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                    }
                 }
             } header: {
                 Text("Access")
             } footer: {
-                Text(accessFooter)
+                Text(project.folderURL.isRemote ? Boundary.noneOnOtherMachines : accessFooter)
             }
         }
 

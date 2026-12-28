@@ -17,7 +17,9 @@ extension SessionActivity {
         case unread
     }
 
+    /// Nil as well for a session that was last seen at work or waiting on a machine that is away.
     public var attention: Attention? {
+        if isLastKnown { return nil }
         if needsUser { return .needsUser }
         if hasFailed, unread { return .failed }
         if showsProgress { return .working }
@@ -138,7 +140,8 @@ public func attentionSummary(of workspace: Workspace, activities: [Session.ID: S
 }
 
 /// The session that stands for a group of them where there is room for one, such as a worktree's
-/// row: the most pressing one, the first of those in the order given.
+/// row: the most pressing one, the first of those in the order given. Without any it is one that was
+/// at work when its machine was lost, so that the row still says so.
 public func mostPressingSession(of sessions: [Session], activities: [Session.ID: SessionActivity]) -> Session.ID? {
     mostPressing(of: sessions.map(\.id), activities: activities)
 }
@@ -151,7 +154,7 @@ public func mostPressing(of ids: [UUID], activities: [Session.ID: SessionActivit
         guard let attention = activities[id]?.attention else { continue }
         if best.map({ attention < $0.attention }) ?? true { best = (id, attention) }
     }
-    return best?.id
+    return best?.id ?? ids.first { activities[$0]?.isLastKnown == true }
 }
 
 /// Whose state a worktree's row shows. An only session has no row of its own, so the worktree's keeps

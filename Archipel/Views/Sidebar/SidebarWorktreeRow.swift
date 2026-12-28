@@ -603,9 +603,13 @@ struct SidebarWorktreeMenu: View {
         if worktree.isMain {
             entries.append(.button(SidebarMenuButton(title: String(localized: "Primary Checkout Can't Be Removed"), symbol: "lock", isEnabled: false) {}))
         } else {
-            entries.append(.button(SidebarMenuButton(title: String(localized: "Archive Worktree"), symbol: "archivebox", isEnabled: model.canArchive(worktree)) {
-                model.requestArchive(of: [worktree], in: window)
-            }))
+            if worktree.path.isRemote {
+                entries.append(.button(SidebarMenuButton(title: AppModel.noArchiveOnOtherMachines, symbol: "archivebox", isEnabled: false) {}))
+            } else {
+                entries.append(.button(SidebarMenuButton(title: String(localized: "Archive Worktree"), symbol: "archivebox", isEnabled: model.canArchive(worktree)) {
+                    model.requestArchive(of: [worktree], in: window)
+                }))
+            }
             entries.append(.button(SidebarMenuButton(title: String(localized: "Remove Worktree…"), symbol: "trash", isDestructive: true) {
                 removing.wrappedValue = worktree
             }))
@@ -721,6 +725,10 @@ struct SidebarBatchMenu: View {
                 Button(archivable.count == 1 ? "Archive 1 Worktree" : "Archive \(archivable.count) Worktrees", systemImage: "archivebox") {
                     model.requestArchive(of: archivable, in: window)
                 }
+            }
+            if removable.contains(where: \.path.isRemote) {
+                Button(AppModel.noArchiveOnOtherMachines, systemImage: "archivebox") {}
+                    .disabled(true)
             }
             Button(removable.count == 1 ? "Remove Worktree…" : "Remove \(removable.count) Worktrees…", systemImage: "trash", role: .destructive) {
                 window.requestRemoval(of: removable)

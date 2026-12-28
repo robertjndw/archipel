@@ -3,6 +3,7 @@ import AgentKit
 import ArchipelCore
 import ChatUI
 import Foundation
+import RemoteClaudeKit
 import RemoteFolderKit
 
 /// The agents' earlier conversations, one list per agent and worktree, shared by the chat tabs of
@@ -13,6 +14,9 @@ final class ChatHistories {
         var agentID: String
         /// The worktree's path, standardized, so two spellings of one folder share a list.
         var path: String
+        /// The conversations of a Claude that runs on this Mac for a project on a machine, which knows
+        /// nothing of them.
+        var isKeptHere = false
     }
 
     final class Entry {
@@ -99,11 +103,12 @@ extension AppModel {
         guard let session = workspace.session(id: sessionID), session.agent.adapter.acp != nil,
               let worktree = workspace.worktree(containing: sessionID)
         else { return nil }
-        return historyKey(agent: session.agent.adapter, worktree: worktree)
+        let isKeptHere = worktree.path.machineID.flatMap(remoteMachines.machine).map { keepsClaudeHere(session, on: $0) } ?? false
+        return historyKey(agent: session.agent.adapter, worktree: worktree, isKeptHere: isKeptHere)
     }
 
-    func historyKey(agent: any AgentAdapter, worktree: Worktree) -> ChatHistories.Key {
-        ChatHistories.Key(agentID: agent.id, path: Self.historyPath(worktree.path))
+    private func historyKey(agent: any AgentAdapter, worktree: Worktree, isKeptHere: Bool) -> ChatHistories.Key {
+        ChatHistories.Key(agentID: agent.id, path: Self.historyPath(worktree.path), isKeptHere: isKeptHere)
     }
 
     private static func historyPath(_ url: URL) -> String {
@@ -126,7 +131,7 @@ extension AppModel {
     func historySources(in worktreeID: Worktree.ID) -> [HistorySource] {
         guard let worktree = workspace.worktree(id: worktreeID) else { return [] }
         return historyAgents(on: worktree.path.machineID).map { agent in
-            let key = historyKey(agent: agent, worktree: worktree)
+            let key = historyKey(agent: agent, worktree: worktree, isKeptHere: keepsClaudeHere(agent, on: worktree.path.machineID))
             let model = historyEntry(for: key).model
             // Cheap, and tabs open and close between looks.
             model.openConversations = openConversations(ofAgent: key.agentID)
@@ -191,11 +196,12 @@ extension AppModel {
         history.openConversations = openConversations(ofAgent: key.agentID)
         guard entry.task == nil, history.isSupported, history.needsRefresh(for: trigger, at: .now) else { return }
         // The agent on this Mac knows nothing of conversations held on another machine.
-        let machine = worktree.path.machineID
-        let cwd = ChatHistory.agentFolder(worktree.path.path(percentEncoded: false))
+        let machine = key.isKeptHere ? nil : worktree.path.machineID
+        let keptFolder = key.isKeptHere ? RemotePath(worktree.path).map { RemoteClaudeLaunch.workingFolder(for: $0, in: Self.remoteClaudeFolder) } : nil
+        let cwd = keptFolder?.path(percentEncoded: false) ?? ChatHistory.agentFolder(worktree.path.path(percentEncoded: false))
         let adapter = AgentKind(rawValue: key.agentID).adapter
         let agentName = adapter.displayName
-        let live = liveHistoryChat(for: key, on: machine, preferring: sessionID)
+        let live = key.isKeptHere ? nil : liveHistoryChat(for: key, on: machine, preferring: sessionID)
         if live == nil, trigger == .welcome { return }
         history.beginLoading()
         entry.task = Task { [weak self] in
@@ -209,11 +215,12 @@ extension AppModel {
                 } else if machine == nil, let found = await self?.localConversations(of: adapter, in: cwd) {
                     entry.cursor = nil
                     // Listing took no adapter, but deleting is still the agent's to do.
-                    history.canDelete = await self?.hasHistoryAdapter(adapter) ?? false
+                    let canDelete = await self?.hasHistoryAdapter(adapter) ?? false
+                    history.canDelete = canDelete && !key.isKeptHere
                     let records = found.map { ChatHistory.Record(id: $0.id, title: $0.title, updatedAt: $0.updatedAt) }
                     history.receive(records, hasMore: false, replacing: true, at: .now)
                 } else {
-                    guard let self, let service = try await self.historyService(for: adapter, on: machine) else {
+                    guard let self, !key.isKeptHere, let service = try await self.historyService(for: adapter, on: machine) else {
                         history.fail(.unsupported)
                         return
                     }
@@ -367,10 +374,12 @@ extension AppModel {
     /// Where a conversation from History can open: chat when there is a chat engine, terminal
     /// when there is a terminal and the agent's CLI can resume this very id. The id becomes a word
     /// on the command line, so one the adapter does not accept never opens there.
-    func historyInterfaces(for conversationID: String, agent: any AgentAdapter) -> Set<SessionInterface> {
+    ///
+    /// `keptHere` is for a conversation of a Claude that runs on this Mac for a machine.
+    func historyInterfaces(for conversationID: String, agent: any AgentAdapter, keptHere: Bool = false) -> Set<SessionInterface> {
         guard let support = agent.acp else { return [] }
         var interfaces: Set<SessionInterface> = []
-        if chatAgents != nil { interfaces.insert(.acp) }
+        if chatAgents != nil, !keptHere { interfaces.insert(.acp) }
         // The context only has to exist for the adapter to say whether it would resume; nothing
         // is launched from it.
         let probe = LaunchContext(
@@ -390,7 +399,7 @@ extension AppModel {
     func openConversation(_ entry: ChatHistory.Entry, from sessionID: Session.ID) {
         guard let session = workspace.session(id: sessionID), let worktree = workspace.worktree(containing: sessionID) else { return }
         // In the window that shows the chat it was picked in.
-        openConversation(entry, agent: session.agent.adapter, in: worktree, interface: .acp, beside: sessionID, window: workspace.window(holding: worktree.id)?.id)
+        openConversation(entry, agent: session.agent.adapter, in: worktree, keptHere: false, interface: .acp, beside: sessionID, window: workspace.window(holding: worktree.id)?.id)
     }
 
     /// Shows a conversation from History in the worktree: the tab that has it already, else the
@@ -401,10 +410,14 @@ extension AppModel {
         guard let worktree = workspace.worktree(id: worktreeID) else { return }
         var focused: Session.ID?
         if case .session(let id)? = worktree.focusedPane?.selectedTab?.content { focused = id }
-        openConversation(entry, agent: agent, in: worktree, interface: interface ?? defaultInterface(for: agent), beside: focused, window: window)
+        let machine = worktree.path.machineID
+        openConversation(
+            entry, agent: agent, in: worktree, keptHere: keepsClaudeHere(agent, on: machine),
+            interface: interface ?? defaultInterface(for: agent, on: machine), beside: focused, window: window
+        )
     }
 
-    private func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktree: Worktree, interface: SessionInterface, beside sessionID: Session.ID?, window: WindowPlace.ID?) {
+    private func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktree: Worktree, keptHere: Bool, interface: SessionInterface, beside sessionID: Session.ID?, window: WindowPlace.ID?) {
         let kind = AgentKind(rawValue: agent.id)
         if let holder = workspace.session(agent: kind, agentSessionID: entry.id, preferring: worktree.id) {
             changingSelection(in: window, keyboard: .wentToTab) { $0.selectSession(holder.id) }
@@ -417,7 +430,7 @@ extension AppModel {
             changingSelection(in: window, keyboard: .wentToTab) { $0.selectSession(holder) }
             return
         }
-        guard historyInterfaces(for: entry.id, agent: agent).contains(interface) else { return }
+        guard historyInterfaces(for: entry.id, agent: agent, keptHere: keptHere).contains(interface) else { return }
         let title = entry.hasTitle ? entry.title : nil
         if interface == .acp, let sessionID, workspace.session(id: sessionID)?.agent == kind,
            let chat = chats[sessionID], chat.isBlankForHistory {
@@ -441,8 +454,8 @@ extension AppModel {
             agent: kind,
             agentSessionID: entry.id,
             interface: interface,
-            // The list came from the machine, so that is where the conversation can be resumed.
-            runsOnThisMac: kind == .claude && worktree.path.isRemote ? false : nil
+            // It can only be resumed where the list came from.
+            runsOnThisMac: kind == .claude && worktree.path.isRemote ? keptHere : nil
         )
         let current = sessionID.flatMap { workspace.tab(showing: $0) }
         let pane = current.flatMap { workspace.pane(containingTab: $0.id) } ?? worktree.focusedPane

@@ -110,7 +110,7 @@ extension AppModel {
                 case .openLink(let link, let alternate):
                     // Logins print the page to open.
                     self.openSessionLink(link, alternate: alternate, from: id)
-                case .titleChanged, .workingDirectoryChanged, .notification, .bell, .progress, .closeRequested:
+                case .titleChanged, .workingDirectoryChanged, .notification, .bell, .progress, .closeRequested, .openRemotePath:
                     break
                 }
             }

@@ -16,7 +16,13 @@ struct StatusGlyph: View {
 
     var body: some View {
         Group {
-            if Self.showsSpinner(activity) {
+            if activity.isLastKnown {
+                // Gray and still: it is news from a while ago, and there is nothing to act on.
+                Image(systemName: lastKnownSymbol)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(activity.label)
+                    .help(activity.label)
+            } else if Self.showsSpinner(activity) {
                 // Past `.starting` and `.working` this is a main turn that ended with background
                 // subagents or tasks still running. The result isn't final until they stop, and a
                 // checkmark would look done too early.
@@ -41,6 +47,14 @@ struct StatusGlyph: View {
     }
 
     private var description: String { activity.statusDescription ?? "" }
+
+    private var lastKnownSymbol: String {
+        switch activity.status {
+        case .needsAttention(.permission): "hand.raised.fill"
+        case .needsAttention: "questionmark.bubble.fill"
+        default: "circle.dotted"
+        }
+    }
 
     @ViewBuilder
     private var settled: some View {
@@ -96,10 +110,18 @@ struct StatusGlyph: View {
 
 #if DEBUG
 private struct StatusGlyphGallery: View {
+    private static func lastKnown(_ status: SessionStatus) -> SessionActivity {
+        var activity = SessionActivity(status: status)
+        activity.isOutOfTouch = true
+        return activity
+    }
+
     private static let variants: [(String, SessionActivity)] = [
         ("Not started", SessionActivity(status: .notStarted)),
         ("Starting", SessionActivity(status: .starting)),
         ("Working", SessionActivity(status: .working)),
+        ("Last seen working", lastKnown(.working)),
+        ("Last seen waiting", lastKnown(.needsAttention(.permission))),
         ("Needs approval", SessionActivity(status: .needsAttention(.permission))),
         ("Question", SessionActivity(status: .needsAttention(.question))),
         ("Finished, unread", SessionActivity(status: .finished, unread: true, completedTurn: true)),

@@ -21,4 +21,14 @@ import Testing
         #expect(awake([here: working, there: working]))
         #expect(!awake([:]))
     }
+
+    @Test func aShellMayRunSomethingOnceItWasUsedOrWasThereBefore() {
+        var shell = RemoteShellUse()
+        #expect(!shell.mayRunCommand)
+        shell.hasInput = true
+        #expect(shell.mayRunCommand)
+        shell = RemoteShellUse()
+        shell.isResumed = true
+        #expect(shell.mayRunCommand)
+    }
 }

@@ -119,6 +119,18 @@ struct RemoteChatTests {
         #expect(ChatLinkPolicy.remoteFile(for: try #require(URL(string: link)), in: ChatFolder("/home/me/repo")) == nil)
     }
 
+    @Test(arguments: [
+        ("src/a.swift", ["/home/me/repo/src/a.swift"], nil), ("src/a.swift:42", ["/home/me/repo/src/a.swift:42", "/home/me/repo/src/a.swift"], 42),
+        ("../x/a b.c:3:9", ["/home/me/x/a b.c:3:9", "/home/me/x/a b.c"], 3), ("/etc/hosts", ["/etc/hosts"], nil), ("~/x", [], nil), ("", [], nil),
+    ] as [(String, [String], Int?)])
+    func aPathInATerminalMeansAFileOverThere(_ text: String, _ paths: [String], _ line: Int?) {
+        let folder = ChatFolder(RemotePath(machine: UUID(), absolutePath: "/home/me/repo")!.url(isDirectory: true).path(percentEncoded: false))
+        let found = ChatLinkPolicy.remoteFiles(named: text, in: folder)
+        #expect(found.compactMap { RemotePath($0.url)?.absolutePath } == paths)
+        #expect(found.last?.position?.line == line)
+        #expect(ChatLinkPolicy.remoteFiles(named: text, in: ChatFolder("/home/me/repo")).isEmpty)
+    }
+
     @Test(arguments: ["file:///x/a%2F..%2F..%2F..%2Fevil.png", "file:///x/..", "file:///.zshrc", "%2F%2F", ""])
     func anImagesNameCannotLeadOutOfItsFolder(_ uri: String) throws {
         let image = ToolCallImage(data: Data("x\(uri)".utf8).base64EncodedString(), mimeType: "text/html", uri: uri)

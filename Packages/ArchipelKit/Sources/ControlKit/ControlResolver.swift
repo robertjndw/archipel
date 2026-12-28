@@ -33,6 +33,24 @@ public struct ControlResolver: Sendable {
             .max { Self.key(forPath: $0.folderURL.path(percentEncoded: false)).count < Self.key(forPath: $1.folderURL.path(percentEncoded: false)).count }
     }
 
+    /// Why a session that is bounded to its worktree can't have the app run `command`. Nil when it can,
+    /// and for a target that can't be found, which running the command reports.
+    ///
+    /// The sandbox only exists on this Mac: whatever starts on another machine, a git hook or a setup
+    /// script of a new worktree included, has all the access the user has there.
+    public func refusal(ofBounded command: ControlCommand) -> ControlError? {
+        switch command {
+        case .removeWorktree:
+            ControlError("This session can only write to its worktree, so it can't have Archipel remove worktrees or delete branches. Ask the user to do it in Archipel.")
+        case .startSession(let start) where (try? worktree(start.worktree))?.path.isRemote == true:
+            ControlError("This session can only write to its worktree, and sessions on another machine have no such limit, so it can't have Archipel start one there. Ask the user to do it in Archipel.")
+        case .createWorktree(let create) where (try? project(create.project))?.folderURL.isRemote == true:
+            ControlError("This session can only write to its worktree, and nothing on another machine has such a limit, so it can't have Archipel create worktrees there. Ask the user to do it in Archipel.")
+        case .status, .listWorktrees, .createWorktree, .listSessions, .startSession, .open:
+            nil
+        }
+    }
+
     /// Whether removing `worktree` would take the caller's own folder with it. That includes a
     /// worktree that holds the caller's deeper one, since deleting it deletes the nested folder too.
     public func isCurrent(_ worktree: Worktree) -> Bool {

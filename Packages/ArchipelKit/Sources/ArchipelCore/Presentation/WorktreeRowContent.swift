@@ -215,7 +215,7 @@ public struct WorktreeRowContent: Equatable, Sendable {
         agent = worktree.sessions.count == 1 && worktree.orchestratorRunIDs.isEmpty
             ? agentOverrides[worktree.sessions[0].id] ?? worktree.sessions[0].agent
             : nil
-        isUnread = activity?.unread == true
+        isUnread = activity.map { $0.unread && !$0.isLastKnown } ?? false
         trailing = activity.map(Trailing.status) ?? .none
 
         let items = Self.metadataItems(worktree: worktree, git: git, options: options)

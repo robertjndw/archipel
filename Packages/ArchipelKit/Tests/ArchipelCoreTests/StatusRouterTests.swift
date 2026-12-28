@@ -175,6 +175,21 @@ struct StatusRouterTests {
         scene.router.forget(except: [])
         #expect(scene.comeBack() == nil)
     }
+
+    /// A result that arrived before the machine was lost is different: it is complete, and stays.
+    @Test func whatAMachineThatIsAwayLastDidIsNotNews() {
+        var scene = Scene()
+        scene.isAppActive = true
+        var away = SessionActivity()
+        away.isOutOfTouch = true
+        scene.activities[scene.a.id] = away
+        let asks = scene.apply(.attentionRequested(.permission, message: "Run make?"), to: scene.a.id)
+        #expect(asks == StatusRouter.Effects(outdatesNotification: true))
+        #expect(scene.activities[scene.a.id]?.statusDescription == "Last seen waiting for you")
+        scene.apply(.promptSubmitted, to: scene.a.id)
+        #expect(scene.activities[scene.a.id]?.statusDescription == "Last seen working")
+        #expect(scene.apply(.turnFinished(message: nil), to: scene.a.id).notifies)
+    }
 }
 
 struct StatusWordingTests {

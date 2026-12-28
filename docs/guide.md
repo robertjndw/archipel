@@ -46,7 +46,7 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   sessions, tabs and uncommitted files are kept, and Undo or Show Archive… brings it back.
   Ignored files such as `.env` are lost, and Archipel names them before it archives, unless the
   project's own folder has the same copy. The setup script runs again on restore.
-  Archiving an island only hides it.
+  Archiving an island only hides it. Worktrees on other machines can't be archived, only removed.
 - Removing a worktree still offers to delete its folder and branch, ticked when its
   pull request was merged. A worktree locked with `git worktree lock` has to be unlocked first,
   which the sheet offers.
@@ -57,7 +57,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 
 - Agents run in [Ghostty](https://ghostty.org) terminals that use your Ghostty
   config and your login shell environment. Relative and `path:line` links in the
-  terminal open the file at that line.
+  terminal open the file at that line. On another machine, relative ones start at the
+  worktree's folder.
 - Presets start an agent with extra arguments. They are in File > New Session with
   Preset, and the first nine are on <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>1</kbd> to <kbd>9</kbd>.
 - After a relaunch, agents resume the conversation they were in. Conversation History
@@ -84,7 +85,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - Questions and permission requests are answered right in the chat. Finished steps
   fold away, subagents and background work stay visible, and file paths in replies
   are links.
-- MCP servers you add under Settings > MCP Servers are available in every agent's chats.
+- MCP servers you add under Settings > MCP Servers are available in every agent's chats,
+  except in projects on another machine.
 - Chats with Claude Code and Codex need an adapter from the ACP registry. Archipel
   downloads it when you start the first chat, or earlier from Settings > Agents. Adapters
   that come from npm need Node.js on your login `PATH`.
@@ -151,7 +153,8 @@ All are off until you turn them on under Settings > Features.
 - **Worktree Boundaries** (experimental). Set an island or a project to "This Worktree
   Only" and its agents, shells and scripts can change files only in their own worktree,
   enforced by the macOS sandbox. Reading files and the network stay open, so it guards
-  against accidents, not against an agent that is trying to get out.
+  against accidents, not against an agent that is trying to get out. Projects on other
+  machines are not limited, and a limited session can't have Archipel start anything there.
 
 ## Command line
 

@@ -62,4 +62,12 @@ struct OngoingWorkTests {
         #expect(first.commands == ["make"])
         #expect(first.sessions.count == 3)
     }
+
+    @Test func workOnAMachineThatIsAwayMayStillGoOn() {
+        var activity = working
+        activity.isOutOfTouch = true
+        var work = OngoingWork()
+        work.addSession(titled: "One", activity: activity, foregroundCommand: { nil }, isUnseenAtWork: { false })
+        #expect(work.agents == 0 && work.unseen == 1)
+    }
 }

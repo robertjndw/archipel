@@ -6,7 +6,8 @@ extension ControlResult.SessionInfo.State {
     /// running subagents, as it does in the sidebar, and a session whose own turn is over while
     /// something it left in the background still works counts as working. A failed turn is
     /// reported until the next prompt, like the warning in the sidebar, and a crash until the
-    /// session is started again.
+    /// session is started again. For a session on a machine that is away this is what it was last
+    /// seen doing.
     public init(_ activity: SessionActivity) {
         if activity.needsUser {
             self = .needsInput
@@ -42,6 +43,8 @@ public struct WorktreeRemovalCheck: Sendable {
     public var unsavedFiles: [String]
     /// Titles of sessions that are working, waiting for an answer or still starting.
     public var busySessions: [String]
+    /// Titles of sessions on another machine that may be at work, as far as can be told from here.
+    public var unseenSessions: [String]
     /// A session's title and what runs in its terminal, for work no hook reports.
     public var runningCommands: [(session: String, command: String)]
     public var activeRuns: Int
@@ -50,12 +53,14 @@ public struct WorktreeRemovalCheck: Sendable {
         changes: Changes = .clean,
         unsavedFiles: [String] = [],
         busySessions: [String] = [],
+        unseenSessions: [String] = [],
         runningCommands: [(session: String, command: String)] = [],
         activeRuns: Int = 0
     ) {
         self.changes = changes
         self.unsavedFiles = unsavedFiles
         self.busySessions = busySessions
+        self.unseenSessions = unseenSessions
         self.runningCommands = runningCommands
         self.activeRuns = activeRuns
     }
@@ -74,6 +79,9 @@ public struct WorktreeRemovalCheck: Sendable {
         }
         if !busySessions.isEmpty {
             lines.append("sessions with work in flight: " + busySessions.joined(separator: ", "))
+        }
+        if !unseenSessions.isEmpty {
+            lines.append("sessions that may still be running something on another machine: " + unseenSessions.joined(separator: ", "))
         }
         for running in runningCommands {
             lines.append("\(running.command) is running in \(running.session)")

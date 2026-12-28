@@ -60,10 +60,10 @@ private struct RemoteSessionButton: View {
 
     var body: some View {
         switch obstacle {
-        case .reconnecting, .removed: EmptyView()
+        case .reconnecting: EmptyView()
         case .unreachable: Button("Try Now", action: connect)
         case .needsConnecting: Button("Connect", action: connect)
-        case .turnedOff:
+        case .turnedOff, .removed:
             Button("Open Settings…") {
                 SettingsView.select(.features)
                 openSettings()
@@ -72,7 +72,7 @@ private struct RemoteSessionButton: View {
         }
     }
 
-    static func exists(for obstacle: RemoteSessionObstacle) -> Bool { obstacle != .reconnecting && obstacle != .removed }
+    static func exists(for obstacle: RemoteSessionObstacle) -> Bool { obstacle != .reconnecting }
 }
 
 /// Fills the pane of a remote session that has not shown anything yet.

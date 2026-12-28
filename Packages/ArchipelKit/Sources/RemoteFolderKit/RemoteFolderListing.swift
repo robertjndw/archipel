@@ -65,13 +65,23 @@ public struct RemoteFolderListing: Sendable, Equatable {
     /// Those of `items` that exist, whatever they are, a symlink to nowhere included. All have to
     /// be on one machine.
     public static func existing(_ items: [URL]) async throws -> Set<URL> {
+        try await those(of: items, where: #"[ -e "$p" ] || [ -L "$p" ]"#)
+    }
+
+    /// Those of `items` that are files, or symlinks to one: no folders, and nothing that blocks when it is
+    /// read. All have to be on one machine.
+    public static func existingFiles(_ items: [URL]) async throws -> Set<URL> {
+        try await those(of: items, where: #"[ -f "$p" ]"#)
+    }
+
+    private static func those(of items: [URL], where condition: String) async throws -> Set<URL> {
         let places = try items.map { item in
             guard let place = RemotePath(item) else { throw RemoteFolderError() }
             return place
         }
         guard let machine = places.first?.machine else { return [] }
         guard places.allSatisfy({ $0.machine == machine }) else { throw RemoteFolderError() }
-        let script = #"for p; do if [ -e "$p" ] || [ -L "$p" ]; then printf 1; else printf 0; fi; done"#
+        let script = "for p; do if \(condition); then printf 1; else printf 0; fi; done"
         let output = try await RemoteCommandRunners.run(
             RemoteCommand(["/bin/sh", "-c", script, "archipel"] + places.map(\.absolutePath), timeout: timeout), on: machine
         )

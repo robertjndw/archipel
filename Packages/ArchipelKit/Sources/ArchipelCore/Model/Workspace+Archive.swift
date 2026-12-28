@@ -21,6 +21,11 @@ extension Workspace {
         !archivedIslands.isEmpty || islands.contains { $0.projects.contains { !$0.archivedWorktrees.isEmpty } }
     }
 
+    /// Archived islands included. For what has to outlast the time a project spends in one.
+    public var projectsOfAllIslands: [Project] {
+        (islands + archivedIslands.map(\.island)).flatMap(\.projects)
+    }
+
     /// Every worktree that is not live but must still count as existing: archived worktrees of live
     /// projects, the live worktrees of archived islands, and the archived worktrees of their projects.
     public var allArchivedWorktrees: [Worktree] {

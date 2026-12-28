@@ -685,11 +685,18 @@ struct IslandEditor: View {
         case .worktreeOnly:
             String(localized: "Agents, shells and scripts in this island can change files only in their own worktree, unless a project's settings say otherwise.")
         }
-        return isEditing ? effect + " " + Boundary.appliesFromNowOn : effect
+        var sentences = [effect]
+        if boundary == .worktreeOnly, hasRemoteProjects { sentences.append(Boundary.noneOnOtherMachines) }
+        if isEditing { sentences.append(Boundary.appliesFromNowOn) }
+        return sentences.joined(separator: " ")
     }
 
     private var swatches: some View {
         TintSwatchPicker(selection: Binding<Tint?>(get: { tint }, set: { if let newTint = $0 { tint = newTint } }))
+    }
+
+    private var hasRemoteProjects: Bool {
+        if case .edit(let island) = mode { island.projects.contains(where: \.folderURL.isRemote) } else { false }
     }
 
     private var isEditing: Bool {
@@ -784,6 +791,14 @@ private func previewIslandSwitchers() -> some View {
     island.boundary = .worktreeOnly
     let model = AppModel.preview()
     model.settings.worktreeBoundariesEnabled = true
+    return IslandEditor(mode: .edit(island))
+        .environment(model)
+}
+
+#Preview("Edit Island, projects on other machines") {
+    let model = AppModel.remotePreview()
+    var island = model.workspace.islands[0]
+    island.boundary = .worktreeOnly
     return IslandEditor(mode: .edit(island))
         .environment(model)
 }

@@ -90,6 +90,7 @@ func describe(_ event: TerminalEvent) -> String {
     case .childExited(let code): "event: childExited exitCode=\(code)"
     case .closeRequested: "event: closeRequested"
     case .openLink(let link, let alternate): "event: openLink \(link.url.absoluteString.debugDescription) alternate=\(alternate)"
+    case .openRemotePath(let path): "event: openRemotePath \(path.debugDescription)"
     }
 }
 

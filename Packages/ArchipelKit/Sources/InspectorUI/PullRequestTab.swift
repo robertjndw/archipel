@@ -75,7 +75,8 @@ struct PullRequestTab: View {
             hasConflicts: resolvesConflicts, failedChecks: checkSendMenu == nil ? 0 : overview.failed, comments: listed.count
         )
         let bottomBar = PullRequestBottomBar(
-            state: pullRequest.state, step: step, menu: sendMenu, canArchive: pullRequestActions?.archive != nil
+            state: pullRequest.state, step: step, menu: sendMenu, canArchive: pullRequestActions?.archive != nil,
+            canRemove: pullRequestActions?.remove != nil
         )
         VStack(spacing: 0) {
             InspectorHeader(refresh: refresh) {
@@ -136,6 +137,11 @@ struct PullRequestTab: View {
             case .archive:
                 if let archive = pullRequestActions?.archive {
                     PullRequestArchiveBar(archive: archive)
+                        .transition(bottomBarTransition)
+                }
+            case .remove:
+                if let remove = pullRequestActions?.remove {
+                    PullRequestRemoveBar(remove: remove)
                         .transition(bottomBarTransition)
                 }
             case nil:
@@ -388,6 +394,25 @@ private struct PullRequestArchiveBar: View {
         .controlSize(.large)
         .help("Deletes the folder but keeps the branch, sessions and uncommitted changes. Ignored files are lost.")
         .accessibilityIdentifier("pullRequest.archive")
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+    }
+}
+
+/// In the archive button's place for a worktree on another machine.
+private struct PullRequestRemoveBar: View {
+    let remove: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: remove) {
+            Label("Remove Worktree…", systemImage: "trash")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
+        .help("Worktrees on other machines can't be archived. Asks before it removes anything.")
+        .accessibilityIdentifier("pullRequest.remove")
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 12)
@@ -660,6 +685,19 @@ private struct LoadErrorLine: View {
         conflicts: PreviewSamples.conflictSource([]),
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 1, archive: {})
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Merged, Offers Removal") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.merged, checks: PreviewSamples.passingChecks),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        conflicts: PreviewSamples.conflictSource([]),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1, remove: {})
     )
     .frame(width: 300, height: 480)
     .background(Color.inspectorBackground)

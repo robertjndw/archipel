@@ -42,6 +42,27 @@ import Testing
         #expect(try resolver(ws).worktree(main.id.uuidString).id == main.id)
     }
 
+    /// The sandbox of a bounded session ends at this Mac.
+    @Test func aBoundedSessionCantHaveAnythingStartedOnAnotherMachine() throws {
+        let folder = try #require(RemotePath(machine: UUID(), absolutePath: "/home/me/repo")).url(isDirectory: true)
+        let there = Worktree(path: folder, branch: "main", isMain: true)
+        let remote = Project(name: "repo", folderURL: folder, worktrees: [there])
+        let here = worktree("/work/app", branch: "main", isMain: true)
+        let resolver = resolver(workspace([remote, project("app", at: "/work/app", worktrees: [here])]), in: "/work/app")
+        func refuses(_ command: ControlCommand) -> Bool { resolver.refusal(ofBounded: command) != nil }
+
+        #expect(refuses(.startSession(.init(worktree: there.id.uuidString))))
+        #expect(refuses(.createWorktree(.init(project: remote.id.uuidString, branch: "x"))))
+        #expect(refuses(.createWorktree(.init(project: "repo", agent: .init(agent: "codex")))))
+        #expect(refuses(.removeWorktree(.init(worktree: "main"))))
+        #expect(!refuses(.startSession(.init())))
+        #expect(!refuses(.startSession(.init(worktree: here.id.uuidString))))
+        #expect(!refuses(.createWorktree(.init(branch: "x", agent: .init()))))
+        // For the command itself to report.
+        #expect(!refuses(.startSession(.init(worktree: "nope"))))
+        #expect(!refuses(.listWorktrees(.init(all: true))))
+    }
+
     // MARK: Current worktree
 
     @Test func theCurrentWorktreeHoldsTheWorkingDirectory() throws {

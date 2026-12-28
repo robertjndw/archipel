@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import RemoteFolderKit
 import SandboxKit
 
 /// Everything one session needs to start.
@@ -91,9 +92,7 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         let support = URL(filePath: SandboxPath.resolvedPath(request.supportFolder), directoryHint: .isDirectory)
         let folder = support.appending(path: "sessions/\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
         let project = request.project.folder
-        // One folder for each project, since Claude files conversations by it.
-        let digest = SHA256.hash(data: Data(project.absolutePath.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let working = support.appending(path: "\(project.machine.uuidString.lowercased())/\(digest)", directoryHint: .isDirectory)
+        let working = Self.workingFolder(for: project, in: support)
         let temporary = folder.appending(path: "tmp", directoryHint: .isDirectory)
         let configuration = folder.appending(path: "tools.json")
 
@@ -158,6 +157,12 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         workingFolder = working
         ignoredArguments = user.ignored
         sessionFolder = folder
+    }
+
+    /// Where Claude runs for a project. One folder for each, since Claude files conversations by it.
+    public static func workingFolder(for project: RemotePath, in supportFolder: URL) -> URL {
+        let digest = SHA256.hash(data: Data(project.absolutePath.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return supportFolder.appending(path: "\(project.machine.uuidString.lowercased())/\(digest)", directoryHint: .isDirectory)
     }
 
     /// Which of the arguments the user has set, in one or several sets, a launch would leave out. Each

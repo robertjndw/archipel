@@ -1,4 +1,5 @@
 #if DEBUG
+import AgentKit
 import ArchipelCore
 import Foundation
 import RemoteFolderKit
@@ -48,23 +49,30 @@ enum RemotePreview {
 }
 
 extension AppModel {
-    /// Two projects on other machines: Orbit's is connected, Blog's is not.
+    /// Two projects on other machines: Orbit's is connected, Blog's is not. In each a Claude was working.
     static func remotePreview() -> AppModel {
         RemoteHomes.shared.set(RemotePreview.folder("/home/alex"))
+        var activities: [Session.ID: SessionActivity] = [:]
         func project(_ name: String, on machine: UUID, branches: [String]) -> Project {
             let folder = RemotePreview.folder("/home/alex/code/\(name.lowercased())", on: machine)
             let worktrees = branches.enumerated().map { index, branch in
-                Worktree(
+                let session = Session(title: "Claude Code", agent: .claude)
+                if index > 0 {
+                    activities[session.id] = SessionActivity(status: .working)
+                    activities[session.id]?.isOutOfTouch = machine == RemotePreview.labID
+                }
+                return Worktree(
                     path: index == 0 ? folder : RemotePreview.folder("/home/alex/.archipel/worktrees/\(name)/\(WorktreeLocation.folderName(forBranch: branch))", on: machine),
-                    branch: branch, isMain: index == 0
+                    branch: branch, isMain: index == 0, sessions: index == 0 ? [] : [session]
                 )
             }
             return Project(name: name, folderURL: folder, worktrees: worktrees)
         }
-        let model = AppModel(preview: Workspace(islands: [Island(name: "Work", projects: [
+        let projects = [
             project("Orbit", on: RemotePreview.studioID, branches: ["main", "feat/offline-mode"]),
             project("Blog", on: RemotePreview.labID, branches: ["main", "fix/typos"]),
-        ])]))
+        ]
+        let model = AppModel(preview: Workspace(islands: [Island(name: "Work", projects: projects)]), activities: activities)
         model.settings.remoteMachinesEnabled = true
         model.settings.worktreeBoundariesEnabled = true
         model.remoteMachines = RemoteMachineStore(preview: [
