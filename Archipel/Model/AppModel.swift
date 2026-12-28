@@ -779,13 +779,13 @@ final class AppModel {
             }
             return
         }
-        changingSelection(in: window) { $0.selectSession(id) }
+        changingSelection(in: window, keyboard: .wentToTab) { $0.selectSession(id) }
         // Asking for a session by name is engaging with it, even when it was on screen already.
         markViewed(id)
     }
 
     func select(tab id: Tab.ID, in window: WindowPlace.ID) {
-        changingSelection(in: window) { $0.selectTab(id: id) }
+        changingSelection(in: window, keyboard: .wentToTab) { $0.selectTab(id: id) }
         switch workspace.tab(id: id)?.content {
         case .session(let viewed)?, .orchestrator(let viewed)?: markViewed(viewed)
         default: break
@@ -967,7 +967,8 @@ final class AppModel {
     ///
     /// - Parameter window: The window the change acts in, nil for the active one. A removal can move
     ///   other windows too, so what is on screen is compared across all of them.
-    func changingSelection(in window: WindowPlace.ID? = nil, _ change: (inout Workspace) -> Void) {
+    /// - Parameter keyboard: Why the keyboard might follow to the tab that is in front afterwards.
+    func changingSelection(in window: WindowPlace.ID? = nil, keyboard: KeyboardMove = .tabChanged, _ change: (inout Workspace) -> Void) {
         let target = window.flatMap { workspace.window(id: $0)?.id } ?? workspace.activeWindowID
         let before = workspace
         // Tried on a copy first, to know where the change leads before it is made.
@@ -977,7 +978,7 @@ final class AppModel {
         for window in windowModels where window.id == target || moved.contains(window.id) { window.releasePaneHold() }
         let previous = sessionIDsOnScreen
         let previousRuns = runIDsOnScreen
-        let previousByWindow = Dictionary(windowModels.map { ($0.id, Set($0.visibleSessionIDs)) }, uniquingKeysWith: { first, _ in first })
+        let previousTabs = Dictionary(windowModels.map { ($0.id, $0.focusedTab?.id) }, uniquingKeysWith: { first, _ in first })
         for window in windowModels where moved.contains(window.id) {
             let old = before.window(id: window.id)?.selectedIslandID
             let new = next.window(id: window.id)?.selectedIslandID
@@ -998,10 +999,6 @@ final class AppModel {
         }
         if !moved.isEmpty { refreshGitStatus(lookingUpPullRequests: true) }
         let current = sessionIDsOnScreen
-        // Before the new terminal mounts and looks whether it may take the keyboard.
-        for window in windowModels where !Set(window.visibleSessionIDs).subtracting(previousByWindow[window.id] ?? []).isEmpty {
-            window.endTextFieldEditing()
-        }
         for id in previous.subtracting(current) {
             terminals[id]?.setOccluded(true)
             signIns[id]?.terminal.setOccluded(true)
@@ -1016,6 +1013,12 @@ final class AppModel {
         // elsewhere (the other pane of a split, say) was not looked at because of it.
         for id in current.subtracting(previous) { markViewed(id) }
         for id in runIDsOnScreen.subtracting(previousRuns) { markViewed(id) }
+        // Once the sessions are running, so there is something to hand the keyboard to.
+        for window in windowModels {
+            let before = previousTabs[window.id] ?? nil
+            let move = window.id == target ? keyboard : .tabChanged
+            if move == .wentToTab || window.focusedTab?.id != before { window.moveKeyboard(move, from: before) }
+        }
     }
 
     /// Whether the window's island or selected worktree differs between the two.
@@ -1122,7 +1125,7 @@ final class AppModel {
             }
         }
         if let tracked = project(atFolder: folder), let main = tracked.worktrees.first(where: \.isMain) {
-            changingSelection(in: window) { $0.selectWorktree(main.id) }
+            changingSelection(in: window, keyboard: .wentToTab) { $0.selectWorktree(main.id) }
             return
         }
         // A second project for the same repository would come back beside the first one, with
@@ -1147,7 +1150,7 @@ final class AppModel {
                     problem = String(localized: "\(folder.abbreviatedPath) belongs to the archived worktree \(archived.worktree.displayName). Restore it from the archive to get it back.")
                     return
                 }
-                changingSelection(in: window) {
+                changingSelection(in: window, keyboard: .wentToTab) {
                     $0.updateProject(id: existing.id) { $0.isExpanded = true }
                     if let tracked {
                         $0.selectWorktree(tracked.id)
@@ -1158,7 +1161,7 @@ final class AppModel {
                 return
             }
             let project = insertProject(folder: main, to: island, in: window)
-            changingSelection(in: window) { _ = $0.addWorktree(worktree, to: project.id) }
+            changingSelection(in: window, keyboard: .wentToTab) { _ = $0.addWorktree(worktree, to: project.id) }
             return
         }
         insertProject(folder: folder, to: island, in: window)
@@ -1180,7 +1183,7 @@ final class AppModel {
         // closed meanwhile to the active one's.
         let shown = (self.window(id: window) ?? activeWindow).selectedIsland
         guard let island = islandID.flatMap({ workspace.island(id: $0) }) ?? shown else { return project }
-        changingSelection(in: window) {
+        changingSelection(in: window, keyboard: .wentToTab) {
             _ = $0.addProject(project, to: island.id)
             $0.selectWorktree(main.id)
         }
@@ -1475,7 +1478,7 @@ final class AppModel {
         guard workspace.project(id: project.id) != nil else { throw CancellationError() }
         let worktree = Worktree(path: path, branch: branch, placeholderBranch: placeholder ? branch : nil)
         if select {
-            changingSelection(in: window) { _ = $0.addWorktree(worktree, to: project.id) }
+            changingSelection(in: window, keyboard: .wentToTab) { _ = $0.addWorktree(worktree, to: project.id) }
         } else {
             // Nothing on screen changes, so none of what a change of selection brings applies.
             mutate { _ = $0.addWorktree(worktree, to: project.id, select: false) }
@@ -1793,7 +1796,7 @@ final class AppModel {
         }
         // A preset can only ever run in a terminal, so it says nothing about wanting a chat.
         if session.interface == .terminal, agent.acp != nil, preset == nil { SidebarTips.terminalSessionStarted() }
-        changingSelection(in: window) {
+        changingSelection(in: window, keyboard: .wentToTab) {
             _ = $0.addSession(session, to: worktreeID, pane: pane)
             $0.selectSession(session.id)
         }
@@ -1948,14 +1951,8 @@ final class AppModel {
         let closed = workspace.closedTab(id: tab.id)
         // The window showing the tab, whose keyboard may have been in it.
         let window = workspace.worktree(containingTab: tab.id).flatMap { workspace.window(holding: $0.id) }.flatMap { self.window(id: $0.id) }
-        let worktree = window?.openWorktree?.id
-        let pane = window?.openWorktree?.focusedPaneID
         changingSelection(in: window?.id) { $0.closeTab(id: tab.id) }
         if let closed { registerReopen(closed) }
-        // The last tab of the focused pane takes the pane along, and the keyboard was in it.
-        if let window, worktree == window.openWorktree?.id, pane != window.openWorktree?.focusedPaneID {
-            window.focusFocusedTabIfKeyboardIsLost()
-        }
     }
 
     func split(tab id: Tab.ID) {
@@ -2718,7 +2715,9 @@ final class AppModel {
                 let point = CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)
                 let panes = window.openWorktree?.panes ?? []
                 if let pane = panes.first(where: { window.paneFrames[$0.id]?.contains(point) == true }) {
+                    let entered = window.openWorktree?.focusedPaneID != pane.id
                     window.focus(pane: pane.id)
+                    if entered { window.enteredPane() }
                     if case .session(let id)? = pane.selectedTab?.content { self.acknowledge(id) }
                 }
             }

@@ -12,8 +12,12 @@ struct ComposerTextView: NSViewRepresentable {
     @Binding var text: String
     /// The height the text wants, between one line and `maximumLines`.
     @Binding var height: CGFloat
-    /// Takes the cursor whenever this changes, and when the view first appears.
+    /// Takes the cursor whenever this changes.
     let focusRequests: Int
+    /// Takes the cursor when the view first appears, and again whenever this turns true, unless
+    /// something else in the window has it. The composer only appears once the agent is up, and by
+    /// then the user may be typing elsewhere.
+    var focusOnMount = true
     var maximumLines = 8
     let accessibilityLabel: String
     /// Gets hold of the text view, for edits at the cursor.
@@ -119,9 +123,12 @@ struct ComposerTextView: NSViewRepresentable {
             coordinator.reportSelection(deferred: true)
         }
         if coordinator.lastFocusRequest != focusRequests {
-            coordinator.lastFocusRequest = focusRequests
             textView.claimFocus()
+        } else if focusOnMount, !coordinator.focusOnMount {
+            textView.claimFocus(onlyIfFree: true)
         }
+        coordinator.lastFocusRequest = focusRequests
+        coordinator.focusOnMount = focusOnMount
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
@@ -133,7 +140,9 @@ struct ComposerTextView: NSViewRepresentable {
         var parent: ComposerTextView
         var zoom = ContentZoom.actualSize
         weak var textView: ComposerNSTextView?
-        var lastFocusRequest: Int?
+        /// Starts at what was asked for before there was a composer, which is too old to act on.
+        var lastFocusRequest: Int
+        var focusOnMount = false
         /// Set while `updateNSView` replaces the text, when the selection moves inside a SwiftUI
         /// update and cannot be reported on the spot.
         var isUpdatingView = false
@@ -142,6 +151,7 @@ struct ComposerTextView: NSViewRepresentable {
 
         init(_ parent: ComposerTextView) {
             self.parent = parent
+            lastFocusRequest = parent.focusRequests
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -286,7 +296,8 @@ final class ComposerNSTextView: NSTextView {
     /// Offered a digit or space typed into the empty draft, as a key command. True when it was
     /// taken, and the character is not inserted.
     var onTypedCommand: (@MainActor (ComposerCommand) -> Bool)?
-    private var wantsFocus = false
+    /// A claim made before the view was in a window.
+    private var pendingClaim: (() -> Void)?
     /// The key press being handled, for the delegate to read the modifiers from. More exact than
     /// the application's current event, which is whatever was dequeued last.
     private(set) var keyEvent: NSEvent?
@@ -325,23 +336,23 @@ final class ComposerNSTextView: NSTextView {
 
     /// Takes the cursor now, or as soon as the view is in a window: the first request usually
     /// comes while the chat is still being put on screen.
-    func claimFocus() {
+    func claimFocus(onlyIfFree: Bool = false) {
         guard let window else {
-            wantsFocus = true
+            pendingClaim = { [weak self] in self?.claimFocus(onlyIfFree: onlyIfFree) }
             return
         }
-        wantsFocus = false
+        pendingClaim = nil
         // Deferred, so it also wins against whatever the tab switch that showed the chat made
         // first responder in the same event.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.window === window else { return }
+            guard let self, self.window === window, !onlyIfFree || window.isKeyboardFree(for: self) else { return }
             window.makeFirstResponder(self)
         }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if wantsFocus, window != nil { claimFocus() }
+        if window != nil { pendingClaim?() }
     }
 
     /// Puts in text the app chose, such as the empty draft after a send or a slash command, with

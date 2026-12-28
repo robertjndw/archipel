@@ -71,7 +71,7 @@ extension AppModel {
             addSessionInBackground(session, to: worktreeID)
             return
         }
-        changingSelection(in: window) {
+        changingSelection(in: window, keyboard: .wentToTab) {
             _ = $0.addSession(session, to: worktreeID)
             $0.selectSession(session.id)
         }

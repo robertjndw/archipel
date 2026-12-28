@@ -98,22 +98,12 @@ final class NeedsMeTests: ArchipelUITestCase {
 
         waitUntil("the opened session's terminal is up") { self.terminalSurfaces.count > 0 }
 
-        // Known gap: Space only peeks while the sidebar has the keyboard, and here it does not get
-        // it. The worktree the filter opened shows its agent's terminal, and a click on the row
-        // that is already selected leaves the keyboard in that terminal, so the Space is typed
-        // into the agent. SidebarPeekTests get away with the same click because their selected
-        // worktree has no tab. Once the sidebar takes the keyboard on such a click, this
-        // expectation starts to pass and the rest of the test runs. Not strict: on some runs the
-        // keyboard does reach the sidebar, and a strict expectation fails the test for that.
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        XCTExpectFailure("Space does not reach the sidebar while the shown worktree's terminal has the keyboard.", options: options) {
-            sidebarWorktree(shown).click()
-            sidebarWorktree("alpha").hover()
-            app.typeKey(" ", modifierFlags: [])
-            assertExists(peekTitle("Alpha Agent"), "Space over alpha should peek at its session.")
-        }
-        guard peekTitle.exists else { return }
+        // Space only peeks while the sidebar has the keyboard. The opened worktree's terminal has it,
+        // until a click on the selected row.
+        sidebarWorktree(shown).click()
+        sidebarWorktree("alpha").hover()
+        app.typeKey(" ", modifierFlags: [])
+        assertExists(peekTitle("Alpha Agent"), "Space over alpha should peek at its session.")
         app.typeKey(.downArrow, modifierFlags: [])
         assertExists(peekTitle("Gamma Agent"), "Down should step to the next listed row, past the filtered-out beta.")
         XCTAssertTrue(mainWindow(titled: "fixture - \(shown)").exists, "Browsing the peek must not change the selection.")

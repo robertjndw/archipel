@@ -123,7 +123,6 @@ final class TabSwitcherModel {
         reset()
         guard id != window.focusedTab?.id else { return }
         window.select(tab: id)
-        window.focusFocusedTabSoon()
     }
 
     func cancel() {

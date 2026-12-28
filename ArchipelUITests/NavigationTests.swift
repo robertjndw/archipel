@@ -48,6 +48,23 @@ final class NavigationTests: ArchipelUITestCase {
         assertGone(tab("Feature Shell"), "The other worktree's tab should be gone again.")
     }
 
+    func testArrowsInTheSidebarKeepTheKeyboardThere() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let linked = try ["alpha", "beta"].map { branch in
+            Worktree(path: try repository.addWorktree(branch: branch, in: sandbox.worktreesRoot).path, branch: branch, sessions: [.shell("\(branch) shell")])
+        }
+        try launch(with: repository.workspace(sessions: [.shell("Main Shell")], linkedWorktrees: linked))
+        waitUntil("the first terminal is up") { self.terminalSurfaces.count == 1 }
+
+        // On the row that is selected already, a click moves the keyboard into the list.
+        sidebarWorktree("main").click()
+        app.typeKey(.downArrow, modifierFlags: [])
+        assertExists(mainWindow(titled: "fixture - alpha"), "Down should select the next worktree.")
+        waitUntil("alpha's terminal is up") { self.tab("alpha shell").exists && self.terminalSurfaces.count == 1 }
+        app.typeKey(.downArrow, modifierFlags: [])
+        assertExists(mainWindow(titled: "fixture - beta"), "A second Down should reach the list and not alpha's terminal.")
+    }
+
     func testGoingToAnIslandFromThePalette() throws {
         let alpha = try sandbox.makeRepository(named: "alpha")
         let beta = try sandbox.makeRepository(named: "beta")

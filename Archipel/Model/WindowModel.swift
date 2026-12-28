@@ -125,6 +125,9 @@ final class WindowModel {
     /// once views are waiting to update, nothing reaches the screen before they all have.
     @ObservationIgnored var islandWillSwitch: ((_ old: Island.ID?, _ new: Island.ID?) -> Void)?
 
+    /// See `focusFocusedTab()`.
+    @ObservationIgnored var keyboardHandover: Task<Void, Never>?
+
     // MARK: Panes
 
     /// See `shownWorktree`.
@@ -242,7 +245,7 @@ final class WindowModel {
         let isSwitch = islandID != place?.selectedIslandID
         let leaving = shownWorktree?.id
         if isSwitch { SidebarTips.islandSwitched() }
-        app.changingSelection(in: id) { $0.selectIsland(islandID) }
+        app.changingSelection(in: id, keyboard: isSwitch ? .wentToTab : .tabChanged) { $0.selectIsland(islandID) }
         guard holdingPane, isSwitch, let leaving, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         heldWorktreeID = leaving
         paneHold = Task { [weak self] in
@@ -252,9 +255,9 @@ final class WindowModel {
         }
     }
 
-    func select(worktree worktreeID: Worktree.ID?) {
+    func select(worktree worktreeID: Worktree.ID?, keyboard: KeyboardMove = .wentToTab) {
         guard let worktreeID, app.workspace.worktree(id: worktreeID) != nil else { return }
-        app.changingSelection(in: id) { $0.selectWorktree(worktreeID) }
+        app.changingSelection(in: id, keyboard: keyboard) { $0.selectWorktree(worktreeID) }
     }
 
     func select(session sessionID: Session.ID?) {
@@ -362,7 +365,6 @@ final class WindowModel {
     func showHere() {
         guard let worktree = worktreeOpenElsewhere else { return }
         select(worktree: worktree.id)
-        focusFocusedTabSoon()
     }
 
     /// Whether another window shows the worktree, so that selecting it here takes it from there.

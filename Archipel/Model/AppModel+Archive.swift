@@ -131,7 +131,7 @@ extension AppModel {
         window.returnsToArchive = false
         // A turn later: AppKit still counts the dialog as attached while it says it ended.
         Task {
-            if archiveEntries.isEmpty { window.focusFocusedTabSoon() } else { showArchive(in: window) }
+            if archiveEntries.isEmpty { window.focusFocusedTab() } else { showArchive(in: window) }
         }
     }
 

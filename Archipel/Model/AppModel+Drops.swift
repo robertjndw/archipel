@@ -61,11 +61,7 @@ extension AppModel {
         if let pane = worktree?.panes.first(where: { $0.tabs.contains { $0.id == tabID } }) {
             window.focus(pane: pane.id)
         }
-        if let chat = chats[session] {
-            chat.requestComposerFocus()
-        } else {
-            terminals[session]?.focus()
-        }
+        window.focusFocusedTab()
         return session
     }
 }

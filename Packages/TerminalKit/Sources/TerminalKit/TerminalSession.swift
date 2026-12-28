@@ -248,6 +248,12 @@ public final class TerminalSession: Identifiable {
         window.makeFirstResponder(surfaceView)
     }
 
+    /// Opens the scrollback search, or puts the cursor back into its field. Works without the
+    /// terminal having the keyboard.
+    public func startSearch() {
+        surfaceView.performBinding("start_search")
+    }
+
     public enum FontSizeChange: Sendable {
         case increase, decrease, reset
     }

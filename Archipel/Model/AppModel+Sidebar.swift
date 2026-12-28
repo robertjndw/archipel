@@ -298,33 +298,3 @@ extension WindowModel {
         }
     }
 }
-
-extension WindowModel {
-    /// Focuses whatever the focused tab shows, its terminal, its chat's composer or a file's editor,
-    /// so the user can type without clicking first. The short wait lets SwiftUI swap in the new tab's view.
-    func focusFocusedTabSoon() {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(80))
-            // A worktree taken from another window mounts here only once that window has let go of
-            // its views, which can take longer than the wait above.
-            for _ in 0..<40 {
-                guard let self, let pane = openWorktree?.focusedPaneID, !mountedPanes.contains(pane) else { break }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            // The palette may have opened during the wait. It gives the keyboard back when it closes.
-            guard let self, nsWindow?.attachedSheet == nil, !palette.isPresented else { return }
-            if let chat = focusedRunChat {
-                chat.requestComposerFocus()
-            } else if let id = focusedSessionID {
-                if let chat = app.chats[id] {
-                    chat.requestComposerFocus()
-                } else if let terminal = app.terminals[id], terminal.view.window === nsWindow {
-                    // Focusing a terminal that is still in the window that showed it would move the keyboard there.
-                    terminal.focus()
-                }
-            } else if case .file(let url)? = focusedTab?.content {
-                EditorFocus.request(url)
-            }
-        }
-    }
-}

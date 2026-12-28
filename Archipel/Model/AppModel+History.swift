@@ -407,14 +407,14 @@ extension AppModel {
     private func openConversation(_ entry: ChatHistory.Entry, agent: any AgentAdapter, in worktree: Worktree, interface: SessionInterface, beside sessionID: Session.ID?, window: WindowPlace.ID?) {
         let kind = AgentKind(rawValue: agent.id)
         if let holder = workspace.session(agent: kind, agentSessionID: entry.id, preferring: worktree.id) {
-            changingSelection(in: window) { $0.selectSession(holder.id) }
+            changingSelection(in: window, keyboard: .wentToTab) { $0.selectSession(holder.id) }
             return
         }
         // A chat that has not confirmed its conversation yet is in no session record.
         if let holder = chats.first(where: { id, chat in
             chat.agentSessionID == entry.id && workspace.session(id: id)?.agent == kind
         })?.key {
-            changingSelection(in: window) { $0.selectSession(holder) }
+            changingSelection(in: window, keyboard: .wentToTab) { $0.selectSession(holder) }
             return
         }
         guard historyInterfaces(for: entry.id, agent: agent).contains(interface) else { return }
@@ -446,7 +446,7 @@ extension AppModel {
         )
         let current = sessionID.flatMap { workspace.tab(showing: $0) }
         let pane = current.flatMap { workspace.pane(containingTab: $0.id) } ?? worktree.focusedPane
-        changingSelection(in: window) {
+        changingSelection(in: window, keyboard: .wentToTab) {
             _ = $0.addSession(opened, to: worktree.id, pane: pane?.id)
             // Next to the tab it was opened from, not at the end of the pane.
             if let pane, let current, let index = pane.tabs.firstIndex(where: { $0.id == current.id }),

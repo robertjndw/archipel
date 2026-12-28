@@ -226,10 +226,19 @@ struct SidebarView: View {
                 } else {
                     window.sidebarSelection = []
                     // Deselecting down to nothing leaves the shown worktree selected, as before.
-                    window.select(worktree: ids.first ?? selected)
+                    let picked = ids.first ?? selected
+                    window.select(worktree: picked, keyboard: picked == selected || isMovedByKeys ? .browsing : .wentToTab)
                 }
             }
         )
+    }
+
+    /// The arrows and typing a name move the list's selection from inside the key press.
+    private var isMovedByKeys: Bool {
+        switch NSApp.currentEvent?.type {
+        case .keyDown, .keyUp, .flagsChanged: true
+        default: false
+        }
     }
 
     /// Right-clicking a picked row acts on all picked rows. Any other row keeps its own menu, as in Finder.

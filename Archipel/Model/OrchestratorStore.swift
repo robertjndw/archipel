@@ -18,12 +18,18 @@ final class OrchestratorViewState {
     /// A review shows its findings; this flips it to the reviewer's chat.
     var reviewShowsTranscript = false
     var listWidth: CGFloat = 264
+    /// The goal field takes the cursor whenever this changes.
+    private(set) var goalFocusRequests = 0
     /// The hold `present(_:)` saw last. Kept here and not in the view, so coming back to the tab
     /// does not count as the hold arriving again.
     @ObservationIgnored private var presentedHold: RunHold?
 
     enum Detail: Hashable {
         case transcript, handoff, task
+    }
+
+    func requestGoalFocus() {
+        goalFocusRequests += 1
     }
 
     /// Shows the row's conversation, even one a relaunch took away: the empty chat then says so,

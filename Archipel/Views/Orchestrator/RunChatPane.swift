@@ -18,6 +18,7 @@ struct RunChatSlot: View {
     var isRunActive = true
     /// What is being waited for when there is no session yet, such as "Starting the planner".
     let startingMessage: String
+    let isFocused: Bool
 
     var body: some View {
         if let sessionID, let chat = runtime.chat(for: sessionID) {
@@ -26,7 +27,8 @@ struct RunChatSlot: View {
                 role: session?.role ?? .worker,
                 agentSymbolName: session?.agent.adapter.symbolName ?? "sparkles",
                 worktreeID: worktreeID,
-                runID: runID
+                runID: runID,
+                isFocused: isFocused
             )
             .equatable()
             // One worker's scroll position and folds must not carry over to the next.
@@ -63,11 +65,13 @@ struct RunChatPane: View, Equatable {
     let agentSymbolName: String
     let worktreeID: Worktree.ID
     let runID: UUID
+    /// Whether the run is in the focused pane.
+    var isFocused = true
     @AppStorage(LayoutDefaults.chatZoom) private var zoom = Double(ChatZoom.actualSize)
 
     nonisolated static func == (lhs: RunChatPane, rhs: RunChatPane) -> Bool {
         lhs.chat === rhs.chat && lhs.role == rhs.role && lhs.agentSymbolName == rhs.agentSymbolName
-            && lhs.worktreeID == rhs.worktreeID && lhs.runID == rhs.runID
+            && lhs.worktreeID == rhs.worktreeID && lhs.runID == rhs.runID && lhs.isFocused == rhs.isFocused
     }
 
     var body: some View {
@@ -76,7 +80,8 @@ struct RunChatPane: View, Equatable {
             actions: actions,
             agentSymbol: Image(symbol: agentSymbolName),
             zoom: zoom,
-            presentation: OrchestratorTab.presentation(for: role)
+            presentation: OrchestratorTab.presentation(for: role),
+            focusOnMount: isFocused
         )
     }
 

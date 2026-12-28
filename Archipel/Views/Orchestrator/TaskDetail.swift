@@ -12,6 +12,8 @@ struct TaskDetail: View {
     let viewState: OrchestratorViewState
     let worktreeID: Worktree.ID
     let worktreeRoot: URL
+    /// Whether the run is in the focused pane.
+    var isFocused = true
 
     var body: some View {
         let attempts = run.attempts(for: task.id)
@@ -48,7 +50,8 @@ struct TaskDetail: View {
                     worktreeID: worktreeID,
                     runID: run.id,
                     isRunActive: run.isActive,
-                    startingMessage: String(localized: "Starting the task's agent")
+                    startingMessage: String(localized: "Starting the task's agent"),
+                    isFocused: isFocused
                 )
             case .handoff:
                 if let handoff {

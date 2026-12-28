@@ -14,6 +14,8 @@ struct ReviewDetail: View {
     let viewState: OrchestratorViewState
     let worktreeID: Worktree.ID
     let worktreeRoot: URL
+    /// Whether the run is in the focused pane.
+    var isFocused = true
     /// Selects a row of the outline, for a finding's fix task.
     let select: (RunItemID) -> Void
 
@@ -41,7 +43,8 @@ struct ReviewDetail: View {
                     worktreeID: worktreeID,
                     runID: run.id,
                     isRunActive: run.isActive,
-                    startingMessage: String(localized: "Starting the reviewer")
+                    startingMessage: String(localized: "Starting the reviewer"),
+                    isFocused: isFocused
                 )
             } else {
                 findings

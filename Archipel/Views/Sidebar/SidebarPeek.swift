@@ -417,7 +417,8 @@ private struct ChatPeekTail: View {
     }
 }
 
-/// Listens for the peek's keys. Space only opens a peek while keyboard focus
+/// Listens for the peek's keys, and for what moves the keyboard between the list and the tab: a
+/// click on the selected row and Return. Space only opens a peek while keyboard focus
 /// is in the sidebar, so terminals, editors and text fields keep it; once a
 /// peek is open its keys are taken wherever focus is, since the popover may
 /// have become the key window.
@@ -450,8 +451,14 @@ struct SidebarPeekKeyMonitor: NSViewRepresentable {
             static let down: UInt16 = 125
         }
 
+        override var eventMask: NSEvent.EventTypeMask { [.keyDown, .leftMouseDown] }
+
         override func handle(_ event: NSEvent) -> Bool {
             guard let peek, let model else { return false }
+            guard event.type == .keyDown else {
+                if event.window === window { focusListIfItsSelectionIsClicked(event) }
+                return false
+            }
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             // A stale peek is dropped before anything else, so the Space that finds it is free to
             // open a new one instead of being swallowed by a peek nobody can see.
@@ -474,10 +481,29 @@ struct SidebarPeekKeyMonitor: NSViewRepresentable {
                 }
                 return true
             }
+            if [Key.returnKey, Key.enter].contains(event.keyCode), modifiers.isEmpty, event.window === window,
+               window?.firstResponder is NSTableView, sidebarHasKeyboardFocus {
+                model.focusFocusedTab()
+                return true
+            }
             guard event.keyCode == Key.space, modifiers.isEmpty, !event.isARepeat,
                   event.window === window, sidebarHasKeyboardFocus
             else { return false }
             return peek.openHovered(in: model)
+        }
+
+        /// Clicking another row goes to its tab, keyboard included. On the row that is selected
+        /// already the click changes nothing, and it is the way to get the keyboard into the list.
+        private func focusListIfItsSelectionIsClicked(_ event: NSEvent) {
+            // The second click of a double click finds the row selected by the first.
+            guard event.clickCount == 1, let window, let content = window.contentView,
+                  convert(bounds, to: nil).contains(event.locationInWindow),
+                  let hit = content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow),
+                  let list = sequence(first: hit, next: \.superview).lazy.compactMap({ $0 as? NSTableView }).first,
+                  list.selectedRowIndexes == [list.row(at: list.convert(event.locationInWindow, from: nil))]
+            else { return }
+            // After the click: a session's line in the row goes to its tab, which is then the last word.
+            DispatchQueue.main.async { window.makeFirstResponder(list) }
         }
 
         /// The popover may be the key window, so a child window of ours counts too.

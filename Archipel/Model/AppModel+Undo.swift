@@ -30,7 +30,7 @@ extension AppModel {
 
     private func reopen(_ closed: ClosedTab) {
         var reopened: Tab.ID?
-        changingSelection { reopened = $0.reopen(closed) }
+        changingSelection(keyboard: .wentToTab) { reopened = $0.reopen(closed) }
         guard let reopened else { return NSSound.beep() }
         // Through the normal close, so redoing it still asks about unsaved edits or a busy agent.
         registerUndo(String(localized: "Close Tab")) { $0.activeWindow.close(tab: reopened) }

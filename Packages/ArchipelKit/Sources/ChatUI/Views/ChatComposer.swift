@@ -46,6 +46,7 @@ struct ChatComposer: View {
     /// Where the draft ends in the text view, for text drawn after it.
     @State private var endOfText: CGRect?
     @Environment(\.chatPresentation) private var presentation
+    @Environment(\.chatFocusOnMount) private var focusOnMount
 
     init(
         session: ChatSession, actions: ChatViewActions,
@@ -234,6 +235,7 @@ struct ChatComposer: View {
             ),
             height: $textHeight,
             focusRequests: session.composerFocusRequests,
+            focusOnMount: focusOnMount,
             accessibilityLabel: SuggestionCycle.accessibilityLabel(placeholder: placeholder, suggestion: suggestion),
             editor: editor,
             onSelectionChange: { selection = $0 },

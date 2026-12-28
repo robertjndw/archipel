@@ -1,14 +1,17 @@
 import AgentKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// A new run asking what it is for. It sits where a chat's welcome sits and its field is drawn like
 /// the chat's composer, because the goal is the first message of the planner's conversation and
 /// that conversation takes over this place once it is sent.
 struct RunGoalView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window: WindowModel?
     @Environment(\.openSettings) private var openSettings
     let engine: RunEngine
+    let viewState: OrchestratorViewState
     let settings: RunSettings
     let isFocused: Bool
 
@@ -54,8 +57,12 @@ struct RunGoalView: View {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            if isFocused, canStart { fieldFocused = true }
+        .onChange(of: isFocused, initial: true) {
+            // Not while the user moves past this worktree in the sidebar with the keys, say.
+            if isFocused, canStart, window?.nsWindow?.isKeyboardFree() ?? true { fieldFocused = true }
+        }
+        .onChange(of: viewState.goalFocusRequests) {
+            if canStart { fieldFocused = true }
         }
     }
 
@@ -174,14 +181,14 @@ struct RunGoalView: View {
 
 #if DEBUG
 #Preview("Goal") {
-    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, settings: OrchestratorPreviews.settings, isFocused: true)
+    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, viewState: OrchestratorViewState(), settings: OrchestratorPreviews.settings, isFocused: true)
         .environment(AppModel.preview())
         .frame(width: 760, height: 520)
         .background(Color(nsColor: .textBackgroundColor))
 }
 
 #Preview("Goal, Dark") {
-    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, settings: OrchestratorPreviews.settings, isFocused: false)
+    RunGoalView(engine: OrchestratorStore.Entry.preview(.preview(.noGoal)).engine, viewState: OrchestratorViewState(), settings: OrchestratorPreviews.settings, isFocused: false)
         .environment(AppModel.preview())
         .frame(width: 760, height: 520)
         .background(Color(nsColor: .textBackgroundColor))
