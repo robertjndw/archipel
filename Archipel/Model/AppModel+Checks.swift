@@ -163,7 +163,7 @@ extension AppModel {
     ) async -> (threads: [ReviewThread], failed: Bool) {
         if let given { return (given, false) }
         do {
-            return (try await host.unresolvedReviewThreads(of: request, in: folder), false)
+            return (try await host.unresolvedReviewThreads(of: request, in: folder).filter { !$0.isOutdated }, false)
         } catch {
             return ([], true)
         }

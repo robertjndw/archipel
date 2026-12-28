@@ -47,10 +47,17 @@ public struct InspectorView: View {
         _focusCommitMessage = focusCommitMessage
         actions = InspectorActions(
             openFile: onOpenFile, openDiff: onOpenDiff, switchBranch: onSwitchBranch, publishBranch: onPublishBranch,
-            suggestCommitMessage: onSuggestCommitMessage,
+            suggestCommitMessage: onSuggestCommitMessage, openURL: pullRequestActions?.openURL,
             didTrash: onTrash, trashRemotely: onTrashRemotely, reportProblem: onProblem,
             changesAccessory: changesAccessory
         )
+    }
+
+    /// The tabs' own actions, with the one only this view can do: going to another of its tabs.
+    private var tabActions: InspectorActions {
+        var actions = actions
+        actions.showPullRequest = { [$tab] in $tab.wrappedValue = .pullRequest }
+        return actions
     }
 
     private struct SwitcherIdentity: Hashable {
@@ -94,7 +101,7 @@ public struct InspectorView: View {
                 InspectorContent(
                     git: git,
                     tab: tab,
-                    actions: actions,
+                    actions: tabActions,
                     pullRequestActions: pullRequestActions,
                     focusCommitMessage: $focusCommitMessage
                 )
@@ -286,7 +293,7 @@ private struct InspectorContent: View {
                     if let pullRequest = git.pullRequest {
                         PullRequestTab(
                             pullRequest: pullRequest, root: git.root, source: models.threads, conflicts: models.conflicts,
-                            actions: actions, pullRequestActions: pullRequestActions,
+                            actions: actions, pullRequestActions: pullRequestActions, problem: git.pullRequestProblem,
                             refreshPullRequest: { await git.refresh(GitRefreshRequest(pullRequestAge: $0)) }
                         )
                     }
@@ -316,6 +323,9 @@ struct InspectorActions {
     /// Writes a commit message for the worktree at `root`; `staged` is true when the commit would take
     /// only the index. Nil hides the suggest button, so the host decides whether there is one.
     var suggestCommitMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil
+    /// Opens a web page the way the host does it. Nil opens it in the default browser.
+    var openURL: ((URL) -> Void)? = nil
+    var showPullRequest: () -> Void = {}
     /// Lets the app close tabs for whatever was just trashed.
     var didTrash: (_ urls: [URL]) -> Void = { _ in }
     var trashRemotely: ((_ items: [URL], _ root: URL) async throws -> [RemoteTrash.Leftover])? = nil

@@ -10,6 +10,7 @@ struct GitMetadataChangeTests {
         ("refs/heads/feature/login", .localBranch("feature/login")),
         ("refs/remotes/origin/feature/login", .remoteBranch("origin/feature/login")),
         ("packed-refs", .refs),
+        ("config", .config),
         ("reftable/tables.list", .refs),
         ("worktrees", .worktreeList),
         ("worktrees/feature", .worktreeList),
@@ -31,7 +32,7 @@ struct GitMetadataChangeTests {
         "worktrees/feature/ORIG_HEAD", "worktrees/feature/AUTO_MERGE.lock", "COMMIT_EDITMSG",
         "worktrees/feature/COMMIT_EDITMSG", "worktrees/feature/locked", "worktrees/feature/refs",
         "worktrees/feature/refs/bisect/bad", "refs/remotes/origin/HEAD", "refs/tags/v1", "refs/stash",
-        "config", "hooks/pre-commit", "info/exclude", "", "refs/heads", "refs/remotes/origin",
+        "config.lock", "worktrees/feature/config", "hooks/pre-commit", "info/exclude", "", "refs/heads", "refs/remotes/origin",
         "worktrees/feature/reftable/tables.list.lock",
     ])
     func ignoresChurn(path: String) {
@@ -46,6 +47,17 @@ struct GitMetadataChangeTests {
         for path in ["", "refs", "refs/heads", "refs/remotes/origin", "worktrees", "worktrees/a", "HEAD", "packed-refs"] {
             #expect(!GitMetadataChange.isChurn(relativePath: path), "\(path)")
         }
+    }
+
+    @Test func aChangedConfigReadsTheRemotesOfWhatIsOnScreen() {
+        let worktrees = [
+            GitWatchedWorktree(id: 1, link: .main, branch: "main", upstream: nil, isOnScreen: true),
+            GitWatchedWorktree(id: 2, link: .linked("b"), branch: "b", upstream: nil, isOnScreen: false),
+        ]
+        let response = GitChangeResponse.plan(for: [.config, .localBranch("main")], in: worktrees)
+        #expect(response.remoteReads == [1])
+        #expect(response.statusRefreshes.isEmpty)
+        #expect(!response.isEmpty)
     }
 
     @Test func readsLinkedWorktreeName() {

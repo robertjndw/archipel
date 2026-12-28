@@ -144,6 +144,9 @@ struct GitRelaySurvey: Sendable {
             status.goneUpstream = nil
             status.pendingUpstream = missing
         }
+        if let branch, status.upstream != nil {
+            status.upstreamIsBase = GitPushConfiguration(entries: config.map { "\($0.key)\n\($0.value)" }).upstreamIsOnlyTheBase(of: branch.text)
+        }
     }
 
     private func values(_ key: String) -> [String] {
@@ -244,11 +247,11 @@ struct GitRelaySurvey: Sendable {
         var setsUpstream: Bool
     }
 
-    /// Where `GitClient.push` would push `branch` to. That runs a plain `git push` for a branch with an
-    /// upstream, so `push.default` and the remotes set for pushing count.
+    /// Where `GitClient.push` would push `branch` to. That runs a plain `git push` for a published
+    /// branch, so `push.default` and the remotes set for pushing count.
     func pushPlan(for branch: GitRelayName) throws -> PushPlan {
         let plan: PushPlan
-        if status.upstream != nil {
+        if status.publishedUpstream != nil {
             let upstream = values("branch.\(branch.text).remote").last
             let target = values("branch.\(branch.text).pushremote").last ?? values("remote.pushdefault").last ?? upstream
             guard let target, let remote = GitRelayName(target), remotes.contains(remote) else { throw Self.unknownRemote }
@@ -262,11 +265,8 @@ struct GitRelaySurvey: Sendable {
                 guard !isTriangular, let merge else { throw Self.unknownRemote }
                 destination = merge
             case "current", "matching": destination = branch
-            default:
-                guard isTriangular || merge == branch else {
-                    throw GitError(message: String(localized: "This branch is named \(branch.text), but its upstream is \(status.upstream ?? ""). Git doesn't push to a branch of another name by default. Rename the branch or change its upstream in a terminal."))
-                }
-                destination = branch
+            // A branch whose upstream has another name isn't published, see `GitStatus.upstreamIsBase`.
+            default: destination = branch
             }
             plan = PushPlan(remote: remote, destination: destination, setsUpstream: false)
         } else {

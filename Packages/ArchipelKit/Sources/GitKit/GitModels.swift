@@ -94,6 +94,9 @@ public struct GitStatus: Equatable, Sendable {
     /// remote has no branch at all, as in the clone of an empty repository. Unlike a gone one,
     /// nothing was ever deleted there, and the first push is what brings it into being.
     public var pendingUpstream: String?
+    /// `upstream` is a branch of another name that a plain push refuses, usually the `origin/main` the
+    /// branch was started from. The counts and a pull are about it, but the branch itself is not published.
+    public var upstreamIsBase: Bool
     /// The merge, rebase or the like that waits to be finished. The file lists can be empty all the
     /// same, when it was resolved to what the branch already had.
     public var unfinishedOperation: GitUnfinishedOperation?
@@ -109,6 +112,7 @@ public struct GitStatus: Equatable, Sendable {
         behind: Int = 0,
         goneUpstream: String? = nil,
         pendingUpstream: String? = nil,
+        upstreamIsBase: Bool = false,
         unfinishedOperation: GitUnfinishedOperation? = nil,
         mergeMessage: String? = nil
     ) {
@@ -120,9 +124,13 @@ public struct GitStatus: Equatable, Sendable {
         self.behind = behind
         self.goneUpstream = goneUpstream
         self.pendingUpstream = pendingUpstream
+        self.upstreamIsBase = upstreamIsBase
         self.unfinishedOperation = unfinishedOperation
         self.mergeMessage = mergeMessage
     }
+
+    /// Where the branch is published, nil while it isn't.
+    public var publishedUpstream: String? { upstreamIsBase ? nil : upstream }
 
     public static let empty = GitStatus(branch: nil, staged: [], unstaged: [])
 

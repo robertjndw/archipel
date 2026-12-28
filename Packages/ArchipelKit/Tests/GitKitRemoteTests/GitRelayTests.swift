@@ -145,8 +145,15 @@ import TestSupport
     @Test func pushesWhereGitWould() async throws {
         let world = try await RelayWorld()
         try await world.there("git checkout -q -b task --track origin/main; echo x > x; git add .; git commit -q -m x")
-        await #expect { try await world.relay.push(in: world.repository) } throws: { $0.localizedDescription.contains("its upstream is origin/main") }
-        try await world.there("git config push.default nothing")
+        // Tracking main is where it started and not where it goes.
+        #expect(try await GitClient().status(in: world.repository).upstreamIsBase)
+        try await world.relay.push(in: world.repository)
+        #expect(try await world.server("for-each-ref --format='%(refname) %(subject)'") == "refs/heads/main one\nrefs/heads/task x")
+        #expect(try await world.there("git rev-parse --abbrev-ref @{upstream}") == "origin/task")
+        #expect(try await !GitClient().status(in: world.repository).upstreamIsBase)
+        try await world.mac("git -C server/o/r.git branch -q -D task")
+
+        try await world.there("git branch -q -u origin/main; git config push.default nothing")
         await #expect(throws: GitError.self) { try await world.relay.push(in: world.repository) }
         try await world.there("git config push.default upstream")
         try await world.relay.push(in: world.repository)
@@ -504,10 +511,28 @@ import TestSupport
 
     @Test func removingAMachine() async throws {
         let world = try await RelayWorld()
-        try world.relay.remove(machine: world.id)
+        try await world.relay.remove(machine: world.id)
         #expect(world.relay.approvals.isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: world.root.path).isEmpty)
-        try world.relay.remove(machine: UUID())
+        try await world.relay.remove(machine: UUID())
+    }
+
+    @Test func removingAMachineWaitsForTheTidying() async throws {
+        let world = try await RelayWorld()
+        let started = Mutex(false), stopped = Mutex(false)
+        let relay = GitRelay(root: world.root, approvals: world.relay.approvals, limits: .init(), environment: world.environment) { store in
+            started.withLock { $0 = true }
+            try? await Task.sleep(for: .seconds(600))
+            // Git still writes a little before it stops.
+            try Data("x".utf8).write(to: store.folder.appending(path: "late"))
+            stopped.withLock { $0 = true }
+        }
+        try await world.commitOnServer("two")
+        try await relay.fetch(in: world.repository)
+        try await waitForRelay { started.withLock { $0 } }
+        try await relay.remove(machine: world.id)
+        #expect(stopped.withLock { $0 })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: world.root.path).isEmpty)
     }
 
     @Test func refusesAFolderOfThisMac() async throws {

@@ -114,6 +114,20 @@ struct PullRequestOverviewTests {
         }
     }
 
+    @Test func aReviewThatIsMissingShowsBesidePassedChecks() {
+        func detail(_ decision: GitPullRequest.ReviewDecision?, _ checks: [CICheck], state: GitPullRequest.State = .open) -> String? {
+            PullRequestOverview(GitPullRequest(
+                number: 1, url: URL(string: "https://github.com/o/r/pull/1")!, title: "T", state: state, isDraft: false,
+                checks: checks, reviewDecision: decision
+            )).detail
+        }
+        let passed = [CICheck(name: "c", status: .passed)]
+        #expect(detail(.changesRequested, passed) == "Changes requested · 1 check")
+        #expect(detail(.reviewRequired, []) == "Review required")
+        #expect(detail(.approved, passed) == "1 check")
+        #expect(detail(.changesRequested, passed, state: .merged) == "All checks passed")
+    }
+
     @Test func conflictsComeBeforeEveryCheckAndKeepTheChecksInTheDetail() {
         let cases: [([CICheck.Status], String?)] = [
             ([], nil),
@@ -272,6 +286,21 @@ struct ReviewThreadsModelTests {
 
         let other = GitPullRequest(number: 2, url: URL(string: "https://github.com/o/r/pull/2")!, title: "T", state: .open, isDraft: false)
         #expect(ReviewThreadsModel(source: source, showing: other).threads == nil)
+    }
+
+    @Test func outdatedThreadsAreCountedAndNotListed() async {
+        let threads = [
+            ReviewThread(id: "a", path: "a", line: 1, comments: []),
+            ReviewThread(id: "b", path: "b", line: 1, isOutdated: true, comments: []),
+        ]
+        let request = GitPullRequest(number: 1, url: URL(string: "https://github.com/o/r/pull/1")!, title: "T", state: .open, isDraft: false)
+        let model = ReviewThreadsModel(source: ReviewThreadSource(load: { _ in threads }, resolve: { _, _ in }))
+        await model.load(request)
+        #expect(model.threads?.map(\.id) == ["a"])
+        #expect(model.outdatedCount == 1)
+        #expect(await model.resolve(threads[0], of: request) == nil)
+        #expect(model.threads == [])
+        #expect(model.outdatedCount == 1)
     }
 
     @Test func resolvingRemovesTheThread() async {

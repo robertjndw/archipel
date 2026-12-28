@@ -119,16 +119,15 @@ private extension SHA256.Digest {
 
     static func events(_ machine: RemoteMachine, count: Int) async throws {
         let served = try await Served(machine)
-        let (bytes, _) = try await Served.session.bytes(from: served.url("/events?n=\(count)&every=0.1"))
+        let (bytes, _) = try await Served.session.bytes(from: served.url("/events?n=\(count)"))
         var seen: [String] = []
-        var times: [ContinuousClock.Instant] = []
         for try await line in bytes.lines where line.hasPrefix("data: ") {
             seen.append(String(line.dropFirst(6)))
-            times.append(.now)
+            // The server sends the next one only now. Were they collected on the way and handed out at
+            // the end, there would never be one.
+            _ = try await served.text("/seen")
         }
         #expect(seen == (0..<count).map(String.init))
-        // As they were sent, not collected on the way and handed out at the end.
-        #expect(try #require(times.last) - #require(times.first) > .milliseconds(100) * count / 2)
     }
 
     static func largeOnes(_ machine: RemoteMachine, size: Int) async throws {

@@ -68,6 +68,18 @@ public struct GitRemote: Equatable, Sendable {
         components.path = "/" + path.joined(separator: "/")
         return components.url
     }
+
+    /// The page for opening a pull request from `branch`, the one GitHub itself names after a push. It
+    /// picks the base, which for a fork is the repository it came from. Nil without a `webURL`.
+    func newPullRequestURL(from branch: String) -> URL? {
+        var remote = self
+        // Where GitHub takes ssh on the port for https, and the usual name in `~/.ssh/config` for a second
+        // account, such as `github.com-work`.
+        if remote.host == "ssh.github.com" || remote.host.hasPrefix("github.com-") { remote.host = "github.com" }
+        guard let page = remote.webURL, var components = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return nil }
+        components.path += "/pull/new/" + branch
+        return components.url
+    }
 }
 
 /// The platform hosting a remote. The place to teach the app another one: what differs between

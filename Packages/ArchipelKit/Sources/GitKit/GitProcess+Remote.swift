@@ -134,7 +134,9 @@ extension GitClient {
     /// What a refresh of `GitWorktreeState` wants to know.
     struct MachineSnapshot: Sendable {
         var status: GitStatus
-        var remotes: [String]
+        var remotes: [GitConfiguredRemote]
+        /// See `GitClient.originDefaultBranch`.
+        var defaultBranch: String?
         /// Nil when it was not asked for, and on a branch without commits.
         var diffStat: GitDiffStat?
     }
@@ -146,7 +148,7 @@ extension GitClient {
         let script = #"""
             g status --porcelain=v2 -z --branch --untracked-files=all || exit
             printf '\000'
-            g remote
+            g remote -v
             printf '\000'
             branch=$(g symbolic-ref -q HEAD)
             remote=$(g config --get "branch.${branch#refs/heads/}.remote")
@@ -161,20 +163,27 @@ extension GitClient {
             printf '\000'
             if [ -f "$dir/MERGE_HEAD" ] && [ -f "$dir/MERGE_MSG" ]; then head -c 65536 "$dir/MERGE_MSG" | tr -d '\000'; fi
             printf '\000'
+            g symbolic-ref -q refs/remotes/origin/HEAD
+            printf '\000'
+            g config -z --get-regexp '\#(GitPushConfiguration.pattern)' || :
             """#
         let output = try await self.script(script, [countsLines ? "1" : "0"], in: folder)
         guard let (head, rest) = GitParser.cutAtEmptyField(output) else { throw RemoteCommandError.unexpectedAnswer }
         let fields = Substring(rest).unicodeScalars.split(separator: "\0", omittingEmptySubsequences: false).map { GitParser.string($0) }
-        guard fields.count == 6 else { throw RemoteCommandError.unexpectedAnswer }
+        // The config comes last because it ends every value in a zero of its own.
+        guard fields.count >= 7 else { throw RemoteCommandError.unexpectedAnswer }
         var status = GitParser.status(head)
         if let missing = status.goneUpstream, fields[1] == "none" {
             status.goneUpstream = nil
             status.pendingUpstream = missing
         }
+        if let branch = status.branch, status.upstream != nil {
+            status.upstreamIsBase = GitPushConfiguration(entries: fields[6...]).upstreamIsOnlyTheBase(of: branch)
+        }
         status.unfinishedOperation = GitUnfinishedOperation(marker: fields[3])
         if status.unfinishedOperation == .merge { status.mergeMessage = GitParser.preparedMessage(fields[4]) }
         return MachineSnapshot(
-            status: status, remotes: fields[0].split(whereSeparator: \.isNewline).map(String.init),
+            status: status, remotes: GitParser.remotes(fields[0]), defaultBranch: GitParser.defaultBranch(fields[5]),
             diffStat: fields[2].hasSuffix("counted") ? GitParser.shortstat(fields[2]) : nil
         )
     }
@@ -184,7 +193,11 @@ extension GitClient {
     func runOnMachine(_ arguments: [String], paths: [String], in folder: URL) async throws {
         guard !paths.isEmpty else { return }
         let list = pathspecs(paths).reduce(into: Data()) { $0 += Data($1.utf8) + [0] }
-        try await script(#"xargs -0 git -c core.quotepath=false "$@""#, arguments + ["--"], in: folder, readOnly: false, stdin: list)
+        // xargs on a Mac makes a 1 of whatever git failed with. None of these commands has a hook.
+        let result = try await GitProcess.retryingIndexLock(failsWithoutHooks: true) {
+            try await GitProcess.runScript(#"xargs -0 git -c core.quotepath=false "$@""#, arguments + ["--"], in: folder, readOnly: false, stdin: list)
+        }
+        guard result.status == 0 else { throw GitError(command: "git", output: result) }
     }
 
     /// The working tree against the index, or the whole file when it is untracked. Nil when there is no

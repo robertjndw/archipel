@@ -612,6 +612,47 @@ final class GitClientRemoteTests {
         }
     }
 
+    @Test func aBranchStartedFromTheRemotesMainIsPublishedUnderItsOwnName() async throws {
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
+        try write("a.txt", "a\n")
+        try await git.stageAll(in: repo)
+        try await git.commit(message: "one", in: repo)
+        try await git.push(in: repo)
+        #expect(try await !git.status(in: repo).upstreamIsBase)
+
+        try await sh("switch", "-q", "-c", "feature", "origin/main")
+        try write("a.txt", "b\n")
+        try await git.stageAll(in: repo)
+        try await git.commit(message: "two", in: repo)
+        let status = try await git.status(in: repo)
+        #expect(status.upstream == "origin/main")
+        #expect(status.ahead == 1)
+        #expect(status.upstreamIsBase)
+        #expect(GitPushExpectation(status) == GitPushExpectation(branch: "feature", upstream: nil))
+        try await git.push(in: repo)
+        let published = try await git.status(in: repo)
+        #expect(published.publishedUpstream == "origin/feature")
+        #expect(try await run(["-C", remote.path, "log", "-1", "--format=%s", "main"]) == "one")
+
+        // Not for someone who set git up to push it all the same.
+        try await sh("branch", "-q", "-u", "origin/main")
+        #expect(try await git.status(in: repo).upstreamIsBase)
+        for setting in ["upstream", "current"] {
+            try await sh("config", "push.default", setting)
+            #expect(try await !git.status(in: repo).upstreamIsBase)
+        }
+        try await sh("config", "--unset", "push.default")
+        try await sh("remote", "add", "fork", remote.path)
+        try await sh("config", "remote.pushDefault", "fork")
+        #expect(try await !git.status(in: repo).upstreamIsBase)
+        // A local branch as upstream is a base whatever the settings.
+        try await sh("config", "--unset", "remote.pushDefault")
+        try await sh("config", "push.default", "upstream")
+        try await sh("branch", "-q", "-u", "main")
+        #expect(try await git.status(in: repo).upstreamIsBase)
+    }
+
     private func makeBareRemote() async throws -> URL {
         let remote = base.appending(path: "remote.git")
         try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)

@@ -461,7 +461,9 @@ final class AgentLifecycleTests: ArchipelUITestCase {
     func testConflictsAreSentToTheAgent() throws {
         let repository = try sandbox.makeRepository(named: "fixture")
         try repository.git("remote", "add", "origin", "https://github.com/o/r.git")
-        // Fetching the base from that remote fails here, which must not hold the prompt back.
+        // Fetching the base fails, which must not hold the prompt back. Without the proxy it would be up
+        // to GitHub how long that takes.
+        try repository.git("config", "http.proxy", "http://127.0.0.1:1")
         _ = try installFakeGitHub(conflicting: true)
         let stub = try sandbox.installRecordingAgentStub(named: "claude")
         try launch(

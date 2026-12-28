@@ -137,29 +137,25 @@ enum GitHubIssueParser {
         return number
     }
 
-    /// Translates a failed gh run. gh has no exit codes for these cases apart from 4 for missing
-    /// authentication, so its messages, checked against gh 2.107, are the signal.
+    /// Translates a failed gh run.
     static func error(from output: GitProcess.Output, issueLabel: String?) -> IssueSourceError {
         let message = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         func says(_ text: String) -> Bool { message.localizedCaseInsensitiveContains(text) }
 
-        // Before the sign-in check: this message also suggests `gh auth login`.
-        if says("none of the git remotes configured for this repository point to a known GitHub host") {
+        switch GitHubFailure(output) {
+        case .unknownHost:
             return .unsupportedRepository(help: String(localized: "This repository isn't on GitHub. For GitHub Enterprise, sign in to its host with “gh auth login” in Terminal."))
-        }
-        if says("no git remotes found") {
+        case .noRemote:
             return .unsupportedRepository(help: String(localized: "This repository has no remote, so it has no GitHub issues."))
-        }
-        if says("not a git repository") {
+        case .notRepository:
             return .unsupportedRepository(help: String(localized: "This folder isn't a git repository."))
+        case .signedOut:
+            return .signedOut(help: String(localized: "Sign in to GitHub to see issues by running “gh auth login” in Terminal."))
+        // gh says well enough what to do about a missing default repository.
+        case .noDefaultRepository, .other: break
         }
         if says("repository has disabled issues") {
             return .unsupportedRepository(help: String(localized: "Issues are turned off for this repository on GitHub."))
-        }
-        // Exit code 4 and "To get started with GitHub CLI" mean no account at all; a 401 means
-        // the stored token was revoked or expired.
-        if output.status == 4 || says("To get started with GitHub CLI") || (says("HTTP 401") && says("gh auth login")) {
-            return .signedOut(help: String(localized: "Sign in to GitHub to see issues by running “gh auth login” in Terminal."))
         }
         if says("Could not resolve to an issue or pull request") {
             if let issueLabel {

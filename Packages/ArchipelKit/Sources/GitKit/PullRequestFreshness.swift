@@ -35,8 +35,9 @@ public enum PullRequestFreshness {
 
     /// Whether an answer of `age` should be asked again. `requestedAge` is the caller's own limit:
     /// a poll passes a long one, an event that probably changed something (a push, an agent turn
-    /// ending) passes zero.
-    public static func isDue(_ answer: Answer, age: Duration, hasUpstream: Bool, requestedAge: Duration) -> Bool {
-        age >= min(requestedAge, lifetime(of: answer, hasUpstream: hasUpstream))
+    /// ending) passes zero. With `isSparing` only that limit can ask before `foundLifetime` is over,
+    /// see `PullRequestBudget`.
+    public static func isDue(_ answer: Answer, age: Duration, hasUpstream: Bool, requestedAge: Duration, isSparing: Bool = false) -> Bool {
+        age >= min(requestedAge, isSparing ? foundLifetime : lifetime(of: answer, hasUpstream: hasUpstream))
     }
 }

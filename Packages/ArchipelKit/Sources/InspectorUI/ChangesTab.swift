@@ -55,7 +55,7 @@ final class ChangesModel {
     var actionError: String? {
         didSet { updateRetention() }
     }
-    var selection: ChangeID?
+    var selection: Set<ChangeID> = []
     private let git = GitClient()
 
     /// Kept outside the view so switching inspector tabs does not lose a half-written message, and
@@ -164,13 +164,14 @@ final class ChangesModel {
         await state.refresh(GitRefreshRequest(readsRemotes: true, pullRequestAge: .seconds(30)))
     }
 
-    func stage(_ change: GitFileChange) {
-        perform { try await $0.stage([change.path], in: $1) }
+    func stage(_ changes: [GitFileChange]) {
+        let paths = changes.map(\.path)
+        perform { try await $0.stage(paths, in: $1) }
     }
 
-    func unstage(_ change: GitFileChange) {
+    func unstage(_ changes: [GitFileChange]) {
         // Unstaging only the new name of a rename would leave the old name's deletion staged.
-        let paths = [change.path] + [change.originalPath].compactMap(\.self)
+        let paths = changes.flatMap { [$0.path] + [$0.originalPath].compactMap(\.self) }
         perform { try await $0.unstage(paths, in: $1) }
     }
 
@@ -221,6 +222,7 @@ final class ChangesModel {
             let now = try await remoteStamps(of: request.changes)
             switch request {
             case .file(let change, let staged, _): discard(change, staged: staged, seen: seen, now: now)
+            case .several(let changes, let staged): discardAll(changes, staged: staged, seen: seen, now: now)
             case .allUnstaged(let changes): discardAll(changes, seen: seen, now: now)
             }
         } catch {
@@ -267,34 +269,44 @@ final class ChangesModel {
         }
     }
 
-    /// Only the unstaged section: staged work is never thrown away in bulk.
+    /// `staged` only for files picked one by one: staged work is never thrown away as a whole section.
     ///
     /// `confirmed` is the list the dialog asked about. The poll keeps running while the dialog is
     /// open, so the section may have grown since; anything new was never agreed to. Entries that
     /// went away or changed kind in the meantime are dropped rather than discarded blind, and so
     /// are files written to since `seen` was taken.
-    func discardAll(_ confirmed: [GitFileChange], seen: [String: FileStamp]? = nil, now: [String: FileStamp]? = nil) {
-        let current = Dictionary(status.unstaged.map { ($0.path, $0) }) { first, _ in first }
+    func discardAll(_ confirmed: [GitFileChange], staged: Bool = false, seen: [String: FileStamp]? = nil, now: [String: FileStamp]? = nil) {
+        let current = Dictionary((staged ? status.staged : status.unstaged).map { ($0.path, $0) }) { first, _ in first }
         let agreed = confirmed.filter(\.isDiscardable)
         let changes = agreed.filter { current[$0.path] == $0 && isUntouched($0, since: seen, now: now) }
         let gone = agreed.count { current[$0.path] == nil }
-        let notice = Self.skippedNotice(changed: agreed.count - changes.count - gone, gone: gone, discardedAny: !changes.isEmpty)
+        let notice = Self.skippedNotice(changed: agreed.count - changes.count - gone, gone: gone, discardedAny: !changes.isEmpty, staged: staged)
         guard !changes.isEmpty else {
             if let notice { actionError = notice }
             return
         }
-        perform(notice: notice) { try await $0.discardUnstaged(changes, in: $1) }
+        perform(notice: notice) { git, root in
+            if staged {
+                try await git.discardStaged(changes, in: root)
+            } else {
+                try await git.discardUnstaged(changes, in: root)
+            }
+        }
     }
 
     /// What to say about the files a Discard All left out. `changed` are still listed but are not
     /// what the dialog asked about; `gone` left the section altogether, typically because the
     /// agent committed them, and saying that they "changed" would send the user looking for edits.
-    nonisolated static func skippedNotice(changed: Int, gone: Int, discardedAny: Bool) -> String? {
+    nonisolated static func skippedNotice(changed: Int, gone: Int, discardedAny: Bool, staged: Bool = false) -> String? {
         let skipped = changed + gone
         guard skipped > 0 else { return nil }
         let single = skipped == 1
         let reason = if gone == 0 {
             String(localized: "changed while the question was open")
+        } else if staged {
+            changed == 0
+                ? (single ? String(localized: "is no longer staged") : String(localized: "are no longer staged"))
+                : String(localized: "changed or are no longer staged")
         } else if changed == 0 {
             single ? String(localized: "has no unstaged changes any more") : String(localized: "have no unstaged changes any more")
         } else {
@@ -331,7 +343,7 @@ final class ChangesModel {
         guard control.isEnabled else { return }
         let text = message
         let offered = control.mode
-        run(.commit) { [git, root] _ in
+        run(.commit) { [git, root] progress in
             // Asked now, with the stages queued before this commit done. The status on screen can
             // still be the one from before a stage click, with nothing staged, and going by that
             // would turn "commit the file I just staged" into "commit everything".
@@ -348,7 +360,7 @@ final class ChangesModel {
             let stagesFirst = fresh.mode == .commitAll
             if stagesFirst { try await git.stage(Self.pathsToStageAll(status.unstaged), in: root) }
             do {
-                try await git.commit(message: text, in: root)
+                try await git.commit(message: text, in: root, progress: progress)
             } catch let error as GitError where stagesFirst {
                 // Only what git itself said is a failure. A machine that stopped answering may have
                 // made the commit, and that error says so in its own words.
@@ -477,8 +489,13 @@ final class ChangesModel {
             // A commit right after a quick stage click would otherwise race it for the index.
             await previous?.value
             do {
-                // A commit must not be stopped halfway.
-                if activity == .commit { try await work { _ in } } else { try await state.runTransfer(work) }
+                switch activity {
+                // On another machine nothing stops it, see `GitProcess.run`.
+                case .commit where state.root.isRemote: try await work { _ in }
+                // Most hooks are done by then, and a commit that is about to be needs no way out.
+                case .commit: try await state.runTransfer(showingAfter: .seconds(5), work)
+                case .push, .pull, .fetch: try await state.runTransfer(work)
+                }
                 return nil
             } catch {
                 return error
@@ -490,8 +507,12 @@ final class ChangesModel {
         pendingChange = Task { _ = await outcome.value }
         Task {
             if let error = await outcome.value {
-                // Such as a no to the question whether to sign in at an address.
-                if !(error is CancellationError) { actionError = error.localizedDescription }
+                if !(error is CancellationError) {
+                    actionError = error.localizedDescription
+                } else if activity == .commit {
+                    actionError = String(localized: "The commit was stopped, so nothing was committed. Its changes are still staged.")
+                }
+                // Any other was stopped, or is a no to the question whether to sign in at an address.
             } else {
                 await onSuccess()
             }
@@ -510,7 +531,11 @@ final class ChangesModel {
     /// A row that went away, because it was staged, committed or reverted, would otherwise still
     /// be the selection when it comes back, and its first click would then select nothing new.
     func dropSelectionIfUnlisted() {
-        if let selection, change(for: selection) == nil { self.selection = nil }
+        let listed = selection.filter { change(for: $0) != nil }
+        guard listed.count != selection.count else { return }
+        // A single selected row opens its diff, which is for someone who picked it and not for the one
+        // that happens to be left over.
+        selection = selection.count > 1 && listed.count == 1 ? [] : listed
     }
 
     func url(for change: GitFileChange) -> URL {
@@ -695,19 +720,27 @@ enum DiscardRequest: Equatable {
     case file(GitFileChange, staged: Bool, isFolder: Bool = false)
     /// The discardable unstaged entries as they were when the dialog was raised.
     case allUnstaged([GitFileChange])
+    /// The discardable ones among the selected rows, all from one section.
+    case several([GitFileChange], staged: Bool)
 
     var changes: [GitFileChange] {
         switch self {
         case .file(let change, _, _): [change]
-        case .allUnstaged(let changes): changes
+        case .allUnstaged(let changes), .several(let changes, _): changes
         }
     }
 
     var title: String {
         switch self {
-        case .file(let change, _, _): String(localized: "Discard changes to \((change.path as NSString).lastPathComponent)?")
+        case .file(let change, _, _): Self.title(for: change)
+        case .several(let changes, _) where changes.count == 1: Self.title(for: changes[0])
         case .allUnstaged(let changes): String(localized: "Discard all \(changes.count) unstaged changes?")
+        case .several(let changes, _): String(localized: "Discard changes to \(changes.count) files?")
         }
+    }
+
+    private static func title(for change: GitFileChange) -> String {
+        String(localized: "Discard changes to \((change.path as NSString).lastPathComponent)?")
     }
 
     var message: String {
@@ -733,6 +766,10 @@ enum DiscardRequest: Equatable {
             return String(localized: "This can't be undone.")
         case .allUnstaged:
             return String(localized: "Untracked files will be moved to the Trash. Changes to tracked files can't be recovered. Staged changes are kept.")
+        case .several(_, staged: false):
+            return String(localized: "Untracked files will be moved to the Trash. Changes to tracked files can't be recovered.")
+        case .several(_, staged: true):
+            return String(localized: "Files that were never committed will be moved to the Trash. Staged and unstaged changes to the others will be lost. This can't be undone.")
         }
     }
 }
@@ -822,7 +859,8 @@ struct ChangesTab: View {
             if model.phase == .ready {
                 CommitArea(
                     model: model, focusRequest: $focusCommitMessage, publishBranch: actions.publishBranch,
-                    suggestMessage: actions.suggestCommitMessage
+                    suggestMessage: actions.suggestCommitMessage,
+                    showPullRequest: actions.showPullRequest, openURL: actions.openURL
                 )
             }
         }
@@ -852,6 +890,7 @@ struct ChangesTab: View {
                 }
                 switch request {
                 case .file(let change, let staged, _): model.discard(change, staged: staged, seen: discardStamps)
+                case .several(let changes, let staged): model.discardAll(changes, staged: staged, seen: discardStamps)
                 case .allUnstaged(let changes): model.discardAll(changes, seen: discardStamps)
                 }
             }
@@ -965,7 +1004,9 @@ struct ChangesTab: View {
             )
             .onChange(of: listing, initial: true) { _, listing in shownListing.ids = listing }
             .contextMenu(forSelectionType: ChangeID.self) { ids in
-                if let id = ids.first, let change = model.change(for: id) {
+                if ids.count > 1 {
+                    SelectionContextMenu(selected: SelectedChanges(ids, in: model.status), model: model) { discardRequest = $0 }
+                } else if let id = ids.first, let change = model.change(for: id) {
                     ChangeContextMenu(change: change, staged: id.staged, model: model, actions: actions) {
                         askToDiscard(change, staged: id.staged)
                     }
@@ -974,7 +1015,8 @@ struct ChangesTab: View {
                 for id in ids { actions.openDiff(id.path, id.staged, false) }
             }
             .onChange(of: model.selection) { _, selection in
-                if let selection { actions.openDiff(selection.path, selection.staged, true) }
+                guard selection.count == 1, let only = selection.first else { return }
+                actions.openDiff(only.path, only.staged, true)
             }
         }
     }
@@ -1156,7 +1198,7 @@ private struct ChangeRow: View {
     }
 
     private func toggleStage() {
-        staged ? model.unstage(change) : model.stage(change)
+        staged ? model.unstage([change]) : model.stage([change])
     }
 }
 
@@ -1177,6 +1219,47 @@ struct FileDragModifier: ViewModifier {
     }
 }
 
+/// What can be done with several selected rows, in the order the list has them.
+struct SelectedChanges: Equatable {
+    var stageable: [GitFileChange]
+    var staged: [GitFileChange]
+    /// Nil with rows from both sections: discarding a staged change takes the unstaged ones to the same
+    /// file along, so one question could not say what is lost.
+    var discard: DiscardRequest?
+    var paths: [String]
+
+    init(_ ids: Set<ChangeID>, in status: GitStatus) {
+        staged = status.staged.filter { ids.contains(ChangeID(path: $0.path, staged: true)) }
+        let unstaged = status.unstaged.filter { ids.contains(ChangeID(path: $0.path, staged: false)) }
+        // Like Stage All: a conflict or a nested repository is only staged from its own row.
+        stageable = unstaged.filter { $0.kind != .conflicted && $0.isStagedWithAll }
+        let discardable = (staged + unstaged).filter(\.isDiscardable)
+        discard = !discardable.isEmpty && (staged.isEmpty || unstaged.isEmpty) ? .several(discardable, staged: unstaged.isEmpty) : nil
+        var seen = Set<String>()
+        paths = (staged + unstaged).map(\.path).filter { seen.insert($0).inserted }
+    }
+}
+
+private struct SelectionContextMenu: View {
+    let selected: SelectedChanges
+    let model: ChangesModel
+    let requestDiscard: (DiscardRequest) -> Void
+
+    var body: some View {
+        if !selected.stageable.isEmpty {
+            Button(selected.stageable.count == 1 ? "Stage 1 File" : "Stage \(selected.stageable.count) Files", systemImage: "plus") { model.stage(selected.stageable) }
+        }
+        if !selected.staged.isEmpty {
+            Button(selected.staged.count == 1 ? "Unstage 1 File" : "Unstage \(selected.staged.count) Files", systemImage: "minus") { model.unstage(selected.staged) }
+        }
+        if let discard = selected.discard {
+            Button("Discard Changes…", systemImage: "arrow.uturn.backward", role: .destructive) { requestDiscard(discard) }
+        }
+        Divider()
+        Button("Copy Relative Paths", systemImage: "document.on.document") { FileActions.copy(selected.paths) }
+    }
+}
+
 private struct ChangeContextMenu: View {
     let change: GitFileChange
     let staged: Bool
@@ -1186,7 +1269,7 @@ private struct ChangeContextMenu: View {
 
     var body: some View {
         Button(staged ? "Unstage Changes" : "Stage Changes", systemImage: staged ? "minus" : "plus") {
-            staged ? model.unstage(change) : model.stage(change)
+            staged ? model.unstage([change]) : model.stage([change])
         }
         .disabled(!change.isStageable)
         if change.isDiscardable {
@@ -1322,6 +1405,7 @@ extension ChangesModel {
         progress: GitRelayProgress? = nil,
         hasRemote: Bool = true,
         pullRequest: GitPullRequest? = nil,
+        lookup: PullRequestLookup? = nil,
         refreshError: String? = nil,
         actionError: String? = nil
     ) -> ChangesModel {
@@ -1331,7 +1415,8 @@ extension ChangesModel {
             isRepository: phase == .notRepository ? false : phase == .ready ? true : nil,
             refreshError: refreshError,
             remotes: hasRemote ? ["origin"] : [],
-            pullRequest: pullRequest.flatMap { pullRequest in
+            remoteURL: "git@github.com:octocat/archipel.git",
+            pullRequest: lookup ?? pullRequest.flatMap { pullRequest in
                 status.branch.map { PullRequestLookup(branch: $0, pullRequest: pullRequest, checkedAt: .now) }
             },
             operation: activity,

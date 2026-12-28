@@ -18,7 +18,7 @@ public struct GitPushExpectation: Equatable, Sendable {
         self.upstream = upstream
     }
 
-    public init(_ status: GitStatus) { self.init(branch: status.branch, upstream: status.upstream) }
+    public init(_ status: GitStatus) { self.init(branch: status.branch, upstream: status.publishedUpstream) }
 }
 
 /// Whether pull, push and fetch make sense for a worktree right now, and what Push is called. The
@@ -38,6 +38,8 @@ public struct GitSyncState: Equatable, Sendable {
     /// sync then.
     public var isKnown: Bool
     public var upstream: String?
+    /// See `GitStatus.upstreamIsBase`.
+    public var upstreamIsBase: Bool
     public var ahead: Int
     public var behind: Int
     public var isDetached: Bool
@@ -52,6 +54,7 @@ public struct GitSyncState: Equatable, Sendable {
     public init(status: GitStatus?, remotes: [String]?, isBusy: Bool) {
         isKnown = status != nil
         upstream = status?.upstream
+        upstreamIsBase = status?.upstreamIsBase ?? false
         ahead = status?.ahead ?? 0
         behind = status?.behind ?? 0
         isDetached = status != nil && status?.branch == nil
@@ -62,12 +65,12 @@ public struct GitSyncState: Equatable, Sendable {
         self.isBusy = isBusy
     }
 
-    public var isPublished: Bool { upstream != nil }
+    public var isPublished: Bool { upstream != nil && !upstreamIsBase }
 
     private var hasBranch: Bool { isKnown && !isDetached }
 
     /// Pull fetches first, so it is useful even when the last known count is zero.
-    public var canPull: Bool { hasBranch && isPublished && !isBusy }
+    public var canPull: Bool { hasBranch && upstream != nil && !isBusy }
 
     public var canFetch: Bool { isKnown && hasRemote && !isBusy }
 
@@ -113,6 +116,7 @@ public struct GitSyncState: Equatable, Sendable {
     public var promotesPush: Bool { canPublishOrPush(from: .changesTab) && goneUpstream == nil }
 
     /// Whether the main button should offer Pull. Also true for a diverged branch: the pull fails
-    /// with an explanation, which beats a push that git rejects.
+    /// with an explanation, which beats a push that git rejects. Not for new commits on the base,
+    /// which are no reason to hold up publishing.
     public var needsPull: Bool { hasBranch && isPublished && behind > 0 }
 }

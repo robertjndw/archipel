@@ -73,6 +73,20 @@ struct RemoteGitChangesTests {
         await #expect(throws: GitError.self) { try await git.stage(["nowhere"], in: repository) }
     }
 
+    @Test func aStageWaitsForAnotherGitToFinish() async throws {
+        try await sh("echo new > file; : > .git/index.lock")
+        let stage = Task { try await git.stage(["file"], in: repository) }
+        try await Task.sleep(for: .milliseconds(300))
+        try await sh("rm .git/index.lock")
+        try await stage.value
+        #expect(try await git.status(in: repository).staged.map(\.path) == ["file"])
+
+        try await sh("echo newer > file; : > .git/index.lock")
+        await #expect { try await git.stage(["file"], in: repository) } throws: {
+            $0.localizedDescription.hasPrefix("Another git command is using this worktree.")
+        }
+    }
+
     /// Several times what one command may take.
     @Test func thousandsOfPathsTakeOneRoundTrip() async throws {
         let folder = String(repeating: "long", count: 40)
@@ -442,7 +456,7 @@ struct RemoteGitChangesTests {
             guard command.argv.count > 4, command.argv[2].contains("shortstat") else { throw RemoteCommandError.timedOut }
             asked.withLock { $0.append(command.argv[4]) }
             if command.argv[4] == "1" { throw RemoteCommandError.timedOut }
-            return .printed("# branch.head main\0? new\0\0origin\n\0\0\0\0\0")
+            return .printed("# branch.head main\0? new\0\0origin\n\0\0\0\0\0\0")
         }
         let state = GitWorktreeState(root: folder, environment: GitStateEnvironment(countsLines: { true }))
         await state.refresh()

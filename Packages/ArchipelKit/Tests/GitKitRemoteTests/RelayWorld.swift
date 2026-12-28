@@ -180,7 +180,7 @@ extension RemoteCommand {
 
     var relayStep: RelayStep {
         guard argv.count > 2 else { return .other }
-        if argv[2].contains("--get-regexp") { return .survey }
+        if argv[2].contains("--show-object-format") { return .survey }
         if argv[2].contains("bundle create") { return .take }
         if argv[2].contains("bundle unbundle") { return .deliver }
         if argv[2].contains("cat >>") { return .piece }

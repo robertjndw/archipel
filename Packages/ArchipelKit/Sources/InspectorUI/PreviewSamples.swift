@@ -56,7 +56,8 @@ enum PreviewSamples {
     }
 
     static func pullRequest(
-        _ state: GitPullRequest.State, isDraft: Bool = false, checks: [CICheck] = [], mergeability: GitPullRequest.Mergeability = .unknown
+        _ state: GitPullRequest.State, isDraft: Bool = false, checks: [CICheck] = [], mergeability: GitPullRequest.Mergeability = .unknown,
+        reviewDecision: GitPullRequest.ReviewDecision? = nil
     ) -> GitPullRequest {
         GitPullRequest(
             number: 42,
@@ -67,17 +68,23 @@ enum PreviewSamples {
             headBranch: "feat/inspector-previews",
             baseBranch: "main",
             checks: checks,
-            mergeability: mergeability
+            mergeability: mergeability,
+            reviewDecision: reviewDecision
         )
     }
+
+    static let noPullRequest = PullRequestLookup(branch: "feat/login", pullRequest: nil, checkedAt: .now)
+    static let signedOut = PullRequestLookup(branch: "feat/login", pullRequest: nil, checkedAt: .now, failures: 1, problem: .signedOut)
 
     // MARK: Pull request
 
     /// `seconds` is how long the check took or has been running, nil if it hasn't started.
-    private static func check(_ name: String, _ workflow: String?, _ status: CICheck.Status, _ seconds: TimeInterval? = nil) -> CICheck {
+    private static func check(
+        _ name: String, _ workflow: String?, _ status: CICheck.Status, _ seconds: TimeInterval? = nil, event: String? = nil
+    ) -> CICheck {
         let started = seconds.map { Date.now.addingTimeInterval(-$0) }
         return CICheck(
-            name: name, workflow: workflow, status: status, detailsURL: URL(string: "https://example.invalid/checks/\(name)"),
+            name: name, workflow: workflow, event: event, status: status, detailsURL: URL(string: "https://example.invalid/checks/\(name)"),
             startedAt: started, completedAt: status == .pending ? nil : started.map { _ in .now }
         )
     }
@@ -102,6 +109,12 @@ enum PreviewSamples {
         check("build", "CI", .passed, 194),
         check("unit-tests", "CI", .passed, 134),
         check("docs", "Docs", .skipped),
+    ]
+
+    static let checksOfTwoEvents = [
+        check("build", "CI", .failed, 194, event: "push"),
+        check("build", "CI", .pending, 83, event: "pull_request"),
+        check("docs", "Docs", .passed, 21),
     ]
 
     /// One pull request from its conflicts being resolved, through a new run of its checks, to the merge.
@@ -130,6 +143,12 @@ enum PreviewSamples {
             .init(author: "octocat", body: "Please mention the new tab here.", createdAt: .now.addingTimeInterval(-600)),
         ]),
     ]
+
+    static let outdatedThreads = threads.prefix(2).map { thread in
+        var thread = thread
+        thread.isOutdated = true
+        return thread
+    }
 
     static func threadSource(_ threads: [ReviewThread]) -> ReviewThreadSource {
         ReviewThreadSource(load: { _ in threads }, resolve: { _, _ in })

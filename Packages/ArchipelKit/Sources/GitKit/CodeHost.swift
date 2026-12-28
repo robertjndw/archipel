@@ -34,12 +34,14 @@ public enum CodeHostKind: Sendable, Equatable {
 public protocol CodeHost: Sendable {
     var kind: CodeHostKind { get }
     /// The change request (PR/MR) whose head is the folder's current branch, with its checks; nil when none.
+    /// Throws a `CodeHostProblem` for what the host's tool said.
     func changeRequest(in folder: URL) async throws -> GitPullRequest?
     /// The failing part of a check's log, already cleaned of host-specific prefixes; nil when the
     /// host has none (external CI, no `logReference`).
     func failedLog(of check: CICheck, in folder: URL) async throws -> String?
     /// Shell command an agent can run for the whole log, named in the prompt; nil when there is none.
     func fullLogCommand(for check: CICheck) -> String?
+    /// Outdated ones are among them, marked as such. They are not for agents, see `ReviewThread.isOutdated`.
     func unresolvedReviewThreads(of request: GitPullRequest, in folder: URL) async throws -> [ReviewThread]
     /// Marks the thread resolved on the host. Throws when the host refused or did not confirm it, so
     /// a caller that hid the thread early can bring it back.
@@ -64,6 +66,12 @@ public struct GitPullRequest: Equatable, Sendable {
     /// The checks on the head commit as the host reports them, in its order.
     public var checks: [CICheck]
     public var mergeability: Mergeability
+    /// Nil when nobody has to review it, or the host did not say.
+    public var reviewDecision: ReviewDecision?
+
+    public enum ReviewDecision: Sendable, Equatable {
+        case approved, changesRequested, reviewRequired
+    }
 
     public enum State: String, Sendable {
         case open, merged, closed
@@ -81,7 +89,7 @@ public struct GitPullRequest: Equatable, Sendable {
     public init(
         number: Int, url: URL, title: String, state: State, isDraft: Bool, headCommit: String? = nil,
         headBranch: String? = nil, baseBranch: String? = nil, host: CodeHostKind = .gitHub, checks: [CICheck] = [],
-        mergeability: Mergeability = .unknown
+        mergeability: Mergeability = .unknown, reviewDecision: ReviewDecision? = nil
     ) {
         self.number = number
         self.url = url
@@ -94,6 +102,7 @@ public struct GitPullRequest: Equatable, Sendable {
         self.host = host
         self.checks = checks
         self.mergeability = mergeability
+        self.reviewDecision = reviewDecision
     }
 
     public var checkSummary: CheckSummary? { CheckSummary(checks) }
@@ -109,6 +118,9 @@ public struct CICheck: Equatable, Sendable {
     /// The workflow or pipeline the check belongs to, when the host groups checks that way. Two
     /// workflows often have a job of the same name ("build"), so it is part of what tells checks apart.
     public var workflow: String?
+    /// What set the workflow off, such as `push`. Only when the same check ran for more than one reason,
+    /// and each of them counts by itself.
+    public var event: String?
     public var status: Status
     public var detailsURL: URL?
     /// Opaque to everyone but the host that made it, which reads it back to fetch the log. Nil for
@@ -123,11 +135,12 @@ public struct CICheck: Equatable, Sendable {
     }
 
     public init(
-        name: String, workflow: String? = nil, status: Status, detailsURL: URL? = nil, logReference: String? = nil,
+        name: String, workflow: String? = nil, event: String? = nil, status: Status, detailsURL: URL? = nil, logReference: String? = nil,
         startedAt: Date? = nil, completedAt: Date? = nil
     ) {
         self.name = name
         self.workflow = workflow
+        self.event = event
         self.status = status
         self.detailsURL = detailsURL
         self.logReference = logReference
@@ -167,6 +180,9 @@ public struct ReviewThread: Equatable, Sendable {
     public var path: String
     /// Nil for a comment on the whole file.
     public var line: Int?
+    /// The line has changed since. Whether the comment still applies is anyone's guess, so it is only
+    /// counted: an agent would be chasing code that is gone.
+    public var isOutdated: Bool
     /// Oldest first.
     public var comments: [Comment]
 
@@ -184,10 +200,11 @@ public struct ReviewThread: Equatable, Sendable {
         }
     }
 
-    public init(id: String = "", path: String, line: Int?, comments: [Comment]) {
+    public init(id: String = "", path: String, line: Int?, isOutdated: Bool = false, comments: [Comment]) {
         self.id = id
         self.path = path
         self.line = line
+        self.isOutdated = isOutdated
         self.comments = comments
     }
 }

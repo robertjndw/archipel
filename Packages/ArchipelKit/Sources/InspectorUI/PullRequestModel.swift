@@ -147,6 +147,8 @@ struct PullRequestOverview: Equatable {
     /// The rest, hidden until the status line is clicked.
     let settled: [CICheck]
     private let baseBranch: String?
+    /// What keeps an open pull request from merging, whatever its checks say.
+    private let review: String?
 
     init(_ pullRequest: GitPullRequest) {
         let checks = PullRequestChecks.sorted(pullRequest.checks)
@@ -154,6 +156,11 @@ struct PullRequestOverview: Equatable {
         running = checks.count { $0.status == .pending }
         passed = checks.count - failed - running
         baseBranch = pullRequest.baseBranch
+        review = switch pullRequest.reviewDecision {
+        case .changesRequested where pullRequest.state == .open: String(localized: "Changes requested")
+        case .reviewRequired where pullRequest.state == .open: String(localized: "Review required")
+        default: nil
+        }
         phase = switch pullRequest.state {
         case .merged: .merged
         case .closed: .closed
@@ -185,8 +192,13 @@ struct PullRequestOverview: Equatable {
         }
     }
 
-    /// The counts missing from the title, such as "1 running · 4 passed".
+    /// The review it waits for and the counts missing from the title, such as "1 running · 4 passed".
     var detail: String? {
+        let parts = [review, checkDetail].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var checkDetail: String? {
         guard total > 0 else { return nil }
         if phase == .passing { return total == 1 ? String(localized: "1 check") : String(localized: "\(total) checks") }
         if passed == total { return String(localized: "All checks passed") }
@@ -340,8 +352,13 @@ final class ReviewThreadMemory {
 /// The unresolved review threads of the pull request on screen, with resolving done optimistically.
 @MainActor @Observable
 final class ReviewThreadsModel {
-    /// Nil until the first load succeeds, unless the pull request's threads were remembered.
-    private(set) var threads: [ReviewThread]?
+    /// The ones to act on. Nil until the first load succeeds, unless the pull request's threads were
+    /// remembered.
+    var threads: [ReviewThread]? { unresolved?.filter { !$0.isOutdated } }
+    /// Unresolved threads on lines that have changed since. Still open, and still in the way of a merge
+    /// where the host wants every conversation resolved.
+    var outdatedCount: Int { unresolved?.count(where: \.isOutdated) ?? 0 }
+    private var unresolved: [ReviewThread]?
     /// The last load's failure. Threads from an earlier load stay listed under it.
     private(set) var loadError: String?
     private(set) var isLoading = false
@@ -357,7 +374,7 @@ final class ReviewThreadsModel {
 
     init(source: ReviewThreadSource, showing request: GitPullRequest? = nil) {
         self.source = source
-        threads = request.flatMap { source.memory?[$0] }
+        unresolved = request.flatMap { source.memory?[$0] }
     }
 
     func load(_ request: GitPullRequest) async {
@@ -368,14 +385,14 @@ final class ReviewThreadsModel {
         do {
             let fetched = try await source.load(request)
             guard started == generation else { return }
-            threads = fetched.filter { thread in
+            unresolved = fetched.filter { thread in
                 if resolving.contains(thread.id) { return false }
                 guard let hiddenAt = hidden[thread.id] else { return true }
                 // A thread someone reopened on the host shows again with the next load after it.
                 return hiddenAt < started
             }
             loadError = nil
-            source.memory?[request] = threads
+            source.memory?[request] = unresolved
         } catch {
             guard started == generation, !(error is CancellationError) else { return }
             loadError = error.localizedDescription
@@ -386,12 +403,12 @@ final class ReviewThreadsModel {
     /// problem to show in that case.
     func resolve(_ thread: ReviewThread, of request: GitPullRequest) async -> String? {
         guard thread.isResolvable, !resolving.contains(thread.id),
-              let index = threads?.firstIndex(where: { $0.id == thread.id })
+              let index = unresolved?.firstIndex(where: { $0.id == thread.id })
         else { return nil }
         resolving.insert(thread.id)
         hidden[thread.id] = generation
-        threads?.remove(at: index)
-        source.memory?[request] = threads
+        unresolved?.remove(at: index)
+        source.memory?[request] = unresolved
         do {
             try await source.resolve(thread, request)
             resolving.remove(thread.id)
@@ -400,10 +417,9 @@ final class ReviewThreadsModel {
         } catch {
             resolving.remove(thread.id)
             hidden[thread.id] = nil
-            if var threads, !threads.contains(where: { $0.id == thread.id }) {
-                threads.insert(thread, at: min(index, threads.count))
-                self.threads = threads
-                source.memory?[request] = threads
+            if let unresolved, !unresolved.contains(where: { $0.id == thread.id }) {
+                self.unresolved?.insert(thread, at: min(index, unresolved.count))
+                source.memory?[request] = self.unresolved
             }
             return String(localized: "Couldn't resolve the review comment on \(thread.location). \(error.localizedDescription)")
         }

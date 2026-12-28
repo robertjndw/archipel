@@ -127,6 +127,17 @@ struct CIFailurePromptTests {
             """)
     }
 
+    @Test func twoRunsOfOneJobAreToldApart() {
+        let runs = ["push", "pull_request"].map { event in
+            var check = build
+            check.event = event
+            return CIFailurePrompt.Failure(check: check)
+        }
+        let text = CIFailurePrompt.text(request: request, failures: runs, threads: [])
+        #expect(text.contains("Failing check: CI (push) / build\n"))
+        #expect(text.contains("Failing check: CI (pull_request) / build\n"))
+    }
+
     @Test func fenceOutgrowsBackticksInTheLog() {
         #expect(CIFailurePrompt.fence(for: "no ticks") == "```")
         #expect(CIFailurePrompt.fence(for: "a ``` b") == "````")

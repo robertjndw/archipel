@@ -3,8 +3,14 @@ import SwiftUI
 import UISupport
 
 extension CICheck {
-    /// The rollup keeps one check per workflow and name, so the pair tells rows apart.
-    var rowID: String { "\(workflow ?? "")\u{1F}\(name)" }
+    /// The rollup keeps one check per workflow, name and event, so the three tell rows apart.
+    var rowID: String { "\(workflow ?? "")\u{1F}\(name)\u{1F}\(event ?? "")" }
+
+    /// The workflow, with the event where the same check ran for several, as GitHub writes it.
+    fileprivate var origin: String? {
+        let parts = [workflow, event.map { "(\($0))" }].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
 
     fileprivate var statusDescription: LocalizedStringKey {
         switch status {
@@ -39,8 +45,8 @@ struct CheckRow: View {
                         .foregroundStyle(check.status == .skipped ? .secondary : .primary)
                         .lineLimit(1)
                         .layoutPriority(1)
-                    if let workflow = check.workflow {
-                        Text(workflow)
+                    if let origin = check.origin {
+                        Text(verbatim: origin)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
