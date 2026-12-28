@@ -51,6 +51,13 @@ public struct ChatFolder: Sendable, Equatable {
         return RemotePath(machine: place.machine, absolutePath: "/" + names.joined(separator: "/"))?.url(isDirectory: isDirectory)
     }
 
+    /// What the agent calls `path`, relative to the folder when it is inside. Agents mostly name files
+    /// that way, and some write them out in full.
+    public func relativePath(ofAgentPath path: String) -> String {
+        let prefix = agentPath.hasSuffix("/") ? agentPath : agentPath + "/"
+        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+    }
+
     /// `url` for the agent, as the `file:` address it would use itself. Nil for a file that is not on
     /// its machine.
     public func agentURI(of url: URL) -> String? {

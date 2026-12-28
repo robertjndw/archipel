@@ -14,14 +14,14 @@ import TestSupport
 /// `ARCHIPEL_CHAT_AGENTS` what the machine is ready for, such as `claude,codex,opencode`. Codex needs
 /// Node.js there, OpenCode its CLI. `ARCHIPEL_CHAT_MACHINE` is one with another name than `linux` in the
 /// rig's `state` folder, such as one that was set up by hand to have another C library.
-private enum Rig {
+enum Rig {
     static let environment = ProcessInfo.processInfo.environment
     static let folder = environment["ARCHIPEL_SSH_RIG"]
     static let machine = environment["ARCHIPEL_CHAT_MACHINE"] ?? "linux"
     static let agents = (environment["ARCHIPEL_CHAT_AGENTS"] ?? "").split(separator: ",").map(String.init)
 }
 
-@MainActor private final class Remote {
+@MainActor final class Remote {
     let id = UUID()
     let directory: URL
     private(set) var machine: RemoteMachine!

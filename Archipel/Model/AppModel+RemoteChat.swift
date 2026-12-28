@@ -62,7 +62,7 @@ extension AppModel {
 
     /// An offline machine is something to wait for. Only what goes wrong with a connection that holds
     /// is worth showing.
-    private func whenConnected(_ connection: MachineConnection, _ work: @Sendable () async throws -> ChatLaunch) async throws -> ChatLaunch {
+    func whenConnected(_ connection: MachineConnection, _ work: @Sendable () async throws -> ChatLaunch) async throws -> ChatLaunch {
         let id = connection.machine.id
         while true {
             for await system in Observations({ connection.system }) where system != nil { break }
@@ -90,12 +90,13 @@ extension AppModel {
     func machineHasChats(_ id: Machine.ID) {
         let sessions = workspace.allWorktrees.filter { $0.path.machineID == id }.flatMap(\.sessions)
         for session in sessions where RemoteChatAgent.hasJournal(of: session.id, in: remoteChatsDirectory) { ensureRunning(session.id) }
-        // An empty workspace is more likely one that could not be read than one without tabs.
+        // An empty workspace is more likely one that could not be read than one without tabs. What the
+        // agents of a run were doing ended with the app either way.
         let known = workspace.allSessionIDs
-        guard !known.isEmpty, !sweptMachines.contains(id), let machine = remoteMachines.machine(id), let remote = remoteMachines.connection(to: machine).remote else { return }
+        guard !sweptMachines.contains(id), let machine = remoteMachines.machine(id), let remote = remoteMachines.connection(to: machine).remote else { return }
         sweptMachines.insert(id)
         Task {
-            do { try await RemoteChatAgent.endStrays(on: remote, keeping: known) } catch { sweptMachines.remove(id) }
+            do { try await RemoteChatAgent.endStrays(on: remote, keeping: known.isEmpty ? nil : known) } catch { sweptMachines.remove(id) }
         }
     }
 

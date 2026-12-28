@@ -56,6 +56,7 @@ extension AppModel {
         refreshWorktreeDiscovery()
         RemoteFiles.changed(on: id)
         machineHasChats(id)
+        if sweptRunMachines.insert(id).inserted { removeOrphanedRuns(in: .machine(id)) }
         reopenPorts(of: id)
         refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
@@ -80,6 +81,9 @@ extension AppModel {
     /// The machine is reached at another address from now on, or was added again. Either way over a
     /// new connection. What was attached to the old one would wait for it forever.
     func machineMoved(_ id: Machine.ID) {
+        reopenRuns(on: id)
+        // Agents of runs are still at work there. The next connection ends them.
+        sweptMachines.remove(id)
         // It may be another one altogether.
         agentAvailability.onMachines[id] = nil
         // Some may have failed only because the machine wasn't in the list.
@@ -119,6 +123,7 @@ extension AppModel {
         try? gitRelay.remove(machine: id)
         remoteMachines.setApprovedAddresses(gitRelay.approvals)
         removeWebsitesOfRemovedMachines()
+        reopenRuns(on: id)
     }
 
     /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.
@@ -351,7 +356,8 @@ extension AppModel {
 
     /// Whether what a session or a run does carries on while this Mac is asleep or off.
     func goesOnWithoutThisMac(_ id: UUID) -> Bool {
-        workspace.worktree(containing: id)?.path.isRemote == true
+        if let engine = orchestrator.engine(for: id) { return engine.isWaitingForMachine }
+        return workspace.worktree(containing: id)?.path.isRemote == true
     }
 
     /// What the program of a session that isn't shown was last seen doing. Nobody knows whether it

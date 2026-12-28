@@ -479,7 +479,7 @@ private struct FileMenuItems: View {
                 if let worktree { actions.inMainWindow { model.newOrchestratorRun(in: worktree.id) } }
             }
             .keyboardShortcut("t", modifiers: [.command, .control])
-            .disabled(worktree == nil || !model.canStartOrchestrator)
+            .disabled(worktree == nil || !model.canStartOrchestrator(on: worktree?.path.machineID))
         }
         Divider()
         Button("Add Project…", systemImage: "folder.badge.plus") { actions.addProject() }

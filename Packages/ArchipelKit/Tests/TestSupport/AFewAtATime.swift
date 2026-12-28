@@ -3,14 +3,14 @@ import Testing
 
 /// Lets only a few tests of all suites that carry it run at once.
 ///
-/// Each of the relay's tests starts hundreds of processes. All together they keep a CI machine with
-/// three cores so busy that tests elsewhere run out of time.
-struct AFewAtATime: SuiteTrait, TestTrait, TestScoping {
-    var isRecursive: Bool { true }
+/// For tests that start hundreds of processes each. All together they keep a CI machine with three
+/// cores so busy that tests elsewhere run out of time.
+public struct AFewAtATime: SuiteTrait, TestTrait, TestScoping {
+    public var isRecursive: Bool { true }
 
     private static let turns = Turns(3)
 
-    func provideScope(for _: Test, testCase _: Test.Case?, performing work: @concurrent @Sendable () async throws -> Void) async throws {
+    public func provideScope(for _: Test, testCase _: Test.Case?, performing work: @concurrent @Sendable () async throws -> Void) async throws {
         await Self.turns.take()
         defer { Self.turns.giveBack() }
         try await work()
@@ -18,7 +18,7 @@ struct AFewAtATime: SuiteTrait, TestTrait, TestScoping {
 }
 
 extension Trait where Self == AFewAtATime {
-    static var aFewAtATime: Self { Self() }
+    public static var aFewAtATime: Self { Self() }
 }
 
 private final class Turns: Sendable {

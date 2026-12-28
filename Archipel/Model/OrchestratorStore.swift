@@ -81,6 +81,11 @@ final class OrchestratorStore {
         entries[run] = entry
     }
 
+    /// The caller ends the run's agents.
+    func release(_ run: UUID) {
+        entries.removeValue(forKey: run)?.watcher?.cancel()
+    }
+
     func markUnavailable(_ run: UUID, reason: String) {
         unavailable[run] = reason
     }

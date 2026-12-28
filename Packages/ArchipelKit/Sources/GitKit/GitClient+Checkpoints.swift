@@ -18,7 +18,7 @@ extension GitClient {
 
     /// The commit HEAD names, or nil on an unborn branch or outside a repository.
     public func headCommit(in folder: URL) async -> String? {
-        guard let output = try? await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: folder) else { return nil }
+        guard let output = try? await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: folder, reach: .anyMachine) else { return nil }
         let sha = output.trimmingCharacters(in: .whitespacesAndNewlines)
         return sha.isEmpty ? nil : sha
     }
@@ -30,6 +30,7 @@ extension GitClient {
     /// index, HEAD and the branch stay exactly as they were. That is the point of a snapshot over a
     /// commit: the run's changes remain uncommitted work the user reviews and commits themselves.
     public func snapshotCheckpoint(ref: String, message: String, in folder: URL) async throws -> String {
+        if folder.isRemote { return try await machineSnapshotCheckpoint(ref: ref, message: message, in: folder) }
         let tree = try await snapshotTree(in: folder)
         let commit = try await snapshotCommit(tree: tree, message: message, in: folder)
         try await run(["update-ref", ref, commit], in: folder, readOnly: false)
@@ -107,6 +108,7 @@ extension GitClient {
     /// Stages everything and commits it on the current branch, returning the commit. With nothing
     /// to commit it returns HEAD as it is, so a task that changed no files still gets a checkpoint.
     public func commitCheckpoint(message: String, in folder: URL) async throws -> String {
+        if folder.isRemote { return try await machineCommitCheckpoint(message: message, in: folder) }
         try await stageAll(in: folder)
         let staged = try await GitProcess.run(["diff", "--cached", "--quiet"], in: folder, readOnly: true)
         if staged.status != 0 {
@@ -121,8 +123,10 @@ extension GitClient {
     /// Why the working tree is no place to start committing into, or nil when it is clean and at
     /// rest. A run that commits its work stages everything there is, so anything already
     /// uncommitted would go into its first commit, and a commit made in the middle of a merge or
-    /// a rebase would conclude or extend that instead.
-    public func obstacleToCommitting(in folder: URL) async -> String? {
+    /// a rebase would conclude or extend that instead. Only throws for a folder on another machine,
+    /// when that could not be asked.
+    public func obstacleToCommitting(in folder: URL) async throws -> String? {
+        if folder.isRemote { return try await machineObstacleToCommitting(in: folder) }
         if let what = await operationInProgress(in: folder, among: Self.operationsBlockingCommits) {
             return String(localized: "The worktree is in the middle of \(what).")
         }
@@ -158,6 +162,7 @@ extension GitClient {
     /// Removes every ref under `prefix`, such as a finished run's snapshots. The commits they kept
     /// alive go with git's next collection.
     public func deleteRefs(under prefix: String, in folder: URL) async throws {
+        if folder.isRemote { return try await machineDeleteRefs(under: prefix, in: folder) }
         let listed = try await run(["for-each-ref", "--format=%(refname)", prefix], in: folder)
         for ref in listed.split(whereSeparator: \.isNewline) {
             try await run(["update-ref", "-d", String(ref)], in: folder, readOnly: false)

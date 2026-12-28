@@ -56,11 +56,14 @@ public struct GitClient: Sendable {
         // symbolic-ref also answers on an unborn branch, unlike rev-parse --abbrev-ref. The full name
         // with its prefix cut off, because `--short` turns `v2` into `heads/v2` when a tag is called
         // `v2` too, and that is no branch name to switch to or compare with.
+        (try? await checkedOutBranch(in: folder)) ?? nil
+    }
+
+    /// `currentBranch` for a caller that has to tell a detached HEAD from a machine that didn't answer.
+    public func checkedOutBranch(in folder: URL) async throws -> String? {
         let prefix = "refs/heads/"
-        guard let output = try? await run(["symbolic-ref", "-q", "HEAD"], in: folder, reach: .anyMachine) else { return nil }
-        let ref = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ref.hasPrefix(prefix), ref.count > prefix.count else { return nil }
-        return String(ref.dropFirst(prefix.count))
+        let ref = try await run(["symbolic-ref", "-q", "HEAD"], in: folder, acceptedExitCodes: [0, 1], reach: .anyMachine).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ref.hasPrefix(prefix) && ref.count > prefix.count ? String(ref.dropFirst(prefix.count)) : nil
     }
 
     /// The git directory shared by the main checkout and all its linked worktrees, which is where

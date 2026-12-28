@@ -145,7 +145,7 @@ final class GitArchiveTests {
             let path = try await git(worktree, "rev-parse", "--path-format=absolute", "--git-path", marker)
             try (head + "\n").write(to: URL(filePath: path), atomically: true, encoding: .utf8)
         }
-        #expect(await client.obstacleToCommitting(in: worktree) == nil)
+        #expect(try await client.obstacleToCommitting(in: worktree) == nil)
     }
 
     @Test func aRepositoryWithoutACommitIsAnObstacle() async throws {

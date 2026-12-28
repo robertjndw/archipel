@@ -267,6 +267,92 @@ extension GitClient {
             """#, paths, in: folder))
     }
 
+    // MARK: Checkpoints
+
+    /// `snapshotCheckpoint` in one round trip. Until the ref is set there are only loose objects, so a
+    /// connection that breaks leaves a whole snapshot or none, and doing it again is safe.
+    func machineSnapshotCheckpoint(ref: String, message: String, in folder: URL) async throws -> String {
+        // `cp -p` because git goes by the index's own time to tell which files may have changed right
+        // after they were staged. A copy that looks newer would hide such a change.
+        let script = #"""
+            index=$(g rev-parse --git-path index) || exit
+            scratch=$(mktemp -d "${TMPDIR:-/tmp}/archipel-snapshot.XXXXXX") || exit
+            trap 'rm -rf "$scratch"' EXIT
+            trap 'exit 129' HUP INT TERM
+            if [ -f "$index" ]; then cp -p "$index" "$scratch/index" || exit; fi
+            GIT_INDEX_FILE=$scratch/index
+            export GIT_INDEX_FILE
+            g add -A >&2 || exit
+            tree=$(g write-tree) || exit
+            head=$(g rev-parse --verify -q 'HEAD^{commit}')
+            case $? in 0|1) ;; *) exit 128 ;; esac
+            GIT_AUTHOR_NAME=$3 GIT_AUTHOR_EMAIL=$4 GIT_COMMITTER_NAME=$3 GIT_COMMITTER_EMAIL=$4
+            export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+            commit=$(g commit-tree "$tree" ${head:+-p "$head"} -m "$2") || exit
+            g update-ref "$1" "$commit" || exit
+            echo "$commit"
+            """#
+        let identity = Self.snapshotIdentity
+        return try Self.commitID(try await self.script(
+            script, [ref, message, identity["GIT_AUTHOR_NAME"]!, identity["GIT_AUTHOR_EMAIL"]!], in: folder, readOnly: false
+        ))
+    }
+
+    /// `commitCheckpoint` in one round trip. Doing it again after a connection broke is safe: with the
+    /// commit made there is nothing left to commit, and HEAD is the answer.
+    func machineCommitCheckpoint(message: String, in folder: URL) async throws -> String {
+        let script = #"""
+            g add -A >&2 || exit
+            g diff --cached --quiet
+            case $? in 0) ;; 1) g commit -F - >&2 || exit ;; *) exit 128 ;; esac
+            g rev-parse --verify -q 'HEAD^{commit}' || printf none
+            """#
+        let result = try await GitProcess.runScript(script, [], in: folder, readOnly: false, stdin: Data(message.utf8))
+        guard result.status == 0 else { throw GitError(machineCommitFailure: result) }
+        if result.stdout == "none" { throw GitError(message: String(localized: "There is nothing to commit yet.")) }
+        return try Self.commitID(result.stdout)
+    }
+
+    /// Ends up in the prompts of agents, so it has to be an id and nothing else.
+    private static func commitID(_ output: String) throws -> String {
+        let id = output.trimmingCharacters(in: .newlines)
+        guard [40, 64].contains(id.utf8.count), id.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains($0) })
+        else { throw RemoteCommandError.unexpectedAnswer }
+        return id
+    }
+
+    func machineObstacleToCommitting(in folder: URL) async throws -> String? {
+        let script = #"""
+            for marker in "$@"; do
+              path=$(g rev-parse --git-path "$marker") || exit
+              if [ -e "$path" ]; then printf %s "$marker"; exit 0; fi
+            done
+            status=$(g status --porcelain=v1) || exit
+            [ -z "$status" ] || printf changes
+            """#
+        let operations = Self.operationsBlockingCommits
+        let output: String
+        do {
+            output = try await self.script(script, operations.map(\.marker), in: folder)
+        } catch is GitError {
+            return String(localized: "The state of the worktree couldn't be read.")
+        }
+        if let operation = operations.first(where: { $0.marker == output }) { return String(localized: "The worktree is in the middle of \(operation.name).") }
+        switch output {
+        case "": return nil
+        case "changes": return String(localized: "The worktree has changes that aren't committed.")
+        default: throw RemoteCommandError.unexpectedAnswer
+        }
+    }
+
+    /// All or none of them, as one transaction.
+    func machineDeleteRefs(under prefix: String, in folder: URL) async throws {
+        try await script(#"""
+            refs=$(g for-each-ref --format='delete %(refname)' "$1") || exit
+            [ -z "$refs" ] || printf '%s\n' "$refs" | g update-ref --stdin
+            """#, [prefix], in: folder, readOnly: false)
+    }
+
     /// The message goes over stdin, where it can have any length.
     func commitOnMachine(message: String, in folder: URL) async throws {
         guard let place = RemotePath(folder) else { throw RemoteFolderError() }

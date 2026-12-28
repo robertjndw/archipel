@@ -42,10 +42,52 @@ public final class RemoteChatAgent {
         { launch, folder in
             let request = try await request(launch, in: folder, note: errandPrefix + run, on: machine)
             return try await started(request.id, on: machine) {
-                if try await machine.session(request.id) == nil { try await machine.createSession(request) }
-                return connection(over: try await machine.attachAgent(request.id), journal: nil)
+                let sessions = try await machine.sessions(with: request.id)
+                // The app can have ended without a chance to end these. One of them may still be at work
+                // on the conversation and the files the new one is for.
+                try await endStrays(among: sessions, on: machine, keeping: nil)
+                errands.removeAll { $0.connection?.hasExited() == true || $0.machine == nil }
+                if !errands.contains(where: { $0.id == request.id }) { errands.append(RunningErrand(id: request.id, machine: machine)) }
+                if !sessions.contains(where: { $0.id == request.id }) { try await machine.createSession(request) }
+                let connection = connection(over: try await machine.attachAgent(request.id), journal: nil)
+                if let index = errands.firstIndex(where: { $0.id == request.id }) { errands[index].connection = connection }
+                return connection
             }
         }
+    }
+
+    /// For the agents of an orchestrator run: they end with the app, as they do on this Mac, and wait
+    /// for the machine while it is offline.
+    public static func configureErrand(_ configuration: inout ChatSession.Configuration, on machine: RemoteMachine) {
+        configuration.connect = errand(on: machine)
+        configuration.reachability = { Self.reachability(of: machine) }
+        // The others open a browser where the agent runs, and nobody sits there.
+        configuration.signInMethods = { $0.filter { $0.type == .terminal } }
+    }
+
+    private struct RunningErrand {
+        let id: String
+        weak var machine: RemoteMachine?
+        /// Nil while it is being started.
+        var connection: ChatAgentConnection?
+    }
+
+    private static var errands: [RunningErrand] = []
+
+    /// Call when the app quits, before the machines are disconnected. `terminateNow` only asks for an
+    /// end that comes after the app is gone. Blocks for up to `limit` in all. What is on a machine that
+    /// can't be reached is ended by the next run of the app.
+    public static func endErrandsBeforeQuitting(limit: Duration = .seconds(1)) {
+        let start = ContinuousClock.now
+        for machine in Dictionary(errands.compactMap { errand in errand.machine.map { (ObjectIdentifier($0), $0) } }, uniquingKeysWith: { first, _ in first }).values {
+            endErrands(on: machine, limit: max(.zero, limit - (ContinuousClock.now - start)))
+        }
+    }
+
+    static func endErrands(on machine: RemoteMachine, limit: Duration) {
+        let theirs = errands.filter { $0.machine === machine && $0.connection?.hasExited() != true }
+        errands.removeAll { $0.machine === machine }
+        machine.endSessionsBlocking(theirs.map(\.id), limit: limit)
     }
 
     private nonisolated static func journal(of chat: UUID, in folder: URL) -> URL {
@@ -61,11 +103,18 @@ public final class RemoteChatAgent {
 
     /// Ends agents on `machine` whose chat is gone, and errands of earlier runs. They are left when a
     /// tab was closed while the machine was offline and the app quit before it was back. Call it once
-    /// per run, when the machine is connected. `chats` are all there are, open or not.
-    public static func endStrays(on machine: RemoteMachine, keeping chats: Set<UUID>) async throws {
-        let kept = Set(chats.map { chatPrefix + $0.uuidString.lowercased() } + [errandPrefix + run])
-        for session in try await machine.sessions() where session.isOurs && session.kind == .stdio && !kept.contains(session.note) {
-            guard session.note.hasPrefix(chatPrefix) || session.note.hasPrefix(errandPrefix) else { continue }
+    /// per run, when the machine is connected. `chats` are all there are, open or not. Nil when that
+    /// isn't known, and then only errands are ended.
+    public static func endStrays(on machine: RemoteMachine, keeping chats: Set<UUID>?) async throws {
+        try await endStrays(among: try await machine.sessions(), on: machine, keeping: chats)
+    }
+
+    private static func endStrays(among sessions: [RemoteSession], on machine: RemoteMachine, keeping chats: Set<UUID>?) async throws {
+        let kept = Set((chats ?? []).map { chatPrefix + $0.uuidString.lowercased() })
+        // By connection: when a machine gets another address, its agents stay behind on the old one.
+        let errands = Set(errands.filter { $0.machine === machine }.map(\.id))
+        for session in sessions where session.isOurs && session.kind == .stdio && !kept.contains(session.note) && !errands.contains(session.id) {
+            guard (chats != nil && session.note.hasPrefix(chatPrefix)) || session.note.hasPrefix(errandPrefix) else { continue }
             try await machine.endSession(session.id)
         }
     }

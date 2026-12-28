@@ -122,6 +122,8 @@ final class AppModel {
     let remoteChatsDirectory: URL
     /// The machines looked through for agents of closed tabs since the app started.
     @ObservationIgnored var sweptMachines: Set<UUID> = []
+    /// Machines whose left over runs were removed since the app started.
+    @ObservationIgnored var sweptRunMachines: Set<UUID> = []
     /// Set while a look at what an agent there did is planned. Not part of `remoteSessions`, which every
     /// visible pane observes: an agent reports several times a second.
     @ObservationIgnored var remoteLooks: [Session.ID: Task<Void, Never>] = [:]
@@ -458,7 +460,7 @@ final class AppModel {
         for id in sessionIDsOnScreen { ensureRunning(id) }
         openVisibleWebPages()
         loadOrchestratorRuns()
-        removeOrphanedRuns()
+        removeOrphanedRuns(in: .thisMac(known: Set(remoteMachines.machines.map(\.id))))
         if let id = activeWindow.focusedTab?.id { recentTabs.visit(id) }
         refreshInstalledEditors()
         refreshAgentAvailability()
@@ -2820,6 +2822,8 @@ final class AppModel {
         // Chats already let go of, by a restart, a switch or a closed tab, may still be waiting
         // for their agent to exit.
         ChatSession.terminateAllAgents()
+        // Those of a run have to end now, and what was asked for above comes too late on a machine.
+        RemoteChatAgent.endErrandsBeforeQuitting()
         // Last, or an agent on a machine that is just being ended would never hear of it.
         remoteMachines.disconnectAll()
     }

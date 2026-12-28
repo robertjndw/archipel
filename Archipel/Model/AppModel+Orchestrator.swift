@@ -5,6 +5,7 @@ import ChatUI
 import Foundation
 import GitKit
 import RemoteFolderKit
+import RemoteKit
 
 /// Orchestrator runs: a tab that takes a goal, plans it with an agent and works through the plan in
 /// agent sessions of its own. The run's logic is `RunEngine`; this is what ties one to its tab, to
@@ -27,19 +28,19 @@ extension AppModel {
     // MARK: Agents
 
     /// The agents a run's roles can be given to: enabled, installed, and able to run as a chat,
-    /// which is what a run drives.
-    var orchestratorAgents: [any AgentAdapter] {
-        enabledAgents.filter { $0.acp != nil && isInstalled($0) }
+    /// which is what a run drives. `machine` is where the run's worktree is, nil for this Mac.
+    func orchestratorAgents(on machine: UUID?) -> [any AgentAdapter] {
+        enabledAgents.filter { $0.acp != nil && agentAvailability.has($0.id, on: machine) }
     }
 
-    var canStartOrchestrator: Bool {
-        !orchestratorAgents.isEmpty
+    func canStartOrchestrator(on machine: UUID?) -> Bool {
+        !orchestratorAgents(on: machine).isEmpty
     }
 
     /// What a new run starts with. Every role gets the default agent when it can chat, otherwise
     /// the first that can.
-    func defaultRunSettings() -> RunSettings {
-        let agents = orchestratorAgents
+    func defaultRunSettings(on machine: UUID?) -> RunSettings {
+        let agents = orchestratorAgents(on: machine)
         let fallback = agents.first { $0.id == defaultAgent.id } ?? agents.first
         var roles: [RunRole: RoleAssignment] = [:]
         for role in [RunRole.planner, .worker, .reviewer] {
@@ -61,7 +62,7 @@ extension AppModel {
     /// once the user says what it is for.
     func newOrchestratorRun(in worktreeID: Worktree.ID? = nil) {
         guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? activeWindow.openWorktree else { return }
-        let run = OrchestratorRun(goal: "", settings: defaultRunSettings(), workspaceRoot: worktree.path)
+        let run = OrchestratorRun(goal: "", settings: defaultRunSettings(on: worktree.path.machineID), workspaceRoot: worktree.path)
         do {
             try runStore.save(run)
         } catch {
@@ -83,6 +84,18 @@ extension AppModel {
         }
     }
 
+    /// Closes the runs on a machine and opens them again, held for the user, as after a relaunch.
+    /// For when their agents can't be reached any more.
+    func reopenRuns(on machine: UUID) {
+        let engines = orchestrator.entries.values.map(\.engine).filter { $0.run.isActive && $0.run.workspaceRoot?.machineID == machine }
+        guard !engines.isEmpty else { return }
+        for engine in engines { orchestrator.release(engine.run.id) }
+        // First, since it saves before it waits for anything. A save after the file was read again would
+        // put the older state back.
+        for engine in engines { Task { await engine.terminate() } }
+        Task { loadOrchestratorRuns() }
+    }
+
     private func loadRun(_ id: UUID, in worktree: Worktree) {
         do {
             let run = try runStore.load(id)
@@ -100,36 +113,32 @@ extension AppModel {
         }
     }
 
-    /// Removes the files of runs no tab shows any more. Only at launch: until then a closed run tab
-    /// can still be reopened, and needs its file.
+    /// Removes the files of runs no tab shows any more. Only once per launch, and for another machine
+    /// when that is first connected: until then a closed run tab can still be reopened, and needs its
+    /// file.
     ///
     /// Careful on purpose, since a run file is the only copy of its run. Nothing is removed while
     /// the workspace is empty: that is also what a workspace file that failed to load looks like,
     /// and its runs must still be there when the file is restored. And nothing is removed that
     /// was written in the last week, which leaves time to notice a tab that went missing.
-    func removeOrphanedRuns() {
+    func removeOrphanedRuns(in place: OrphanedRuns.Place) {
         guard persistsRuns, !workspace.allWorktrees.isEmpty else { return }
         let store = runStore
         // An archived worktree's run tabs come back when it is restored, and need their files then.
         let kept = workspace.allOrchestratorRunIDs.union(workspace.archivedOrchestratorRunIDs)
         let git = git
-        Task.detached(priority: .utility) {
+        Task(priority: .utility) {
             let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
-            for id in (try? store.storedRunIDs()) ?? [] where !kept.contains(id) {
-                let file = store.directory(for: id).appending(path: "run.json")
-                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                guard let modified, modified < cutoff else { continue }
-                // The run's snapshots go with it. They hold every file the run saw, and nothing
-                // else would ever remove them from the repository.
-                if let root = (try? store.load(id))?.workspaceRoot {
-                    // Nothing else says where they are once the file is gone, and they can't be
-                    // removed on another machine yet.
-                    if root.isRemote { continue }
-                    try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: id), in: root)
-                }
-                try? store.delete(id)
-            }
+            let isDone = await Self.removeOrphanedRuns(from: store, keeping: kept, writtenBefore: cutoff, in: place, git: git)
+            if !isDone, case .machine(let id) = place { sweptRunMachines.remove(id) }
         }
+    }
+
+    @concurrent
+    private nonisolated static func removeOrphanedRuns(
+        from store: RunStore, keeping kept: Set<UUID>, writtenBefore cutoff: Date, in place: OrphanedRuns.Place, git: GitClient
+    ) async -> Bool {
+        await OrphanedRuns.remove(from: store, keeping: kept, writtenBefore: cutoff, in: place, git: git)
     }
 
     /// Stops every run of `worktree` and waits for their agents to be gone. Their snapshots are
@@ -149,8 +158,9 @@ extension AppModel {
     ///
     /// A run that could still go on keeps them, for the case that its tab is brought back.
     func removeSnapshots(of run: OrchestratorRun) {
-        guard !run.isActive, let root = run.workspaceRoot, isGitAvailable else { return }
+        guard !run.isActive, let root = run.workspaceRoot, root.isRemote || isGitAvailable else { return }
         let git = git
+        // On a machine that is offline they stay until the run's file is removed; see `OrphanedRuns`.
         Task { try? await git.deleteRefs(under: GitClient.checkpointRefPrefix(runID: run.id), in: root) }
     }
 
@@ -158,12 +168,15 @@ extension AppModel {
         let runID = run.id
         let worktreeID = worktree.id
         let runtime = ChatRunRuntime(makeChat: { [weak self] agent, folder, resuming in
-            await self?.makeRunChat(agent: agent, folder: folder, resuming: resuming, run: runID, worktree: worktreeID)
+            try await self?.makeRunChat(agent: agent, folder: folder, resuming: resuming, run: runID, worktree: worktreeID)
         })
+        var isReachable: (@MainActor @Sendable () -> Bool)?
+        // By id and not by connection: another one takes its place when the machine's address changes.
+        if let machine = worktree.path.machineID { isReachable = { [weak self] in self?.remoteMachines.connections[machine]?.system != nil } }
         let engine = RunEngine(
             run: run,
             runtime: runtime,
-            workspace: GitRunWorkspace(root: worktree.path, git: git),
+            workspace: GitRunWorkspace(root: worktree.path, git: git, isReachable: isReachable),
             store: runStore,
             modelPreference: { [weak self] role, agent, settings in
                 // Read when a session starts and not when the run was opened, so a model changed in
@@ -180,6 +193,7 @@ extension AppModel {
             // A finished task changed files, and the sidebar's counts should say so now and not at
             // the next poll.
             if before.progress.done != after.progress.done || before.phase != after.phase {
+                if let machine = after.workspaceRoot?.machineID { RemoteFiles.changed(on: machine) }
                 self?.refreshGitStatus(of: [worktreeID], lookingUpPullRequests: false)
             }
         }
@@ -191,7 +205,8 @@ extension AppModel {
     /// worktree is looked up again at every launch, so the boundary is the one it has now. Once it
     /// has left the workspace its boundary can no longer be read, and full access is not a safe
     /// guess, so the launch fails.
-    private func makeRunChat(agent: AgentKind, folder: URL, resuming: String?, run: UUID, worktree worktreeID: Worktree.ID) async -> ChatSession? {
+    private func makeRunChat(agent: AgentKind, folder: URL, resuming: String?, run: UUID, worktree worktreeID: Worktree.ID) async throws -> ChatSession? {
+        if folder.isRemote { return try makeRemoteRunChat(agent: agent, folder: folder, resuming: resuming) }
         guard let adapter = agentRegistry.adapter(id: agent.rawValue), let support = adapter.acp,
               let launcher = await chatLauncher(for: adapter, forSession: true)
         else { return nil }
@@ -216,6 +231,39 @@ extension AppModel {
             return try await self.boundedRunChatLaunch(launch, run: run, worktree: worktreeID, adapter: adapter, support: support, exported: exported)
         }
         return ChatSession(configuration: configuration)
+    }
+
+    /// The same on another machine. Its agents end with the app, as they do here. Nothing of this Mac goes
+    /// along, so no MCP servers, and a worktree's boundary is made of this Mac's sandbox, so there is
+    /// none either.
+    private func makeRemoteRunChat(agent: AgentKind, folder: URL, resuming: String?) throws -> ChatSession? {
+        guard settings.remoteMachinesEnabled else {
+            throw ChatRunRuntime.StartError(message: String(localized: "Remote Machines is turned off in Settings."))
+        }
+        guard let machine = folder.machineID.flatMap(remoteMachines.machine) else {
+            throw ChatRunRuntime.StartError(message: String(localized: "The machine of this project is no longer in Settings."))
+        }
+        let connection = remoteMachines.connection(to: machine)
+        guard let adapter = agentRegistry.adapter(id: agent.rawValue), let launcher = remoteChatLauncher(for: adapter, on: machine),
+              let remote = connection.remote
+        else { return nil }
+        remoteMachines.connect(machine, asking: false)
+        var configuration = chatOpener.configuration(
+            for: .run(folder: ChatHistory.agentFolder(folder.path(percentEncoded: false)), resuming: resuming, mcpServers: { [] }), launcher: launcher
+        )
+        let resolve = configuration.resolveLaunch
+        configuration.resolveLaunch = { [weak self] progress in
+            guard let self else { throw CancellationError() }
+            return try await whenConnected(connection) { try await resolve(progress) }
+        }
+        RemoteChatAgent.configureErrand(&configuration, on: remote)
+        return ChatSession(configuration: configuration)
+    }
+
+    /// The name of the machine a run waits for, nil while it can go on.
+    func machineAwaited(byRun id: UUID) -> String? {
+        guard let engine = orchestrator.engine(for: id), engine.run.isActive, engine.isWaitingForMachine else { return nil }
+        return engine.run.workspaceRoot?.machineID.flatMap(remoteMachines.machine)?.name ?? String(localized: "the machine")
     }
 
     private func boundedRunChatLaunch(
@@ -269,11 +317,14 @@ extension AppModel {
             for await _ in changes {
                 guard let self, let entry, !Task.isCancelled else { return }
                 let state = withObservationTracking {
-                    self.attention(of: entry)
+                    // Read here as well, since a run that waits for its machine doesn't keep this Mac awake.
+                    _ = entry.engine.isWaitingForMachine
+                    return self.attention(of: entry)
                 } onChange: {
                     signal.yield()
                 }
                 if state != entry.attention { self.report(state, of: id, entry: entry) }
+                self.stayAwake.agentsWorking = self.hasWorkingSessions
             }
         }
     }
@@ -354,11 +405,12 @@ extension OrchestratorTab {
     static let unavailableHint = String(localized: "A run needs an agent that can chat. Enable one in Settings.")
 
     /// Shown under the tab's title in its tooltip.
-    static func tooltip(for run: OrchestratorRun?) -> String {
+    static func tooltip(for run: OrchestratorRun?, waitingFor machine: String? = nil) -> String {
         guard let run, !run.goal.isEmpty else { return kindName }
         let progress = run.progress
         let counts = progress.total > 0 ? String(localized: "\n\(progress.done) of \(progress.total) tasks") : ""
-        return kindName + "\n" + run.goal + counts
+        let waiting = machine.map { String(localized: "\nWaiting for \($0)") } ?? ""
+        return kindName + "\n" + run.goal + counts + waiting
     }
 
     enum PauseAction {
