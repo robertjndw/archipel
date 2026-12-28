@@ -45,9 +45,9 @@ extension WorkspaceActivityState {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// Sessions the counts include but the list has no room for.
-    var hiddenEntryCount: Int {
-        entries.isEmpty ? 0 : max(0, needsYou + failed + working + unread - entries.count)
+    /// How many sessions are left out when `count` are listed.
+    func unlistedCount(listing count: Int) -> Int {
+        max(0, needsYou + failed + working + unread - count)
     }
 }
 
@@ -156,65 +156,162 @@ struct ActivityMinimal: View {
     }
 }
 
-struct ActivityHeader: View {
-    let state: WorkspaceActivityState
+/// Sizes for the banner and the expanded panel. macOS draws the banner at 80%, so these are iOS
+/// sizes: the macOS caption style ends up at 8 points there, too small to read on a 1x display.
+enum ActivityMetrics {
+    static let title = Font.system(size: 17, weight: .semibold)
+    static let text = Font.system(size: 15)
+    static let emblem: CGFloat = 44
+    static let spacing: CGFloat = 12
+    /// The widest the system allows. Without it the banner's width changes with every title.
+    static let bannerWidth: CGFloat = 408
+}
+
+/// The islands on a circle tinted in the color of the phase.
+struct ActivityEmblem: View {
+    let phase: WorkspaceActivityState.Phase
 
     var body: some View {
-        HStack(spacing: 10) {
-            ActivityGlyph(phase: state.phase)
-                .font(.title2)
-                .frame(width: 22)
+        ActivityGlyph(phase: phase)
+            .font(.system(size: 25, weight: .semibold))
+            .frame(width: ActivityMetrics.emblem, height: ActivityMetrics.emblem)
+            .background(phase.tint.opacity(0.2), in: .circle)
+    }
+}
+
+/// The emblem next to a title and its details.
+struct ActivityLead<Details: View>: View {
+    let phase: WorkspaceActivityState.Phase
+    let title: String
+    /// Sessions that are counted but not listed.
+    var hiddenCount = 0
+    @ViewBuilder let details: Details
+
+    var body: some View {
+        HStack(spacing: ActivityMetrics.spacing) {
+            ActivityEmblem(phase: phase)
             VStack(alignment: .leading, spacing: 1) {
-                Text(state.headline)
-                    .font(.headline)
-                    .contentTransition(.numericText())
-                if let subline = state.subline {
-                    Text(subline)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
+                if hiddenCount > 0 {
+                    ActivityTrailingNote {
+                        titleText
+                    } note: {
+                        Text("\(hiddenCount) more")
+                            .contentTransition(.numericText(value: Double(hiddenCount)))
+                    }
+                } else {
+                    titleText
                 }
+                details
             }
+            .font(ActivityMetrics.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(.rect)
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(ActivityMetrics.title)
+            // Said outright: inside a link, text would otherwise take the accent color.
+            .foregroundStyle(.primary)
             .lineLimit(1)
-            Spacer(minLength: 8)
+            .contentTransition(.numericText())
+    }
+}
+
+/// A title with a trailing note. The note is dropped if the title would be truncated.
+struct ActivityTrailingNote<Title: View, Note: View>: View {
+    @ViewBuilder let title: Title
+    @ViewBuilder let note: Note
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                title
+                Spacer(minLength: 12)
+                note
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            title
         }
     }
 }
 
+/// Proposes at most `height`, so text with a minimum scale factor shrinks to fit. A frame with a
+/// maximum height would always take up all of it.
+struct ActivityHeightLimit: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: height)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: height))
+    }
+}
+
+/// One session: the first one with its message, the others as a single line.
 struct ActivityEntryRow: View {
     let entry: WorkspaceActivityState.Entry
-    /// Takes the place of the subtitle: what is asked matters more than where.
+    var isLead = false
     var message: String?
+    /// Allow and Deny are below, so the message must never be truncated.
+    var isAnswerable = false
+    var hiddenCount = 0
 
     var body: some View {
-        HStack(spacing: 10) {
-            ActivityStatusSymbol(phase: entry.phase)
-                .font(.title3)
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(entry.title)
-                    .font(.callout.weight(.medium))
-                    // Said outright: inside a link, text would otherwise take the accent color.
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(message ?? entry.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .truncationMode(message == nil ? .middle : .tail)
-                    .lineLimit(message == nil ? 1 : 2)
-                    .fixedSize(horizontal: false, vertical: true)
+        if isLead {
+            ActivityLead(phase: entry.phase, title: entry.title, hiddenCount: hiddenCount) {
+                // The buttons already say it, and for a run the detail can be the message itself.
+                if let message, !isAnswerable, message != entry.detail {
+                    status.lineLimit(1)
+                }
+                if let message, isAnswerable {
+                    // Three lines at full size, or four smaller ones for text with wide letters.
+                    ActivityHeightLimit(height: 56) {
+                        Text(message)
+                            .foregroundStyle(.secondary)
+                            .minimumScaleFactor(0.65)
+                    }
+                } else if let message {
+                    Text(message)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("\(status) \(Text("· \(entry.subtitle)").foregroundStyle(.secondary))")
+                        .lineLimit(1)
+                        // Keeps the branch at the end.
+                        .truncationMode(.middle)
+                }
             }
-            Spacer(minLength: 8)
-            // The symbol already says working or finished. Only what is being asked adds something.
-            if entry.phase == .needsYou {
-                Text(entry.detail)
-                    .font(.caption)
-                    .foregroundStyle(entry.phase.tint)
-                    .lineLimit(1)
-                    .layoutPriority(-1)
+        } else {
+            HStack(spacing: ActivityMetrics.spacing) {
+                Circle()
+                    .fill(entry.phase.tint)
+                    .frame(width: 9, height: 9)
+                    .frame(width: ActivityMetrics.emblem)
+                ActivityTrailingNote {
+                    Text(entry.title)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                } note: {
+                    Text(entry.detail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .font(ActivityMetrics.text)
+            .contentShape(.rect)
+            // VoiceOver can't read the dot, and the detail may have been dropped.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(entry.title), \(entry.detail)")
         }
-        .contentShape(.rect)
+    }
+
+    private var status: Text {
+        Text(entry.detail).foregroundStyle(entry.phase.tint)
     }
 }
 
@@ -225,68 +322,77 @@ struct ActivityAnswerLabel: View {
 
     var body: some View {
         Text(allows ? "Allow" : "Deny")
-            .font(.callout.weight(.semibold))
+            .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(allows ? AnyShapeStyle(.black.opacity(0.85)) : AnyShapeStyle(.primary))
             .frame(maxWidth: .infinity)
-            .frame(height: 30)
+            .frame(height: 36)
             .background(allows ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.16)), in: .capsule)
             .contentShape(.capsule)
     }
 }
 
-/// Everything below the header: the most pressing sessions and, for the one on top, its answer.
+/// The content of both the banner and the expanded panel. macOS cuts it off at 160 points, which
+/// limits how much is listed.
 /// `row` and `answer` wrap what they are given in whatever makes it clickable, which is the part
 /// that needs WidgetKit and App Intents.
-struct ActivityEntryList<Row: View, Answer: View>: View {
+struct ActivityPanel<Row: View, Answer: View>: View {
     let state: WorkspaceActivityState
-    /// Fewer than there are leaves out the line about the rest too; the header has the counts.
-    var limit = WorkspaceActivityState.entryLimit
     @ViewBuilder let row: (WorkspaceActivityState.Entry, ActivityEntryRow) -> Row
     @ViewBuilder let answer: (WorkspaceActivityState.Answerable, Bool, ActivityAnswerLabel) -> Answer
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(state.entries.prefix(limit)) { entry in
-                row(entry, ActivityEntryRow(entry: entry, message: entry.id == state.entries.first?.id ? state.message : nil))
-                    .transition(.blurReplace)
-                if let answerable = state.answerable, answerable.sessionID == entry.id {
+        VStack(alignment: .leading, spacing: ActivityMetrics.spacing) {
+            if let lead = state.entries.first {
+                row(lead, ActivityEntryRow(
+                    entry: lead, isLead: true, message: state.message,
+                    isAnswerable: state.answerable != nil, hiddenCount: state.unlistedCount(listing: 1 + others.count)
+                ))
+                .transition(.blurReplace)
+                if let answerable = state.answerable {
                     HStack(spacing: 8) {
                         answer(answerable, false, ActivityAnswerLabel(allows: false))
                         answer(answerable, true, ActivityAnswerLabel(allows: true))
                     }
-                    .padding(.leading, 32)
-                    .padding(.bottom, 2)
                     .transition(.blurReplace)
                 }
-            }
-            if state.hiddenEntryCount > 0, limit >= WorkspaceActivityState.entryLimit {
-                Text("\(state.hiddenEntryCount) more in Archipel")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, 32)
-                    .contentTransition(.numericText())
+                if !others.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(others) { entry in
+                            row(entry, ActivityEntryRow(entry: entry))
+                                .transition(.blurReplace)
+                        }
+                    }
+                }
+            } else {
+                ActivityLead(phase: state.phase, title: state.headline) {
+                    if let subline = state.subline {
+                        Text(subline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
         }
+    }
+
+    /// With buttons there is no room for other sessions, with a message there is room for one.
+    private var others: ArraySlice<WorkspaceActivityState.Entry> {
+        let room = state.answerable != nil ? 0 : state.message != nil ? 1 : 2
+        return state.entries.dropFirst().prefix(room)
     }
 }
 
 /// The panel macOS drops below the menu bar: for an alert, and when a full menu bar has tucked the
-/// activity away. It is cut off at 160 points, so it lists fewer sessions. No `ViewThatFits`: the system
-/// sizes the banner to its content but then offers slightly less, and the largest choice never fits.
+/// activity away. No `ViewThatFits`: the system sizes the banner to its content but then offers
+/// slightly less, and the largest choice never fits.
 struct ActivityBanner<Row: View, Answer: View>: View {
     let state: WorkspaceActivityState
     @ViewBuilder let row: (WorkspaceActivityState.Entry, ActivityEntryRow) -> Row
     @ViewBuilder let answer: (WorkspaceActivityState.Answerable, Bool, ActivityAnswerLabel) -> Answer
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ActivityHeader(state: state)
-            if !state.entries.isEmpty {
-                // Allow and Deny take the room of the second session.
-                ActivityEntryList(state: state, limit: state.answerable == nil ? 2 : 1, row: row, answer: answer)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        ActivityPanel(state: state, row: row, answer: answer)
+            .padding(16)
+            .frame(idealWidth: ActivityMetrics.bannerWidth, maxWidth: .infinity)
     }
 }
