@@ -569,7 +569,7 @@ extension AppModel {
         guard window.readyForSheet() else { return }
         window.archiveConfirmation = ArchiveConfirmation(
             target: .island(island.id),
-            title: String(localized: "Archive the island \(island.name)?"),
+            title: String(localized: "Archive the island “\(island.name)”?"),
             message: stops + " " + String(localized: "Nothing is deleted from disk, and restoring the island brings its projects back."),
             confirmLabel: String(localized: "Archive Island"),
             isDestructive: false
@@ -628,7 +628,7 @@ extension AppModel {
         }
         window.archiveDeletionRequest = ArchiveDeletionRequest(
             target: .worktree(id),
-            title: String(localized: "Delete the archived worktree \(name)?"),
+            title: String(localized: "Delete the archived worktree “\(name)”?"),
             message: parts.joined(separator: " ")
         )
     }
@@ -638,7 +638,7 @@ extension AppModel {
         guard let entry = workspace.archivedIslands.first(where: { $0.id == id }), window.readyForSheet() else { return }
         window.archiveDeletionRequest = ArchiveDeletionRequest(
             target: .island(id),
-            title: String(localized: "Delete the archived island \(entry.island.name)?"),
+            title: String(localized: "Delete the archived island “\(entry.island.name)”?"),
             message: deletionMessage(for: entry.island)
         )
     }
@@ -765,7 +765,7 @@ extension AppModel {
         return ArchiveConfirmation(
             target: .worktrees(worktrees.map(\.id)),
             title: single
-                ? String(localized: "Archive the worktree \(worktrees[0].displayName)?")
+                ? String(localized: "Archive the worktree “\(worktrees[0].displayName)”?")
                 : String(localized: "Archive \(worktrees.count) worktrees?"),
             message: parts.joined(separator: " "),
             confirmLabel: single ? String(localized: "Archive Worktree") : String(localized: "Archive \(worktrees.count) Worktrees"),

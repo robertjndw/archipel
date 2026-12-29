@@ -148,7 +148,7 @@ struct RunPlanPlaceholder: View {
         RunOutlineRow(row: .init(id: .planner, title: "Planner", status: .done, symbolName: "sparkles"))
         RunOutlineRow(row: .init(id: .task("T1"), title: "Add the schema", status: .done))
         RunOutlineRow(row: .init(id: .task("T2"), title: "Write the migration", status: .working))
-        RunOutlineRow(row: .init(id: .task("T3"), title: "Backfill old rows", status: .needsUser, detail: "read-only"))
+        RunOutlineRow(row: .init(id: .task("T3"), title: "Backfill old rows", status: .needsUser(.permission), detail: "read-only"))
         RunOutlineRow(row: .init(id: .task("T4"), title: "Fix the index name", status: .queued, detail: "fix"))
         RunOutlineRow(row: .init(id: .review(milestoneID: "M1", round: 1), title: "Review", status: .done, symbolName: "checkmark.seal", detail: "2 findings"))
         RunOutlineRow(row: .init(id: .revision(1), title: "Plan revised", symbolName: "arrow.triangle.2.circlepath", detail: "+2 -1"))

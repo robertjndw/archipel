@@ -300,23 +300,29 @@ final class ChangesModel {
     nonisolated static func skippedNotice(changed: Int, gone: Int, discardedAny: Bool, staged: Bool = false) -> String? {
         let skipped = changed + gone
         guard skipped > 0 else { return nil }
-        let single = skipped == 1
-        let reason = if gone == 0 {
-            String(localized: "changed while the question was open")
-        } else if staged {
-            changed == 0
-                ? (single ? String(localized: "is no longer staged") : String(localized: "are no longer staged"))
-                : String(localized: "changed or are no longer staged")
-        } else if changed == 0 {
-            single ? String(localized: "has no unstaged changes any more") : String(localized: "have no unstaged changes any more")
-        } else {
-            String(localized: "changed or lost their unstaged changes while the question was open")
-        }
+        // Whole sentences, so they can be translated.
         if discardedAny {
-            return "\(single ? String(localized: "1 file") : String(localized: "\(skipped) files")) \(reason) " + (single ? String(localized: "and wasn't discarded.") : String(localized: "and weren't discarded."))
+            return switch (changed, gone) {
+            case (1, 0): String(localized: "1 file changed while the question was open and wasn't discarded.")
+            case (_, 0): String(localized: "\(skipped) files changed while the question was open and weren't discarded.")
+            case (0, 1) where staged: String(localized: "1 file is no longer staged and wasn't discarded.")
+            case (0, 1): String(localized: "1 file has no unstaged changes any more and wasn't discarded.")
+            case (0, _) where staged: String(localized: "\(skipped) files are no longer staged and weren't discarded.")
+            case (0, _): String(localized: "\(skipped) files have no unstaged changes any more and weren't discarded.")
+            case _ where staged: String(localized: "\(skipped) files changed or are no longer staged and weren't discarded.")
+            case _: String(localized: "\(skipped) files changed or lost their unstaged changes while the question was open and weren't discarded.")
+            }
         }
-        let advice = changed == 0 ? "" : (single ? String(localized: " Look at it again before you discard it.") : String(localized: " Look at them again before you discard them."))
-        return String(localized: "Nothing was discarded: the \(single ? String(localized: "file") : String(localized: "files")) \(reason).") + advice
+        return switch (changed, gone) {
+        case (1, 0): String(localized: "Nothing was discarded: the file changed while the question was open. Look at it again before you discard it.")
+        case (_, 0): String(localized: "Nothing was discarded: the files changed while the question was open. Look at them again before you discard them.")
+        case (0, 1) where staged: String(localized: "Nothing was discarded: the file is no longer staged.")
+        case (0, 1): String(localized: "Nothing was discarded: the file has no unstaged changes any more.")
+        case (0, _) where staged: String(localized: "Nothing was discarded: the files are no longer staged.")
+        case (0, _): String(localized: "Nothing was discarded: the files have no unstaged changes any more.")
+        case _ where staged: String(localized: "Nothing was discarded: the files changed or are no longer staged. Look at them again before you discard them.")
+        case _: String(localized: "Nothing was discarded: the files changed or lost their unstaged changes while the question was open. Look at them again before you discard them.")
+        }
     }
 
     /// Whether the entry stands for a folder. A staged nested repository is listed without the
@@ -775,7 +781,7 @@ enum DiscardRequest: Equatable {
     }
 
     private static func title(for change: GitFileChange) -> String {
-        String(localized: "Discard changes to \((change.path as NSString).lastPathComponent)?")
+        String(localized: "Discard changes to “\((change.path as NSString).lastPathComponent)”?")
     }
 
     var message: String {

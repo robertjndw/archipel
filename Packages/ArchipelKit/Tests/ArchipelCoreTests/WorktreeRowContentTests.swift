@@ -15,6 +15,8 @@ struct WorktreeRowContentTests {
     @Test func folderIsDroppedWhenItRepeatsTheBranchOrOtherMetadataExists() {
         let same = makeWorktree("fix", branch: "fix")
         #expect(WorktreeRowContent(worktree: same, activity: nil, git: nil).detail == nil)
+        let named = makeWorktree("feature-login", branch: "feature/login")
+        #expect(WorktreeRowContent(worktree: named, activity: nil, git: nil).detail == nil)
         let row = WorktreeRowContent(worktree: feature, activity: nil, git: WorktreeGitState(ahead: 1))
         #expect(row.metadata == [.aheadBehind(ahead: 1, behind: 0)])
     }
@@ -53,6 +55,15 @@ struct WorktreeRowContentTests {
         #expect(pending.metadata == [.folder("feature-folder")])
         let hidden = WorktreeRowContent(worktree: feature, activity: activity, git: nil, options: .init(showsMessages: false), attentionLine: .line("Fixed it"))
         #expect(hidden.metadata == [.folder("feature-folder")])
+    }
+
+    @Test func theMessageHasNoBackticksAroundCode() {
+        let done = SessionActivity(status: .finished, unread: true, lastMessage: "Moved `a.swift` to `Core`, 1 ` left")
+        #expect(WorktreeRowContent(worktree: feature, activity: done, git: nil).detail == .message("Moved a.swift to Core, 1 ` left", needsUser: false))
+        // In a command they may be the shell's.
+        var asking = SessionActivity(status: .working)
+        asking.apply(.attentionRequested(.permission, message: "Run echo `whoami`"), isBeingViewed: false)
+        #expect(WorktreeRowContent(worktree: feature, activity: asking, git: nil).detail == .message("Run echo `whoami`", needsUser: true))
     }
 
     @Test func messagesCanBeTurnedOff() {

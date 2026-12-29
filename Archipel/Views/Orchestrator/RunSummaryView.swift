@@ -50,7 +50,7 @@ struct RunSummaryView: View {
                         ForEach(concerns, id: \.text) { concern in
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(concern.text)
+                                    Text(AttributedString(inlineCode: concern.text))
                                         .textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Text(concern.tasks.formatted(.list(type: .and)))

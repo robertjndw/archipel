@@ -99,7 +99,7 @@ final class EditorTests: ArchipelUITestCase {
         chooseMenu("File", "Close Tab")
 
         let question = mainWindow.sheets.element(boundBy: 0)
-        assertExists(question.staticTexts["Do you want to save the changes you made to notes.txt?"],
+        assertExists(question.staticTexts["Do you want to save the changes you made to “notes.txt”?"],
                      "Closing a file with unsaved edits should ask first.")
         XCTAssertTrue(tab("notes.txt").exists, "The tab stays until the question is answered.")
         question.buttons["Don't Save"].click()

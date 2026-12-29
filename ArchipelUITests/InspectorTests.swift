@@ -89,10 +89,10 @@ final class InspectorTests: ArchipelUITestCase {
         unstagedChange("notes.txt").doubleClick()
         assertExists(mainWindow.radioButtons["Side by Side"], "The change should open in the diff viewer.")
 
-        mainWindow.buttons["Open in Editor"].click()
+        mainWindow.buttons["Open File"].click()
         // By identifier: a terminal is a text view to accessibility as well.
         let editor = mainWindow.textViews.matching(identifier: "editor.text").element(boundBy: 0)
-        assertExists(editor, "Open in Editor should show the file in the editor.")
+        assertExists(editor, "Open File should show the file in the editor.")
         // Opens next to the diff instead of replacing it, and not as a preview tab.
         waitUntil("the diff and the file are both saved as tabs") {
             let tabs = try sandbox.savedWorkspace().allWorktrees[0].panes.flatMap(\.tabs)

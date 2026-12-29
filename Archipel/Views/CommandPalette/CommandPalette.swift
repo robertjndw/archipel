@@ -167,18 +167,18 @@ private struct PalettePanel: View {
             } else if palette.mode == .branches {
                 Text(verbatim: palette.branchFooter)
                     .lineLimit(1)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .accessibilityIdentifier("palette.branches.footer")
             } else if isArchive {
                 Text(verbatim: palette.archiveFooter)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .accessibilityIdentifier("palette.archive.footer")
             } else {
                 // Only keys that are not obvious from the field itself.
                 Text("↩ to open  ·  ↑ ↓ or ⌃N ⌃P to move  ·  > for commands only")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.caption)
@@ -310,7 +310,7 @@ private struct BranchRefusalNotice: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+                .foregroundStyle(.orange)
                 .frame(width: 20)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
@@ -415,10 +415,10 @@ private struct HistoryFooterLine: View {
             case let .hint(alternate):
                 if let alternate {
                     Text("↩ to open  ·  ⌥↩ in \(alternate)  ·  ⌘⌫ to delete")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 } else {
                     Text("↩ to open  ·  ⌘⌫ to delete")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             case let .deleted(title):
                 Text("Deleted \u{201C}\(title)\u{201D}")
@@ -447,7 +447,7 @@ private struct HistoryFooterLine: View {
                     .foregroundStyle(.secondary)
                 if isInstalling {
                     Text("Installing…")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 } else {
                     Button("Install") { palette.installAdapter(agentID: agentID) }
                         .buttonStyle(.link)
@@ -520,11 +520,11 @@ private struct PaletteRowView: View {
             Image(symbol: row.symbol)
                 .frame(width: 20)
                 .foregroundStyle(isSelected ? .primary : .secondary)
-            Text.highlighting(row.title, matches: row.titleMatches)
+            Text.highlighting(row.title, matches: row.titleMatches, isSelected: isSelected)
                 .lineLimit(1)
                 .layoutPriority(1)
             if let subtitle = row.subtitle {
-                Text.highlighting(subtitle, matches: row.subtitleMatches)
+                Text.highlighting(subtitle, matches: row.subtitleMatches, isSelected: isSelected)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

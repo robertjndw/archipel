@@ -251,6 +251,8 @@ struct PaneTabBar: View {
                     // the project settings; ⌘R still leads there.
                     if model.project(ofWorktree: worktree.id)?.scripts.runCommand != nil {
                         Button("Run", systemImage: "play") { model.runProject(in: worktree.id) }
+                            // As in the Project menu: a missing folder has nowhere to run.
+                            .disabled(model.worktreeForNewSession(worktree.id) == nil)
                             .help(isReloadKey ? "Run this project's run script" : "Run this project's run script (⌘R)")
                     }
                     Button(window.showsInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing") { window.showsInspector.toggle() }

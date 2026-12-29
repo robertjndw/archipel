@@ -18,13 +18,13 @@ struct HandoffView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if !handoff.summary.isEmpty {
-                    Text(handoff.summary)
+                    Text(AttributedString(inlineCode: handoff.summary))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let blocker = handoff.blocker, !blocker.isEmpty {
                     part(String(localized: "Question")) {
-                        Label(blocker, systemImage: "questionmark.bubble")
+                        Label { Text(AttributedString(inlineCode: blocker)) } icon: { Image(systemName: "questionmark.bubble") }
                             .symbolRenderingMode(.hierarchical)
                             .textSelection(.enabled)
                     }
@@ -83,7 +83,7 @@ struct HandoffView: View {
 
     private func bullet(_ text: String, systemImage: String, style: some ShapeStyle) -> some View {
         Label {
-            Text(text)
+            Text(AttributedString(inlineCode: text))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
@@ -156,7 +156,7 @@ struct CheckResultRow: View {
                                 .textSelection(.enabled)
                         }
                         if let detail = check.detail, !detail.isEmpty {
-                            Text(detail)
+                            Text(AttributedString(inlineCode: detail))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
@@ -182,7 +182,7 @@ struct CheckResultRow: View {
 
     private var labelContent: some View {
         Label {
-            Text(check.check)
+            Text(AttributedString(inlineCode: check.check))
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: symbol)

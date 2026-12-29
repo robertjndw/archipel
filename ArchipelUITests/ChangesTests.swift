@@ -281,7 +281,7 @@ final class ChangesTests: ArchipelUITestCase {
 
         stagedChange("fresh.txt").rightClick()
         chooseContextMenu("Discard Changes…")
-        assertExists(staticText(containing: "Discard changes to fresh.txt?"), "Discarding should ask first.")
+        assertExists(staticText(containing: "Discard changes to “fresh.txt”?"), "Discarding should ask first.")
         let explanation = staticText(containing: "It will be removed from the index and moved to the Trash.")
         assertExists(explanation, "The question should say the file is never committed and where it goes.")
         dialogButton("Cancel").click()

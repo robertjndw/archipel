@@ -563,7 +563,7 @@ private struct ProcessRowView: View {
         .contextMenu {
             if let onIgnore { Button("Ignore", action: onIgnore) }
         }
-        .confirmationDialog("Quit \(row.label)?", isPresented: $confirming) {
+        .confirmationDialog("Quit “\(row.label)”?", isPresented: $confirming) {
             Button("Quit", role: .destructive) { model.resources.quit([row.id]) }
         } message: {
             switch row.role {

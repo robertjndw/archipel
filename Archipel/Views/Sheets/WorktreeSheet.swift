@@ -155,7 +155,7 @@ struct WorktreeSheet: View {
         }
         .onDisappear { addTask?.cancel() }
         .confirmationDialog(
-            "Release \(leftover?.error.branch ?? "the branch")?",
+            leftover.map { Text("Release “\($0.error.branch)”?") } ?? Text("Release the branch?"),
             isPresented: Binding { leftover != nil } set: { if !$0 { leftover = nil } },
             presenting: leftover
         ) { leftover in
@@ -1069,9 +1069,9 @@ private struct SuggestionRow: View {
             return Text(suggestion.title)
         }
         if case .issue(let issue) = suggestion.kind {
-            return .highlighting(suggestion.title, matches: suggestion.matches, dimmedPrefix: issue.label.count)
+            return .highlighting(suggestion.title, matches: suggestion.matches, isSelected: isSelected, dimmedPrefix: issue.label.count)
         }
-        return .highlighting(suggestion.title, matches: suggestion.matches)
+        return .highlighting(suggestion.title, matches: suggestion.matches, isSelected: isSelected)
     }
 }
 

@@ -111,7 +111,7 @@ struct SidebarProjectHeader: View {
                 Button("Move Down") { model.moveProject(project.id, by: 1) }
             }
         }
-        .confirmationDialog("Remove the project \(project.name)?", isPresented: $isConfirmingRemoval) {
+        .confirmationDialog("Remove the project “\(project.name)”?", isPresented: $isConfirmingRemoval) {
             Button("Remove Project", role: .destructive) { model.removeProject(project) }
         } message: {
             Text(removalMessage)
@@ -185,13 +185,14 @@ struct SidebarProjectHeader: View {
     private func trailing(summary: AttentionSummary) -> some View {
         ZStack(alignment: .trailing) {
             collapsedSignal(summary: summary)
+                .inStatusColumn()
                 .opacity(showsHoverControls || isCreatingWorktree ? 0 : 1)
             // New Worktree has no sheet to show its progress, and git can take a few seconds to
             // fetch the base, so the slot the add button lives in says that it is coming.
             if isCreatingWorktree {
                 OrbitIndicator()
                     .controlSize(.mini)
-                    .padding(.trailing, 4)
+                    .inStatusColumn()
                     .help("Creating a worktree in \(project.name)")
             }
             Button("Add Worktree", systemImage: "plus") { window.addWorktreeProjectID = project.id }
@@ -302,6 +303,15 @@ struct SidebarProjectHeader: View {
         }
         Divider()
         Button("Remove Project…", systemImage: "trash", role: .destructive) { isConfirmingRemoval = true }
+    }
+}
+
+private extension View {
+    /// In line with the worktrees' status glyphs, so a signal doesn't jump sideways when the project
+    /// is collapsed.
+    func inStatusColumn() -> some View {
+        frame(minWidth: SidebarWorktreeRow.statusWidth)
+            .padding(.trailing, SidebarWorktreeRow.headerStatusInset)
     }
 }
 

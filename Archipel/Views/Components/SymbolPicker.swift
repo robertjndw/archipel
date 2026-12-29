@@ -1,4 +1,5 @@
 import SwiftUI
+import UISupport
 
 /// Picks any SF Symbol: a short list of suggestions up front, and every symbol on the system behind
 /// a search field and the SF Symbols app's categories.
@@ -127,7 +128,7 @@ struct SymbolPicker: View {
             Image(systemName: candidate)
                 .font(.system(size: 15))
                 .frame(width: 34, height: 34)
-                .foregroundStyle(isChosen ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                .foregroundStyle(isChosen ? AnyShapeStyle(.legible(on: tint)) : AnyShapeStyle(.secondary))
                 .background(
                     isChosen ? AnyShapeStyle(tint.gradient) : hovered == candidate ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
                     in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous)

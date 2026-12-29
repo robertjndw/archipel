@@ -219,7 +219,7 @@ struct DiscardRequestTests {
 
     @Test func eachKindOfSingleDiscardExplainsWhereTheFileGoes() {
         let untracked = DiscardRequest.file(GitFileChange(path: "dir/new.txt", kind: .untracked), staged: false)
-        #expect(untracked.title == "Discard changes to new.txt?")
+        #expect(untracked.title == "Discard changes to “new.txt”?")
         #expect(untracked.message.contains("Trash"))
         // `git add -N`: unstaged and added, with no copy in git, so it goes to the Trash as well.
         let intentToAdd = DiscardRequest.file(GitFileChange(path: "new.txt", kind: .added), staged: false)

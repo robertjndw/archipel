@@ -145,7 +145,7 @@ struct CloneRepositorySheet: View {
         return switch row.kind {
         case .repository(let repository):
             RepositoryRow(
-                title: .highlighting(repository.name, matches: row.matches),
+                title: .highlighting(repository.name, matches: row.matches, isSelected: isSelected),
                 subtitle: [repository.owner, repository.description].compactMap { $0 }.joined(separator: " · "),
                 icon: .avatar(asksGit ? GitHubRemote(remoteURL: repository.url.absoluteString)?.avatarURL(size: 64) : nil),
                 isPrivate: repository.isPrivate,

@@ -319,7 +319,7 @@ private struct SwitcherCard: View {
                     if label.isDiff {
                         Image(systemName: "plus.forwardslash.minus")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.legibleOnTint)
                             .frame(width: 18, height: 18)
                             .background(.tint, in: .circle)
                             .offset(x: 4, y: 2)

@@ -31,7 +31,7 @@ struct OrchestratorRunOutlineTests {
         #expect(RunOutline(new).allRows == [RunOutline.Row(id: .planner, title: "Planner", status: .queued, symbolName: "sparkles")])
         new.goal = "Add offline mode"
         #expect(row(RunOutline(new), .planner)?.status == .working)
-        #expect(row(RunOutline(new, plannerAsks: true), .planner)?.status == .needsUser)
+        #expect(row(RunOutline(new, plannerAsks: true), .planner)?.status == .needsUser(.question))
         new.hold = .interrupted
         #expect(row(RunOutline(new), .planner)?.status == .interrupted)
     }
@@ -60,7 +60,7 @@ struct OrchestratorRunOutlineTests {
         ]
         for hold in holds {
             let outline = RunOutline(run(hold: hold, milestones: [Milestone(id: "M1", tasks: tasks)]))
-            #expect(row(outline, .task("T2"))?.status == .needsUser)
+            #expect(row(outline, .task("T2"))?.status == .needsUser(.question))
             #expect(row(outline, .task("T1"))?.status == .working)
             #expect(row(outline, .task("T3"))?.status == .queued)
         }
@@ -178,11 +178,11 @@ struct OrchestratorRunOutlineTests {
         let milestones = [Milestone(id: "M1", tasks: [task("T1", .done)])]
         let signOff = RunOutline(run(hold: .signOff(milestoneID: "M1"), milestones: milestones, reviews: reviews))
         #expect(row(signOff, .review(milestoneID: "M1", round: 1))?.status == .done)
-        #expect(row(signOff, .review(milestoneID: "M1", round: 2))?.status == .needsUser)
+        #expect(row(signOff, .review(milestoneID: "M1", round: 2))?.status == .needsUser(.question))
         #expect(row(signOff, .review(milestoneID: nil, round: 1))?.status == .done)
 
         let cap = RunOutline(run(hold: .reviewCapReached(milestoneID: nil), milestones: milestones, reviews: reviews))
-        #expect(row(cap, .review(milestoneID: nil, round: 1))?.status == .needsUser)
+        #expect(row(cap, .review(milestoneID: nil, round: 1))?.status == .needsUser(.question))
         #expect(row(cap, .review(milestoneID: "M1", round: 2))?.status == .done)
     }
 
@@ -192,8 +192,8 @@ struct OrchestratorRunOutlineTests {
         }
         #expect(status(.planning) == .working)
         #expect(status(.replanning(.userRequested)) == .working)
-        #expect(status(.awaitingPlanApproval) == .needsUser)
-        #expect(status(.planning, .plannerNeedsUser(question: "q")) == .needsUser)
+        #expect(status(.awaitingPlanApproval) == .needsUser(.question))
+        #expect(status(.planning, .plannerNeedsUser(question: "q")) == .needsUser(.question))
         #expect(status(.planning, .agentUnavailable(role: .planner, message: "gone")) == .interrupted)
         #expect(status(.replanning(.userRequested), .limit(.sessions)) == .interrupted)
         #expect(status(.replanning(.userRequested), .stalled(taskID: "")) == .working)

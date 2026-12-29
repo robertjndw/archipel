@@ -126,7 +126,7 @@ private struct UsageItems: View {
             Group {
                 if readings.isEmpty {
                     Text("Usage shows up after the first agent reply")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
                     HStack(spacing: 14) {
@@ -169,7 +169,7 @@ struct UsageItem: View {
                     let percent = window.usedPercent(at: now)
                     HStack(spacing: 3) {
                         Text(window.shortLabel)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                         Text("\(Int(percent.rounded()))%")
                             .foregroundStyle(UsageColor.style(for: percent, calm: .secondary))
                             .contentTransition(.numericText(value: percent.rounded()))
@@ -323,7 +323,7 @@ private struct ProviderDetails: View {
                 Spacer()
                 Text("Updated \(reading.updatedAt.formatted(.relative(presentation: .named)))")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                 if let adapter = subscription.adapter, let refresh = subscription.refresh {
                     Button("Refresh", systemImage: "arrow.clockwise") {
                         refreshes += 1
@@ -453,7 +453,7 @@ struct AgentsLabel: View {
         HStack(spacing: 10) {
             if summary.dominant == nil {
                 Text("No agents working")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .transition(swap)
             }
             if summary.working > 0 {

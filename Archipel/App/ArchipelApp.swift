@@ -198,15 +198,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let names = model.documents.dirtyURLs.map(\.lastPathComponent).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             let alert = NSAlert()
             if names.count == 1 {
-                alert.messageText = String(localized: "Do you want to save the changes you made to \(names[0])?")
+                alert.messageText = String(localized: "Do you want to save the changes you made to “\(names[0])”?")
                 alert.informativeText = String(localized: "Your changes will be lost if you don't save them.")
             } else {
                 alert.messageText = String(localized: "You have \(names.count) files with unsaved changes.")
                 alert.informativeText = String(localized: "\(Self.listing(names)). Your changes will be lost if you don't save them.")
             }
-            alert.addButton(withTitle: String(localized: "Save All"))
+            alert.addButton(withTitle: names.count == 1 ? String(localized: "Save") : String(localized: "Save All"))
             alert.addButton(withTitle: String(localized: "Cancel"))
-            alert.addButton(withTitle: String(localized: "Discard Changes")).hasDestructiveAction = true
+            alert.addButton(withTitle: String(localized: "Don't Save")).hasDestructiveAction = true
             switch alert.runModal() {
             case .alertFirstButtonReturn:
                 if documents.dirtyURLs.contains(where: \.isRemote) { return quitOnceSaved(model, sender) }

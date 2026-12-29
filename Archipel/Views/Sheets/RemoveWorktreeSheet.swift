@@ -70,8 +70,13 @@ struct RemoveWorktreeSheet: View {
         let idle = worktree.sessions.count - work.sessions.count
         if idle > 0 {
             // "Other" only reads right after the line about the busy ones.
-            let other = work.sessions.isEmpty ? "" : String(localized: "other ")
-            warnings.append(idle == 1 ? String(localized: "Its \(other)session is closed too.") : String(localized: "Its \(idle) \(other)sessions are closed too."))
+            let closed = switch (idle, work.sessions.isEmpty) {
+            case (1, true): String(localized: "Its session is closed too.")
+            case (1, false): String(localized: "Its other session is closed too.")
+            case (_, true): String(localized: "Its \(idle) sessions are closed too.")
+            case (_, false): String(localized: "Its \(idle) other sessions are closed too.")
+            }
+            warnings.append(closed)
         }
         if deletesFromDisk, worktree.branch == nil {
             warnings.append(String(localized: "This worktree is on a detached HEAD. Commits made here aren't on any branch, and are only reachable through the reflog once the folder is deleted."))
@@ -112,7 +117,7 @@ struct RemoveWorktreeSheet: View {
             }
         }
         .formStyle(.grouped)
-        .sheetTitle(note == nil ? "Remove the worktree \(worktree.displayName)?" : "Removed \(worktree.displayName)")
+        .sheetTitle(note == nil ? "Remove the worktree “\(worktree.displayName)”?" : "Removed “\(worktree.displayName)”")
         .frame(width: SheetLayout.width)
         .toolbar {
             if note != nil {

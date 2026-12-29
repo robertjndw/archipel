@@ -1,4 +1,5 @@
 import SwiftUI
+import UISupport
 
 /// A line under a pane's content that says what state it is in and offers what to do about it: a
 /// session that ended, a run waiting for a decision. One hairline above and no fill of its own, so
@@ -30,7 +31,8 @@ struct BottomActionBar<Actions: View>: View {
         HStack(spacing: 12) {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(message)
+                    // A run can quote its agents here.
+                    Text(AttributedString(inlineCode: message))
                         .lineLimit(2)
                     if let detail {
                         Text(verbatim: detail)

@@ -125,7 +125,7 @@ struct RunGoalView: View {
             Button(action: submit) {
                 Image(systemName: "arrow.up")
                     .font(.body.weight(.bold))
-                    .foregroundStyle(isEmpty || !canStart ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.white))
+                    .foregroundStyle(isEmpty || !canStart ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.legibleOnTint))
                     .frame(width: 28, height: 28)
                     .background {
                         Circle()

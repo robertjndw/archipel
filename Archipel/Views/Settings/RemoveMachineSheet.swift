@@ -35,7 +35,7 @@ struct RemoveMachineSheet: View {
         ZStack {
             switch step {
             case .confirming:
-                MachineStep(title: String(localized: "Remove \(machine.name)?"), message: consequences) {}
+                MachineStep(title: String(localized: "Remove “\(machine.name)”?"), message: consequences) {}
                     .transition(.crossfade)
             case .connecting:
                 if let connection {

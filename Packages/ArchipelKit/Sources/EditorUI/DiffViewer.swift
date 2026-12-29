@@ -15,7 +15,7 @@ public struct DiffViewer: View {
     private let onOpenFile: ((URL) -> Void)?
     private let kept: (store: DiffViewerStore, tab: UUID)?
 
-    /// `onOpenFile` adds an Open in Editor button to the header. Leave it nil to hide the button,
+    /// `onOpenFile` adds an Open File button to the header. Leave it nil to hide the button,
     /// e.g. where there is no editor to open.
     public init(root: URL, path: String, staged: Bool, onOpenFile: ((URL) -> Void)? = nil) {
         self.root = root
@@ -240,10 +240,10 @@ private struct DiffHeader: View {
                 ReviewCommentsButton(root: model.root, review: review)
             }
             if let openFile {
-                Button("Open in Editor", systemImage: "pencil", action: openFile)
+                Button("Open File", systemImage: "doc.text", action: openFile)
                     .buttonStyle(.borderless)
                     .labelStyle(.iconOnly)
-                    .help("Open in Editor")
+                    .help("Open File")
             }
             if model.phase == .ready {
                 Toggle(isOn: $showsAllLines) {

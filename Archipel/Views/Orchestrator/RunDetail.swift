@@ -1,6 +1,7 @@
 import ArchipelCore
 import ChatUI
 import SwiftUI
+import UISupport
 
 /// The right side of the tab: whatever the selected row is about, with the run's bars under it.
 struct RunDetail: View {
@@ -200,9 +201,9 @@ struct PlannerRecap: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    part(String(localized: "Goal"), run.goal)
-                    part(String(localized: "Plan"), run.plan.summary)
-                    part(String(localized: "Context"), run.plan.context)
+                    part(String(localized: "Goal"), AttributedString(run.goal))
+                    part(String(localized: "Plan"), AttributedString(inlineCode: run.plan.summary))
+                    part(String(localized: "Context"), AttributedString(inlineCode: run.plan.context))
                     Label(note, systemImage: "text.bubble")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -226,12 +227,15 @@ struct PlannerRecap: View {
         let milestones = run.plan.milestones.count
         let tasks = run.plan.allTasks.filter { $0.status != .dropped }.count
         guard tasks > 0 else { return String(localized: "No plan yet") }
-        return String(localized: "\(milestones) \(milestones == 1 ? String(localized: "milestone") : String(localized: "milestones")), \(tasks) \(tasks == 1 ? String(localized: "task") : String(localized: "tasks"))")
+        return [
+            milestones == 1 ? String(localized: "1 milestone") : String(localized: "\(milestones) milestones"),
+            tasks == 1 ? String(localized: "1 task") : String(localized: "\(tasks) tasks"),
+        ].joined(separator: ", ")
     }
 
     @ViewBuilder
-    private func part(_ title: String, _ text: String) -> some View {
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    private func part(_ title: String, _ text: AttributedString) -> some View {
+        if text.characters.contains(where: { !$0.isWhitespace }) {
             VStack(alignment: .leading, spacing: 8) {
                 RunSectionTitle(title)
                 Text(text)

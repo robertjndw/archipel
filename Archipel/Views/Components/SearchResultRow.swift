@@ -38,8 +38,9 @@ struct SearchResultRow: View {
 extension Text {
     /// Bolds and tints the characters a fuzzy match hit. Built per run so long names don't create one
     /// Text per letter. The first `dimmedPrefix` characters are drawn in the secondary color, for a
-    /// number in front of a title.
-    static func highlighting(_ string: String, matches: some Collection<Int>, dimmedPrefix: Int = 0) -> Text {
+    /// number in front of a title. In the selected row matches are only bold: that row is filled with
+    /// the accent color, and the same color on top of it is hard to read.
+    static func highlighting(_ string: String, matches: some Collection<Int>, isSelected: Bool, dimmedPrefix: Int = 0) -> Text {
         let matches = Set(matches)
         guard !matches.isEmpty || dimmedPrefix > 0 else { return Text(string) }
         var result = AttributedString()
@@ -51,7 +52,7 @@ extension Text {
             var piece = AttributedString(run)
             if runMatches {
                 piece.inlinePresentationIntent = .stronglyEmphasized
-                piece.foregroundColor = .accentColor
+                piece.foregroundColor = isSelected ? .primary : .accentColor
             } else if runIsDimmed {
                 piece.foregroundColor = .secondary
             }

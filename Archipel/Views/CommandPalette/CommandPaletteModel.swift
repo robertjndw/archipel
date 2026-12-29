@@ -444,7 +444,7 @@ struct PaletteCommand: Identifiable {
             PaletteCommand(
                 id: "remove-worktree",
                 title: actions.removeWorktreesTitle,
-                symbol: "minus.circle",
+                symbol: "trash",
                 isAvailable: !actions.removableWorktrees.isEmpty,
                 refocusesTab: false,
                 alias: "Delete Worktree Trash"
