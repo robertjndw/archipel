@@ -73,6 +73,13 @@
 			remoteGlobalIDString = AA0000000000000000000506;
 			remoteInfo = "archipel-relay";
 		};
+		AA0000000000000000000407 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0000000000000000000501;
+			remoteInfo = Archipel;
+		};
 		FD60AF0D30D9829E00227E8A /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = AA0000000000000000000001 /* Project object */;
@@ -131,6 +138,7 @@
 		AA0000000000000000000307 /* archipel-cli */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-cli"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000308 /* archipel-askpass */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-askpass"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000309 /* archipel-relay */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "archipel-relay"; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA000000000000000000030A /* ArchipelTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ArchipelTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FD60AEFF30D9829B00227E8A /* ArchipelLiveActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ArchipelLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		FD60AF0130D9829B00227E8A /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = /System/Library/Frameworks/WidgetKit.framework; sourceTree = "<absolute>"; };
 		FD60AF0330D9829B00227E8A /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = /System/Library/Frameworks/SwiftUI.framework; sourceTree = "<absolute>"; };
@@ -194,6 +202,11 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			name = "archipel-relay";
 			path = "Packages/ArchipelKit/Sources/archipel-relay";
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000708 /* ArchipelTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ArchipelTests;
 			sourceTree = "<group>";
 		};
 		FD60AF0530D9829B00227E8A /* ArchipelLiveActivity */ = {
@@ -266,6 +279,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000807 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FD60AEFC30D9829B00227E8A /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -289,6 +309,7 @@
 				AA0000000000000000000707 /* archipel-relay */,
 				AA0000000000000000000704 /* archipel-cli */,
 				AA0000000000000000000703 /* ArchipelUITests */,
+				AA0000000000000000000708 /* ArchipelTests */,
 				AA0000000000000000000903 /* Ghostty Resources */,
 				FD60AF0530D9829B00227E8A /* ArchipelLiveActivity */,
 				AA0000000000000000000705 /* ArchipelLiveActivityShared */,
@@ -306,6 +327,7 @@
 				AA0000000000000000000309 /* archipel-relay */,
 				AA0000000000000000000307 /* archipel-cli */,
 				AA0000000000000000000306 /* ArchipelUITests.xctest */,
+				AA000000000000000000030A /* ArchipelTests.xctest */,
 				FD60AEFF30D9829B00227E8A /* ArchipelLiveActivityExtension.appex */,
 			);
 			name = Products;
@@ -481,6 +503,26 @@
 			productReference = AA0000000000000000000309 /* archipel-relay */;
 			productType = "com.apple.product-type.tool";
 		};
+		AA0000000000000000000507 /* ArchipelTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000A08 /* Build configuration list for PBXNativeTarget "ArchipelTests" */;
+			buildPhases = (
+				AA0000000000000000000B07 /* Sources */,
+				AA0000000000000000000807 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA0000000000000000000D06 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA0000000000000000000708 /* ArchipelTests */,
+			);
+			name = ArchipelTests;
+			productName = ArchipelTests;
+			productReference = AA000000000000000000030A /* ArchipelTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		FD60AEFE30D9829B00227E8A /* ArchipelLiveActivityExtension */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = FD60AF1430D9829E00227E8A /* Build configuration list for PBXNativeTarget "ArchipelLiveActivityExtension" */;
@@ -514,6 +556,14 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2720;
 				LastUpgradeCheck = 2720;
+				TargetAttributes = {
+					AA0000000000000000000503 = {
+						TestTargetID = AA0000000000000000000501;
+					};
+					AA0000000000000000000507 = {
+						TestTargetID = AA0000000000000000000501;
+					};
+				};
 			};
 			buildConfigurationList = AA0000000000000000000A01 /* Build configuration list for PBXProject "Archipel" */;
 			developmentRegion = en;
@@ -539,6 +589,7 @@
 				AA0000000000000000000505 /* archipel-askpass */,
 				AA0000000000000000000506 /* archipel-relay */,
 				AA0000000000000000000504 /* archipel-cli */,
+				AA0000000000000000000507 /* ArchipelTests */,
 				AA0000000000000000000503 /* ArchipelUITests */,
 				FD60AEFE30D9829B00227E8A /* ArchipelLiveActivityExtension */,
 			);
@@ -633,6 +684,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000B07 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FD60AEFB30D9829B00227E8A /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -667,6 +725,11 @@
 			isa = PBXTargetDependency;
 			target = AA0000000000000000000506 /* archipel-relay */;
 			targetProxy = AA0000000000000000000406 /* PBXContainerItemProxy */;
+		};
+		AA0000000000000000000D06 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0000000000000000000501 /* Archipel */;
+			targetProxy = AA0000000000000000000407 /* PBXContainerItemProxy */;
 		};
 		FD60AF0E30D9829E00227E8A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -984,6 +1047,54 @@
 			};
 			name = UITests;
 		};
+		AA0000000000000000000F16 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Archipel.app/Contents/MacOS/Archipel";
+			};
+			name = Debug;
+		};
+		AA0000000000000000000F17 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Archipel.app/Contents/MacOS/Archipel";
+			};
+			name = Release;
+		};
+		AA0000000000000000000F18 /* UITests */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARCHIPEL_BUNDLE_ID).tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Archipel.app/Contents/MacOS/Archipel";
+			};
+			name = UITests;
+		};
 		FD60AF1130D9829E00227E8A /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1122,6 +1233,16 @@
 				AA0000000000000000000F13 /* Debug */,
 				AA0000000000000000000F14 /* Release */,
 				AA0000000000000000000F15 /* UITests */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000A08 /* Build configuration list for PBXNativeTarget "ArchipelTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000F16 /* Debug */,
+				AA0000000000000000000F17 /* Release */,
+				AA0000000000000000000F18 /* UITests */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

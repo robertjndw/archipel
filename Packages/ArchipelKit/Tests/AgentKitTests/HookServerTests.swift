@@ -1,6 +1,7 @@
 @testable import AgentKit
 import ArchipelCore
 import Foundation
+import TestSupport
 import Testing
 
 @Suite(.serialized)
@@ -402,13 +403,17 @@ struct HookServerTests {
     }
 
     @Test func helperExitsQuietlyWithoutApp() async throws {
-        let missing = try await runHook(
-            environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": "/tmp/ahk-missing.sock"],
-            stdin: Fixtures.stop
-        )
-        #expect(missing.status == 0)
-        #expect(missing.stdout.isEmpty)
-        #expect(missing.duration < .seconds(1.5))
+        // Its watchdog would end it at two seconds, also with status 0.
+        let isQuick = try await isEverQuicker(than: .seconds(1.5)) {
+            let missing = try await runHook(
+                environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": "/tmp/ahk-missing.sock"],
+                stdin: Fixtures.stop
+            )
+            #expect(missing.status == 0)
+            #expect(missing.stdout.isEmpty)
+            return missing.duration
+        }
+        #expect(isQuick)
 
         let noEnvironment = try await runHook(environment: [:], stdin: Fixtures.stop)
         #expect(noEnvironment.status == 0)

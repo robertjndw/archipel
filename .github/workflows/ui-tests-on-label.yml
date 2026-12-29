@@ -1,0 +1,22 @@
+name: UI Tests on Label
+
+# Runs the UI tests for a pull request that has the `ui-tests` label: when it gets the label, and
+# again for every push while it has it. Apart from ci.yml, because a new label there would start the
+# other tests again too.
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  ui-tests:
+    if: >-
+      ${{ contains(github.event.pull_request.labels.*.name, 'ui-tests') &&
+          (github.event.action != 'labeled' || github.event.label.name == 'ui-tests') }}
+    # On the job, so that a run some other label started, which skips it, cancels nothing.
+    concurrency:
+      group: ui-tests-on-label-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/ui-tests.yml

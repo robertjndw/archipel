@@ -1,4 +1,5 @@
 import Foundation
+import TestSupport
 import Testing
 @testable import ArchipelCore
 
@@ -131,12 +132,11 @@ struct FuzzyMatcherTests {
         let paths = (0..<50_000).map { i in
             "\(dirs[i % 8])/\(dirs[(i / 8) % 8])/module\(i % 97)/Feature\(i)View.swift"
         }
-        let clock = ContinuousClock()
         var count = 0
-        let elapsed = clock.measure {
+        let elapsed = processorTime {
             count = FuzzyMatcher.rank(paths, query: "feat view", limit: 50, key: { $0 }).count
         }
-        let rare = clock.measure {
+        let rare = processorTime {
             _ = FuzzyMatcher.rank(paths, query: "fvs", limit: 50, key: { $0 })
         }
         print("fuzzy rank 50k: \(elapsed) / \(rare)")

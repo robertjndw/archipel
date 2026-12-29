@@ -3,11 +3,13 @@
 # pinned Ghostty checkout.
 #
 # GhosttyKit is Ghostty's internal embedding library and has no stable API,
-# so we build from an exact tag instead of tracking main. Bump GHOSTTY_TAG
-# deliberately and expect to fix up TerminalKit when you do.
+# so we build from an exact tag instead of tracking main. Bump GHOSTTY_TAG and
+# GHOSTTY_COMMIT deliberately and expect to fix up TerminalKit when you do.
 set -euo pipefail
 
 GHOSTTY_TAG="v1.4.0"
+# What the tag points at. Releases ship this code, and a tag can be moved.
+GHOSTTY_COMMIT="83fb95624b0439ee660c2679b43b38c8b63769cd"
 REQUIRED_ZIG_MINOR="0.17"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,6 +31,12 @@ fi
 
 if [[ ! -d "$src/.git" && ! -f "$src/.git" ]]; then
   git clone --depth 1 --branch "$GHOSTTY_TAG" https://github.com/ghostty-org/ghostty.git "$src"
+  commit="$(git -C "$src" rev-parse HEAD)"
+  if [[ "$commit" != "$GHOSTTY_COMMIT" ]]; then
+    rm -rf "$src"
+    echo "error: Ghostty's tag $GHOSTTY_TAG is at $commit, expected $GHOSTTY_COMMIT." >&2
+    exit 1
+  fi
 fi
 
 cd "$src"

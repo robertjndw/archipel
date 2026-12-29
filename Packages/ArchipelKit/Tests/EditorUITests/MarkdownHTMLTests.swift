@@ -1,4 +1,5 @@
 import Foundation
+import TestSupport
 import Testing
 @testable import EditorUI
 
@@ -74,19 +75,45 @@ struct MarkdownHTMLTests {
         #expect(html.contains("</details>"))
     }
 
+    @Test func rendersAReadmeWithoutLosingItsHTML() {
+        let markdown = """
+            <div align="center">
+
+            <img src="docs/images/icon.png" width="128" alt="App icon">
+
+            # App
+
+            [Install](#install) · [Guide](docs/guide.md)
+
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
+              <img src="docs/images/light.png" alt="The app">
+            </picture>
+
+            </div>
+
+            ## Install
+
+            1. Add a folder with <kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd>.
+            """
+        let html = MarkdownHTML.render(markdown)
+        #expect(html.contains("<div align=\"center\">"))
+        #expect(html.contains("<img src=\"docs/images/icon.png\" width=\"128\" alt=\"App icon\">"))
+        #expect(html.contains("<kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd>"))
+        // The centred block closes where the text closes it, and nothing was closed for it.
+        #expect(html.components(separatedBy: "</div>").count == 2)
+    }
+
+    /// Only compares it with itself, so that editing the README can't fail a test.
     @Test func rendersThisRepositorysReadmeWithoutLosingItsHTML() throws {
         let readme = URL(filePath: #filePath).appending(path: "../../../../../README.md").standardizedFileURL
         let markdown = try String(contentsOf: readme, encoding: .utf8)
         let html = MarkdownHTML.render(markdown)
-        #expect(html.contains("<div align=\"center\">"))
-        #expect(html.contains("<img src=\"docs/images/icon.png\" width=\"128\" alt=\"Archipel app icon\">"))
-        #expect(html.contains("<kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd>"))
         // Raw tags that came through as text would show up escaped.
         #expect(!html.contains("&lt;kbd") && !html.contains("&lt;div") && !html.contains("&lt;img"))
         #expect(markdown.components(separatedBy: "<kbd>").count == html.components(separatedBy: "<kbd>").count)
         #expect(markdown.components(separatedBy: "</kbd>").count == html.components(separatedBy: "</kbd>").count)
-        // The centred block closes where the README closes it, and nothing was closed for it.
-        #expect(html.components(separatedBy: "</div>").count == 2)
+        #expect(markdown.components(separatedBy: "</div>").count == html.components(separatedBy: "</div>").count)
         #expect(html.components(separatedBy: "<a").count == html.components(separatedBy: "</a>").count)
     }
 
@@ -202,7 +229,7 @@ struct MarkdownHTMLTests {
     @Test func unterminatedTagsRenderInOnePass() {
         let markdown = "<div \n" + String(repeating: "<a \n", count: 400 * 1024 / 4)
         var html = ""
-        let elapsed = ContinuousClock().measure { html = MarkdownHTML.render(markdown) }
+        let elapsed = processorTime { html = MarkdownHTML.render(markdown) }
         #expect(elapsed < .seconds(10), "took \(elapsed)")
         #expect(html.hasPrefix("&lt;div"))
     }

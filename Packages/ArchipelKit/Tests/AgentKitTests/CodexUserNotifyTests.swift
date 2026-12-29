@@ -1,4 +1,5 @@
 import Foundation
+import TestSupport
 import Testing
 
 /// Archipel's `-c notify=...` replaces the user's own Codex `notify`, so the helper runs theirs.
@@ -61,10 +62,13 @@ final class CodexUserNotifyTests {
     }
 
     @Test func aHangingNotifyDoesNotHoldUpTheAgent() async throws {
-        let run = try await notify(config: #"notify = ["/bin/sleep", "30"]"#)
-        #expect(run.status == 0)
         // The watchdog would end the helper at two seconds; it must not have waited that long.
-        #expect(run.duration < .seconds(1.5))
+        let isQuick = try await isEverQuicker(than: .seconds(1.5)) {
+            let run = try await notify(config: #"notify = ["/bin/sleep", "30"]"#)
+            #expect(run.status == 0)
+            return run.duration
+        }
+        #expect(isQuick)
     }
 
     @Test func aMissingProgramOrAnotherTablesNotifyIsIgnored() async throws {

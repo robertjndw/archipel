@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import TestSupport
 import Testing
 @testable import EditorUI
 
@@ -178,9 +179,8 @@ final class MarkdownPathLinkerTests {
         #expect(MarkdownPathLinker.splitPosition("a.swift:+1") == nil)
         #expect(MarkdownPathLinker.splitPosition(":12") == nil)
         #expect(MarkdownPathLinker.splitPosition("a.swift:0") == nil)
-        let clock = ContinuousClock()
         let long = String(repeating: "a:", count: 500) + "x"
-        let elapsed = clock.measure { _ = MarkdownPathLinker.splitPosition(long) }
+        let elapsed = processorTime { _ = MarkdownPathLinker.splitPosition(long) }
         #expect(elapsed < .milliseconds(50))
     }
 

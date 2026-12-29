@@ -5,6 +5,27 @@ import SwiftUI
 import TipKit
 
 @main
+private enum Launch {
+    static func main() {
+        #if DEBUG
+        if isHostingUnitTests {
+            // ArchipelTests makes the models it needs. The app itself would load a workspace, take the
+            // hook socket and start sessions.
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            return NSApplication.shared.run()
+        }
+        #endif
+        ArchipelApp.main()
+    }
+
+    #if DEBUG
+    /// XCTest sets this in the app it puts a test bundle into, and not in one a UI test launches.
+    private static var isHostingUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+    #endif
+}
+
 struct ArchipelApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     // Before the model, which loads the workspace and starts sessions as soon as it is made.

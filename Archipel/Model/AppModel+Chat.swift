@@ -111,13 +111,18 @@ extension AppModel {
                 self.receive(event, for: id)
             }
             // Stored before it starts, so the tab shows it installing or connecting.
-            chats[id] = chat
-            unsentPrompts.give(to: chat, of: id)
+            show(chat, for: id)
             // Review comments can go into the composer at once. Waiting for the agent would run
             // into the delivery timeout while a first install downloads.
             deliverPendingReview(to: id)
             await chat.start()
         }
+    }
+
+    /// Puts a new chat into the session's tab, with what was typed there before and never sent.
+    func show(_ chat: ChatSession, for id: Session.ID) {
+        chats[id] = chat
+        unsentPrompts.give(to: chat, of: id)
     }
 
     /// `launch` wrapped for `owner`'s boundary, unchanged when it has full access by now. Throws,
