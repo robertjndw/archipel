@@ -134,6 +134,17 @@ struct HookIntakeTests {
         #expect(intake.receive(status(current, from: busy), session: nil).isEmpty)
     }
 
+    @Test func aClosedSessionIsForgottenButNotItsLastReading() {
+        var intake = HookIntake(registry: Self.registry)
+        let old = limits(UsageWindow(usedPercent: 77, windowMinutes: 10080, resetsAt: nil))
+        _ = intake.receive(status(old, from: id), session: facts(Self.gated))
+        _ = intake.receive(message("gated-hooks"), session: facts(Self.gated))
+        #expect(intake.hookedSessions.contains(id))
+        intake.sessionClosed(id)
+        #expect(intake.hookedSessions == HookedSessions())
+        #expect(intake.receive(status(old, from: id), session: nil).isEmpty)
+    }
+
     @Test func aChangedWindowIsNewsAndADroppedOneIsNot() {
         var intake = HookIntake(registry: Self.registry)
         let session = UUID()

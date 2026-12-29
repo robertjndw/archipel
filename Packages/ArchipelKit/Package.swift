@@ -91,7 +91,7 @@ let package = Package(
         // Helpers shared by the test targets; see Tests/TestSupport.
         .target(name: "TestSupport", dependencies: ["ACPKit", "RemoteFolderKit"], path: "Tests/TestSupport"),
         .testTarget(name: "ArchipelCoreTests", dependencies: ["ArchipelCore", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "SandboxKit", "RemoteFolderKit", "TestSupport"]),
+        .testTarget(name: "AgentKitTests", dependencies: ["AgentKit", "ControlKit", "SandboxKit", "RemoteFolderKit", "TestSupport"]),
         // The executable is a dependency so that it is built before the tests that run it.
         .testTarget(name: "ControlKitTests", dependencies: ["ControlKit", "archipel-cli", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "GitKitTests", dependencies: ["GitKit", "RemoteFolderKit", "TestSupport"]),

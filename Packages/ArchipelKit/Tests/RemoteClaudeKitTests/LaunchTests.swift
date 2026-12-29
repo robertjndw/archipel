@@ -140,6 +140,9 @@ struct LaunchTests {
         let handler = settings["hooks"]?["PermissionRequest"]?[0]?["hooks"]?[0]
         #expect(handler?["command"] == .string(root.path + "/hook"))
         #expect(handler?["args"] == ["event", "claude"])
+        // This package has a list of its own, and an event missing from it would only make the status less exact.
+        guard case .object(let hooks)? = settings["hooks"] else { throw CocoaError(.coderReadCorrupt) }
+        #expect(Set(hooks.keys) == Set(ClaudeAdapter.hookEvents(version: VerifiedClaude.minimumVersion)))
         let approval = settings["hooks"]?["PreToolUse"]?[1]
         #expect(approval?["matcher"] == "mcp__remote__.*" && approval?["hooks"]?[0]?["url"] == "http://127.0.0.1:4711/approval")
         #expect(settings["statusLine"] == nil)
@@ -217,6 +220,12 @@ struct LaunchTests {
         let mixed = ClaudeArguments(["--model", "--tools", "Bash", "--effort", "low"])
         #expect(mixed.allowed == ["--effort=low"])
         #expect(mixed.ignored == ["--model", "--tools", "Bash"])
+    }
+
+    /// Without a status line, what the tab shows as the model comes from these arguments.
+    @Test func `the model that was asked for can be read from the accepted arguments`() throws {
+        let launch = try RemoteClaudeLaunch(request { $0.userArguments = ["--tools", "Bash", "--model", "opus"] })
+        #expect(ClaudeAdapter().launchedModel(in: launch.acceptedArguments) == "opus")
     }
 
     @Test func `what will be ignored can be told before, without the values`() {

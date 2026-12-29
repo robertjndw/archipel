@@ -625,38 +625,24 @@ private struct PaletteField: NSViewRepresentable {
         field.placeholderString = placeholder
         let isComposing = (field.currentEditor() as? NSTextView)?.hasMarkedText() == true
         if field.stringValue != text, !isComposing { field.stringValue = text }
-        coordinator.offerUndo(canUndo)
+        if canUndo {
+            coordinator.undoOffer.offer(named: String(localized: "Delete Conversation"), in: field)
+        } else {
+            coordinator.undoOffer.withdraw()
+        }
     }
 
     static func dismantleNSView(_ field: FocusingTextField, coordinator: Coordinator) {
-        coordinator.offerUndo(false)
+        coordinator.undoOffer.withdraw()
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: PaletteField
         weak var field: NSTextField?
-        /// The undo manager the deletion was registered with, to take it off again.
-        private weak var registeredWith: UndoManager?
+        /// For the pending deletion.
+        private(set) lazy var undoOffer = FieldUndoOffer { [weak self] in self?.parent.undo() }
 
         init(_ parent: PaletteField) { self.parent = parent }
-
-        /// Command-Z goes to the field editor, which hands it to the window's undo manager. The
-        /// pending deletion is put there for as long as it can be undone, on top of whatever was
-        /// typed into the field or done to the tabs before, so Undo takes back the latest thing.
-        func offerUndo(_ isOffered: Bool) {
-            if isOffered {
-                guard registeredWith == nil, let manager = field?.window?.undoManager else { return }
-                manager.registerUndo(withTarget: self) { coordinator in
-                    coordinator.registeredWith = nil
-                    coordinator.parent.undo()
-                }
-                manager.setActionName(String(localized: "Delete Conversation"))
-                registeredWith = manager
-            } else if let manager = registeredWith {
-                manager.removeAllActions(withTarget: self)
-                registeredWith = nil
-            }
-        }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }

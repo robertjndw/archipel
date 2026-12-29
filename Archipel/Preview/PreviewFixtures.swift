@@ -208,6 +208,9 @@ extension AppModel {
         return model
     }
 
+    // Xcode builds packages for release in every configuration but Debug, so the build that ArchipelTests
+    // and the UI tests use has no sample chats although it has DEBUG itself.
+    #if !UITESTS
     /// Like `preview()`, but the main worktree's Claude session is a chat showing `state`.
     static func chatPreview(_ state: ChatSession.PreviewState = .finished) -> AppModel {
         var workspace = PreviewFixtures.workspace
@@ -217,6 +220,7 @@ extension AppModel {
         model.showGitForPreview(PreviewFixtures.gitSummaries, pullRequests: PreviewFixtures.pullRequests)
         return model
     }
+    #endif
 
     /// Like `preview()`, over `PreviewFixtures.boundaryWorkspace`, with Worktree Boundaries on.
     static func boundaryPreview() -> AppModel {

@@ -168,6 +168,9 @@ public struct AgentCapabilities: Sendable {
     public var reportsContextInTerminal: Bool
     /// Hooks report subagents starting and stopping, so a turn is not over while they run.
     public var tracksSubagents: Bool
+    /// Can run on this Mac for a project on another machine, with tools that act over there; see
+    /// RemoteClaudeKit. The machine's settings say whether it does.
+    public var canWorkFromThisMac: Bool
     /// Example arguments shown in an empty preset field.
     public var presetPlaceholder: String
     /// Extra settings the app shows for this agent, in this order.
@@ -181,6 +184,7 @@ public struct AgentCapabilities: Sendable {
         usage: UsageReporting?,
         reportsContextInTerminal: Bool,
         tracksSubagents: Bool,
+        canWorkFromThisMac: Bool = false,
         presetPlaceholder: String,
         settingsSections: [AgentSettingsSection]
     ) {
@@ -191,6 +195,7 @@ public struct AgentCapabilities: Sendable {
         self.usage = usage
         self.reportsContextInTerminal = reportsContextInTerminal
         self.tracksSubagents = tracksSubagents
+        self.canWorkFromThisMac = canWorkFromThisMac
         self.presetPlaceholder = presetPlaceholder
         self.settingsSections = settingsSections
     }

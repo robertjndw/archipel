@@ -278,8 +278,10 @@ nonisolated struct PreviewRunWorkspace: RunWorkspace {
 extension OrchestratorStore.Entry {
     /// An entry for `run` whose sessions show `chats`, with an engine that never reaches an agent.
     static func preview(_ run: OrchestratorRun, chats: [UUID: ChatSession] = [:]) -> OrchestratorStore.Entry {
-        let runtime = ChatRunRuntime.preview()
+        let runtime = ChatRunRuntime(makeChat: { _, _, _ in nil })
+        #if !UITESTS
         for (id, chat) in chats { runtime.showPreviewChat(chat, for: id) }
+        #endif
         let store = RunStore(root: FileManager.default.temporaryDirectory.appending(path: "archipel-preview-runs", directoryHint: .isDirectory))
         let engine = RunEngine(run: run, runtime: runtime, workspace: PreviewRunWorkspace(), store: store)
         return OrchestratorStore.Entry(engine: engine, runtime: runtime)
@@ -291,6 +293,9 @@ extension AppModel {
     static func orchestratorPreview(_ state: OrchestratorRun.PreviewState) -> AppModel {
         typealias P = OrchestratorPreviews
         let model = AppModel.preview()
+        #if UITESTS
+        let chats: [UUID: ChatSession] = [:]
+        #else
         let chats: [UUID: ChatSession] = switch state {
         case .noGoal: [:]
         case .planning: [P.plannerSessionID: .preview(.streaming)]
@@ -298,6 +303,7 @@ extension AppModel {
         case .blocked, .checkFailed: [P.plannerSessionID: .preview(.finished), P.migrationSessionID: .preview(.finished)]
         default: [P.plannerSessionID: .preview(.finished), P.reviewSessionID: .preview(.finished)]
         }
+        #endif
         model.orchestrator.add(.preview(.preview(state), chats: chats), for: P.runID)
         return model
     }

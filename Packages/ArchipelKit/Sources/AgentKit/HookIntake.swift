@@ -81,6 +81,12 @@ public struct HookIntake: Sendable {
         lastReadings[id] = nil
     }
 
+    /// Its session was closed. The last reading stays: the agent can redraw once more on its way out,
+    /// and limits it only repeats must not count as news then.
+    public mutating func sessionClosed(_ id: UUID) {
+        hookedSessions.reset(id)
+    }
+
     /// What `message` changes, in the order the app has to apply it. `session` is nil when the
     /// session the message names no longer exists.
     public mutating func receive(

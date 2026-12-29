@@ -668,7 +668,11 @@ private struct HistorySearchField: NSViewRepresentable {
         coordinator.parent = self
         coordinator.field = field
         if field.stringValue != text { field.stringValue = text }
-        coordinator.offerUndo(canUndo)
+        if canUndo {
+            coordinator.undoOffer.offer(named: String(localized: "Delete Conversation"), in: field)
+        } else {
+            coordinator.undoOffer.withdraw()
+        }
         guard takeFocusRequest() else { return }
         // A step later: a field that was only just made is not in its window yet, and a command
         // palette that sent the request is still handing the keyboard back.
@@ -679,7 +683,7 @@ private struct HistorySearchField: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) {
-        coordinator.offerUndo(false)
+        coordinator.undoOffer.withdraw()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
@@ -692,29 +696,11 @@ private struct HistorySearchField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: HistorySearchField
         weak var field: NSTextField?
-        /// The undo manager the deletion was registered with, to take it off again.
-        private weak var registeredWith: UndoManager?
+        /// For the pending deletion.
+        private(set) lazy var undoOffer = FieldUndoOffer { [weak self] in self?.parent.undo() }
 
         init(_ parent: HistorySearchField) {
             self.parent = parent
-        }
-
-        /// Command-Z goes to the field editor, which hands it to the window's undo manager. The
-        /// pending deletion is put there for as long as it can be undone, on top of whatever the
-        /// user typed into the field before it, so Undo takes back the latest thing either way.
-        func offerUndo(_ isOffered: Bool) {
-            if isOffered {
-                guard registeredWith == nil, let manager = field?.window?.undoManager else { return }
-                manager.registerUndo(withTarget: self) { coordinator in
-                    coordinator.registeredWith = nil
-                    coordinator.parent.undo()
-                }
-                manager.setActionName(String(localized: "Delete Conversation"))
-                registeredWith = manager
-            } else if let manager = registeredWith {
-                manager.removeAllActions(withTarget: self)
-                registeredWith = nil
-            }
         }
 
         func controlTextDidChange(_ notification: Notification) {

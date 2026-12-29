@@ -141,7 +141,7 @@ extension AppModel {
                 return bringForward(id)
             }
             // Return would send what the user was typing along with the reply.
-            if halfTypedPrompts.contains(id), !PromptLine.isEmpty(screen: screen) {
+            if processStates[id]?.isPromptHalfTyped == true, !PromptLine.isEmpty(screen: screen) {
                 terminal.sendText(" " + message)
                 return bringForward(id)
             }
@@ -212,13 +212,13 @@ extension AppModel {
     /// Keeps track of whether a terminal's prompt holds something the user has not sent.
     func noteInput(_ input: TerminalInput, in id: Session.ID) {
         let holdsText = input == .text
-        guard holdsText != halfTypedPrompts.contains(id) else { return }
+        guard holdsText != (processStates[id]?.isPromptHalfTyped ?? false) else { return }
         // A key that answers the agent's menu leaves the prompt as it is. The status alone can't tell:
         // without hooks, the same key press has already marked the request as seen.
         guard activity(for: id).status != .needsAttention(.permission),
               terminals[id]?.readActiveScreenText().flatMap(ApprovalPrompt.trailingMenu) == nil
         else { return }
-        if holdsText { halfTypedPrompts.insert(id) } else { halfTypedPrompts.remove(id) }
+        processStates[id, default: SessionProcessState()].isPromptHalfTyped = holdsText
     }
 
     // MARK: Holding back while sharing

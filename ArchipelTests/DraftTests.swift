@@ -7,7 +7,14 @@ import Testing
 extension AppTests {
     struct DraftTests {
         private let id = PreviewFixtures.claudeSessionID
-        private let model = AppModel.chatPreview(.empty)
+        private let model: AppModel
+
+        init() {
+            var workspace = PreviewFixtures.workspace
+            workspace.updateSession(id: id) { $0.interface = .acp }
+            model = AppModel(preview: workspace)
+            nextChat()
+        }
 
         @Test func aRestartKeepsWhatWasTyped() throws {
             let file = URL(filePath: "/repo/a.swift")
@@ -37,8 +44,8 @@ extension AppTests {
         }
 
         /// `launchChat` would need an agent to start here.
-        private func nextChat() -> ChatSession {
-            let chat = ChatSession.preview(.empty)
+        @discardableResult private func nextChat() -> ChatSession {
+            let chat = ChatSession(previewAgentName: "Claude", phase: .ready)
             model.show(chat, for: id)
             return chat
         }

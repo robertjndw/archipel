@@ -317,6 +317,39 @@ struct HookServerTests {
         #expect(await collect(1, from: server).first?.event == .attentionRequested(.question, message: "Which layout?", isPartial: true))
     }
 
+    /// Every field a notification can name has to survive the cut, whichever tool asks.
+    @Test(arguments: ToolRequestSummary.detailKeys)
+    func oversizedRequestKeepsItsDetail(key: String) async throws {
+        let event = try await oversized([
+            "hook_event_name": "PermissionRequest", "tool_name": "Tool", "tool_input": [key: "detail", "content": String(repeating: "x", count: 600 << 10)],
+        ])
+        #expect(event == .attentionRequested(.permission, message: "Tool: detail"))
+    }
+
+    /// Without the id the result would count as finished while the command still runs.
+    @Test func oversizedToolResultKeepsTheTaskItStarted() async throws {
+        let event = try await oversized([
+            "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": ["command": "npm run build"],
+            "tool_response": ["backgroundTaskId": "b1", "stdout": String(repeating: "x", count: 600 << 10)],
+        ])
+        guard case .backgroundTaskStarted(let task, _)? = event else {
+            Issue.record("Expected a started task, got \(String(describing: event))")
+            return
+        }
+        #expect(task == BackgroundTask(id: "b1", command: "npm run build"))
+    }
+
+    private func oversized(_ payload: [String: Any]) async throws -> AgentEvent? {
+        let socket = shortSocketURL()
+        let server = HookServer(socketURL: socket)
+        try server.start()
+        defer { server.stop() }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        #expect(json.utf8.count > 512 << 10)
+        _ = try await runHook(environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": socket.path], stdin: json)
+        return await collect(1, from: server).first?.event
+    }
+
     @Test func oversizedOpenCodePermissionKeepsItsEventAndSession() async throws {
         let socket = shortSocketURL()
         let server = HookServer(socketURL: socket)

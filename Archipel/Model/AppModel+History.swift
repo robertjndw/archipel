@@ -511,7 +511,7 @@ extension AppModel {
             agentSessionID: entry.id,
             interface: interface,
             // It can only be resumed where the list came from.
-            runsOnThisMac: kind == .claude && worktree.path.isRemote ? keptHere : nil
+            runsOnThisMac: agent.capabilities.canWorkFromThisMac && worktree.path.isRemote ? keptHere : nil
         )
         let current = sessionID.flatMap { workspace.tab(showing: $0) }
         let pane = current.flatMap { workspace.pane(containingTab: $0.id) } ?? worktree.focusedPane

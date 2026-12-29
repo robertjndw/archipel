@@ -9,7 +9,7 @@ extension AppModel {
     /// stops showing "Codex 2". `prompt` is the text the user just submitted: it goes to this one
     /// request and is dropped with it, never saved or logged.
     func suggestTitle(for id: Session.ID, fromPrompt prompt: String) {
-        guard titleSuggestionRequests[id] == nil,
+        guard sessionStates[id]?.titleRequest == nil,
               let session = workspace.session(id: id), !session.hasOwnTitle,
               session.agent != .shell, session.script == nil,
               !session.agent.adapter.namesConversations,
@@ -17,15 +17,16 @@ extension AppModel {
               let suggester = suggester(for: .sessionTitles)
         else { return }
         // Kept after the answer, not only while in flight: a failed request is not retried on a
-        // later prompt, which would title the session after the middle of its conversation.
+        // later prompt, which would title the session after the middle of its conversation. Closing the
+        // session forgets it, so one that is reopened without a title may ask once more.
         let request = UUID()
-        titleSuggestionRequests[id] = request
+        sessionStates[id, default: SessionState()].titleRequest = request
         Task { [weak self] in
             guard let title = await suggester.sessionTitle(firstPrompt: prompt) else { return }
             // A different request means the session has started another conversation meanwhile.
             // Stored even when the agent has named the conversation: its title outranks this one,
             // and this one shows again should the agent's go away.
-            guard let self, titleSuggestionRequests[id] == request,
+            guard let self, sessionStates[id]?.titleRequest == request,
                   let session = workspace.session(id: id), !session.hasCustomTitle, session.suggestedTitle == nil
             else { return }
             mutate { $0.updateSession(id: id) { $0.suggestedTitle = title } }
@@ -34,7 +35,7 @@ extension AppModel {
 
     /// The chat's side of `suggestTitle(for:fromPrompt:)`, read when it reports a submitted prompt.
     func suggestTitle(for id: Session.ID, from chat: ChatSession) {
-        guard titleSuggestionRequests[id] == nil,
+        guard sessionStates[id]?.titleRequest == nil,
               let text = chat.transcript.items.reversed().lazy.compactMap({ item -> String? in
                   if case .userMessage(let message) = item { return message.text }
                   return nil
@@ -48,6 +49,6 @@ extension AppModel {
     /// on its way about the old one is dropped. The caller clears `suggestedTitle` itself, in the
     /// same change as the agent's title.
     func forgetTitleSuggestion(of id: Session.ID) {
-        titleSuggestionRequests[id] = nil
+        sessionStates[id]?.titleRequest = nil
     }
 }

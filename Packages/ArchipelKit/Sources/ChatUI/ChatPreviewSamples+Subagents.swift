@@ -1,3 +1,4 @@
+#if DEBUG
 import ACPKit
 import Foundation
 
@@ -142,3 +143,4 @@ extension ChatPreviewSamples {
         return transcript
     }
 }
+#endif

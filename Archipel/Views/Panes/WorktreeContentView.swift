@@ -700,7 +700,8 @@ private struct ExitedBar: View {
     }
 }
 
-#if DEBUG
+// The UI test build has no sample chats, see `AppModel.chatPreview`.
+#if DEBUG && !UITESTS
 // Previews have no terminal engine, so a session tab shows the spinner it shows while starting.
 
 #Preview("Session Starting") {

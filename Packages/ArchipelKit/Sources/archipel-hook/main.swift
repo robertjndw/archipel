@@ -148,6 +148,11 @@ func slimmed(_ payload: Any, rawSize: Int) -> Any {
         }
         if !slimInput.isEmpty { slim["tool_input"] = slimInput }
     }
+    // Says which background task a call started, next to all of the call's output.
+    if let response = object["tool_response"] as? [String: Any] {
+        let ids = ["backgroundTaskId", "taskId"].compactMap { key in (response[key] as? String).map { (key, String($0.prefix(256))) } }
+        if !ids.isEmpty { slim["tool_response"] = Dictionary(uniqueKeysWithValues: ids) }
+    }
     for key in ["running", "is_interrupt"] {
         if let flag = object[key] as? Bool { slim[key] = flag }
     }

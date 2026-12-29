@@ -70,7 +70,8 @@ struct ChatSessionContent: View, Equatable {
     }
 }
 
-#if DEBUG
+// The UI test build has no sample chats, see `AppModel.chatPreview`.
+#if DEBUG && !UITESTS
 #Preview("Finished") {
     ChatSessionContent(chat: .preview(.finished), sessionID: PreviewFixtures.claudeSessionID, tabID: UUID(), hasTerminalEngine: true, agentSymbolName: "claude.logo")
         .previewEnvironment(AppModel.chatPreview())

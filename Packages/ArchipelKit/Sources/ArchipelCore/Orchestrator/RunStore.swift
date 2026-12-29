@@ -89,17 +89,6 @@ public struct RunStore: Sendable {
         }
     }
 
-    /// Removes run folders the workspace no longer refers to, and returns the IDs it removed.
-    @discardableResult
-    public func removeOrphans(keeping ids: Set<UUID>) throws -> [UUID] {
-        var removed: [UUID] = []
-        for id in try storedRunIDs() where !ids.contains(id) {
-            try delete(id)
-            removed.append(id)
-        }
-        return removed
-    }
-
     // Moved rather than deleted: the next save would otherwise overwrite the user's only copy.
     private func quarantine(_ url: URL) throws -> URL {
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
