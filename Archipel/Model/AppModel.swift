@@ -157,9 +157,9 @@ final class AppModel {
     @ObservationIgnored var archiveNoticeExpiry: Task<Void, Never>?
     /// The one that is undoing or redoing right now. See AppModel+Undo.
     @ObservationIgnored weak var undoManagerAtWork: UndoManager?
-    /// The window a tab is being dragged in. Kept for the whole app, since every other window has to
-    /// refuse that tab: it belongs to its worktree, which is open in one window at a time.
-    var tabDragWindowID: WindowPlace.ID?
+    /// The tab being dragged. Kept for the whole app, since every window but its own has to refuse
+    /// it: it belongs to its worktree, which is open in one window at a time.
+    var tabDrag: TabDrag?
     /// Archived worktrees being deleted from the archive, which may not be restored meanwhile.
     var deletingArchivedWorktrees: Set<Worktree.ID> = []
     /// The last archive, restore or deletion from the archive, which the next one waits for.
@@ -2063,13 +2063,14 @@ final class AppModel {
     func splitRight(tab id: Tab.ID) {
         guard let worktree = workspace.worktree(containingTab: id), let pane = worktree.panes.first(where: { $0.tabs.contains { $0.id == id } }) else { return }
         guard canSplit(pane, in: worktree.id) else { return }
-        if pane.tabs.count > 1 { return split(tab: id) }
+        if pane.tabs.count > 1 { return split(tab: id, beside: pane.id, on: .right) }
         newSession(in: worktree.id, agent: defaultAgent, window: workspace.window(holding: worktree.id)?.id, splittingFrom: id)
     }
 
-    private func split(tab id: Tab.ID) {
+    /// Moves the tab into a new pane next to `pane`, which may be its own.
+    func split(tab id: Tab.ID, beside pane: Pane.ID, on side: PaneSide) {
         let before = workspace.placement(ofTab: id)
-        changingSelection { _ = $0.splitTab(id: id) }
+        changingSelection { _ = $0.splitTab(id: id, beside: pane, on: side) }
         registerMove(of: id, from: before, actionName: String(localized: "Split Pane"))
     }
 

@@ -37,7 +37,7 @@ struct TabDropTarget: ViewModifier {
             // to go away completely. It's an overlay so that removing it doesn't rebuild the tab
             // in the middle of its own drag. A tab from another window is no text to paste either.
             .overlay {
-                if model.tabDragWindowID == nil {
+                if model.tabDrag == nil {
                     Color.clear.onDrop(
                         of: TabDropDelegate.types,
                         delegate: TabDropDelegate(model: model, tab: tab, isTargeted: $isTargeted, springLoad: springLoad(_:))

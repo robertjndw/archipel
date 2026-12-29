@@ -603,11 +603,14 @@ public struct Workspace: Codable, Equatable, Sendable {
         edit(worktreeID) { $0.moveTab(id: id, toPane: paneID, at: index) }
     }
 
-    /// Moves the tab into a new pane right after its current one. Nil when it is the pane's only tab.
+    /// Moves the tab into a new pane next to `paneID`, which may be its own. The pane it leaves
+    /// closes when that was its only tab. Nil when the panes would look the same afterwards or are
+    /// of different worktrees.
     @discardableResult
-    public mutating func splitTab(id: Tab.ID) -> Pane.ID? {
-        guard let worktreeID = worktree(containingTab: id)?.id else { return nil }
-        return edit(worktreeID) { $0.splitTab(id: id) } ?? nil
+    public mutating func splitTab(id: Tab.ID, beside paneID: Pane.ID, on side: PaneSide) -> Pane.ID? {
+        guard let worktreeID = worktree(containingTab: id)?.id,
+              worktree(containingPane: paneID)?.id == worktreeID else { return nil }
+        return edit(worktreeID) { $0.splitTab(id: id, beside: paneID, on: side) } ?? nil
     }
 
     /// Adds the session in a new pane right after the one `tab` is in, for a pane whose only tab

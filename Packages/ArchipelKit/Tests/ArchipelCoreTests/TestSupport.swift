@@ -5,6 +5,15 @@ func makeSession(_ title: String = "s") -> Session {
     Session(title: title, agent: .claude, createdAt: Date(timeIntervalSince1970: 1_700_000_000))
 }
 
+extension Workspace {
+    /// Moves the tab into a new pane right after its own, as Split Right does.
+    @discardableResult
+    mutating func splitTab(id: Tab.ID) -> Pane.ID? {
+        guard let pane = worktree(containingTab: id)?.panes.first(where: { $0.tabs.contains { $0.id == id } }) else { return nil }
+        return splitTab(id: id, beside: pane.id, on: .right)
+    }
+}
+
 func makeWorktree(_ name: String = "w", isMain: Bool = false, branch: String? = nil, sessions: [Session] = []) -> Worktree {
     Worktree(path: URL(fileURLWithPath: "/tmp/\(name)"), branch: branch, isMain: isMain, sessions: sessions)
 }

@@ -31,6 +31,12 @@ nonisolated struct TabDragItem: Codable, Identifiable, Transferable {
     }
 }
 
+/// A tab drag that is under way.
+struct TabDrag: Equatable {
+    let window: WindowPlace.ID
+    let tab: ArchipelCore.Tab.ID?
+}
+
 /// Drag payload for islands in the switcher. Reordering alone wouldn't need one, but without
 /// a payload and a drop destination of its own the switcher's drags end up at the sidebar's
 /// folder drop, which rejects them.
