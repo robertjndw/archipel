@@ -44,8 +44,8 @@ are working, waiting for you or done.
 - Your agent configuration is left alone unless you
   [opt in to status for shell tabs](docs/agent-status.md).
 
-The [user guide](docs/guide.md) has the full list, including Smart Suggestions and the
-experimental Orchestrator.
+The [user guide](docs/guide.md) has the full list, including Smart Suggestions, the
+experimental Orchestrator and projects on remote machines.
 
 ## Install
 
@@ -79,7 +79,7 @@ You can also do this from a script:
 archipel worktree create fix/login --agent claude --prompt "Fix the login redirect"
 ```
 
-The command is ready in every session Archipel starts. See
+The command is ready in every session Archipel starts on this Mac. See
 [Command line](docs/guide.md#command-line) for using it in other terminals.
 
 ## Build from source
