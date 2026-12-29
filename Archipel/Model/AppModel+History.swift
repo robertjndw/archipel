@@ -110,7 +110,7 @@ extension AppModel {
     /// conversations.
     func canShowChatHistory(for sessionID: Session.ID) -> Bool {
         guard workspace.session(id: sessionID)?.effectiveInterface == .acp,
-              let chat = chats[sessionID], chat.canShowHistory, chat.canListSessions,
+              let chat = chat(of: sessionID), chat.canShowHistory, chat.canListSessions,
               let history = chatHistory(forSession: sessionID)
         else { return false }
         return history.isSupported
@@ -183,7 +183,7 @@ extension AppModel {
     /// not confirmed its id yet.
     private func openConversations(ofAgent agentID: String) -> Set<String> {
         var open = Set(workspace.allSessions.lazy.filter { $0.agent.rawValue == agentID }.compactMap(\.agentSessionID))
-        for (id, chat) in chats where workspace.session(id: id)?.agent.rawValue == agentID {
+        for (id, chat) in sessions(with: \.chat) where workspace.session(id: id)?.agent.rawValue == agentID {
             if let conversation = chat.agentSessionID { open.insert(conversation) }
         }
         return open
@@ -208,10 +208,10 @@ extension AppModel {
     /// A ready chat of the agent that can list conversations, the asking tab's own first. Its
     /// connection is open already, so asking it costs nothing.
     private func liveHistoryChat(for key: ChatHistories.Key, on machine: UUID?, preferring sessionID: Session.ID?) -> ChatSession? {
-        if let sessionID, let own = chats[sessionID], own.phase.isReady, own.canListSessions { return own }
-        return chats.first { id, chat in
-            chat.phase.isReady && chat.canListSessions && workspace.session(id: id)?.agent.rawValue == key.agentID && remoteSessions[id]?.machine == machine
-        }?.value
+        if let sessionID, let own = chat(of: sessionID), own.phase.isReady, own.canListSessions { return own }
+        return sessions(with: \.chat).first { id, chat in
+            chat.phase.isReady && chat.canListSessions && workspace.session(id: id)?.agent.rawValue == key.agentID && remote(of: id)?.machine == machine
+        }?.part
     }
 
     // MARK: Fetching
@@ -295,7 +295,7 @@ extension AppModel {
         let agentName = AgentKind(rawValue: key.agentID).adapter.displayName
         let history = entry.model
         guard history.hasMore, let cursor = entry.cursor else { return }
-        let isLive = chats.values.contains { $0 === cursor.chat } && cursor.chat.phase.isReady && cursor.chat.canListSessions
+        let isLive = sessions(with: \.chat).contains { $0.part === cursor.chat } && cursor.chat.phase.isReady && cursor.chat.canListSessions
         guard isLive else {
             entry.cursor = nil
             refreshHistory(for: key, in: worktree, trigger: .retry)
@@ -385,10 +385,10 @@ extension AppModel {
             return String(localized: "This conversation is used by a run.")
         }
         let machine = ChatFolder(key.path).machine
-        let live = chats.first { sessionID, chat in
-            remoteSessions[sessionID]?.machine == machine && chat.phase.isReady && chat.canDeleteSessions && chat.agentSessionID != id
+        let live = sessions(with: \.chat).first { sessionID, chat in
+            remote(of: sessionID)?.machine == machine && chat.phase.isReady && chat.canDeleteSessions && chat.agentSessionID != id
                 && workspace.session(id: sessionID)?.agent.rawValue == key.agentID
-        }?.value
+        }?.part
         do {
             if let live {
                 try await live.deleteSession(id: id)
@@ -474,9 +474,9 @@ extension AppModel {
             return
         }
         // A chat that has not confirmed its conversation yet is in no session record.
-        if let holder = chats.first(where: { id, chat in
+        if let holder = sessions(with: \.chat).first(where: { id, chat in
             chat.agentSessionID == entry.id && workspace.session(id: id)?.agent == kind
-        })?.key {
+        })?.id {
             changingSelection(in: window, keyboard: .wentToTab) { $0.selectSession(holder) }
             return
         }
@@ -489,7 +489,7 @@ extension AppModel {
         guard historyInterfaces(for: entry.id, agent: agent, keptHere: keptHere).contains(interface) else { return }
         let title = entry.hasTitle ? entry.title : nil
         if interface == .acp, let sessionID, workspace.session(id: sessionID)?.agent == kind,
-           let chat = chats[sessionID], chat.isBlankForHistory {
+           let chat = chat(of: sessionID), chat.isBlankForHistory {
             mutate {
                 $0.updateSession(id: sessionID) {
                     $0.agentSessionID = entry.id
@@ -533,7 +533,7 @@ extension WindowModel {
     /// a terminal included, has no such place, so the command palette lists every agent's.
     func showHistory() {
         if let id = focusedSessionID, app.canShowChatHistory(for: id) {
-            app.chats[id]?.showHistory()
+            app.chat(of: id)?.showHistory()
         } else {
             presentHistory()
         }

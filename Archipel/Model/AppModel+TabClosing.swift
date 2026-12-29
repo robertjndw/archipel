@@ -128,7 +128,7 @@ extension WindowModel {
 
     /// Try Again on a session that couldn't start.
     func startAgain(_ id: Session.ID) {
-        guard app.launchFailures[id] != nil, app.workspace.worktree(containing: id)?.path.isRemote == false else { return restartSession(id) }
+        guard app.launchFailure(of: id) != nil, app.workspace.worktree(containing: id)?.path.isRemote == false else { return restartSession(id) }
         Task { await app.startAgain(id) }
     }
 

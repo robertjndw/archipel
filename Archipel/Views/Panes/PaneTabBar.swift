@@ -470,7 +470,7 @@ private struct TabButton: View {
             let isChat = session?.effectiveInterface == .acp
             // Off, nothing is bounded, floors included; see `AppModel.boundary(of:in:)`.
             let isBounded = model.settings.worktreeBoundariesEnabled && !isRemote && session?.boundary == .worktreeOnly
-            let context = model.sessionContexts[id].map { ContextFormat.summary(of: $0, cache: model.promptCaches[id], at: .now) }
+            let context = model.context(of: id).map { ContextFormat.summary(of: $0, cache: model.promptCache(of: id), at: .now) }
             // A chat shows the conversation itself, so the tab only needs to say so where people
             // look for details: the tooltip under the title, not a badge that takes title room.
             let details = [

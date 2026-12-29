@@ -193,7 +193,7 @@ struct AppActions {
     /// The chat in the focused tab, which Find in the menu bar searches instead of sending the
     /// text finder actions up the responder chain.
     var focusedChat: ChatSession? {
-        window.focusedSessionID.flatMap { model.chats[$0] } ?? window.focusedRunChat
+        window.focusedSessionID.flatMap { model.chat(of: $0) } ?? window.focusedRunChat
     }
 
     /// Whether the window is the key window. False with Settings or a sheet in front.
@@ -264,8 +264,8 @@ struct AppActions {
             default: return nil
             }
         }
-        if model.chats[id] != nil { return .chat }
-        return model.terminals[id].map(ZoomTarget.terminal)
+        if model.chat(of: id) != nil { return .chat }
+        return model.terminal(of: id).map(ZoomTarget.terminal)
     }
 
     private func storedZoom(_ key: String) -> CGFloat {

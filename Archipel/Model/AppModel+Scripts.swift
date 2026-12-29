@@ -63,7 +63,7 @@ extension AppModel {
         // made, which may have been in a window other than the active one.
         let window = workspace.window(holding: worktreeID)?.id ?? activeWindowID
         if let existing = worktree.sessions.first(where: { $0.script == kind }) {
-            scriptSessions[existing.id] = run
+            ensureLive(existing.id).script = run
             if select { self.select(session: existing.id, in: window) }
             // No confirmation: running the script again is itself the request to stop the last run.
             restartSessionNow(existing.id)
@@ -73,7 +73,7 @@ extension AppModel {
         // A custom title, because the terminal title of a script is whatever the script prints there.
         let session = Session(title: kind.title, hasCustomTitle: true, agent: .shell, script: kind, boundary: SessionBoundaryFloor.current)
         // Registered before the session exists in the workspace, since selecting it starts it.
-        scriptSessions[session.id] = run
+        ensureLive(session.id).script = run
         guard select else {
             addSessionInBackground(session, to: worktreeID)
             return

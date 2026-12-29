@@ -220,7 +220,7 @@ extension AppModel {
             in: worktree,
             activities: activities,
             focusedSessionID: workspace.focusedSessionID(in: worktree.id),
-            isLive: { terminals[$0] != nil || chats[$0] != nil }
+            isLive: { terminal(of: $0) != nil || chat(of: $0) != nil }
         )
     }
 }
@@ -314,13 +314,13 @@ struct SessionPeekView: View {
 
     @ViewBuilder
     private func output(_ session: Session?, surface: PaneSurface) -> some View {
-        if let session, let terminal = model.terminals[session.id] {
+        if let session, let terminal = model.terminal(of: session.id) {
             PeekTail(foreground: surface.foreground) {
                 SessionPeek.tail(of: terminal.readVisibleText(), lines: Self.lineCount).joined(separator: "\n")
             }
             .id(session.id)
             .frame(height: 380)
-        } else if let session, let chat = model.chats[session.id], let text = chat.previewText {
+        } else if let session, let chat = model.chat(of: session.id), let text = chat.previewText {
             ChatPeekTail(text: SessionPeek.tail(of: text, lines: Self.lineCount).joined(separator: "\n"), foreground: surface.foreground)
                 .frame(height: 380)
         } else {
@@ -337,9 +337,9 @@ struct SessionPeekView: View {
                     systemImage: "terminal",
                     description: Text("This worktree has no sessions yet.")
                 )
-            } else if let failure = session.flatMap({ model.launchFailures[$0.id] }) {
+            } else if let failure = session.flatMap({ model.launchFailure(of: $0.id) }) {
                 ContentUnavailableView("Can't Start", systemImage: "exclamationmark.triangle", description: Text(failure))
-            } else if let session, model.chats[session.id] != nil {
+            } else if let session, model.chat(of: session.id) != nil {
                 ContentUnavailableView(
                     "No Messages Yet",
                     systemImage: "bubble.left.and.bubble.right",

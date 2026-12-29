@@ -172,22 +172,22 @@ extension AppModel {
             return
         }
         let pending = PendingReview(payload: payload, requestedAt: .now)
-        pendingReviews[sessionID] = pending
+        ensureLive(sessionID).pendingReview = pending
         // Selecting starts a session that hasn't been shown yet. Do it in the window that has the
         // worktree open, since that's where the user wrote the comments or read the pull request.
         let holder = workspace.worktree(containing: sessionID).flatMap { workspace.window(holding: $0.id) }
         select(session: sessionID, in: holder?.id ?? window ?? activeWindowID)
         deliverPendingReview(to: sessionID)
-        if pendingReviews[sessionID] != nil { scheduleReviewTimeout(for: sessionID, requestedAt: pending.requestedAt) }
+        if pendingReview(of: sessionID) != nil { scheduleReviewTimeout(for: sessionID, requestedAt: pending.requestedAt) }
     }
 
     /// Called whenever a session's status changes, which is when a waiting delivery may become possible.
     func sessionStatusChanged(_ id: Session.ID, from old: SessionStatus, to new: SessionStatus) {
-        if pendingReviews[id] != nil {
+        if pendingReview(of: id) != nil {
             // The settle time counts from when the agent reported ready, not from when its terminal was
             // created: Claude's hook fires seconds after launch, by which time a pause measured from the
             // launch would already be used up.
-            if old == .starting { processStates[id, default: SessionProcessState()].startedAt = .now }
+            if old == .starting { ensureLive(id).process.startedAt = .now }
             deliverPendingReview(to: id)
         }
         let endedWork = switch new {
@@ -202,20 +202,20 @@ extension AppModel {
     }
 
     func deliverPendingReview(to id: Session.ID) {
-        guard let pending = pendingReviews[id] else { return }
+        guard let pending = pendingReview(of: id) else { return }
         guard let session = workspace.session(id: id) else {
-            pendingReviews[id] = nil
+            live(id)?.pendingReview = nil
             return
         }
         let status = activity(for: id).status
         if case .exited = status {
-            pendingReviews[id] = nil
+            live(id)?.pendingReview = nil
             problem = pending.payload.stoppedProblem(session.displayTitle)
             return
         }
-        if let chat = chats[id] { return deliver(pending, to: chat, of: id) }
-        guard let terminal = terminals[id], status != .starting, status != .notStarted,
-              let startedAt = processStates[id]?.startedAt
+        if let chat = chat(of: id) { return deliver(pending, to: chat, of: id) }
+        guard let terminal = terminal(of: id), status != .starting, status != .notStarted,
+              let startedAt = live(id)?.process.startedAt
         else { return }
 
         let agent = effectiveAgent(for: session)
@@ -226,13 +226,13 @@ extension AppModel {
             Task { [weak self] in
                 try? await Task.sleep(for: wait)
                 // The terminal may have been restarted meanwhile; only the same process counts.
-                guard let self, self.terminals[id] === terminal else { return }
+                guard let self, self.terminal(of: id) === terminal else { return }
                 self.deliverPendingReview(to: id)
             }
             return
         }
 
-        pendingReviews[id] = nil
+        live(id)?.pendingReview = nil
         guard let text = text(of: pending.payload) else { return }
         // A hand-started Claude can exit or be suspended at any time, and the shell would then run
         // each line of the prompt as a command.
@@ -248,7 +248,7 @@ extension AppModel {
             return
         }
         terminal.sendText(text)
-        processStates[id, default: SessionProcessState()].isPromptHalfTyped = true
+        ensureLive(id).process.isPromptHalfTyped = true
         // Only pasted, not submitted: an Esc in the agent would lose them, so they stay restorable.
         if case .diffComments(let root) = pending.payload { reviewComments.markSent(in: root) }
         noteFeedbackDelivery(pending.payload, to: id)
@@ -258,7 +258,7 @@ extension AppModel {
     /// menu to land in. It goes into the draft rather than out, for the same reason it is not sent
     /// with Return in a terminal: the user should see the prompt before it is sent.
     private func deliver(_ pending: PendingReview, to chat: ChatSession, of id: Session.ID) {
-        pendingReviews[id] = nil
+        live(id)?.pendingReview = nil
         guard let prompt = text(of: pending.payload) else { return }
         chat.addToDraft(prompt)
         // Restorable for the same reason: a cleared composer would lose them.
@@ -288,8 +288,8 @@ extension AppModel {
     private func scheduleReviewTimeout(for id: Session.ID, requestedAt: ContinuousClock.Instant) {
         Task { [weak self] in
             try? await Task.sleep(until: requestedAt.advanced(by: Self.reviewDeliveryTimeout), clock: .continuous)
-            guard let self, let pending = self.pendingReviews[id], pending.requestedAt == requestedAt else { return }
-            self.pendingReviews[id] = nil
+            guard let self, let pending = self.pendingReview(of: id), pending.requestedAt == requestedAt else { return }
+            self.live(id)?.pendingReview = nil
             let title = self.workspace.session(id: id)?.displayTitle ?? String(localized: "The session")
             self.problem = pending.payload.notReadyProblem(title)
         }

@@ -19,7 +19,7 @@ extension AppTests {
                 Worktree(path: folder, branch: "main", isMain: true, sessions: [Session(id: id, title: "Claude", agent: .claude, remoteID: Self.remoteID)]),
             ])
             model = AppModel(preview: Workspace(islands: [Island(name: "Work", symbol: "briefcase", tint: .blue, projects: [project])]))
-            model.remoteSessions[id] = RemoteSessionState(machine: machine.id, stage: .shown)
+            model.ensureLive(id).process.remote = RemoteSessionState(machine: machine.id, stage: .shown)
             for event in [AgentEvent.launched, .sessionStarted, .promptSubmitted] { model.apply(event, to: id) }
         }
 

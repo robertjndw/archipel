@@ -55,9 +55,9 @@ extension AppModel {
     }
 
     private func updateTaskWatch(of id: Session.ID, _ change: (inout BackgroundTaskWatch) -> Void) {
-        var watch = processStates[id]?.backgroundTasks ?? BackgroundTaskWatch()
+        var watch = live(id)?.process.backgroundTasks ?? BackgroundTaskWatch()
         change(&watch)
-        processStates[id, default: SessionProcessState()].backgroundTasks = watch
+        ensureLive(id).process.backgroundTasks = watch
     }
 
     /// Records which tasks were started and when they were last listed.
@@ -67,14 +67,14 @@ extension AppModel {
         switch event {
         // A chat's turn comes without a list.
         case .turnFinished(_, _, nil) where !isHere:
-            processStates[id]?.backgroundTasks?.listedAt = .now
+            live(id)?.process.backgroundTasks?.listedAt = .now
         case .turnFinished(_, _, .some):
             updateTaskWatch(of: id) {
                 $0.listedAt = .now
                 $0.handled = []
             }
         case .launched, .sessionStarted, .agentLeft:
-            processStates[id]?.backgroundTasks?.started = []
+            live(id)?.process.backgroundTasks?.started = []
         case .subagentStarted(let subagent):
             guard isHere else { break }
             updateTaskWatch(of: id) { $0.started.insert(subagent) }
@@ -94,8 +94,8 @@ extension AppModel {
     /// still running, so the turn isn't announced as finished in between. The transcript is read
     /// synchronously because the notification would go out otherwise.
     func addingUnhandledEnds(to event: AgentEvent, of id: Session.ID) -> AgentEvent {
-        guard case .turnFinished(let message, let subagents, let tasks?) = event, chats[id] == nil,
-              let watch = processStates[id]?.backgroundTasks, !watch.started.isEmpty, let path = watch.transcriptPath,
+        guard case .turnFinished(let message, let subagents, let tasks?) = event, chat(of: id) == nil,
+              let watch = live(id)?.process.backgroundTasks, !watch.started.isEmpty, let path = watch.transcriptPath,
               let reader = effectiveAgent(for: id)?.adapter.transcriptReader
         else { return event }
         let listed = Set(tasks.map(\.id)).union(subagents ?? [])
@@ -117,7 +117,7 @@ extension AppModel {
     }
 
     func noteTranscript(_ path: String, for id: Session.ID) {
-        if processStates[id]?.backgroundTasks?.transcriptPath != path {
+        if live(id)?.process.backgroundTasks?.transcriptPath != path {
             updateTaskWatch(of: id) {
                 $0.transcriptPath = path
                 $0.lastLook = nil
@@ -137,7 +137,7 @@ extension AppModel {
                     return
                 }
                 await self.lookAtTasks(of: held)
-                let newest = held.compactMap { self.processStates[$0]?.backgroundTasks?.listedAt }.max() ?? .distantPast
+                let newest = held.compactMap { self.live($0)?.process.backgroundTasks?.listedAt }.max() ?? .distantPast
                 let isRecent = Date().timeIntervalSince(newest) < Self.taskLookSlowdown
                 try? await Task.sleep(for: isRecent ? Self.taskLookInterval : Self.slowTaskLookInterval)
             }
@@ -150,8 +150,8 @@ extension AppModel {
 
     /// No hook says where a chat's conversation is written.
     private func findTranscripts(ofChats ids: [Session.ID]) async {
-        for id in ids where processStates[id]?.backgroundTasks != nil && processStates[id]?.backgroundTasks?.transcriptPath == nil {
-            guard let conversation = chats[id]?.agentSessionID, let worktree = workspace.worktree(containing: id),
+        for id in ids where live(id)?.process.backgroundTasks != nil && live(id)?.process.backgroundTasks?.transcriptPath == nil {
+            guard let conversation = chat(of: id)?.agentSessionID, let worktree = workspace.worktree(containing: id),
                   let adapter = effectiveAgent(for: id)?.adapter,
                   let file = await conversationFile(conversation, of: adapter, in: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)))
             else { continue }
@@ -161,19 +161,19 @@ extension AppModel {
 
     /// See `SessionActivity.tasksToGiveUp`.
     private func giveUpTasks(ofRemote id: Session.ID) async {
-        guard let watch = processStates[id]?.backgroundTasks else { return }
+        guard let watch = live(id)?.process.backgroundTasks else { return }
         let now = Date()
         // A long gap means that this Mac was asleep, and the connection may only look alive.
         let wasAway = watch.checkedAt.map { now.timeIntervalSince($0) > Self.longestLookGap } ?? false
-        processStates[id]?.backgroundTasks?.checkedAt = now
-        if wasAway || !isHeard(id) { processStates[id]?.backgroundTasks?.unheardAt = now }
-        let quietSince = max(watch.listedAt, processStates[id]?.backgroundTasks?.unheardAt ?? .distantPast)
+        live(id)?.process.backgroundTasks?.checkedAt = now
+        if wasAway || !isHeard(id) { live(id)?.process.backgroundTasks?.unheardAt = now }
+        let quietSince = max(watch.listedAt, live(id)?.process.backgroundTasks?.unheardAt ?? .distantPast)
         let activity = activity(for: id)
         let (servers, ended) = await Task.detached(priority: .utility) { activity.tasksToGiveUp(quietSince: quietSince, now: now) }.value
-        guard self.activity(for: id) == activity, processStates[id]?.backgroundTasks?.listedAt == watch.listedAt else { return }
+        guard self.activity(for: id) == activity, live(id)?.process.backgroundTasks?.listedAt == watch.listedAt else { return }
         if !servers.isEmpty { apply(.backgroundTasksAreServers(servers), to: id) }
         guard !ended.isEmpty else { return }
-        if let chat = chats[id] {
+        if let chat = chat(of: id) {
             // It would list them again otherwise.
             chat.backgroundTasksEnded(ended.map { TaskEnd(id: $0, date: .now, wasStopped: true) })
         } else {
@@ -186,7 +186,7 @@ extension AppModel {
         let ids = held.filter { !goesOnWithoutThisMac($0) }
         await findTranscripts(ofChats: ids)
         let looks = ids.compactMap { id -> TaskLook? in
-            guard let watch = processStates[id]?.backgroundTasks else { return nil }
+            guard let watch = live(id)?.process.backgroundTasks else { return nil }
             return TaskLook(
                 id: id,
                 commands: activity(for: id).unsettledCommands.filter { $0.command.map(BackgroundServer.canServe) == true },
@@ -201,39 +201,39 @@ extension AppModel {
         let findings = await Task.detached(priority: .utility) { Self.findings(looks) }.value
         for look in looks {
             // Skip the result if a new list came in while this was running.
-            guard let finding = findings[look.id], processStates[look.id]?.backgroundTasks?.listedAt == look.listedAt,
+            guard let finding = findings[look.id], live(look.id)?.process.backgroundTasks?.listedAt == look.listedAt,
                   activity(for: look.id).status == .finished
             else { continue }
             let now = Date()
-            let known = processStates[look.id]?.backgroundTasks?.serving ?? [:]
-            processStates[look.id]?.backgroundTasks?.serving = Dictionary(uniqueKeysWithValues: finding.serving.map { ($0, known[$0] ?? now) })
+            let known = live(look.id)?.process.backgroundTasks?.serving ?? [:]
+            live(look.id)?.process.backgroundTasks?.serving = Dictionary(uniqueKeysWithValues: finding.serving.map { ($0, known[$0] ?? now) })
             let servers = Set(look.commands.filter { task in
                 guard finding.serving.contains(task.id), let since = known[task.id], let command = task.command else { return false }
                 return BackgroundServer.isServer(command: command, openFor: now.timeIntervalSince(since))
             }.map(\.id))
-            processStates[look.id]?.backgroundTasks?.lastLook = finding.lastLook
+            live(look.id)?.process.backgroundTasks?.lastLook = finding.lastLook
             if !servers.isEmpty { apply(.backgroundTasksAreServers(servers), to: look.id) }
             let ended = finding.lastLook?.ended ?? []
-            if let chat = chats[look.id] {
+            if let chat = chat(of: look.id) {
                 chat.backgroundTasksEnded(ended)
                 continue
             }
-            let over = Set(ended.filter { $0.isOver(at: now) }).subtracting(processStates[look.id]?.backgroundTasks?.handled ?? [])
+            let over = Set(ended.filter { $0.isOver(at: now) }).subtracting(live(look.id)?.process.backgroundTasks?.handled ?? [])
             guard !over.isEmpty else { continue }
-            processStates[look.id]?.backgroundTasks?.handled.formUnion(over)
+            live(look.id)?.process.backgroundTasks?.handled.formUnion(over)
             apply(.backgroundTasksEnded(Set(over.map(\.id))), to: look.id)
         }
     }
 
     /// The agent's own processes. The commands it starts are their children.
     private func agentProcesses(of id: Session.ID) -> Set<Int32> {
-        if let chat = chats[id] {
+        if let chat = chat(of: id) {
             // Claude runs as a child of the adapter, in the same process group.
             guard let adapter = chat.agentProcessID else { return [] }
             return [adapter]
         }
-        if let process = runtimeAgents[id]?.agent?.process { return [process.pid] }
-        return terminals[id]?.foregroundProcessID.map { [$0] } ?? []
+        if let process = runtimeAgent(of: id)?.agent?.process { return [process.pid] }
+        return terminal(of: id)?.foregroundProcessID.map { [$0] } ?? []
     }
 
     nonisolated private static func findings(_ looks: [TaskLook]) -> [Session.ID: TaskFinding] {

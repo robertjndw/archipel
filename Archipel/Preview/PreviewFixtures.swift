@@ -192,8 +192,8 @@ extension AppModel {
         let model = AppModel(preview: PreviewFixtures.workspace, activities: PreviewFixtures.activities)
         model.showGitForPreview(PreviewFixtures.gitSummaries, pullRequests: PreviewFixtures.pullRequests)
         model.usage = PreviewFixtures.usage
-        model.sessionContexts = PreviewFixtures.sessionContexts
-        model.promptCaches = PreviewFixtures.promptCaches
+        for (id, context) in PreviewFixtures.sessionContexts { model.ensureLive(id).context = context }
+        for (id, cache) in PreviewFixtures.promptCaches { model.ensureLive(id).promptCache = cache }
         return model
     }
 
@@ -216,7 +216,7 @@ extension AppModel {
         var workspace = PreviewFixtures.workspace
         workspace.updateSession(id: PreviewFixtures.claudeSessionID) { $0.interface = .acp }
         let model = AppModel(preview: workspace, activities: PreviewFixtures.activities)
-        model.chats[PreviewFixtures.claudeSessionID] = .preview(state)
+        model.ensureLive(PreviewFixtures.claudeSessionID).process.chat = .preview(state)
         model.showGitForPreview(PreviewFixtures.gitSummaries, pullRequests: PreviewFixtures.pullRequests)
         return model
     }
@@ -227,7 +227,7 @@ extension AppModel {
         let model = AppModel(preview: PreviewFixtures.boundaryWorkspace, activities: PreviewFixtures.activities)
         model.settings.worktreeBoundariesEnabled = true
         model.showGitForPreview(PreviewFixtures.gitSummaries, pullRequests: PreviewFixtures.pullRequests)
-        model.sessionContexts = PreviewFixtures.sessionContexts
+        for (id, context) in PreviewFixtures.sessionContexts { model.ensureLive(id).context = context }
         return model
     }
 

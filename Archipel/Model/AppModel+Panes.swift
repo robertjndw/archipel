@@ -51,7 +51,7 @@ extension WindowModel {
                 guard terminal.view.window === window else { return false }
                 terminal.focus()
             } else {
-                app.chats[id]?.requestComposerFocus()
+                app.chat(of: id)?.requestComposerFocus()
             }
         case .orchestrator:
             if let chat = focusedRunChat {
@@ -72,7 +72,7 @@ extension WindowModel {
 
     /// The terminal the focused tab shows, which for a chat is the one it signs in with.
     private var focusedTerminal: TerminalSession? {
-        focusedSessionID.flatMap { app.signIns[$0]?.terminal ?? app.terminals[$0] }
+        focusedSessionID.flatMap { app.signIn(of: $0)?.terminal ?? app.terminal(of: $0) }
     }
 
     /// Called after the focused tab or pane may have changed. `tab` is the one that had the focus before.
@@ -177,7 +177,7 @@ extension WindowModel {
     /// the keyboard.
     func stepTerminalSearch(forward: Bool) -> Bool {
         guard let window = nsWindow, NSApp.keyWindow === window, let id = focusedSessionID,
-              let search = app.terminals[id]?.search, search.isActive
+              let search = app.terminal(of: id)?.search, search.isActive
         else { return false }
         if forward { search.next() } else { search.previous() }
         return true

@@ -392,7 +392,7 @@ extension AppModel {
     func endSessions(of worktree: Worktree, by leave: () -> Void) async {
         // Closing a terminal only hangs up its pty. The program in the foreground is the one that
         // may still be writing, so it is waited for, briefly.
-        let processes = worktree.sessions.compactMap { terminals[$0.id]?.foregroundProcessID }
+        let processes = worktree.sessions.compactMap { terminal(of: $0.id)?.foregroundProcessID }
         leave()
         // Taken right away: a closed chat drops its entry by itself once its agent is gone.
         let chatStops = worktree.sessions.compactMap { stoppingChats[$0.id] }

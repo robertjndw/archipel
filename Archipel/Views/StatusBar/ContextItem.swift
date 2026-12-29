@@ -18,9 +18,9 @@ struct ContextItem: View {
         let settings = model.settings
         if let id = window.focusedSessionID {
             let modelName = showsModel ? model.modelName(for: id) : nil
-            let context = showsContext ? model.sessionContexts[id] : nil
+            let context = showsContext ? model.context(of: id) : nil
             // While Claude works every request refreshes the cache anyway, so a countdown is noise.
-            let cache = model.activity(for: id).isBusy ? nil : model.promptCaches[id]
+            let cache = model.activity(for: id).isBusy ? nil : model.promptCache(of: id)
             if modelName != nil || context != nil {
                 Button {
                     showsDetails.toggle()
@@ -235,10 +235,10 @@ struct ContextDetails: View {
 
     var body: some View {
         // Read live, so the popover keeps up with a turn that ends while it is open.
-        let context = model.sessionContexts[sessionID]
+        let context = model.context(of: sessionID)
         let modelName = model.modelName(for: sessionID)
         if context != nil || modelName != nil {
-            let cache = model.promptCaches[sessionID]
+            let cache = model.promptCache(of: sessionID)
             let isWorking = model.activity(for: sessionID).isBusy
             TimelineView(.explicit(cache.map { [$0.expiresAt] } ?? [])) { timeline in
                 VStack(alignment: .leading, spacing: 14) {

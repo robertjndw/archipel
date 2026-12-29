@@ -27,11 +27,11 @@ extension AppModel {
         SidebarTips.chatOpened()
         // Launched only once there is a machine to launch on, or a chat that waits for one counts as working.
         forgetActivity(of: id)
-        remoteSessions[id] = RemoteSessionState(machine: machine.id, isChat: true)
+        ensureLive(id).process.remote = RemoteSessionState(machine: machine.id, isChat: true)
         remoteMachines.connect(machine, asking: false)
         Task { [self] in
             await waitForStoppingChat(of: id)
-            guard launch == sessionStates[id]?.launchGeneration, chats[id] == nil, terminals[id] == nil, let session = workspace.session(id: id) else { return }
+            guard launch == live(id)?.launchGeneration, chat(of: id) == nil, terminal(of: id) == nil, let session = workspace.session(id: id) else { return }
             var configuration = chatOpener.configuration(
                 for: .conversation(
                     folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)), resuming: session.agentSessionID, mcpServers: { [] }
@@ -53,11 +53,11 @@ extension AppModel {
             RemoteChatAgent(chat: id, on: remote, journals: remoteChatsDirectory).configure(&configuration)
             let chat = ChatSession(configuration: configuration)
             chat.onEvent = { [weak self, weak chat] event in
-                guard let self, let chat, chats[id] === chat else { return }
+                guard let self, let chat, self.chat(of: id) === chat else { return }
                 receive(event, for: id)
                 if case .agent = event { lookSoon(afterReportOf: id) }
             }
-            chats[id] = chat
+            ensureLive(id).process.chat = chat
             unsentPrompts.give(to: chat, of: id)
             deliverPendingReview(to: id)
             await chat.start()
@@ -66,7 +66,7 @@ extension AppModel {
 
     /// Not for an agent that replaces one of the same chat, whose turn may be what brought this about.
     private func chatLaunches(_ id: Session.ID) {
-        if chats[id] != nil, activity(for: id).status == .notStarted { apply(.launched, to: id) }
+        if chat(of: id) != nil, activity(for: id).status == .notStarted { apply(.launched, to: id) }
     }
 
     func remoteChatLauncher(for adapter: any AgentAdapter, on machine: Machine) -> RemoteChatLauncher? {
@@ -177,9 +177,9 @@ extension AppModel {
                 guard !Task.isCancelled else { return shown.detach() }
                 relay.show(shown)
             } catch {
-                guard !Task.isCancelled, let self, signIns[id]?.terminal === terminal else { return }
+                guard !Task.isCancelled, let self, signIn(of: id)?.terminal === terminal else { return }
                 endSignIn(of: id)
-                chats[id]?.showHostNotice(String(localized: "Couldn't open a terminal to sign in. \(error.localizedDescription)"))
+                chat(of: id)?.showHostNotice(String(localized: "Couldn't open a terminal to sign in. \(error.localizedDescription)"))
             }
         }
         return (terminal, RemoteSignIn(machine: machine.id, session: request.id, relay: relay, task: task))

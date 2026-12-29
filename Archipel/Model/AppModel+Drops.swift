@@ -22,32 +22,32 @@ extension AppModel {
     /// not ended. A chat still starting keeps what it is given for its first prompt.
     func dropTargetSession(of tab: ArchipelCore.Tab) -> Session.ID? {
         guard case .session(let id) = tab.content else { return nil }
-        if let chat = chats[id] {
+        if let chat = chat(of: id) {
             if case .ended = chat.phase { return nil }
             return id
         }
-        guard let terminal = terminals[id], !terminal.hasExited else { return nil }
+        guard let terminal = terminal(of: id), !terminal.hasExited else { return nil }
         return id
     }
 
     /// Brings the tab forward first so the paste happens where the user is looking.
     func pasteFiles(_ urls: [URL], intoSessionOf tab: Tab.ID) {
         guard !urls.isEmpty, let session = showDropTarget(of: tab) else { return }
-        if let chat = chats[session] {
+        if let chat = chat(of: session) {
             chat.addAttachments(urls)
         } else {
-            terminals[session]?.pasteFileURLs(urls)
+            terminal(of: session)?.pasteFileURLs(urls)
         }
     }
 
     func pasteText(_ text: String, intoSessionOf tab: Tab.ID) {
         guard !text.isEmpty, !isInternalDragPayload(text), let session = showDropTarget(of: tab) else { return }
-        if let chat = chats[session] {
+        if let chat = chat(of: session) {
             // So the dropped text does not run into the last word typed.
             let separator = chat.draft.isEmpty || chat.draft.last?.isWhitespace == true ? "" : " "
             chat.draft += separator + text
         } else {
-            terminals[session]?.paste(text)
+            terminal(of: session)?.paste(text)
         }
     }
 
