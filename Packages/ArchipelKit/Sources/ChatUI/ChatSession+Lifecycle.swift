@@ -526,7 +526,13 @@ extension ChatSession {
     /// Also after `shutDown()`, which may still be giving the agent time to exit, and for agents a
     /// retry or a cancelled start left exiting: those are signalled again, since nothing else
     /// would end them once the app is gone.
-    public func terminateNow() {
+    ///
+    /// `isComposerKept` says that the caller has what is in the composer and gives it to the next chat,
+    /// which then leaves out what the journal knows of it.
+    public func terminateNow(isComposerKept: Bool = false) {
+        // Before the agent is let go of, which closes the journal. While a recording is folded, the
+        // composer doesn't have what that returns to it yet.
+        if isComposerKept, !isShuttingDown, past == nil { journal?.setNote(Data(), for: Self.composerKey) }
         agentProcesses.terminate(owner: agentProcessOwner)
         guard !isShuttingDown else { return }
         isShuttingDown = true

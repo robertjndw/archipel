@@ -36,6 +36,35 @@ struct UnsentPromptsTests {
         await next.session.shutDown()
     }
 
+    /// A quit can be cancelled after it was asked what there is.
+    @Test func lookingChangesNothing() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        try await harness.send("Go")
+        harness.session.draft = "First"
+        harness.session.attachments = [file]
+        #expect(harness.session.send())
+        harness.session.draft = "Half typed"
+        harness.session.attachments = [file, otherFile]
+
+        let prompts = UnsentPrompts([id: UnsentPrompt(text: "Before")])
+        #expect(prompts.all(with: [(id, harness.session)]) == [
+            id: UnsentPrompt(text: "Before\n\nFirst\n\nHalf typed", attachments: [file, otherFile]),
+        ])
+        #expect(harness.session.queuedPrompts.map(\.text) == ["First"])
+        #expect(harness.session.draft == "Half typed")
+        #expect(harness.session.isTurnRunning)
+        await harness.session.shutDown()
+    }
+
+    @Test func aPromptThatWasSentIsNotKept() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        try await harness.send("Go")
+        #expect(UnsentPrompts().all(with: [(id, harness.session)]).isEmpty)
+        await harness.session.shutDown()
+    }
+
     @Test func aCrashDoesNotLoseTheQueue() async throws {
         let harness = ChatHarness()
         try await harness.start()
@@ -58,6 +87,7 @@ struct UnsentPromptsTests {
         let promptID = try await harness.send("Refused")
         try harness.agent().failPrompt(promptID, code: JSONRPCError.authenticationRequired, message: "Authentication required")
         try await waitUntil("it asks for a sign-in") { harness.session.phase.failure != nil }
+        #expect(UnsentPrompts().all(with: [(id, harness.session)]) == [id: UnsentPrompt(text: "Refused")])
 
         var prompts = UnsentPrompts()
         prompts.take(from: harness.session, of: id)

@@ -135,6 +135,8 @@ public final class ChatSession {
     /// one that did not can say so instead of silently asking again.
     @ObservationIgnored var isCheckingSignIn = false
     @ObservationIgnored var pendingRetry: PendingRetry?
+    /// The journal with the refusal of the prompt in `pendingRetry`. The next agent's knows nothing of it.
+    @ObservationIgnored var refusalJournal: ACPJournal?
     /// The prompt of the running turn, kept so a sign-in can resend it.
     @ObservationIgnored var runningPrompt: RunningPrompt?
     /// Counts turns, so work for one turn can tell when a later one replaced it.

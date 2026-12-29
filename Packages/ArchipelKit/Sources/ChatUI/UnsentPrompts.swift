@@ -2,7 +2,7 @@ import ArchipelCore
 import Foundation
 
 /// What a chat's composer held and never sent.
-public struct UnsentPrompt: Equatable, Sendable {
+public struct UnsentPrompt: Equatable, Codable, Sendable {
     public var text: String
     public var attachments: [URL]
 
@@ -12,22 +12,39 @@ public struct UnsentPrompt: Equatable, Sendable {
     }
 
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
+
+    /// Adds what was written after it.
+    mutating func append(_ other: UnsentPrompt) {
+        text = [text, other.text].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
+        attachments += other.attachments.filter { !attachments.contains($0) }
+    }
 }
 
 /// Unsent prompts of sessions that have no chat right now: one that restarts, runs as a terminal, or
 /// went with a closed tab or an archive and may come back. By session, since each of these ends in a
-/// new `ChatSession`. In memory only.
+/// new `ChatSession`. `UnsentPromptStore` keeps them while the app is closed.
 @MainActor
 public struct UnsentPrompts {
     private var prompts: [Session.ID: UnsentPrompt] = [:]
 
-    public init() {}
+    public init(_ prompts: [Session.ID: UnsentPrompt] = [:]) {
+        self.prompts = prompts
+    }
 
     /// Call before the chat is shut down. `keepingQueue` is for one whose agent goes on without it
     /// and still gets what is queued.
     public mutating func take(from chat: ChatSession, of id: Session.ID, keepingQueue: Bool = false) {
         guard let prompt = chat.takeUnsentPrompt(keepingQueue: keepingQueue) else { return }
         add(prompt, to: id)
+    }
+
+    /// Everything there is, with what `chats` hold now, which they keep. For the next run of the app.
+    public func all(with chats: [(id: Session.ID, chat: ChatSession)]) -> [Session.ID: UnsentPrompt] {
+        var all = self
+        for (id, chat) in chats {
+            if let prompt = chat.unsentPrompt { all.add(prompt, to: id) }
+        }
+        return all.prompts
     }
 
     /// Puts what is kept for the session into the composer of its chat.
@@ -44,10 +61,6 @@ public struct UnsentPrompts {
     }
 
     private mutating func add(_ prompt: UnsentPrompt, to id: Session.ID) {
-        guard let kept = prompts[id] else { return prompts[id] = prompt }
-        prompts[id] = UnsentPrompt(
-            text: [kept.text, prompt.text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
-            attachments: kept.attachments + prompt.attachments.filter { !kept.attachments.contains($0) }
-        )
+        prompts[id, default: UnsentPrompt(text: "")].append(prompt)
     }
 }

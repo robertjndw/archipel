@@ -488,8 +488,8 @@ final class RemoteChatRig {
         }
 
         /// What the app does when the user quits it.
-        func quit() {
-            session.terminateNow()
+        func quit(isComposerKept: Bool = false) {
+            session.terminateNow(isComposerKept: isComposerKept)
             processes.terminateAll()
             machine.disconnect()
         }

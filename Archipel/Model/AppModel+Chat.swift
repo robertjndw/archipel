@@ -125,6 +125,38 @@ extension AppModel {
         unsentPrompts.give(to: chat, of: id)
     }
 
+    /// Only kept for the chats and runs it belongs to. None of it is sent.
+    func restoreUnsentText() {
+        unsentPrompts = UnsentPrompts(unsentPromptStore.loaded.prompts)
+        orchestrator.keptGoals = unsentPromptStore.loaded.goals
+    }
+
+    /// Writes what was typed and never sent. The chats and runs keep it too.
+    func saveUnsentText() {
+        if canSave { unsentPromptStore.save(unsentText) }
+    }
+
+    /// The same for a quit. True only when it is on disk now.
+    @discardableResult
+    func saveUnsentTextNow() -> Bool {
+        canSave && unsentPromptStore.saveNow(unsentText)
+    }
+
+    private var unsentText: UnsentPromptStore.Contents {
+        var contents = UnsentPromptStore.Contents(
+            prompts: unsentPrompts.all(with: sessions(with: \.chat).map { ($0.id, $0.part) }),
+            goals: orchestrator.unsentGoals
+        )
+        // A closed tab can't come back after a quit, but a damaged workspace that was set aside can.
+        if !store.hasRecentBackup() {
+            let sessions = workspace.allSessionIDs.union(workspace.allArchivedWorktrees.flatMap(\.sessions).map(\.id))
+            let runs = workspace.allOrchestratorRunIDs.union(workspace.archivedOrchestratorRunIDs)
+            contents.prompts = contents.prompts.filter { sessions.contains($0.key) }
+            contents.goals = contents.goals.filter { runs.contains($0.key) }
+        }
+        return contents
+    }
+
     /// `launch` wrapped for `owner`'s boundary, unchanged when it has full access by now. Throws,
     /// failing the chat's launch, rather than return it unbounded otherwise. For a session's chat
     /// and a run's alike.

@@ -21,7 +21,7 @@ extension ChatSession {
         /// The user stopped the turn, and that never got on its way.
         var hasUnsentStop = false
         /// The queue a stopped or failed turn gave back to the composer. Where that text went after
-        /// that is not recorded, but the next prompt most likely has it.
+        /// that is not recorded, but the next prompt most likely has it, or whoever kept the composer.
         var returned: [QueuedPrompt] = []
         /// Of a reply without a prompt that the owner may not have heard the end of.
         var followUp = FollowUp()
@@ -78,7 +78,7 @@ extension ChatSession {
         startReading(client, into: inbox)
         await waitForPastEnd()
         guard isCurrent(launchID) else { return .done }
-        // The composer may have come along from the chat before this one, with that text in it.
+        // After a crash the composer can have come along without a note that it did.
         past?.returned.removeAll { !$0.text.isEmpty && draft.contains($0.text) }
         guard let past, past.isUsable else { return stopContinuing(restoring: existingID) }
         resumeWork(after: past, restoring: existingID)
@@ -362,6 +362,9 @@ extension ChatSession {
         case .note(Self.replyKey, _):
             break
 
+        case .note(Self.composerKey, _):
+            past?.returned = []
+
         case let .note(key, data):
             guard let data else {
                 queuedPrompts.removeAll { $0.id.uuidString == key }
@@ -442,6 +445,8 @@ extension ChatSession {
     static let stopKey = "stop"
     /// The key of the note with the id of the last prompt that got where the agent runs.
     private static let deliveredKey = "delivered"
+    /// The key of the note that the composer's text was kept when the app let go of the chat.
+    static let composerKey = "composer"
     /// The key of the note with the `ReplyState`.
     static let replyKey = "reply"
 

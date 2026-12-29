@@ -211,6 +211,8 @@ final class AppModel {
     /// confirmation when it goes up.
     var feedbackDeliveries: [Worktree.ID: Int] = [:]
     @ObservationIgnored var unsentPrompts = UnsentPrompts()
+    /// Keeps them, and what the chats hold, while the app is closed. See `saveUnsentText()`.
+    let unsentPromptStore: UnsentPromptStore
     /// The last issue list of each project. Add Worktree shows it right away, so the rows don't
     /// jump when the fresh list arrives.
     @ObservationIgnored var lastIssues: [Project.ID: [Issue]] = [:]
@@ -346,6 +348,7 @@ final class AppModel {
         // A file of its own next to the workspace: comments are no part of its schema, and a damaged
         // comments file must never be a reason to quarantine the workspace.
         reviewComments = ReviewCommentStore(fileURL: support.appending(path: "review-comments.json"))
+        unsentPromptStore = UnsentPromptStore(fileURL: support.appending(path: "unsent-prompts.json"))
         hookServer = HookServer(socketURL: support.appending(path: "hook.sock"))
         notifier = AttentionNotifier(center: .current())
         hookExecutableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-hook")
@@ -435,6 +438,7 @@ final class AppModel {
             }
         }
         refreshAttention()
+        restoreUnsentText()
         removeStaleClaudeSessions()
         // Never the newest version, so it need not be done before a chat starts one.
         if let installer = chatAgents?.installer {
@@ -511,6 +515,7 @@ final class AppModel {
         commandLineExecutableURL = scratch.appending(path: "archipel-cli")
         commandLineLink = nil
         reviewComments = ReviewCommentStore()
+        unsentPromptStore = UnsentPromptStore(fileURL: folder?.appending(path: "unsent-prompts.json"))
         terminalApp = nil
         chatAgents = nil
         loginPATH = Task { "/usr/bin:/bin" }
@@ -540,6 +545,7 @@ final class AppModel {
         windowModels = workspace.windows.map { WindowModel(id: $0.id, app: self) }
         for (id, failure) in launchFailures { ensureLive(id).process.launchFailure = failure }
         refreshAttention()
+        restoreUnsentText()
     }
     #endif
 
@@ -889,6 +895,8 @@ final class AppModel {
         guard isAppActive else { return }
         isAppActive = false
         terminalApp?.setAppFocused(false)
+        // For a crash. Nothing writes while the user types.
+        saveUnsentText()
         if !isMainWindowVisible { stopGitStatusTimer() }
     }
 
@@ -3052,6 +3060,8 @@ final class AppModel {
         liveActivity.endBeforeQuitting()
         saveNow()
         reviewComments.saveNow()
+        // While the chats still have it.
+        let isTextKept = saveUnsentTextNow()
         hookServer.stop()
         controlServer?.stop()
         boundedControlServer?.stop()
@@ -3060,7 +3070,7 @@ final class AppModel {
         endClaudesHere()
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
         // terminal's process, nothing else would end a chat's agent when the app goes.
-        for (_, chat) in sessions(with: \.chat) { chat.terminateNow() }
+        for (_, chat) in sessions(with: \.chat) { chat.terminateNow(isComposerKept: isTextKept) }
         orchestrator.terminateAll()
         modelCatalogs.terminateAll()
         agentSuggestions.oneShots.terminateAll()

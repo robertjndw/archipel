@@ -93,6 +93,22 @@ extension ChatSession {
         return prompt.isEmpty ? nil : prompt
     }
 
+    /// What the next run of the app should put into the composer, should it end now. In the order of
+    /// `takeUnsentPrompt`, but changes nothing, since a quit can still be cancelled.
+    ///
+    /// What is in a journal is left out: the next run goes on with that.
+    var unsentPrompt: UnsentPrompt? {
+        var prompt = UnsentPrompt(text: "")
+        if case let .prompt(_, source?) = pendingRetry, refusalJournal?.isInPlace != true {
+            prompt.append(UnsentPrompt(text: source.text, attachments: source.attachments))
+        }
+        if journal?.isInPlace != true {
+            for queued in queuedPrompts { prompt.append(UnsentPrompt(text: queued.text, attachments: queued.attachments)) }
+        }
+        prompt.append(UnsentPrompt(text: draft, attachments: attachments))
+        return prompt.isEmpty ? nil : prompt
+    }
+
     /// A prompt as the transcript shows it. It names the files; it never needs their data.
     func bubble(for prompt: QueuedPrompt) -> [ContentBlock] {
         let folder = configuration?.folder ?? ChatFolder("/")

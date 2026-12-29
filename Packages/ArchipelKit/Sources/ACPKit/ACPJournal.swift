@@ -140,6 +140,9 @@ public final class ACPJournal: Sendable {
         }
     }
 
+    /// Whether the next run would find this one.
+    public var isInPlace: Bool { state.withLock { isInPlace($0) } }
+
     /// Whether the file at `url` is still ours. The next agent of the same chat may have started its
     /// journal there while this one was being ended.
     private func isInPlace(_ state: State) -> Bool {
