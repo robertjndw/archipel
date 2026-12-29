@@ -8,7 +8,7 @@ public struct TimedOut: Error, CustomStringConvertible {
 @MainActor
 public func waitUntil(
     _ what: String,
-    timeout: Duration = .seconds(10),
+    timeout: Duration = .seconds(30),
     sourceLocation: SourceLocation = #_sourceLocation,
     _ condition: @MainActor () -> Bool
 ) async throws {

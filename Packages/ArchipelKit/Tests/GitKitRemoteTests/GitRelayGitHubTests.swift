@@ -106,13 +106,13 @@ import TestSupport
     /// The sheet that lists issues can only offer to approve the address when it knows that this is why.
     @Test func issuesSayWhichAddressWaitsForAnAnswer() async throws {
         let world = try await RelayWorld()
-        GitClient.relay(through: world.relay)
-        defer { GitClient.relay(through: nil) }
         let source = GitHubIssueSource(executable: URL(filePath: "/usr/bin/false"), searchPATH: "/usr/bin:/bin")
         world.relay.revoke(try world.approval(world.address))
         let expected = IssueSourceError.addressNotApproved(try world.approval(world.address))
-        await #expect(throws: expected) { try await source.issues(in: world.repository) }
-        await #expect(throws: expected) { try await source.issue("1", in: world.repository) }
+        await GitClient.$relayForTests.withValue(world.relay) {
+            await #expect(throws: expected) { try await source.issues(in: world.repository) }
+            await #expect(throws: expected) { try await source.issue("1", in: world.repository) }
+        }
         #expect(expected.localizedDescription.contains(world.address))
     }
 

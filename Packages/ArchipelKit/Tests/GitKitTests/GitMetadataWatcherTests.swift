@@ -51,17 +51,19 @@ final class GitMetadataWatcherTests {
         }
         defer { watcher.stop() }
         #expect(watcher.isRunning)
-        // FSEvents can report writes from just before the stream started.
-        try await Task.sleep(for: .milliseconds(300))
+        // FSEvents can report writes from just before the stream started, and any report can be late.
+        // They come in order, so a new branch shows that all before it is in.
+        try await git("branch", "settled")
+        try await waitUntil { changes.contains(.localBranch("settled")) }
         changes.removeAll()
 
         try await git("status")
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(changes.isEmpty)
+        try await git("branch", "after-status")
+        try await waitUntil { changes.contains(.localBranch("after-status")) }
+        #expect(changes.subtracting([.localBranch("settled"), .localBranch("after-status")]).isEmpty)
 
         try await git("switch", "-q", "-c", "feature")
-        try await waitUntil { changes.contains(.head(worktree: nil)) }
-        #expect(changes.contains(.localBranch("feature")))
+        try await waitUntil { changes.isSuperset(of: [.head(worktree: nil), .localBranch("feature")]) }
     }
 
     @Test func missingFolderDoesNotCrash() async throws {
@@ -71,7 +73,7 @@ final class GitMetadataWatcherTests {
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(90))
         while !condition(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }

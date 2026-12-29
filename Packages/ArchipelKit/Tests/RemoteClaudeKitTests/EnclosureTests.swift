@@ -32,7 +32,12 @@ struct EnclosureTests {
             temporaryFolder: root.path + "/tmp", toolConfiguration: root.path + "/tools.json", toolPort: toolPort, hook: ("/usr/bin/nc", hooks.path)
         )
         let profile = try ClosedSandboxProfile(allowances: enclosure.allowances()).write(to: root.url, name: UUID().uuidString)
-        return try await runProcess(URL(filePath: SandboxWrap.executable), SandboxWrap.arguments(profile: profile, executable: program, arguments: arguments), in: root.url.appending(path: "work"))
+        // A real launch passes nothing of the app's environment on either. What a debugger or a stress run
+        // sets for the tests can crash a program in the sandbox.
+        return try await runProcess(
+            URL(filePath: SandboxWrap.executable), SandboxWrap.arguments(profile: profile, executable: program, arguments: arguments),
+            in: root.url.appending(path: "work"), environment: ["PATH": "/usr/bin:/bin", "HOME": root.path + "/home"]
+        )
     }
 
     @Test func `only what Claude needs can be read`() async throws {

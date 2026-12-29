@@ -197,14 +197,11 @@ private extension SHA256.Digest {
         let loose = try await Served(machine, argv: ["python3", "-u", "-c", "import os, sys\nif os.fork(): os.wait(); sys.stdin.read(); sys.exit()\nif os.fork(): os._exit(0)\nos.setsid(); os.execvp('python3', ['python3', '-u', '-c'] + sys.argv[1:])"])
         let nobody = Occupant.freePort()
         let asked: Set = [served.there, inShell.there, loose.there, nobody]
-        try await eventually("the loose one is adopted") { try await machine.listeningPorts([loose.there], owners: true)[loose.there] == [] }
-        #expect(try await machine.listeningPorts(asked, owners: true) == [served.there: [served.session], inShell.there: [inShell.session], loose.there: []])
-        #expect(try await machine.listeningPorts(asked, owners: false) == [served.there: [], inShell.there: [], loose.there: []])
-        let start = ContinuousClock.now
-        for _ in 0..<20 { _ = try await machine.listeningPorts(asked, owners: true) }
-        print("asking for owners took \((ContinuousClock.now - start) / 20)")
+        try await eventually("the loose one is adopted") { try await machine.listeningPorts([loose.there], owners: true, limit: .seconds(60))[loose.there] == [] }
+        #expect(try await machine.listeningPorts(asked, owners: true, limit: .seconds(60)) == [served.there: [served.session], inShell.there: [inShell.session], loose.there: []])
+        #expect(try await machine.listeningPorts(asked, owners: false, limit: .seconds(60)) == [served.there: [], inShell.there: [], loose.there: []])
         try await machine.endSession(served.session)
-        #expect(try await machine.listeningPorts([served.there], owners: true).isEmpty)
+        #expect(try await machine.listeningPorts([served.there], owners: true, limit: .seconds(60)).isEmpty)
         // Nothing else would end this one.
         _ = try? await loose.text("/quit")
     }
@@ -260,19 +257,14 @@ struct PortServerTests {
             try await helper.machine.createSession(.init(id: "echo", kind: .stdio, argv: ["cat"]))
             let echo = try await helper.machine.attachStdio("echo")
             let uploads = try await served.endlessUploads(6)
-            // Until the windows are full.
-            try await Task.sleep(for: .seconds(1))
-            var times: [Duration] = []
+            try await eventually("the uploads fill the line") { helper.longestLine > 200 * 1024 }
             for _ in 0..<9 {
-                let start = ContinuousClock.now
                 try await echo.send(Data("x".utf8))
-                _ = await echo.next()
-                times.append(ContinuousClock.now - start)
+                #expect(await echo.next()?.text == "x")
             }
-            times.sort()
-            print("typing with 6 uploads: median \(times[4]), slowest \(times[8])")
-            // 1.7 s without the shared window, 0.25 with it, and more on a busy machine.
-            #expect(times[4] < .seconds(1))
+            // What is typed waits behind this much and no more, a quarter of a second here. Each upload
+            // may have as much on its way, so without the window they share it would be six times that.
+            #expect(helper.longestLine < 300 * 1024)
             uploads.forEach { $0.visitor.stop() }
             for upload in uploads { _ = await upload.work.result }
         }

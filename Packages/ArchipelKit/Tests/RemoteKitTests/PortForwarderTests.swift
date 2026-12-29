@@ -116,8 +116,16 @@ final class Occupant: Sendable {
 
     deinit { close(descriptor) }
 
-    /// A port that was free a moment ago.
-    static func freePort() -> Int { Occupant("127.0.0.1")!.port }
+    private static let next = Atomic(Int.random(in: 20_000..<48_000))
+
+    /// A port nobody has, and that no other test gets: the system hands out higher ones to whoever asks
+    /// for any, so one of those could be gone again by the time it is used.
+    static func freePort() -> Int {
+        while true {
+            let port = 20_000 + next.wrappingAdd(1, ordering: .relaxed).newValue % 28_000
+            if Occupant("127.0.0.1", port: port) != nil, Occupant("::1", port: port) != nil { return port }
+        }
+    }
 }
 
 private extension RemoteSystem {
@@ -458,7 +466,7 @@ private struct Played {
     // MARK: Losing the machine
 
     @Test func openOnesEndAndNewOnesWaitForItsReturn() async throws {
-        let played = try await Played()
+        let played = try await Played(patience: .seconds(3600))
         let port = Occupant.freePort()
         let (visitor, _) = try await played.connect(to: port)
         played.helper.end()
@@ -504,8 +512,9 @@ private struct Played {
         let played = try await Played(patience: .milliseconds(50))
         let port = try await played.forwarder.open(Occupant.freePort(), for: played.owner)
         played.forwarder.disconnected(isComingBack: true)
-        let visitor = try await Visitor(port)
-        await #expect(throws: Visitor.End.reset) { try await visitor.read() }
+        // Can be over before connecting has even returned.
+        let end = await #expect(throws: Visitor.End.self) { try await Visitor(port).read() }
+        #expect(end != .silent && played.forwarder.localPorts.contains(port))
     }
 
     @Test func nobodyWaitsForAMachineThatStaysAway() async throws {
@@ -516,7 +525,8 @@ private struct Played {
         played.forwarder.disconnected(isComingBack: false)
         await #expect(throws: Visitor.End.reset) { try await early.read() }
         // Can be over before connecting has even returned.
-        await #expect(throws: Visitor.End.self) { try await Visitor(port).read() }
+        let end = await #expect(throws: Visitor.End.self) { try await Visitor(port).read() }
+        #expect(end != .silent && played.forwarder.localPorts.contains(port))
     }
 
     @MainActor @Test func hangingUpClosesThePorts() async throws {
@@ -541,7 +551,7 @@ private struct Played {
         await #expect(throws: RemoteError.notConnected) { try await machine.listeningPorts([1], owners: true) }
         machine.connect()
         try await eventually("connected") { await machine.phase.isConnected }
-        let asking = Task { try await machine.listeningPorts([5173, 3000, 70000, 0], owners: true) }
+        let asking = Task { try await machine.listeningPorts([5173, 3000, 70000, 0], owners: true, limit: .seconds(60)) }
         let question = try await helper.next(.ports)
         #expect(question.payload.text.contains("[3000,5173]"))
         helper.send(.portsOK, question.channel, json: #"{"ports":[{"port":5173,"owners":["a-1","../x",""]},{"port":22},{"port":"x"},{}]}"#)

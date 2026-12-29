@@ -475,7 +475,7 @@ struct ACPInstallerPackageTests {
     }
 
     private static func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !condition() {
             guard ContinuousClock.now < deadline else { throw RegistryTestSupport.FixtureError(message: "timed out") }
             try await Task.sleep(for: .milliseconds(10))
@@ -483,17 +483,23 @@ struct ACPInstallerPackageTests {
     }
 
     @Test func npmRunningPastItsTimeLimitIsStopped() async throws {
-        let box = try Sandbox(mode: .hang)
-        defer { box.cleanup() }
-        let installer = ACPInstaller(root: box.root, npmTimeout: .milliseconds(1500))
-        let error = await #expect(throws: ACPInstallError.self) {
-            try await installer.installPackage(agentID: "codex", version: "2.10.0", distribution: box.distribution(), tools: box.tools)
+        // The limit also covers starting npm. A busy Mac can reach it before there is a pid to check, so
+        // npm gets more time then.
+        for limit in [1.5, 6, 25] {
+            let box = try Sandbox(mode: .hang)
+            defer { box.cleanup() }
+            let installer = ACPInstaller(root: box.root, npmTimeout: .seconds(limit))
+            let error = await #expect(throws: ACPInstallError.self) {
+                try await installer.installPackage(agentID: "codex", version: "2.10.0", distribution: box.distribution(), tools: box.tools)
+            }
+            #expect(error == .npmTimedOut(minutes: 1))
+            #expect(await installer.installedVersions(of: "codex").isEmpty)
+            guard let pid = box.npmPID() else { continue }
+            // Reaped by the time the install gave up, so the pid is free.
+            #expect(kill(pid, 0) != 0)
+            return
         }
-        #expect(error == .npmTimedOut(minutes: 1))
-        let pid = try #require(box.npmPID())
-        // Reaped by the time the install gave up, so the pid is free.
-        #expect(kill(pid, 0) != 0)
-        #expect(await installer.installedVersions(of: "codex").isEmpty)
+        Issue.record("npm never started")
     }
 
     @Test func cancellingTheOnlyWaiterStopsNpm() async throws {

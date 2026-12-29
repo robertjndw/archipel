@@ -54,24 +54,30 @@ final class GitWorktreeStateTests {
     }
 
     @Test func aReadThatStartedBeforeABranchSwitchIsDropped() async throws {
-        // Holds `git status` up for a moment, long enough to switch branches under it. A failing
-        // monitor only makes git look at every file itself.
+        // Holds `git status` up until the branch is switched under it, or the test's folder is gone.
+        // A failing monitor only makes git look at every file itself.
         // The marker says git is inside the status call, which a fixed wait cannot promise while
         // other tests keep the main actor and git busy.
         let monitor = repo.appending(path: ".git/slow-monitor")
         let marker = repo.appending(path: ".git/monitor-ran")
-        try "#!/bin/sh\ntouch '\(marker.path)'\nsleep 1\nexit 1\n".write(to: monitor, atomically: true, encoding: .utf8)
+        let release = repo.appending(path: ".git/monitor-release")
+        try """
+        #!/bin/sh
+        touch '\(marker.path)'
+        while [ -e '\(marker.path)' ] && [ ! -e '\(release.path)' ]; do sleep 0.05; done
+        exit 1
+
+        """.write(to: monitor, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: monitor.path)
         try await git("config", "core.fsmonitor", monitor.path)
 
         let state = GitWorktreeState(root: repo)
         let early = Task { await state.refresh() }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try await git("switch", "-q", "-c", "other")
+        try await waitUntil("git status asks the monitor", timeout: .seconds(60)) { FileManager.default.fileExists(atPath: marker.path) }
+        // Without the monitor, which would hold up the switch as well.
+        try await git("-c", "core.fsmonitor=false", "switch", "-q", "-c", "other")
         state.invalidatePendingReads()
+        try Data().write(to: release)
         await early.value
         #expect(state.status == nil)
 
@@ -129,7 +135,7 @@ final class GitWorktreeStateTests {
         var isOn = true
         let state = GitWorktreeState(root: repo, environment: GitStateEnvironment(looksUpPullRequests: { isOn }, codeHost: { _ in host }))
         await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
-        try await waitUntil("the lookup is back", timeout: .seconds(20)) { state.pullRequestLookup != nil }
+        try await waitUntil("the lookup is back", timeout: .seconds(90)) { state.pullRequestLookup != nil }
         isOn = false
         await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
         #expect(state.pullRequestLookup == nil)
@@ -146,7 +152,7 @@ final class GitWorktreeStateTests {
         let state = GitWorktreeState(root: repo, environment: environment)
         await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
         // The lookup runs after the refresh has landed.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(90))
         while state.pullRequestLookup == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -161,7 +167,7 @@ final class GitWorktreeStateTests {
         let environment = GitStateEnvironment(looksUpPullRequests: { true }, codeHost: { _ in nil })
         let state = GitWorktreeState(root: repo, environment: environment)
         await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(90))
         while state.pullRequestLookup == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -191,7 +197,7 @@ final class GitWorktreeStateTests {
             host.problem.withLock { $0 = problem }
             let before = state.pullRequestLookup?.checkedAt
             await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
-            try await waitUntil("the lookup is back", timeout: .seconds(20)) { state.pullRequestLookup?.checkedAt != before }
+            try await waitUntil("the lookup is back", timeout: .seconds(90)) { state.pullRequestLookup?.checkedAt != before }
         }
         // Nothing found so far: only what the user can put right is worth a line in the Changes tab.
         try await lookUp(failing: .failed("offline"))

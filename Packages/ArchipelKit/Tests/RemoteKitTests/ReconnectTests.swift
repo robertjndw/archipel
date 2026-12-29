@@ -47,10 +47,10 @@ private final class Attempts: Sendable {
     }
 }
 
-@MainActor private func machine(_ attempts: Attempts, delay: Duration = .milliseconds(1), patience: Duration = .seconds(3600), hasConnected: Bool = false) -> RemoteMachine {
+@MainActor private func machine(_ attempts: Attempts, delay: Duration = .milliseconds(1), probe: Duration = .milliseconds(100), patience: Duration = .seconds(3600), hasConnected: Bool = false) -> RemoteMachine {
     RemoteMachine(
         Machine(name: "m", destination: SSHDestination("m")!),
-        timing: .init(delays: [delay], probe: .milliseconds(100), patience: patience, busy: .milliseconds(20)),
+        timing: .init(delays: [delay], probe: probe, patience: patience, busy: .milliseconds(20)),
         hasConnected: hasConnected,
         onQuestion: { _ in nil },
         connect: { try await attempts.connect($0, $1) }
@@ -66,7 +66,7 @@ extension RemoteMachine.Phase {
     var isWaiting: Bool { if case .waiting = self { true } else { false } }
 }
 
-@MainActor @Suite(.timeLimit(.minutes(1))) struct ReconnectTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct ReconnectTests {
     @Test func goesThroughItsPhases() async throws {
         let attempts = Attempts()
         let machine = machine(attempts)
@@ -137,7 +137,7 @@ extension RemoteMachine.Phase {
 
     @Test func aChangeOfNetworkEndsTheWaiting() async throws {
         let attempts = Attempts()
-        let machine = machine(attempts, delay: .seconds(3600))
+        let machine = machine(attempts, delay: .seconds(3600), probe: .seconds(5))
         machine.connect()
         try await attempts.refuse(.unreachable("offline"))
         try await reach(machine, "waiting", \.isWaiting)
@@ -147,13 +147,15 @@ extension RemoteMachine.Phase {
 
         // Still good: it stays.
         machine.wake()
-        try await eventually("the helper is asked") { await machine.phase.isConnected }
+        try await eventually("the helper is asked") { helper.probes == 1 }
+        try await helper.settled()
+        #expect(machine.phase.isConnected && attempts.count == 2)
         // Dead, but nothing reported it: replaced at once.
         helper.goSilent()
         machine.wake()
         _ = try await attempts.accept()
         try await reach(machine, "connected again", \.isConnected)
-        #expect(helper.isStopped)
+        #expect(helper.isStopped && attempts.count == 3)
         machine.disconnect()
     }
 

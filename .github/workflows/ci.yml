@@ -40,7 +40,10 @@ jobs:
 
       - name: Test and build archipel-remote
         working-directory: RemoteHelper
-        run: zig build test release
+        run: |
+          # Showing the help also downloads the packages, which fails now and then for no fault of ours.
+          for _ in 1 2 3; do zig build --help > /dev/null && break; sleep 15; done
+          zig build test release
 
       # After the helper, because some of these tests run it. Without the variable they would only be
       # skipped if it is missing.

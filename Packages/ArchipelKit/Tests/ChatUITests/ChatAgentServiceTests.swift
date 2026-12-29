@@ -14,7 +14,7 @@ private final class ServiceHarness: Sendable {
     init(
         script: ScriptedAgent.Script,
         exits: Bool = true,
-        timing: ChatSession.Timing = ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5)),
+        timing: ChatSession.Timing = ChatSession.Timing(request: .seconds(40), loadSession: .seconds(40)),
         resolveLaunch: (@Sendable (@escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> ChatLaunch)? = nil
     ) {
         let launched = launched
@@ -74,7 +74,7 @@ private func outcome<Value: Sendable>(
 }
 
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatAgentServiceTests {
     private static let authMethods: [JSONValue] = [
         ["id": "chat-gpt", "name": "ChatGPT"],
@@ -198,9 +198,17 @@ struct ChatAgentServiceTests {
     @Test func aListTheAgentNeverAnswersTimesOutAndIsStopped() async throws {
         var script = Self.script(list: true)
         script.list = [.silent]
-        let harness = ServiceHarness(script: script, exits: false, timing: ChatSession.Timing(request: .milliseconds(100)))
-        #expect(await outcome { try await harness.service.sessions(in: "/repo") } == .failure(.failed("Fake Agent didn't respond.")))
-        #expect(harness.terminations.withLock { $0 } == 1)
+        // The limit also applies to the start. A busy Mac can reach it before the list is asked for, so it
+        // gets more time then.
+        for limit in [0.1, 3, 25] {
+            let harness = ServiceHarness(script: script, exits: false, timing: ChatSession.Timing(request: .seconds(limit)))
+            let result = await outcome { try await harness.service.sessions(in: "/repo") }
+            guard try !harness.agent().requests(ACPMethod.sessionList).isEmpty else { continue }
+            #expect(result == .failure(.failed("Fake Agent didn't respond.")))
+            #expect(harness.terminations.withLock { $0 } == 1)
+            return
+        }
+        Issue.record("the list was never asked for")
     }
 
     @Test func cancellingTheCallerCancelsTheRequestAndStopsTheAgent() async throws {

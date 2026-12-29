@@ -5,7 +5,7 @@ import Testing
 @testable import RemoteKit
 
 /// `RemoteMachine` as the runner the other packages know.
-@MainActor struct CommandRunnerTests {
+@MainActor @Suite(.timeLimit(.minutes(5))) struct CommandRunnerTests {
     private func connected() async throws -> (machine: RemoteMachine, helper: FakeHelper) {
         let (link, helper) = try await FakeHelper.link()
         let system = try JSONDecoder().decode(RemoteSystem.self, from: Data(#"{"proto":1,"version":"9","os":"linux","arch":"aarch64","home":"/home/me","shell":"/bin/sh"}"#.utf8))
@@ -36,10 +36,12 @@ import Testing
         let (machine, helper) = try await connected()
         defer { machine.disconnect() }
         let runner = machine.commandRunner
-        // Long enough to be sent on a busy Mac. One that never was has nothing to stop.
-        let output = Task { try await runner.run(RemoteCommand(["sleep", "9"], timeout: .seconds(1)), onStdout: nil) }
-        _ = try await helper.next(.exec)
-        await #expect(throws: RemoteCommandError.timedOut) { try await output.value }
+        // On a busy Mac the time can be over before the command was sent, and then there is nothing to stop.
+        for limit in [1, 5, 25] where helper.sent(.exec).isEmpty {
+            let output = Task { try await runner.run(RemoteCommand(["sleep", "9"], timeout: .seconds(limit)), onStdout: nil) }
+            await #expect(throws: RemoteCommandError.timedOut) { try await output.value }
+        }
+        #expect(helper.sent(.exec).count == 1)
         #expect(try await helper.next(.signal).payload == Data([UInt8(SIGTERM)]))
     }
 

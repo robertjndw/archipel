@@ -23,8 +23,9 @@ final class RelayWorld: Sendable {
     let repository: URL
     let address = "git@github.com:o/r.git"
 
-    /// With `sets up` false the machine has an empty folder named `repo`.
-    init(limits: GitRelay.Limits = .init(), format: String = "sha1", setsUp: Bool = true) async throws {
+    /// With `sets up` false the machine has an empty folder named `repo`. With `tidies` false the relay
+    /// never packs up in the background, for tests that have a second one on the same folder.
+    init(limits: GitRelay.Limits = .init(), format: String = "sha1", setsUp: Bool = true, tidies: Bool = true) async throws {
         machine = try await PretendMachine()
         front = Front(machine: machine.id)
         RemoteCommandRunners.register(front, for: id)
@@ -59,7 +60,7 @@ final class RelayWorld: Sendable {
             "GIT_SSH_COMMAND": base.appending(path: "ssh").path, "GIT_SSH_VARIANT": "ssh", "GH_TOKEN": Self.secret, "GITHUB_TOKEN": Self.secret,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         ]
-        relay = GitRelay(root: root, limits: limits, environment: environment)
+        relay = GitRelay(root: root, limits: limits, environment: environment) { if tidies { try await $0.tidy() } }
         try await machine.sh(#"printf '[user]\n\tname = Machine\n\temail = machine@example.invalid\n' > .gitconfig; mkdir repo"#)
         try await mac("git init -q --bare --object-format=\(format) server/o/r.git; git init -q --object-format=\(format) work; cd work; git remote add origin ../server/o/r.git")
         if setsUp {
@@ -120,10 +121,20 @@ final class RelayWorld: Sendable {
 
     var connections: Int { (try? String(contentsOf: base.appending(path: "ssh.log"), encoding: .utf8))?.split(separator: "\n").count ?? 0 }
 
-    /// Files an operation leaves while it runs, on both sides.
+    /// Files an operation leaves while it runs, on both sides. The tidying after it has some of its own
+    /// for a moment, so this gives them time to go.
     func leftovers() async throws -> String {
-        try await machine.sh("find repo -name 'archipel-incoming-*'; git -C repo for-each-ref refs/archipel")
-            + mac("find relays -path '*/archipel/*' -o -name 'tmp_*' -o -name 'new-*'")
+        let deadline = ContinuousClock.now + .seconds(60)
+        while true {
+            do {
+                let found = try await machine.sh("find repo -name 'archipel-incoming-*'; git -C repo for-each-ref refs/archipel")
+                    + mac("find relays -path '*/archipel/*' -o -name 'tmp_*' -o -name 'new-*'")
+                if found.isEmpty || ContinuousClock.now >= deadline { return found }
+            } catch where ContinuousClock.now < deadline {
+                // `find` fails when a file goes away while it looks.
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     /// From now on `answer` stands between the relay and the machine. It gets the number of the command,

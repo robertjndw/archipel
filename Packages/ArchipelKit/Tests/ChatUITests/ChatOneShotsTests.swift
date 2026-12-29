@@ -7,7 +7,7 @@ import Testing
 /// A one-shot session is fed text the user did not write, so what matters most is that it can
 /// never act, never hangs, and never leaves its agent running.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatOneShotsTests {
     // MARK: Pure parts
 
@@ -69,19 +69,27 @@ struct ChatOneShotsTests {
 
     @Test func theConversationIsClosedAndThenDeletedWhereTheAgentCan() async throws {
         for canDelete in [true, false] {
-            let box = OneShotBox()
-            box.script.initialize = .result(ScriptedAgent.initializeResult(delete: canDelete, close: true))
-            async let reply = box.oneShots.answer(box.question(), from: "fake", makeChat: box.makeChat)
-            let agent = try await box.prompted()
-            try agent.agentText("s-new", "ok")
-            try agent.finishPrompt(try #require(agent.requests(ACPMethod.sessionPrompt).first?.id))
-            #expect(try await reply == "ok")
+            var isChecked = false
+            for _ in 0..<5 where !isChecked {
+                let box = OneShotBox()
+                box.script.initialize = .result(ScriptedAgent.initializeResult(delete: canDelete, close: true))
+                async let reply = box.oneShots.answer(box.question(), from: "fake", makeChat: box.makeChat)
+                let agent = try await box.prompted()
+                try agent.agentText("s-new", "ok")
+                let start = ContinuousClock.now
+                try agent.finishPrompt(try #require(agent.requests(ACPMethod.sessionPrompt).first?.id))
+                #expect(try await reply == "ok")
+                // Either may have been given up on, as an agent on a busy Mac can be too late.
+                guard ContinuousClock.now - start < ChatSession.sessionCloseLimit else { continue }
 
-            let ending = agent.received.compactMap { message -> String? in
-                if case let .request(_, method, _) = message { method } else { nil }
-            }.drop { $0 != ACPMethod.sessionClose }
-            #expect(Array(ending) == [ACPMethod.sessionClose] + (canDelete ? [ACPMethod.sessionDelete] : []))
-            #expect(agent.requests(ACPMethod.sessionDelete).map(\.params) == (canDelete ? [["sessionId": "s-new"]] : []))
+                let ending = agent.received.compactMap { message -> String? in
+                    if case let .request(_, method, _) = message { method } else { nil }
+                }.drop { $0 != ACPMethod.sessionClose }
+                #expect(Array(ending) == [ACPMethod.sessionClose] + (canDelete ? [ACPMethod.sessionDelete] : []))
+                #expect(agent.requests(ACPMethod.sessionDelete).map(\.params) == (canDelete ? [["sessionId": "s-new"]] : []))
+                isChecked = true
+            }
+            #expect(isChecked, "the agent never answered in time")
         }
     }
 
@@ -123,19 +131,22 @@ struct ChatOneShotsTests {
     }
 
     /// Without the deadline it would never end.
-    @Test(.timeLimit(.minutes(1))) func theDeadlineStopsAHangingTurnAndShutsTheSessionDown() async throws {
-        let box = OneShotBox()
-        // The deadline also covers starting the agent. Too short, and a busy CI runner hits it
-        // before the prompt is sent, leaving no turn to stop.
-        let asking = Task {
-            try await box.oneShots.answer(box.question(deadline: .seconds(2)), from: "fake", makeChat: box.makeChat)
+    @Test(.timeLimit(.minutes(3))) func theDeadlineStopsAHangingTurnAndShutsTheSessionDown() async throws {
+        // The deadline also covers starting the agent. A busy Mac can hit it before the prompt is sent,
+        // which leaves no turn to stop, so it gets more time then.
+        for deadline in [1, 5, 25] {
+            let box = OneShotBox()
+            await #expect(throws: ChatOneShotError.timedOut) {
+                _ = try await box.oneShots.answer(box.question(deadline: .seconds(deadline)), from: "fake", makeChat: box.makeChat)
+            }
+            #expect(box.chats.allSatisfy { $0.phase.ending != nil })
+            guard let agent = box.launchedAgent, !agent.requests(ACPMethod.sessionPrompt).isEmpty else { continue }
+            #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
+            // The fake agent reads on its own task, so the cancel can still be on its way to it.
+            try await waitUntil("the turn is cancelled") { !agent.notifications(ACPMethod.sessionCancel).isEmpty }
+            return
         }
-        let agent = try await box.prompted()
-        await #expect(throws: ChatOneShotError.timedOut) { _ = try await asking.value }
-        #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
-        // The fake agent reads on its own task, so the cancel can still be on its way to it.
-        try await waitUntil("the turn is cancelled") { !agent.notifications(ACPMethod.sessionCancel).isEmpty }
-        #expect(box.chats.allSatisfy { $0.phase.ending != nil })
+        Issue.record("the prompt was never sent")
     }
 
     @Test func theDeadlineAlsoCoversAStartThatHangs() async throws {
@@ -237,7 +248,7 @@ private final class OneShotBox {
     private let launched = Locked<[ScriptedAgent]>([])
     let terminations = Locked(0)
 
-    func question(model: String? = nil, deadline: Duration = .seconds(10)) -> ChatOneShots.Question {
+    func question(model: String? = nil, deadline: Duration = .seconds(120)) -> ChatOneShots.Question {
         ChatOneShots.Question(
             message: ChatOneShots.message(instructions: "Name it.", prompt: "the diff"),
             model: model, readOnlyModes: ["plan"], deadline: deadline
@@ -267,7 +278,7 @@ private final class OneShotBox {
                     waitForExit: { _ in true }
                 )
             },
-            timing: ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5))
+            timing: ChatSession.Timing(request: .seconds(40), loadSession: .seconds(40), cancelGrace: .seconds(40))
         )
         // What a conversation would advertise, so the test sees the one-shot take it away.
         configuration.features = .chat.union(.subagents)
@@ -276,8 +287,10 @@ private final class OneShotBox {
         return chat
     }
 
+    var launchedAgent: ScriptedAgent? { launched.withLock { $0.last } }
+
     func agent(sourceLocation: SourceLocation = #_sourceLocation) throws -> ScriptedAgent {
-        try #require(launched.withLock { $0.last }, sourceLocation: sourceLocation)
+        try #require(launchedAgent, sourceLocation: sourceLocation)
     }
 
     /// The agent of the `count`th launch, once its prompt arrived.

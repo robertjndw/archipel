@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import TestSupport
 @testable import EditorUI
 
 @MainActor
@@ -768,8 +769,7 @@ final class FileDocumentStoreTests {
         await buffer.reload()
         buffer.keepChanges()
         buffer.discardChanges()
-        for _ in 0..<500 where buffer.state != .binary { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(buffer.state == .binary)
+        try await waitUntil("the reload is done", timeout: .seconds(60)) { buffer.state == .binary }
         #expect(!store.isDirty(url))
     }
 

@@ -120,8 +120,11 @@ import TestSupport
         let (window, composer) = try host(session, height: 700)
         window.makeFirstResponder(composer)
         try await Task.sleep(for: AskSettling.delay * 2)
-        try pressReturn(in: composer, window: window)
-        try await waitUntil("the first request is answered") { session.permissionRequests.count < 4 }
+        try await waitUntil("the first request is answered") {
+            // A Return that comes before the card counts as read is swallowed.
+            if session.permissionRequests.count == 4 { try? pressReturn(in: composer, window: window) }
+            return session.permissionRequests.count < 4
+        }
         // Long enough for the next card to count as read.
         let held = ContinuousClock.now + AskSettling.delay * 2
         while ContinuousClock.now < held {

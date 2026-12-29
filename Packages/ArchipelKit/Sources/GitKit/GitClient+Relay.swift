@@ -14,7 +14,10 @@ extension GitClient {
         relaying.withLock { $0 = relay.map { ($0, ask) } }
     }
 
-    static var relay: GitRelay? { relaying.withLock { $0?.relay } }
+    /// Stands in for `relay` in one test. The real one is there for every test that runs meanwhile.
+    @TaskLocal static var relayForTests: GitRelay?
+
+    static var relay: GitRelay? { relayForTests ?? relaying.withLock { $0?.relay } }
 
     /// With `isAttended` a new address is a question for the user, and a no ends it like a cancel.
     static func relayed(isAttended: Bool, _ work: (GitRelay) async throws -> Void) async throws {

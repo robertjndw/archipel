@@ -6,7 +6,7 @@ import Testing
 
 /// Old images and file texts of a chat go to disk, and nothing it shows changes.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct ChatContentsTests {
     @Test func aLongChatKeepsItsOldContentsOnDisk() async throws {
         let harness = ChatHarness()
@@ -24,7 +24,7 @@ struct ChatContentsTests {
         #expect(session.contentStore == nil)
 
         for number in 1...9 { try send(number) }
-        try await waitUntil("the first image is on disk") {
+        try await waitUntil("the first image is on disk", timeout: .seconds(120)) {
             guard case .stored? = session.transcript.toolCall(id: "i0")?.content.first else { return false }
             return true
         }
@@ -34,7 +34,7 @@ struct ChatContentsTests {
         #expect(after != before && after.data.load() == image(0))
         // The row goes on with what it has, instead of loading once more.
         #expect(session.imageCache.entry(for: after) === shown)
-        try await waitUntil("the last image is there") { session.transcript.toolCall(id: "i9") != nil && !session.isStoringContents }
+        try await waitUntil("the last image is there", timeout: .seconds(120)) { session.transcript.toolCall(id: "i9") != nil && !session.isStoringContents }
         guard case .content? = session.transcript.toolCall(id: "i9")?.content.first else {
             Issue.record("the newest image has to stay in memory")
             return

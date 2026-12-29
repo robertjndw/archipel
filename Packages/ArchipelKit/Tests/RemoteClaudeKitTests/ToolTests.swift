@@ -196,9 +196,19 @@ struct ToolTests {
     // MARK: Commands
 
     @Test func `a command that takes too long is stopped with everything it started`() async throws {
-        let result = try await call("Bash", ["command": "echo begun; sleep 300 & echo $! >pid; wait", "timeout": 1500])
+        func run(_ limit: Int) async throws -> ToolResult {
+            try? FileManager.default.removeItem(atPath: folder.path + "/pid")
+            return try await call("Bash", ["command": "echo begun; sleep 300 & echo $! >pid; wait", "timeout": .number(Double(limit))])
+        }
+        // A login shell on a slow Mac can need longer than that to get to the command.
+        var limit = 1500
+        var result = try await run(limit)
+        while limit < 24000, folder.pid("pid") == nil || !result.text.contains("begun") {
+            limit *= 4
+            result = try await run(limit)
+        }
         #expect(result.isError)
-        #expect(result.text == "Stopped after 1500 ms.\nbegun\n")
+        #expect(result.text == "Stopped after \(limit) ms.\nbegun\n")
         let pid = try #require(folder.pid("pid"))
         try await eventually("the child is gone") { kill(pid, 0) != 0 }
     }

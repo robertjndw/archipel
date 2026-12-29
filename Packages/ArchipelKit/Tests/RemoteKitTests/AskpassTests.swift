@@ -12,7 +12,7 @@ This key is not known by any other names.
 Are you sure you want to continue connecting (yes/no/[fingerprint])? 
 """
 
-@Suite(.enabled(if: Products.askpass != nil, "archipel-askpass was not built next to the tests"), .timeLimit(.minutes(1)))
+@Suite(.enabled(if: Products.askpass != nil, "archipel-askpass was not built next to the tests"), .timeLimit(.minutes(5)))
 struct AskpassTests {
     private func run(_ askpass: Askpass, _ prompt: String, kind: String? = nil, change: [String: String] = [:]) async throws -> ProcessOutput {
         let program = try #require(Products.askpass)

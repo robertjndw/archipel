@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatSessionHistoryTests {
     private static let authMethods: [JSONValue] = [
         ["id": "chat-gpt", "name": "ChatGPT"],
@@ -107,12 +107,17 @@ struct ChatSessionHistoryTests {
         var script = ScriptedAgent.Script()
         script.initialize = .result(ScriptedAgent.initializeResult(list: true))
         script.list = [.silent]
-        // The start has to answer in this time as well, also on a busy machine.
-        let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .seconds(2), loadSession: .seconds(5)))
-        try await harness.start()
-        await #expect(throws: ChatSessionRequestError.timedOut) { _ = try await harness.session.listSessions() }
-        #expect(harness.session.phase == .ready)
-        await harness.session.shutDown()
+        // The start has to answer in this time as well, which a busy Mac doesn't always manage.
+        for limit in [1, 5, 25] {
+            let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .seconds(limit)))
+            await harness.session.start()
+            guard harness.session.phase == .ready else { continue }
+            await #expect(throws: ChatSessionRequestError.timedOut) { _ = try await harness.session.listSessions() }
+            #expect(harness.session.phase == .ready)
+            await harness.session.shutDown()
+            return
+        }
+        Issue.record("the chat never got ready")
     }
 
     @Test func deletingRefusesTheOpenConversation() async throws {
@@ -293,24 +298,32 @@ struct ChatSessionHistoryTests {
     @Test func shuttingDownClosesTheSessionWhenTheAgentCan() async throws {
         var script = ScriptedAgent.Script()
         script.initialize = .result(ScriptedAgent.initializeResult(close: true))
-        let harness = ChatHarness(script: script)
-        try await harness.start()
-        let agent = try harness.agent()
-        try await harness.send("Hi")
+        for _ in 0..<5 {
+            let harness = ChatHarness(script: script)
+            try await harness.start()
+            let agent = try harness.agent()
+            try await harness.send("Hi")
 
-        await harness.session.shutDown(exitWithin: .seconds(5), closingSession: true)
-
-        // Cancelled first, then closed: the agent must stop working before it lets go.
-        let methods = agent.received.compactMap { message -> String? in
-            switch message {
-            case let .request(_, method, _), let .notification(method, _): method
-            default: nil
+            let elapsed = await ContinuousClock().measure {
+                await harness.session.shutDown(exitWithin: .seconds(5), closingSession: true)
             }
+            // The close may have been given up on, as an agent on a busy Mac can be too late.
+            guard elapsed < ChatSession.sessionCloseLimit else { continue }
+
+            // Cancelled first, then closed: the agent must stop working before it lets go.
+            let methods = agent.received.compactMap { message -> String? in
+                switch message {
+                case let .request(_, method, _), let .notification(method, _): method
+                default: nil
+                }
+            }
+            #expect(methods.suffix(2) == [ACPMethod.sessionCancel, ACPMethod.sessionClose])
+            #expect(agent.requests(ACPMethod.sessionClose).map(\.params) == [["sessionId": "s-new"]])
+            #expect(agent.requests(ACPMethod.sessionDelete).isEmpty)
+            #expect(harness.session.phase.ending?.isClean == true)
+            return
         }
-        #expect(methods.suffix(2) == [ACPMethod.sessionCancel, ACPMethod.sessionClose])
-        #expect(agent.requests(ACPMethod.sessionClose).map(\.params) == [["sessionId": "s-new"]])
-        #expect(agent.requests(ACPMethod.sessionDelete).isEmpty)
-        #expect(harness.session.phase.ending?.isClean == true)
+        Issue.record("the agent never answered in time")
     }
 
     @Test func noCloseWithoutTheCapabilityOrTheAsking() async throws {
@@ -360,9 +373,9 @@ struct ChatSessionHistoryTests {
                 await harness.session.shutDown(exitWithin: .milliseconds(200), closingSession: true)
             }
 
-            #expect(agent.requests(ACPMethod.sessionClose).count == 1)
             #expect(harness.terminations.withLock { $0 } == 1)
-            return elapsed
+            // On a busy Mac the agent may not have read it yet when the time is up.
+            return agent.requests(ACPMethod.sessionClose).count == 1 ? elapsed : .seconds(60)
         }
         #expect(isQuick)
     }

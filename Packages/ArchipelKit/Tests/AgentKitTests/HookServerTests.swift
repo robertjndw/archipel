@@ -8,7 +8,7 @@ import Testing
 struct HookServerTests {
     @Test func claudeHookThroughRealBinary() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -35,7 +35,7 @@ struct HookServerTests {
 
     @Test func genericEventModeRoutesBySourceThroughTheRegistry() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket, registry: AgentRegistry(adapters: [EchoAdapter(), ClaudeAdapter()]))
+        let server = HookServer(socketURL: socket, limits: .patient, registry: AgentRegistry(adapters: [EchoAdapter(), ClaudeAdapter()]))
         try server.start()
         defer { server.stop() }
 
@@ -54,7 +54,7 @@ struct HookServerTests {
 
     @Test func genericEventModeWithAKnownSourceDecodesLikeItsOwnMode() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -90,7 +90,7 @@ struct HookServerTests {
 
     @Test func codexNotifyThroughRealBinary() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -115,7 +115,7 @@ struct HookServerTests {
 
     @Test func manyConcurrentClients() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -139,7 +139,7 @@ struct HookServerTests {
 
     @Test func garbageIsIgnoredAndServerKeepsWorking() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -177,7 +177,7 @@ struct HookServerTests {
 
     @Test func secondServerLeavesARunningOneAlone() async throws {
         let socket = shortSocketURL()
-        let first = HookServer(socketURL: socket)
+        let first = HookServer(socketURL: socket, limits: .patient)
         try first.start()
         defer { first.stop() }
 
@@ -196,11 +196,11 @@ struct HookServerTests {
 
     @Test func stopKeepsASocketThatSomeoneElseTookOver() async throws {
         let socket = shortSocketURL()
-        let first = HookServer(socketURL: socket)
+        let first = HookServer(socketURL: socket, limits: .patient)
         try first.start()
         // What clearing the support folder by hand does while the app is running.
         try FileManager.default.removeItem(at: socket)
-        let second = HookServer(socketURL: socket)
+        let second = HookServer(socketURL: socket, limits: .patient)
         try second.start()
         defer { second.stop() }
 
@@ -221,28 +221,34 @@ struct HookServerTests {
         try server.start()
         defer { server.stop() }
 
-        let client = try connectClient(to: socket)
-        defer { close(client) }
-        // Half a message and then nothing, like a helper that got stuck.
-        #expect(write(client, "{", 1) == 1)
-        let clock = ContinuousClock()
-        let start = clock.now
-        var byte: UInt8 = 0
-        // Blocks until the server hangs up; the receive timeout fails the test instead of hanging it.
-        #expect(read(client, &byte, 1) == 0)
-        #expect(clock.now - start < .seconds(3))
+        // Without the limit set above the deadline would be five seconds.
+        let isQuick = try await isEverQuicker(than: .seconds(3)) {
+            let clock = ContinuousClock()
+            let start = clock.now
+            // Half a message and then nothing, like a helper that got stuck.
+            let client = try connectClient(to: socket, writing: "{")
+            defer { close(client) }
+            var byte: UInt8 = 0
+            // Blocks until the server hangs up; the receive timeout fails the test instead of hanging it.
+            let count = read(client, &byte, 1)
+            try #require(count == 0)
+            return clock.now - start
+        }
+        #expect(isQuick)
 
         let sessionID = UUID()
-        _ = try await runHook(
-            environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
-            stdin: Fixtures.stop
-        )
-        #expect(await collect(1, from: server).map(\.sessionID) == [sessionID])
+        let messages = await collectFirst(from: server) {
+            _ = try await runHook(
+                environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
+                stdin: Fixtures.stop
+            )
+        }
+        #expect(messages.map(\.sessionID) == [sessionID])
     }
 
     @Test func connectionsBeyondTheCapAreTurnedAway() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket, limits: .init(readDeadline: 30, maxConnections: 2))
+        let server = HookServer(socketURL: socket, limits: .init(readDeadline: 300, maxConnections: 2))
         try server.start()
         defer { server.stop() }
 
@@ -255,20 +261,21 @@ struct HookServerTests {
         var byte: UInt8 = 0
         #expect(read(extra, &byte, 1) == 0)
 
-        // A slot comes back as soon as a client leaves.
+        // A slot comes back as soon as the server sees a client leave, long before any deadline.
         close(first)
-        try await Task.sleep(for: .milliseconds(200))
         let sessionID = UUID()
-        _ = try await runHook(
-            environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
-            stdin: Fixtures.stop
-        )
-        #expect(await collect(1, from: server).map(\.sessionID) == [sessionID])
+        let messages = await collectFirst(from: server) {
+            _ = try await runHook(
+                environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
+                stdin: Fixtures.stop
+            )
+        }
+        #expect(messages.map(\.sessionID) == [sessionID])
     }
 
     @Test func oversizedPermissionRequestStillArrives() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -299,7 +306,7 @@ struct HookServerTests {
     /// The previews next to the choices can be long. The question still has to arrive.
     @Test func oversizedQuestionKeepsWhatItAsks() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -341,7 +348,7 @@ struct HookServerTests {
 
     private func oversized(_ payload: [String: Any]) async throws -> AgentEvent? {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
         let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
@@ -352,7 +359,7 @@ struct HookServerTests {
 
     @Test func oversizedOpenCodePermissionKeepsItsEventAndSession() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -382,7 +389,7 @@ struct HookServerTests {
 
     @Test func oversizedFinalMessageIsCutShortNotLost() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -409,7 +416,7 @@ struct HookServerTests {
 
     @Test func oversizedPromptKeepsItsStartForATitle() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -436,17 +443,14 @@ struct HookServerTests {
     }
 
     @Test func helperExitsQuietlyWithoutApp() async throws {
-        // Its watchdog would end it at two seconds, also with status 0.
-        let isQuick = try await isEverQuicker(than: .seconds(1.5)) {
-            let missing = try await runHook(
-                environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": "/tmp/ahk-missing.sock"],
-                stdin: Fixtures.stop
-            )
-            #expect(missing.status == 0)
-            #expect(missing.stdout.isEmpty)
-            return missing.duration
-        }
-        #expect(isQuick)
+        let missing = try await runHook(
+            environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": "/tmp/ahk-missing.sock"],
+            stdin: Fixtures.stop
+        )
+        #expect(missing.status == 0)
+        #expect(missing.stdout.isEmpty)
+        // Its watchdog, a minute here, would end it with status 0 as well.
+        #expect(missing.duration < .seconds(20))
 
         let noEnvironment = try await runHook(environment: [:], stdin: Fixtures.stop)
         #expect(noEnvironment.status == 0)

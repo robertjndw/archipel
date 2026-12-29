@@ -501,7 +501,7 @@ struct ACPInstallerTests {
     }
 
     private static func waitUntil(_ condition: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !(await condition()) {
             guard ContinuousClock.now < deadline else { throw RegistryTestSupport.FixtureError(message: "timed out") }
             try await Task.sleep(for: .milliseconds(10))

@@ -267,13 +267,14 @@ struct ChatHistoryTests {
         #expect(agent.deleted.isEmpty)
     }
 
-    @Test func theEndOfTheUndoWindowSendsTheDeletion() async {
+    @Test func theEndOfTheUndoWindowSendsTheDeletion() async throws {
         let window = Window()
         let agent = Agent()
         let history = makeHistory(window: window, agent: agent)
         history.delete("b")
         await window.end()
-        await until { history.records.count == 2 }
+        // Not `until`: the end of the window comes from another actor, which may have to wait for a thread.
+        try await waitUntil("the row is gone") { history.records.count == 2 }
         #expect(agent.deleted == ["b"])
         #expect(history.pendingDeletion == nil)
         #expect(history.entries(current: nil).map(\.id) == ["a", "c"])

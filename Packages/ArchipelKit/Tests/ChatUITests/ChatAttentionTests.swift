@@ -6,7 +6,7 @@ import Testing
 
 /// What the sidebar and the notifications make of a chat: its events, folded the way the app does.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatAttentionTests {
     private static let features: ClientFeatures = [.elicitationForm, .elicitationURL]
 

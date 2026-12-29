@@ -547,6 +547,9 @@ struct ACPClientTests {
         let load = Task { try await client.loadSession(id: "s1", cwd: "/repo") }
         _ = try await inbox.request(ACPMethod.sessionLoad)
         try agent.update("s1", UpdateSamples.userChunk)
+        // Read before the cancel, as an update can also come after the client gave up.
+        #expect(await events.next() == .replayStarted(sessionId: "s1"))
+        #expect(await events.next()?.update != nil)
         load.cancel()
         _ = try await inbox.notification("$/cancel_request")
         await #expect {
@@ -555,12 +558,7 @@ struct ACPClientTests {
             (error as? ACPError)?.isCancelled == true
         }
 
-        let received = await ACPKitTests.events(from: &events) {
-            if case .sessionLoaded = $0 { true } else { false }
-        }
-        #expect(received.count == 3)
-        #expect(received.first == .replayStarted(sessionId: "s1"))
-        guard case let .sessionLoaded(sessionId, .failure(error)) = received.last else { Issue.record("expected a failed load"); return }
+        guard case let .sessionLoaded(sessionId, .failure(error))? = await events.next() else { Issue.record("expected a failed load"); return }
         #expect(sessionId == "s1")
         #expect(error.isCancelled)
         await client.shutdown()

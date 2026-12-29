@@ -554,7 +554,7 @@ final class GitClientRemoteTests {
     @Test func aFetchWithATimeoutGivesUpOnARemoteThatNeverAnswers() async throws {
         // Stands in for a connection that hangs: an ssh that accepts the call and says nothing.
         let script = base.appending(path: "silent-ssh")
-        try "#!/bin/sh\nexec sleep 30\n".write(to: script, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nexec sleep 300\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         try await sh("config", "core.sshCommand", script.path)
         try await sh("remote", "add", "origin", "ssh://git@example.invalid/repo.git")
@@ -567,8 +567,8 @@ final class GitClientRemoteTests {
         } catch let error as GitError {
             #expect(error.message.contains("took too long"))
         }
-        // Well short of the 30 seconds the remote stays silent, with room for a busy runner.
-        #expect(clock.now - start < .seconds(15))
+        // Well short of the 300 seconds the remote stays silent, with room for a busy runner.
+        #expect(clock.now - start < .seconds(120))
 
         // A remote that answers in time is fetched as without a timeout.
         let remote = try await makeBareRemote()

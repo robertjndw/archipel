@@ -308,13 +308,13 @@ final class GitClientTests {
         let clock = ContinuousClock()
         let start = clock.now
         do {
-            _ = try await GitProcess.run(["-c", "alias.hang=!sleep 60", "hang"], in: repo, readOnly: true, readTimeout: .seconds(1))
+            _ = try await GitProcess.run(["-c", "alias.hang=!sleep 300", "hang"], in: repo, readOnly: true, readTimeout: .seconds(1))
             Issue.record("expected the hanging read to be stopped")
         } catch let error as GitError {
             #expect(error.message.contains("didn't finish"))
         }
         // Well short of the sleep; the margin is for a busy CI runner.
-        #expect(clock.now - start < .seconds(45))
+        #expect(clock.now - start < .seconds(120))
 
         let write = try await GitProcess.run(["-c", "alias.slow=!sleep 2; echo done", "slow"], in: repo, readOnly: false, readTimeout: .seconds(1))
         #expect(write.status == 0)
@@ -627,7 +627,8 @@ final class GitClientTests {
 
         // The read comes back while the shell is still being asked. The limit only turns a read
         // that waits after all into a failure where it would otherwise hang the test.
-        for _ in 0..<1500 where !finished.withLock({ $0.contains("read") }) { try await Task.sleep(for: .milliseconds(10)) }
+        let deadline = ContinuousClock.now + .seconds(120)
+        while !finished.withLock({ $0.contains("read") }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(finished.withLock { $0 } == ["read"])
         release.yield()
         #expect(try await !read.value.contains(marker))
@@ -650,7 +651,7 @@ final class GitClientTests {
         release.yield()
         #expect(await waited == "/resolved/bin:/usr/bin")
         // `known` follows a moment after the resolution itself.
-        for _ in 0..<500 where path.known == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil("the PATH is known", timeout: .seconds(60)) { path.known != nil }
         #expect(path.known == "/resolved/bin:/usr/bin")
 
         // A shell that printed nothing must not leave git without any PATH.

@@ -53,7 +53,8 @@ final class ChangesModelTests {
 
     @Test func aCommitStuckInItsHookCanBeStopped() async throws {
         let hook = repo.appending(path: ".git/hooks/pre-commit")
-        try "#!/bin/sh\ntouch .git/hook-ran\nsleep 60\n".write(to: hook, atomically: true, encoding: .utf8)
+        // One process from the marker on: a shell can lose the interrupt between two commands.
+        try "#!/bin/sh\n: > .git/hook-ran\nexec sleep 60\n".write(to: hook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
 
         let model = ChangesModel(state: state)
@@ -123,10 +124,9 @@ final class ChangesModelTests {
     }
 
     @Test func stageDuringACommitWaitsForIt() async throws {
-        // A slow pre-commit hook holds index.lock for as long as it runs.
-        let hook = repo.appending(path: ".git/hooks/pre-commit")
-        try "#!/bin/sh\nsleep 1\n".write(to: hook, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        // Git doesn't lock the index while the hook runs, so a stage that doesn't wait ends up in the
+        // commit. The hook also ends when the test's folder is gone.
+        try installHook("#!/bin/sh\n: > .git/hook-ran\nwhile [ -e .git/hook-ran ] && [ ! -e .git/hook-go ]; do sleep 0.05; done\n")
 
         let model = ChangesModel(state: state)
         await model.refresh()
@@ -135,9 +135,12 @@ final class ChangesModelTests {
         model.stage([a])
         model.message = "slow"
         model.commit()
-        try await Task.sleep(for: .milliseconds(300))
+        try await until { FileManager.default.fileExists(atPath: self.repo.appending(path: ".git/hook-ran").path) }
         #expect(model.activity == .commit)
         model.stage([b])
+        // Time for a stage that doesn't wait to do its harm.
+        try await Task.sleep(for: .milliseconds(500))
+        try Data().write(to: repo.appending(path: ".git/hook-go"))
         try await idle(model)
         // Idle can come before the stage's refresh lands, and until then the model may still show
         // a.txt staged from before the commit.
@@ -677,7 +680,7 @@ final class ChangesModelTests {
     /// Polls for a state the model reaches on its own, since stage, unstage and discard return
     /// before git has run. The deadline only turns a hang into a failure.
     private func until(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(condition())
     }
@@ -689,8 +692,7 @@ final class ChangesModelTests {
     }
 
     private func idle(_ model: ChangesModel) async throws {
-        for _ in 0..<1000 where model.activity != nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(model.activity == nil)
+        try await waitUntil("the model is idle", timeout: .seconds(120)) { model.activity == nil }
     }
 
     private func write(_ path: String, _ contents: String) throws {

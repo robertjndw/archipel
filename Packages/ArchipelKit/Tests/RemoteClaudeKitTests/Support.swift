@@ -111,9 +111,10 @@ final class GroupProcess: Sendable {
                 pid.withLock { $0.pid = 0 }
                 end = .now + .seconds(1)
             }
-            if let end, end < .now { break }
             var waiting = open.map { pollfd(fd: $0.fd, events: Int16(POLLIN), revents: 0) }
-            poll(&waiting, nfds_t(waiting.count), 50)
+            let ready = poll(&waiting, nfds_t(waiting.count), 50)
+            // Not while there is something to read, unless that never stops.
+            if let end, (ready == 0 && end < .now) || end + .seconds(30) < .now { break }
             for (index, item) in waiting.enumerated().reversed() where item.revents != 0 {
                 let count = Darwin.read(item.fd, &buffer, buffer.count)
                 if count > 0 {
@@ -278,21 +279,29 @@ final class TerminalProgram: Sendable {
 /// The app's end of the hook socket.
 final class HookListener: Sendable {
     let path: String
-    private let fd: Int32
     private let received = Received()
 
-    private final class Received: Sendable { let messages = Mutex<[JSONValue]>([]) }
+    private final class Received: Sendable {
+        let messages = Mutex<[JSONValue]>([])
+        let isOver = Mutex(false)
+    }
 
     init() throws {
         path = "/private/tmp/arc-\(String(UInt32.random(in: .min ... .max), radix: 36)).sock"
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
-        let isBound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-        guard isBound == 0, listen(fd, 16) == 0 else { throw POSIXError(.EADDRINUSE) }
-        Thread { [fd, received] in
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard Self.withAddress(path, { bind(fd, $0, $1) }) == 0, listen(fd, 16) == 0 else {
+            close(fd)
+            throw POSIXError(.EADDRINUSE)
+        }
+        // Only this thread closes the socket. Closed under it, the number could be another test's by the
+        // next accept.
+        Thread { [received] in
+            defer { close(fd) }
             while case let client = accept(fd, nil, nil), client >= 0 {
+                guard !received.isOver.withLock({ $0 }) else {
+                    close(client)
+                    return
+                }
                 var data = Data()
                 var buffer = [UInt8](repeating: 0, count: 1 << 16)
                 while case let count = read(client, &buffer, buffer.count), count > 0 { data.append(contentsOf: buffer[..<count]) }
@@ -305,8 +314,18 @@ final class HookListener: Sendable {
     var messages: [JSONValue] { received.messages.withLock { $0 } }
     var events: [String] { messages.compactMap { $0["payload"]?["hook_event_name"]?.stringValue } }
 
+    private static func withAddress(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        return withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    }
+
     deinit {
-        shutdown(fd, SHUT_RDWR)
+        received.isOver.withLock { $0 = true }
+        // Wakes the thread up.
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        _ = Self.withAddress(path) { connect(fd, $0, $1) }
         close(fd)
         unlink(path)
     }

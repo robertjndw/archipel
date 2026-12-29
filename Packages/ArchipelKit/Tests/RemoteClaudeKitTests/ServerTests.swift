@@ -149,26 +149,35 @@ struct ServerTests {
     }
 
     @Test func `asking whether the tools are ready does not hold on to a connection`() async throws {
-        let server = RemoteToolServer(project: server.project, commands: LocalCommands(), limits: .init(connections: 4, patience: .milliseconds(400)))
-        defer { server.stop() }
-        let endpoint = try await server.start()
-        func request(_ target: String, _ headers: String = "", _ message: String = "") -> String {
-            "POST \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(endpoint.port)\r\n\(headers)Content-Length: \(message.utf8.count)\r\n\r\n\(message)"
+        /// What went wrong, if anything did.
+        func problem(patience: Duration) async throws -> String? {
+            let server = RemoteToolServer(project: self.server.project, commands: LocalCommands(), limits: .init(connections: 4, patience: patience))
+            defer { server.stop() }
+            let endpoint = try await server.start()
+            func request(_ target: String, _ headers: String = "", _ message: String = "") -> String {
+                "POST \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(endpoint.port)\r\n\(headers)Content-Length: \(message.utf8.count)\r\n\r\n\(message)"
+            }
+            let key = "Authorization: Bearer \(endpoint.token)\r\n"
+            let claude = try RawClient(port: endpoint.port)
+            claude.send(request("/mcp", key, #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
+            _ = try await claude.receive(until: "]}}")
+            for _ in 0..<3 {
+                let stranger = try RawClient(port: endpoint.port)
+                stranger.send(request("/ready"))
+                // To its end, which would never come.
+                let reply = try await stranger.receive()
+                guard reply.hasPrefix("HTTP/1.1 200 "), reply.contains("Connection: close") else { return "stranger: \(reply)" }
+            }
+            // The one with the token stays for as long as it likes.
+            try await Task.sleep(for: patience + .milliseconds(100))
+            claude.send(request("/mcp", key, #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
+            let reply = try await claude.receive(until: "\"id\":2")
+            return reply.hasPrefix("HTTP/1.1 200 ") ? nil : "Claude: \(reply)"
         }
-        let key = "Authorization: Bearer \(endpoint.token)\r\n"
-        let claude = try RawClient(port: endpoint.port)
-        claude.send(request("/mcp", key, #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
-        _ = try await claude.receive(until: "]}}")
-        for _ in 0..<3 {
-            let stranger = try RawClient(port: endpoint.port)
-            stranger.send(request("/ready"))
-            // To its end, which would never come.
-            let reply = try await stranger.receive()
-            #expect(reply.hasPrefix("HTTP/1.1 200 ") && reply.contains("Connection: close"))
-        }
-        // The one with the token stays for as long as it likes.
-        claude.send(request("/mcp", key, #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
-        #expect(try await claude.receive(until: "\"id\":2").hasPrefix("HTTP/1.1 200 "))
+        // A slow Mac can need longer than the first to bring a request through.
+        var found: String? = "not tried"
+        for patience in [Duration.milliseconds(400), .seconds(5), .seconds(15)] where found != nil { found = try await problem(patience: patience) }
+        #expect(found == nil)
     }
 
     @Test func `Claude can ask which calls need no question`() async throws {
@@ -215,7 +224,12 @@ struct ServerTests {
         server.stop()
         try await eventually("the third is gone") { kill(thirdPID, 0) != 0 }
         _ = try await third.receive()
-        #expect(throws: POSIXError.self) { try RawClient(port: endpoint.port) }
+        try await eventually("nobody listens") {
+            do {
+                _ = try RawClient(port: endpoint.port)
+                return false
+            } catch { return true }
+        }
     }
 
     @Test func `a long command reports its last line`() async throws {
