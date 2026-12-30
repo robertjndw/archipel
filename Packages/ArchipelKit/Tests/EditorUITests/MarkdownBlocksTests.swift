@@ -237,6 +237,58 @@ struct MarkdownBlocksTests {
         #expect(parser.fullParseCount == 1)
     }
 
+    /// Code never defines links, so lines in it that look like definitions shouldn't cause a full parse.
+    @Test(arguments: [
+        "```ts\ninterface A {\n  [key: string]: unknown\n",
+        "~~~\n[a]: 1\n```\n[a]: 1\n",
+        "````\n[a]: 1\n```\n[a]: 1\n",
+        "```\n[a]: 1\n``` x\n[a]: 1\n    ```\n[a]: 1\n",
+        "Text\n```\n[a]: 1\n  `````  \nText\n\n~~~ `x`\n[a]: 1\r\n~~~\r\n",
+    ])
+    func codeHoldsNoDefinitions(_ source: String) {
+        #expect(!MarkdownStreamParser.mayContainDefinition(source))
+        var parser = MarkdownStreamParser()
+        parser.update("See [a].\n\n" + source)
+        parser.update("See [a].\n\n" + source + "more")
+        #expect(parser.fullParseCount == 0)
+        #expect(parser.blocks == MarkdownDocument.parse("See [a].\n\n" + source + "more"))
+    }
+
+    @Test(arguments: [
+        "```\ncode\n```\n[a]: /url\n",
+        "~~~\ncode\n~~~~\n[a]: /url\n",
+        // Not top-level fences: inline code, HTML, and code that ends with its list item or quote.
+        "``` `a`\n[a]: /url\n",
+        "<div>\n```\n</div>\n\n[a]: /url\n",
+        "- item\n  ```\n[a]: /url\n",
+        "> ```\n\n[a]: /url\n",
+        "  ```\ncode\n```\n[a]: /url\n",
+        "\u{FEFF}```\ncode\n```\n[a]: /url\n",
+    ])
+    func definitionsAroundCodeAreFound(_ source: String) {
+        #expect(MarkdownStreamParser.mayContainDefinition(source))
+    }
+
+    /// Random mixes of lines that open, close or just look like fences.
+    @Test(arguments: Array(UInt64(1)...300))
+    func streamingFencesInAnyOrderMatchesAFullParse(seed: UInt64) {
+        let lines = [
+            "```", "```", "```js", "~~~", "~~~", "````", "``` `a`", "~~~ `a`", "``` a", " ```", "   ~~~", "    ```", "\t```", "- item", "  text",
+            "- ```", "  ```", "> quote", "> ```", "1. item", "   ```", "<div>", "</div>", "<!-- a", "-->", "text", "", "", "| a |", "|---|", "---",
+            "[a]: /url", "[a]: /url", "  [a]: /url", "> [a]: /url", "[a]", "[",
+        ]
+        var generator = SplitMix64(seed: seed)
+        var parser = MarkdownStreamParser()
+        var source = "See [a].\n\n"
+        for _ in 0..<14 {
+            source += lines.randomElement(using: &generator)! + ["\n", "\n", "\r\n"].randomElement(using: &generator)!
+            guard parser.update(source) == MarkdownDocument.parse(source) else {
+                Issue.record("Mismatch for \(source.debugDescription)")
+                return
+            }
+        }
+    }
+
     @Test(arguments: StreamSamples.all.indices, Array(UInt64(1)...6))
     func streamingInRandomChunksMatchesAFullParse(document: Int, seed: UInt64) {
         let text = StreamSamples.all[document]

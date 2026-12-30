@@ -9,20 +9,23 @@ import UISupport
 /// Links go through the environment's `openURL`, so the host decides what a click does.
 public struct MarkdownText: View {
     private let source: String
+    private let isStreaming: Bool
     @State private var parser = StreamParserBox()
     /// How much of a text that is too long to lay out as a whole is shown.
     @State private var pages = 1
     @Environment(\.markdownPathLinker) private var paths
     @Environment(\.textHighlight) private var highlight
 
-    public init(_ source: String) {
+    /// Set `isStreaming` while more text is coming. It doesn't change how the text looks.
+    public init(_ source: String, isStreaming: Bool = false) {
         self.source = source
+        self.isStreaming = isStreaming
     }
 
     public var body: some View {
         let shown = parser.start(of: source, paths: paths, pages: pages, upToPiece: highlight?.current?.piece)
         VStack(alignment: .leading, spacing: MarkdownMetrics.blockSpacing) {
-            MarkdownBlockStack(blocks: shown.blocks, spacing: MarkdownMetrics.blockSpacing)
+            MarkdownBlockStack(blocks: shown.blocks, spacing: MarkdownMetrics.blockSpacing, isGrowing: isStreaming && shown.isWhole)
                 .zoomedFont(.body)
                 .textSelection(.enabled)
             if !shown.isWhole {
@@ -67,6 +70,7 @@ enum MarkdownMetrics {
     static let listItemSpacing: CGFloat = 6
     static let markerSpacing: CGFloat = 6
     static let codeFontSize: CGFloat = 12
+    static let codeLineSpacing: CGFloat = 2
     static let codePadding: CGFloat = 12
     static let cornerRadius = CornerRadius.control
 }
@@ -76,6 +80,8 @@ struct MarkdownBlockStack: View {
     let spacing: CGFloat
     /// The place of the first block's text among the document's pieces; see `TextHighlight`.
     var firstPiece = 0
+    /// Whether the last block is still streaming in.
+    var isGrowing = false
 
     var body: some View {
         // Blocks only ever grow at the end, so every earlier block keeps its number while the
@@ -84,7 +90,7 @@ struct MarkdownBlockStack: View {
         VStack(alignment: .leading, spacing: spacing) {
             ForEach(blocks.indices, id: \.self) { index in
                 let block = blocks[index]
-                MarkdownBlockView(block: block, firstPiece: pieces[index])
+                MarkdownBlockView(block: block, firstPiece: pieces[index], isGrowing: isGrowing && index == blocks.count - 1)
                     .equatable()
                     // A heading belongs to what follows it, so it sits a little further from
                     // what came before.
@@ -105,6 +111,7 @@ private extension MarkdownBlock {
 struct MarkdownBlockView: View, Equatable {
     let block: MarkdownBlock
     var firstPiece = 0
+    var isGrowing = false
 
     var body: some View {
         switch block.kind {
@@ -118,20 +125,20 @@ struct MarkdownBlockView: View, Equatable {
                 .accessibilityAddTraits(.isHeader)
                 .fixedSize(horizontal: false, vertical: true)
         case .codeBlock(let language, let code):
-            MarkdownCodeBlock(language: language, code: code, piece: firstPiece)
+            MarkdownCodeBlock(language: language, code: code, piece: firstPiece, isGrowing: isGrowing)
         case .blockQuote(let blocks):
             HStack(alignment: .top, spacing: 10) {
                 Capsule()
                     .fill(.tertiary)
                     .frame(width: 3)
-                MarkdownBlockStack(blocks: blocks, spacing: MarkdownMetrics.blockSpacing, firstPiece: firstPiece)
+                MarkdownBlockStack(blocks: blocks, spacing: MarkdownMetrics.blockSpacing, firstPiece: firstPiece, isGrowing: isGrowing)
                     .foregroundStyle(.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
         case .unorderedList(let items):
-            MarkdownList(items: items, start: nil, firstPiece: firstPiece)
+            MarkdownList(items: items, start: nil, firstPiece: firstPiece, isGrowing: isGrowing)
         case .orderedList(let start, let items):
-            MarkdownList(items: items, start: start, firstPiece: firstPiece)
+            MarkdownList(items: items, start: start, firstPiece: firstPiece, isGrowing: isGrowing)
         case .table(let table):
             MarkdownTableView(table: table, firstPiece: firstPiece)
         case .thematicBreak:
@@ -164,6 +171,7 @@ struct MarkdownList: View {
     /// Nil for an unordered list.
     let start: Int?
     var firstPiece = 0
+    var isGrowing = false
     @Environment(\.markdownListDepth) private var depth
 
     var body: some View {
@@ -175,7 +183,10 @@ struct MarkdownList: View {
                 let item = items[index]
                 HStack(alignment: .firstTextBaseline, spacing: MarkdownMetrics.markerSpacing) {
                     marker(for: item)
-                    MarkdownBlockStack(blocks: item.blocks, spacing: MarkdownMetrics.listItemSpacing + 2, firstPiece: pieces[index])
+                    MarkdownBlockStack(
+                        blocks: item.blocks, spacing: MarkdownMetrics.listItemSpacing + 2, firstPiece: pieces[index],
+                        isGrowing: isGrowing && index == items.count - 1
+                    )
                 }
             }
         }
@@ -312,15 +323,20 @@ struct MarkdownCodeBlock: View {
     let language: String?
     /// The code's place among the pieces of its Markdown document.
     let piece: Int?
+    /// Whether more code is still streaming in.
+    let isGrowing: Bool
 
-    init(language: String?, code: String, piece: Int? = nil) {
+    init(language: String?, code: String, piece: Int? = nil, isGrowing: Bool = false) {
         self.language = language.flatMap { $0.isEmpty ? nil : $0 }
         self.code = code
         self.piece = piece
+        self.isGrowing = isGrowing
     }
 
+    @Environment(\.textHighlight) private var highlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var highlighted: HighlightedCode?
+    @State private var growing = GrowingCodeBox()
     @State private var isHovering = false
     @State private var copied = false
     @FocusState private var isCopyFocused: Bool
@@ -341,10 +357,7 @@ struct MarkdownCodeBlock: View {
                 .padding(.top, 4)
             }
             ScrollView(.horizontal) {
-                HighlightedText(displayed, piece: piece)
-                    .zoomedFont(size: MarkdownMetrics.codeFontSize, design: .monospaced)
-                    .lineSpacing(2)
-                    .fixedSize()
+                codeText
                     .padding(.horizontal, MarkdownMetrics.codePadding)
                     .padding(.top, language == nil ? MarkdownMetrics.codePadding : 2)
                     .padding(.bottom, MarkdownMetrics.codePadding)
@@ -361,7 +374,7 @@ struct MarkdownCodeBlock: View {
         .background(.quinary, in: .rect(cornerRadius: MarkdownMetrics.cornerRadius, style: .continuous))
         .onHover { isHovering = $0 }
         .task(id: HighlightCache.Key(code: code, language: language)) {
-            await highlight()
+            await highlightCode()
         }
     }
 
@@ -407,17 +420,28 @@ struct MarkdownCodeBlock: View {
         copied = true
     }
 
-    /// While a block streams in, the colours of the part that was already highlighted stay on
-    /// and only the new text is plain, so the block does not flash between coloured and plain.
-    private var displayed: AttributedString {
-        guard let highlighted else { return AttributedString(code) }
-        if highlighted.code == code { return highlighted.text }
-        guard code.utf8.starts(with: highlighted.code.utf8),
-              let split = highlighted.code.endIndex.samePosition(in: code) else { return AttributedString(code) }
-        return highlighted.text + AttributedString(code[split...])
+    private var codeText: some View {
+        // A Find match can cross parts.
+        let isSplit = isGrowing && highlight == nil
+        let parts: [CodePart]
+        if isSplit {
+            parts = growing.parts(of: code, highlighted: highlighted)
+        } else {
+            growing.clear()
+            parts = [CodePart(id: 0, text: GrowingCode.displayed(code, highlighted: highlighted))]
+        }
+        return VStack(alignment: .leading, spacing: MarkdownMetrics.codeLineSpacing) {
+            ForEach(parts) { part in
+                CodePartView(text: part.text, piece: piece)
+                    .equatable()
+                    .transition(.identity)
+            }
+        }
+        // The two look identical, so switching between them must not fade.
+        .animation(nil, value: isSplit)
     }
 
-    private func highlight() async {
+    private func highlightCode() async {
         guard let language, !code.isEmpty else { return }
         let key = HighlightCache.Key(code: code, language: language)
         if let cached = HighlightCache.shared[key] {

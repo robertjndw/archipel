@@ -243,6 +243,13 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     @ObservationIgnored var savedSelection: [NSValue]?
     @ObservationIgnored var savedPreviewOffset: CGFloat?
 
+    /// Goes up with every text change, whether typed, undone or reloaded. On the buffer and not the view, so
+    /// highlighting can be reused by the next view.
+    @ObservationIgnored private(set) var textVersion = 0
+    /// The highlighting of the current text. The view is recreated on every tab switch, and highlighting a
+    /// large file again leaves it plain for a noticeable moment. Nil after an edit until the next pass.
+    @ObservationIgnored private(set) var highlightRuns: [HighlightRun]?
+
     @ObservationIgnored private var savedText = ""
     /// The user kept their edits over something on disk that has no text to compare with: a deleted
     /// file, or one that became binary or too large. The buffer then stays dirty whatever it holds.
@@ -330,6 +337,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     fileprivate func close() {
         isClosed = true
+        highlightRuns = nil
         check.cancel()
         watcher?.stop()
         watcher = nil
@@ -821,7 +829,18 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
-        MainActor.assumeIsolated { updateDirty() }
+        MainActor.assumeIsolated {
+            textVersion += 1
+            highlightRuns = nil
+            updateDirty()
+        }
+    }
+
+    /// Stores the runs found for `version` of the text. Ignored if the text has changed since, because the
+    /// offsets would be wrong.
+    func keep(_ runs: [HighlightRun], for version: Int) {
+        guard version == textVersion, !isClosed else { return }
+        highlightRuns = runs
     }
 
     private func updateDirty() {

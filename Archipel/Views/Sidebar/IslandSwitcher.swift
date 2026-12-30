@@ -180,6 +180,10 @@ struct IslandSwitcher: View {
             // Dragging an island along the strip reorders it, which is also what ⌃1 to ⌃9 follow.
             .reorderable()
         }
+        // Same problem as in the tab row: without its own accessibility element, the first island reports the
+        // frame of the whole strip, and a click on its center hits another island.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Islands")
         // The stand-in rows only measure and place the highlight; they never take a drag.
         .reorderContainer(for: Island.self, isEnabled: !isTemplate && islands.count > 1) { difference in
             for id in difference.sources {

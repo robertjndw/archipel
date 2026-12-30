@@ -18,6 +18,8 @@ struct GitWatchState {
     var followUps: [Worktree.ID: (token: UUID, task: Task<Void, Never>)] = [:]
     var observesOcclusion = false
     var visibleRefreshAt: ContinuousClock.Instant?
+    /// When we last read the branches and worktrees of all repositories, see `refreshCheckoutsAfterReturning()`.
+    var checkoutsReadAt: ContinuousClock.Instant?
     /// Set for good by `stopGitWatching()`, so a common directory still being looked up then does
     /// not start a watcher during quit.
     var isStopped = false
@@ -134,7 +136,7 @@ extension AppModel {
             )
         }
         let response = GitChangeResponse.plan(for: changes, in: worktrees)
-        if response.discoversWorktrees { refreshWorktreeDiscovery() }
+        if response.discoversWorktrees { refreshWorktreeDiscovery(in: [projectID]) }
         refreshGitStatus(of: Array(response.statusRefreshes), lookingUpPullRequests: false)
         for id in response.remoteReads { gitState(for: id)?.requestRefresh(GitRefreshRequest(readsRemotes: true)) }
         readBranches(of: response.branchReads)

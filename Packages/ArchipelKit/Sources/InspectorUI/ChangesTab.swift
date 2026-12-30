@@ -1100,14 +1100,17 @@ struct ChangesTab: View {
                     // Keep the HStack. With ChangeRow directly in the ForEach, a few thousand changes froze
                     // the app for 40 seconds after a branch switch, and Xcode Previews crashed on a SwiftUI
                     // assertion. List templates its row ids from the ForEach content's structure, and a
-                    // custom view whose body ends in a conditional (FileDragModifier) could be any number
-                    // of rows, so List has to build every ChangeRow to count them. An HStack is always
-                    // exactly one row.
+                    // custom view whose body ends in a conditional could be any number of rows, so List has to
+                    // build every ChangeRow to count them. An HStack is always exactly one row.
+                    //
+                    // The drag modifier has to stay outside the HStack. Inside, List doesn't see it, and dragging
+                    // several selected files only takes one of them.
                     HStack {
                         ChangeRow(change: row.change, staged: staged, model: model) {
                             askToDiscard(row.change, staged: staged)
                         }
                     }
+                    .modifier(FileDragModifier(url: row.change.kind == .deleted ? nil : model.url(for: row.change)))
                     .tag(row.id)
                 }
             }
@@ -1237,7 +1240,6 @@ private struct ChangeRow: View {
         .padding(.trailing, ScrollerGutter.row)
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
-        .modifier(FileDragModifier(url: change.kind == .deleted ? nil : model.url(for: change)))
         .help(help)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(staged ? "changes.staged" : "changes.unstaged")

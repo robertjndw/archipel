@@ -71,7 +71,7 @@ extension ChatSession {
         guard let found else { return .failed(restoring: existingID) }
 
         let client = ACPClient(continuing: found.recording, limits: clientLimits)
-        let inbox = EventInbox()
+        let inbox = EventInbox(textInterval: configuration?.timing.textInterval ?? .zero)
         (continuation, journal, self.client, self.inbox) = (found, found.journal, client, inbox)
         past = Past()
         closeReason = nil

@@ -23,9 +23,16 @@ final class ChatHistories {
         let model: ChatHistory
         /// The one request in flight for this list.
         var task: Task<Void, Never>?
-        /// Where the next page comes from. A cursor is only good for the agent process that gave
-        /// it out, so it is kept with the chat whose connection asked.
-        var cursor: (chat: ChatSession, value: String)?
+        /// Where the next page comes from.
+        var cursor: Cursor?
+
+        /// A cursor only works for the agent process that returned it, so it is stored with that chat.
+        /// The chat is weak because these lists live until the app quits, and would otherwise keep the
+        /// whole transcript of a closed chat in memory.
+        struct Cursor {
+            weak var chat: ChatSession?
+            let value: String
+        }
 
         init(model: ChatHistory) {
             self.model = model
@@ -257,7 +264,7 @@ extension AppModel {
                 if let live {
                     let page = try await live.listSessions(cwd: cwd, cursor: nil)
                     history.canDelete = live.canDeleteSessions
-                    entry.cursor = page.nextCursor.map { (live, $0) }
+                    entry.cursor = page.nextCursor.map { .init(chat: live, value: $0) }
                     history.receive(ChatHistory.records(from: page.sessions, in: cwd), hasMore: entry.cursor != nil, replacing: true, at: .now)
                 } else if machine == nil, let found = await self?.localConversations(of: adapter, in: cwd) {
                     entry.cursor = nil
@@ -295,8 +302,7 @@ extension AppModel {
         let agentName = AgentKind(rawValue: key.agentID).adapter.displayName
         let history = entry.model
         guard history.hasMore, let cursor = entry.cursor else { return }
-        let isLive = sessions(with: \.chat).contains { $0.part === cursor.chat } && cursor.chat.phase.isReady && cursor.chat.canListSessions
-        guard isLive else {
+        guard let chat = cursor.chat, sessions(with: \.chat).contains(where: { $0.part === chat }), chat.phase.isReady, chat.canListSessions else {
             entry.cursor = nil
             refreshHistory(for: key, in: worktree, trigger: .retry)
             return
@@ -306,9 +312,9 @@ extension AppModel {
         entry.task = Task {
             defer { entry.task = nil }
             do {
-                let page = try await cursor.chat.listSessions(cwd: cwd, cursor: cursor.value)
+                let page = try await chat.listSessions(cwd: cwd, cursor: cursor.value)
                 // An agent that hands back the cursor it was given would page forever.
-                entry.cursor = page.nextCursor.flatMap { $0 == cursor.value ? nil : (cursor.chat, $0) }
+                entry.cursor = page.nextCursor.flatMap { $0 == cursor.value ? nil : .init(chat: chat, value: $0) }
                 history.receive(ChatHistory.records(from: page.sessions, in: cwd), hasMore: entry.cursor != nil, replacing: false, at: .now)
             } catch {
                 history.fail(ChatHistory.failure(for: error, agentName: agentName))

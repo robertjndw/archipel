@@ -32,7 +32,7 @@ struct ToolCallDetail: View {
                 }
             }
             if let output = call.terminalOutput, !output.isEmpty {
-                OutputBlock(text: output)
+                OutputBlock(text: output, isGrowing: !call.status.isFinished)
             }
             if let code = call.terminalExitCode, code != 0 {
                 Label("Exit code \(code)", systemImage: "exclamationmark.circle")
@@ -182,6 +182,8 @@ private extension String {
 struct OutputBlock: View {
     let text: String
     var maximumHeight: CGFloat = 200
+    /// Whether the command is still running and more output can come.
+    var isGrowing = false
 
     private static let padding: CGFloat = 10
 
@@ -209,9 +211,7 @@ struct OutputBlock: View {
                         .foregroundStyle(.tertiary)
                         .frame(height: lineHeight)
                 }
-                SearchableText(text: tail.text)
-                    .lineSpacing(max(0, lineHeight - Self.naturalLineHeight(zoom: zoom)))
-                    .fixedSize()
+                OutputText(tail: tail, isGrowing: isGrowing, lineSpacing: max(0, lineHeight - Self.naturalLineHeight(zoom: zoom)))
                     .textSelection(.enabled)
             }
             .zoomedFont(size: ChatMetrics.codeFontSize, design: .monospaced)
@@ -244,6 +244,43 @@ struct OutputBlock: View {
 
     /// Per zoom, since the block is redrawn with every line of output that arrives.
     private static var naturalLineHeights: [CGFloat: CGFloat] = [:]
+}
+
+/// The lines of an `OutputBlock`.
+///
+/// Split into parts while the command runs, so a new line doesn't lay out all 400 again. Selection can't
+/// cross parts and a Find match might, so finished or searched output is a single text.
+struct OutputText: View {
+    let tail: OutputTail.Result
+    let isGrowing: Bool
+    let lineSpacing: CGFloat
+
+    @Environment(\.textHighlight) private var highlight
+
+    var body: some View {
+        let isSplit = isGrowing && highlight == nil
+        VStack(alignment: .leading, spacing: lineSpacing) {
+            ForEach(isSplit ? tail.parts() : [OutputTail.Part(id: 0, text: tail.text)]) { part in
+                OutputPartView(text: part.text, lineSpacing: lineSpacing)
+                    .equatable()
+                    .transition(.identity)
+            }
+        }
+        // The two look identical, so switching between them must not fade.
+        .animation(nil, value: isSplit)
+    }
+}
+
+/// Equatable, so unchanged parts are not laid out again.
+private struct OutputPartView: View, Equatable {
+    let text: String
+    let lineSpacing: CGFloat
+
+    var body: some View {
+        SearchableText(text: text)
+            .lineSpacing(lineSpacing)
+            .fixedSize()
+    }
 }
 
 /// Where a block of fixed-height code lines scrolls to for Find.

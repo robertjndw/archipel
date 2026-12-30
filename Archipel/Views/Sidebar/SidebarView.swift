@@ -227,7 +227,8 @@ struct SidebarView: View {
                 tint: tint,
                 removing: $removing,
                 renaming: $renaming,
-                showPullRequest: { [model, window] in model.showPullRequest(of: worktree.id, in: window) }
+                isOpenElsewhere: window.isOpenElsewhere(worktree.id),
+                opensPullRequests: true
             )
             .sidebarPeek(peek, worktree: worktree.id)
         }

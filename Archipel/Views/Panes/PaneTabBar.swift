@@ -17,6 +17,9 @@ import UISupport
 /// surface. Only the focused pane's selected tab gets glass.
 private typealias TabSlot = ReorderDifference<ArchipelCore.Tab.ID, ReorderableSingleCollectionIdentifier>.Destination.Position
 
+/// The row is reused when the window switches to another worktree. SwiftUI leaks any view with a
+/// reorder container once it has been hit-tested (macOS 27.3), so making a new row for each switch
+/// leaked about a thousand objects every time.
 struct PaneTabBar: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var window
@@ -37,7 +40,8 @@ struct PaneTabBar: View {
     /// start to widen, snap back, and flicker their truncated titles.
     @State private var frozenTabCount: Int?
     @State private var isPointerInRow = false
-    @State private var dragSlot: TabSlot?
+    @State private var insertion = InsertionPoint()
+    @State private var shown = ShownPane()
     /// Whether a tab drag started in this row and has not ended yet, see `tabDrag`.
     @State private var isDragSource = false
     @State private var scrollPosition = ScrollPosition()
@@ -74,6 +78,10 @@ struct PaneTabBar: View {
 
     private static let controlSpacing: CGFloat = 6
 
+    /// True while the row switches to another pane. The tabs are different ones then, not the old ones
+    /// moved or closed, so nothing should animate.
+    private var isNewToRow: Bool { shown.pane != pane.id }
+
     /// How much of the row's start the tabs leave free: nothing while the sidebar is next to the
     /// pane, and room for the window buttons and for `SidebarToggle`, which is drawn over this
     /// row, once the pane reaches them.
@@ -93,7 +101,7 @@ struct PaneTabBar: View {
     ///
     /// `rowWidth` is the width of the scrolling part of the row.
     private func tabWidth(in rowWidth: CGFloat) -> CGFloat {
-        let count = CGFloat(max(pane.tabs.count, frozenTabCount ?? 0, 1))
+        let count = CGFloat(max(pane.tabs.count, isNewToRow ? 0 : frozenTabCount ?? 0, 1))
         let available = rowWidth - Self.rowInset.leading - Self.rowInset.trailing - Self.tabSpacing * (count - 1)
         return min(Self.maximumTabWidth, max(Self.minimumTabWidth, (available / count).rounded(.down)))
     }
@@ -128,6 +136,8 @@ struct PaneTabBar: View {
     }
 
     var body: some View {
+        let isNewToRow = isNewToRow
+        let animates = !reduceMotion && !isNewToRow
         HStack(spacing: 6) {
             let leadingRoom = leadingRoom
             if leadingRoom > 0 {
@@ -161,7 +171,7 @@ struct PaneTabBar: View {
                                 )
                                 .anchorPreference(key: TabFrames.self, value: .bounds) { [tab.id: $0] }
                                 .transition(reduceMotion ? .fadeIn : .tab)
-                                .contextMenu { tabMenu(tab) }
+                                .contextMenu { TabMenu(tab: tab, pane: pane, worktree: worktree, renaming: $renaming) }
                                 .modifier(TabDropTarget(tab: tab))
                                 // Not on the whole row: its empty part should still move the window.
                                 .blocksWindowDrag()
@@ -173,8 +183,15 @@ struct PaneTabBar: View {
                         // the whole row's frame, and a click on its center lands on another tab.
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Tabs")
+                        // Left-aligns the tabs and makes the empty area part of the drop target, so a tab dropped
+                        // there is added at the end. Has to come before the containers.
+                        .frame(minWidth: max(0, rowWidth - Self.rowInset.leading - Self.rowInset.trailing), alignment: .leading)
+                        // Without a shape the empty area doesn't accept drops. Only added during a tab drag, because
+                        // that area is also used to move the window.
+                        .background { if model.tabDrag != nil { Color.clear.contentShape(.rect) } }
                         .reorderContainer(for: ArchipelCore.Tab.self, isEnabled: acceptsTabs) { difference in
-                            move(difference.sources, to: difference.destination.position)
+                            insertion.slot = nil
+                            Self.move(difference.sources, to: difference.destination.position, in: pane, of: model)
                         }
                         .dragContainer(for: TabDragItem.self) { ids in ids.map(TabDragItem.init) }
                         // The tabs' paste targets get in the way of a tab drag, see TabDropTarget.
@@ -187,22 +204,24 @@ struct PaneTabBar: View {
                         }
                         // reorderContainer only handles this pane's tabs. This picks up tabs
                         // dragged in from other panes.
-                        .dropDestination(for: TabDragItem.self, isEnabled: acceptsTabs) { items, session in
+                        //
+                        // Don't capture `self` here. The reorder container puts this closure into the environment of
+                        // the tabs, and SwiftUI keeps that alive after the row is gone (macOS 27.3).
+                        .dropDestination(for: TabDragItem.self, isEnabled: acceptsTabs) { [model, pane, insertion] items, session in
                             let foreign = items.map(\.id).filter { id in !pane.tabs.contains { $0.id == id } }
                             // Taking the last tab of a pane removes that pane and its row, whose
                             // drag session then never reports its end. The drag is over here.
                             model.tabDrag = nil
-                            move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end)
+                            insertion.slot = nil
+                            Self.move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end, in: pane, of: model)
                         }
                         // One tick per slot the insertion point passes through, never while it stays put.
                         .onDropSessionUpdated { session in
                             let slot = session.reorderDestination(for: ArchipelCore.Tab.self)?.position
-                            guard slot != dragSlot else { return }
-                            if case .active = session.phase, dragSlot != nil, slot != nil { Haptics.alignment() }
-                            dragSlot = slot
+                            guard slot != insertion.slot else { return }
+                            if case .active = session.phase, insertion.slot != nil, slot != nil { Haptics.alignment() }
+                            insertion.slot = slot
                         }
-                        // Left-aligns the tabs and makes the empty area a drop target for appending.
-                        .frame(minWidth: max(0, rowWidth - Self.rowInset.leading - Self.rowInset.trailing), alignment: .leading)
                         .backgroundPreferenceValue(TabFrames.self) { frames in
                             GeometryReader { geometry in
                                 if let id = pane.selectedTab?.id, let anchor = frames[id] {
@@ -214,10 +233,10 @@ struct PaneTabBar: View {
                             }
                         }
                         // The model mutates tabs without animation, so the row animates them itself.
-                        .animation(reduceMotion ? nil : Motion.selection, value: pane.tabs.map(\.id))
-                        .animation(reduceMotion ? nil : Motion.selection, value: pane.selectedTab?.id)
+                        .animation(animates ? Motion.selection : nil, value: pane.tabs.map(\.id))
+                        .animation(animates ? Motion.selection : nil, value: pane.selectedTab?.id)
                         // As the pane's own dimming, which changes with it.
-                        .animation(reduceMotion ? nil : Motion.hover, value: isActive)
+                        .animation(animates ? Motion.hover : nil, value: isActive)
                         .padding(Self.rowInset)
                     }
                     // .hidden still shows a scroller when the system is set to always show them.
@@ -236,12 +255,19 @@ struct PaneTabBar: View {
                     // Selecting a tab from elsewhere (Ctrl-Tab, the palette, a notification) can pick one
                     // scrolled out of view; without this the bar shows no selection at all.
                     .onChange(of: pane.selectedTab?.id) { _, id in
-                        guard let id else { return }
+                        guard let id, !isNewToRow else { return }
                         wheelTarget = nil
                         withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(id) }
                     }
                     .onAppear {
                         // On appear the row has not been laid out yet and scrolling does nothing.
+                        Task { @MainActor in
+                            if let id = pane.selectedTab?.id { proxy.scrollTo(id) }
+                        }
+                    }
+                    .onChange(of: pane.id) {
+                        scrollPosition.scrollTo(x: 0)
+                        // Same as in onAppear: the row has to be laid out first.
                         Task { @MainActor in
                             if let id = pane.selectedTab?.id { proxy.scrollTo(id) }
                         }
@@ -287,6 +313,10 @@ struct PaneTabBar: View {
         .onChange(of: pane.tabs.count) { _, new in
             if let frozen = frozenTabCount, new > frozen { frozenTabCount = new }
         }
+        .onChange(of: pane.id, initial: true) { old, new in
+            shown.pane = new
+            if old != new { startOver() }
+        }
         .renameAlert($renaming)
         // The same flag for a source row that goes away by any other way mid-drag.
         .onDisappear {
@@ -294,10 +324,21 @@ struct PaneTabBar: View {
         }
     }
 
+    /// Resets the state that belonged to the previous pane.
+    private func startOver() {
+        frozenTabCount = isPointerInRow ? pane.tabs.count : nil
+        wheelTarget = nil
+        insertion.slot = nil
+        renaming = nil
+        if isDragSource {
+            isDragSource = false
+            model.tabDrag = nil
+        }
+    }
+
     /// `position` refers to the order before the move, so the index is looked up with the moved
     /// tab already taken out.
-    private func move(_ ids: [ArchipelCore.Tab.ID], to position: TabSlot) {
-        dragSlot = nil
+    private static func move(_ ids: [ArchipelCore.Tab.ID], to position: TabSlot, in pane: Pane, of model: AppModel) {
         var landed = false
         for id in ids {
             switch position {
@@ -336,12 +377,22 @@ struct PaneTabBar: View {
         guard case .session(let id) = tab.content else { return nil }
         return worktree.sessions.first { $0.id == id }
     }
+}
 
-    @ViewBuilder
-    private func tabMenu(_ tab: ArchipelCore.Tab) -> some View {
+/// A tab's context menu. A separate view because SwiftUI builds the menu together with the view it is
+/// attached to. Inside the row, every tab's menu was rebuilt on each frame of a window resize.
+private struct TabMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    let tab: ArchipelCore.Tab
+    let pane: Pane
+    let worktree: Worktree
+    @Binding var renaming: RenameTarget?
+
+    var body: some View {
         Button("Split Right", systemImage: "rectangle.split.2x1") { model.splitRight(tab: tab.id) }
             .disabled(!model.canSplit(pane, in: worktree.id))
-        movesToPane(tab)
+        movesToPane
         if tab.isPreview {
             Button("Keep Open", systemImage: "pin") { model.pin(tab: tab.id) }
         }
@@ -373,9 +424,9 @@ struct PaneTabBar: View {
             } else {
                 Button("Open File", systemImage: "doc.text") { model.openFile(url, window: window.id, preview: false) }
                     // A deleted file has nothing to open or reveal.
-                    .disabled(!FileManager.default.fileExists(atPath: url.path))
+                    .disabled(!isThere(url))
                 Button("Show in Finder", systemImage: "folder") { model.revealInFinder(url) }
-                    .disabled(!FileManager.default.fileExists(atPath: url.path))
+                    .disabled(!isThere(url))
             }
             Button("Copy Path", systemImage: "document.on.document") { model.copyToPasteboard(url.pathOnItsMachine) }
         }
@@ -403,9 +454,16 @@ struct PaneTabBar: View {
             .disabled(right.isEmpty)
     }
 
+    /// Whether a diff tab's file still exists. Reads the git status so the menu is rebuilt, and the disk
+    /// checked again, when that changes.
+    private func isThere(_ url: URL) -> Bool {
+        _ = model.gitState(for: worktree.id)?.status
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
     /// One button when there is a single other pane, a submenu when there are several.
     @ViewBuilder
-    private func movesToPane(_ tab: ArchipelCore.Tab) -> some View {
+    private var movesToPane: some View {
         let others = worktree.panes.enumerated().filter { $0.element.id != pane.id }
         if others.count == 1, let other = others.first {
             Button("Move to Other Pane", systemImage: "rectangle.righthalf.inset.filled.arrow.right") {
@@ -419,6 +477,18 @@ struct PaneTabBar: View {
             }
         }
     }
+}
+
+/// Where a dragged tab would land. A class, because changing it doesn't need a redraw.
+@MainActor
+private final class InsertionPoint {
+    var slot: TabSlot?
+}
+
+/// The pane the row drew last. A class, so updating it doesn't trigger another redraw.
+@MainActor
+private final class ShownPane {
+    var pane: Pane.ID?
 }
 
 private struct HorizontalScroll: Equatable {

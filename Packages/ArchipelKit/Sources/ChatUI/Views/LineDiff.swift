@@ -156,15 +156,101 @@ enum LineDiff {
 /// The end of long command output, which is where the result is.
 enum OutputTail {
     struct Result: Equatable {
+        var lines: [String]
+        /// The lines as a single text, which is what Find searches.
         var text: String
-        var lineCount: Int
         /// Lines left out at the start.
         var hiddenLines: Int
+
+        var lineCount: Int { lines.count }
+
+        init(lines: [String], hiddenLines: Int) {
+            self.lines = lines
+            self.hiddenLines = hiddenLines
+            text = lines.joined(separator: "\n")
+        }
+
+        /// Splits the text into parts of `size` lines. The cuts are counted from the start of the whole output,
+        /// not of the tail: the tail drops its first line whenever a new one arrives, so counting from there
+        /// would change every part.
+        func parts(of size: Int = 40) -> [Part] {
+            var parts: [Part] = []
+            var first = 0
+            while first < lines.count {
+                var id = (hiddenLines + first) / size
+                // A lone empty line has a different height than one inside a text, so it never gets its own part.
+                if lines[first].isEmpty, (hiddenLines + first + 1) % size == 0 { id += 1 }
+                var end = min(lines.count, (id + 1) * size - hiddenLines)
+                if end == lines.count - 1, lines[end].isEmpty { end += 1 }
+                parts.append(Part(id: id, text: lines[first..<end].joined(separator: "\n")))
+                first = end
+            }
+            return parts
+        }
     }
 
+    struct Part: Equatable, Identifiable {
+        var id: Int
+        var text: String
+    }
+
+    /// The last lines of `LineDiff.splitLines(text)`. Scans bytes from the end, because it runs again for
+    /// every bit of output and the whole output can be megabytes.
     static func tail(of text: String, maximumLines: Int = 400) -> Result {
-        let lines = LineDiff.splitLines(text)
-        let shown = lines.suffix(maximumLines).map(LineDiff.shown)
-        return Result(text: shown.joined(separator: "\n"), lineCount: shown.count, hiddenLines: lines.count - shown.count)
+        var text = text
+        let (ranges, hiddenLines) = text.withUTF8 { lastLines(in: $0, maximumLines: maximumLines) }
+        let utf8 = text.utf8
+        let lines = ranges.map { range in
+            let start = utf8.index(utf8.startIndex, offsetBy: range.lowerBound)
+            return LineDiff.shown(text[start..<utf8.index(start, offsetBy: range.count)])
+        }
+        return Result(lines: lines, hiddenLines: hiddenLines)
+    }
+
+    private static func lastLines(in bytes: UnsafeBufferPointer<UInt8>, maximumLines: Int) -> (ranges: [Range<Int>], hiddenLines: Int) {
+        guard !bytes.isEmpty else { return ([], 0) }
+        var ranges: [Range<Int>] = []
+        /// End of the part that hasn't been scanned yet, nil when done. A line break at the very end closes the
+        /// last line and doesn't start a new one.
+        var end: Int? = bytes.count - lineBreakLength(before: bytes.count, in: bytes)
+        while let lineEnd = end, ranges.count < maximumLines {
+            var start = lineEnd
+            var breakLength = 0
+            while start > 0 {
+                breakLength = lineBreakLength(before: start, in: bytes)
+                if breakLength > 0 { break }
+                start -= 1
+            }
+            ranges.append(start..<lineEnd)
+            end = breakLength > 0 ? start - breakLength : nil
+        }
+        return (ranges.reversed(), end.map { lineBreakCount(in: UnsafeBufferPointer(rebasing: bytes[..<$0])) + 1 } ?? 0)
+    }
+
+    /// Length in bytes of the line break right before `end`, zero if there is none. Matches
+    /// `Character.isNewline`, so "\r\n" counts as one and Unicode line breaks are included.
+    private static func lineBreakLength(before end: Int, in bytes: UnsafeBufferPointer<UInt8>) -> Int {
+        guard end > 0 else { return 0 }
+        switch bytes[end - 1] {
+        case 0x0A: return end > 1 && bytes[end - 2] == 0x0D ? 2 : 1
+        case 0x0B, 0x0C, 0x0D: return 1
+        case 0x85: return end > 1 && bytes[end - 2] == 0xC2 ? 2 : 0
+        case 0xA8, 0xA9: return end > 2 && bytes[end - 2] == 0x80 && bytes[end - 3] == 0xE2 ? 3 : 0
+        default: return 0
+        }
+    }
+
+    private static func lineBreakCount(in bytes: UnsafeBufferPointer<UInt8>) -> Int {
+        var count = 0
+        var (previous, beforePrevious): (UInt8, UInt8) = (0, 0)
+        for byte in bytes {
+            if byte < 0x0E {
+                if byte >= 0x0A, !(byte == 0x0A && previous == 0x0D) { count += 1 }
+            } else if byte >= 0x80 {
+                if byte == 0x85 && previous == 0xC2 || (byte == 0xA8 || byte == 0xA9) && previous == 0x80 && beforePrevious == 0xE2 { count += 1 }
+            }
+            (beforePrevious, previous) = (previous, byte)
+        }
+        return count
     }
 }

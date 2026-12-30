@@ -9,7 +9,10 @@ import Synchronization
 /// lower gives token scopes instead, which map onto dynamic colours that follow light and dark mode
 /// without highlighting twice.
 final class SyntaxHighlighter: @unchecked Sendable {
+    typealias FindRuns = @Sendable (_ text: String, _ grammar: String) async -> [HighlightRun]?
+
     static let shared = SyntaxHighlighter()
+    static let findRuns: FindRuns = { await shared.runs(for: $0, grammar: $1) }
 
     /// Larger documents stay plain: highlight.js needs roughly a second per megabyte.
     static let maximumLength = 1_000_000

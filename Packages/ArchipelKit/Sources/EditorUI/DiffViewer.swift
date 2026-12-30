@@ -383,9 +383,20 @@ final class DiffViewerModel {
     @ObservationIgnored private var diff: GitFileDiff?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var highlightTask: Task<Void, Never>?
+    /// The highlighting of both sides of `document`, reused for the next one where the text is the same.
+    @ObservationIgnored private var sideRuns = SideRuns()
+    private let findRuns: SyntaxHighlighter.FindRuns
     private let loadDiff: @Sendable (_ path: String, _ staged: Bool, _ root: URL) async throws -> GitFileDiff?
 
-    /// `loadDiff` is only replaced by previews, which have no repository to run git in.
+    /// A side is nil if its highlighting hasn't finished, failed or was cancelled. `highlights` can't tell
+    /// that apart from text that has nothing to colour.
+    private struct SideRuns: Sendable {
+        var old: [HighlightRun]?
+        var new: [HighlightRun]?
+    }
+
+    /// Only previews and tests replace `loadDiff`, since they have no repository. Tests also replace
+    /// `findRuns`, to count the passes.
     init(
         root: URL,
         path: String,
@@ -395,12 +406,14 @@ final class DiffViewerModel {
             let size = try await git.fileDiffSize(path: path, staged: staged, in: root)
             if size > DiffViewerModel.maximumFileSize { throw DiffTooLargeError(size: size) }
             return try await git.fileDiff(path: path, staged: staged, in: root)
-        }
+        },
+        findRuns: @escaping SyntaxHighlighter.FindRuns = SyntaxHighlighter.findRuns
     ) {
         self.root = root
         self.path = path
         self.staged = staged
         self.loadDiff = loadDiff
+        self.findRuns = findRuns
     }
 
     func refresh() async {
@@ -435,13 +448,14 @@ final class DiffViewerModel {
             guard current == generation else { return }
             // A diff already on screen stays, highlighted, until the new one is highlighted too, so a
             // refresh never flashes plain text. Only the first version shows before its colours.
-            var runs: (old: [HighlightRun], new: [HighlightRun])?
+            let known = knownRuns(for: document)
+            var runs: SideRuns?
             if self.document != nil, phase == .ready, let grammar {
                 // Nil when SwiftUI cancelled the refresh task (the app resigned active, the view went
                 // away) or highlighting failed. The document still goes up, and is highlighted by a
                 // task of its own like a first load: empty runs installed here would stay, since
                 // the next poll sees the same diff and stops.
-                runs = await Self.completeHighlightRuns(document, grammar: grammar)
+                runs = await completeHighlightRuns(document, grammar: grammar, known: known)
                 guard current == generation else { return }
             }
             settle(on: diff)
@@ -450,9 +464,9 @@ final class DiffViewerModel {
             phase = .ready
             if let runs {
                 highlightTask?.cancel()
-                highlights = DiffHighlights(documentVersion: documentVersion, old: runs.old, new: runs.new)
+                use(runs)
             } else {
-                highlight(document, version: documentVersion)
+                highlight(document, version: documentVersion, known: known)
             }
         } catch let error as DiffTooLargeError {
             guard current == generation else { return }
@@ -507,6 +521,7 @@ final class DiffViewerModel {
         highlightTask?.cancel()
         document = nil
         highlights = nil
+        sideRuns = SideRuns()
         self.phase = phase
     }
 
@@ -514,39 +529,62 @@ final class DiffViewerModel {
         SourceLanguage.grammar(forFileName: (path as NSString).lastPathComponent)
     }
 
-    private func highlight(_ document: DiffDocument, version: Int) {
+    /// The runs that can be reused because that side's text hasn't changed. While an agent edits a file,
+    /// that is usually the old side. Compares bytes: runs are UTF-16 offsets, and Swift treats strings as
+    /// equal even if their accents are encoded differently.
+    private func knownRuns(for document: DiffDocument) -> SideRuns {
+        guard let shown = self.document else { return SideRuns() }
+        func isSame(_ first: DiffSide, _ second: DiffSide) -> Bool {
+            first.lines.elementsEqual(second.lines) { $0.utf8.elementsEqual($1.utf8) }
+        }
+        return SideRuns(
+            old: sideRuns.old.flatMap { isSame(shown.old, document.old) ? $0 : nil },
+            new: sideRuns.new.flatMap { isSame(shown.new, document.new) ? $0 : nil }
+        )
+    }
+
+    /// `runs` must belong to the document on screen.
+    private func use(_ runs: SideRuns) {
+        sideRuns = runs
+        highlights = DiffHighlights(documentVersion: documentVersion, old: runs.old ?? [], new: runs.new ?? [])
+    }
+
+    private func highlight(_ document: DiffDocument, version: Int, known: SideRuns) {
         highlightTask?.cancel()
+        // What we already know about the new document, until the task finishes.
+        sideRuns = known
         guard let grammar else { return }
-        highlightTask = Task { [weak self] in
-            let runs = await Self.highlightRuns(document, grammar: grammar)
+        highlightTask = Task { [weak self, findRuns] in
+            let runs = await Self.sideRuns(old: document.old.text, new: document.new.text, grammar: grammar, known: known, findRuns: findRuns)
             guard let self, !Task.isCancelled, self.documentVersion == version else { return }
-            self.highlights = DiffHighlights(documentVersion: version, old: runs.old, new: runs.new)
+            self.use(runs)
         }
     }
 
-    private static func highlightRuns(_ document: DiffDocument, grammar: String) async -> (old: [HighlightRun], new: [HighlightRun]) {
-        let (old, new) = await sideRuns(old: document.old.text, new: document.new.text, grammar: grammar)
-        return (old ?? [], new ?? [])
-    }
-
     /// Nil unless both sides were highlighted, or were never going to be (empty or too large).
-    private static func completeHighlightRuns(_ document: DiffDocument, grammar: String) async -> (old: [HighlightRun], new: [HighlightRun])? {
+    private func completeHighlightRuns(_ document: DiffDocument, grammar: String, known: SideRuns) async -> SideRuns? {
         let (oldText, newText) = (document.old.text, document.new.text)
-        let (old, new) = await sideRuns(old: oldText, new: newText, grammar: grammar)
+        let runs = await Self.sideRuns(old: oldText, new: newText, grammar: grammar, known: known, findRuns: findRuns)
         if Task.isCancelled { return nil }
         func highlightable(_ text: String) -> Bool {
             let length = text.utf16.count
             return length > 0 && length <= SyntaxHighlighter.maximumLength
         }
-        if old == nil, highlightable(oldText) { return nil }
-        if new == nil, highlightable(newText) { return nil }
-        return (old ?? [], new ?? [])
+        if runs.old == nil, highlightable(oldText) { return nil }
+        if runs.new == nil, highlightable(newText) { return nil }
+        return runs
     }
 
-    private static func sideRuns(old oldText: String, new newText: String, grammar: String) async -> (old: [HighlightRun]?, new: [HighlightRun]?) {
-        async let old = SyntaxHighlighter.shared.runs(for: oldText, grammar: grammar)
-        async let new = SyntaxHighlighter.shared.runs(for: newText, grammar: grammar)
-        return await (old, new)
+    private static func sideRuns(
+        old oldText: String, new newText: String, grammar: String, known: SideRuns, findRuns: @escaping SyntaxHighlighter.FindRuns
+    ) async -> SideRuns {
+        func runs(_ known: [HighlightRun]?, _ text: String) async -> [HighlightRun]? {
+            if let known { return known }
+            return await findRuns(text, grammar)
+        }
+        async let old = runs(known.old, oldText)
+        async let new = runs(known.new, newText)
+        return await SideRuns(old: old, new: new)
     }
 
     @concurrent

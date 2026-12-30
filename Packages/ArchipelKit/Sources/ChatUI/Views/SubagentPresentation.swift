@@ -225,22 +225,34 @@ struct SubagentLookup: Equatable, Sendable {
     }
 }
 
-/// Four or more subagents started side by side fold into one line, the way a stretch of reads
-/// does: five rows that all shimmer say less than one that counts them.
-enum SubagentGroup {
-    static let minimumCount = 4
+/// The counts shown in the line of a subagent group.
+struct SubagentTally: Equatable, Sendable {
+    var count: Int
+    var running: Int
+    var needsAnswer: Int
+    var failed: Int
+
+    init(_ phases: [SubagentPhase]) {
+        count = phases.count
+        running = phases.count { $0 == .running }
+        needsAnswer = phases.count { $0 == .needsAnswer }
+        failed = phases.count { if case .stopped(.failed) = $0 { true } else { false } }
+    }
 
     /// The closed line: "5 subagents, 3 running".
-    static func summary(of phases: [SubagentPhase]) -> String {
-        let running = phases.count { $0 == .running }
-        let needsAnswer = phases.count { $0 == .needsAnswer }
-        let failed = phases.count { if case .stopped(.failed) = $0 { true } else { false } }
-        var parts = [String(localized: "\(phases.count) subagents")]
+    var summary: String {
+        var parts = [String(localized: "\(count) subagents")]
         if running > 0 { parts.append(String(localized: "\(running) running")) }
         if needsAnswer > 0 { parts.append(needsAnswer == 1 ? String(localized: "1 needs your answer") : String(localized: "\(needsAnswer) need your answer")) }
         if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
         return parts.joined(separator: ", ")
     }
+}
+
+/// Four or more subagents started side by side fold into one line, the way a stretch of reads
+/// does: five rows that all shimmer say less than one that counts them.
+enum SubagentGroup {
+    static let minimumCount = 4
 
     /// The line shimmers while any of them is at work on its own.
     static func isWorking(_ phases: [SubagentPhase]) -> Bool {

@@ -71,8 +71,17 @@ final class FileTreeModel {
 
     /// Whether a listed URL is a folder, from the listings already loaded rather than another stat.
     func isDirectory(_ url: URL) -> Bool {
+        listedNode(at: url)?.isDirectory ?? false
+    }
+
+    /// The entry for `url` in its folder's listing.
+    private func listedNode(at url: URL) -> FileNode? {
+        guard let nodes = children[url.deletingLastPathComponent().pathKey] else { return nil }
         let key = url.pathKey
-        return children[url.deletingLastPathComponent().pathKey]?.first { $0.url.pathKey == key }?.isDirectory ?? false
+        let name = url.lastPathComponent
+        // Path keys are slow to build and a folder can have thousands of entries, so compare names first.
+        // The path key still decides: on Linux two files can have names that Swift considers equal.
+        return nodes.first { $0.name == name && $0.url.pathKey == key } ?? nodes.first { $0.url.pathKey == key }
     }
 
     /// Whether `url` is in the loaded tree: in its folder's listing, and that folder in its
@@ -82,10 +91,8 @@ final class FileTreeModel {
         let rootKey = root.pathKey
         var current = url
         while current.pathKey != rootKey {
-            let key = current.pathKey
-            let parent = current.deletingLastPathComponent()
-            guard let nodes = children[parent.pathKey], nodes.contains(where: { $0.url.pathKey == key }) else { return false }
-            current = parent
+            guard listedNode(at: current) != nil else { return false }
+            current = current.deletingLastPathComponent()
         }
         return true
     }
@@ -470,16 +477,20 @@ private struct FileTreeRows: View {
                 .help(error)
         } else if let nodes = model.nodes(in: directory) {
             ForEach(nodes) { node in
+                // Keep the HStacks, for the same reason as in the Changes tab: List has to know that an entry is
+                // one row without building it. Without them, reopening a folder with a thousand files froze the
+                // app for about a second. The drag modifier has to stay outside, or List doesn't see it and
+                // dragging several selected files only takes one of them.
                 if node.isDirectory {
                     DisclosureGroup(isExpanded: expansion(of: node.url)) {
                         FileTreeRows(directory: node.url, model: model)
                     } label: {
-                        FileRow(node: node)
+                        HStack { FileRow(node: node) }
                             .modifier(FileDragModifier(url: node.url))
                     }
                     .tag(node.url)
                 } else {
-                    FileRow(node: node)
+                    HStack { FileRow(node: node) }
                         .modifier(FileDragModifier(url: node.url))
                         .tag(node.url)
                 }

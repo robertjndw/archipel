@@ -15,6 +15,7 @@ struct WorktreeContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var slots = Slots()
     var addProject: () -> Void = {}
     var cloneRepository: () -> Void = {}
 
@@ -40,6 +41,11 @@ struct WorktreeContentView: View {
             }
     }
 
+    /// A class, because it is updated while the body runs.
+    private final class Slots {
+        var value = PaneSlots()
+    }
+
     private var showsWelcome: Bool {
         window.shownWorktree == nil && window.worktreeOpenElsewhere == nil && model.workspace.islands.allSatisfy(\.projects.isEmpty)
     }
@@ -51,6 +57,9 @@ struct WorktreeContentView: View {
             WorktreeTraceView(worktree: worktree)
         } else if let worktree = window.shownWorktree {
             let style = model.settings.paneStyle
+            // Identified by slot instead of pane, so the tab rows survive a worktree switch. Rebuilding them is
+            // slow, and SwiftUI leaks them (see `PaneTabBar`).
+            let slots = slots.value.slots(for: worktree)
             Group {
                 if #available(macOS 27.2, *) {
                     // The reader reports no minimum width to the columns around it. Told that two
@@ -59,7 +68,8 @@ struct WorktreeContentView: View {
                     GeometryReader { proxy in
                         let minimumWidth = min(minimumPaneWidth, (proxy.size.width / CGFloat(worktree.panes.count)).rounded(.down) - 1)
                         HSplitView {
-                            ForEach(worktree.panes) { pane in
+                            ForEach(slots) { slot in
+                                let pane = slot.pane
                                 paneView(pane, in: worktree, style: style)
                                     .frame(minWidth: max(0, minimumWidth), maxWidth: .infinity, maxHeight: .infinity)
                                     .ignoresSafeArea(.container, edges: .top)
@@ -73,7 +83,7 @@ struct WorktreeContentView: View {
                         }
                     }
                 } else {
-                    PaneStack(panes: worktree.panes, showsHairline: style == .compact) { pane in
+                    PaneStack(slots: slots, showsHairline: style == .compact) { pane in
                         paneView(pane, in: worktree, style: style)
                             .ignoresSafeArea(.container, edges: .top)
                     } onResize: {
@@ -251,7 +261,7 @@ extension EnvironmentValues {
 /// The GeometryReader is what prevents it: the panes inside report no minimum width to the
 /// columns around them.
 private struct PaneStack<Content: View>: View {
-    let panes: [Pane]
+    let slots: [PaneSlots.Slot]
     /// Off in the comfortable style, where the gap between the cards already parts them.
     let showsHairline: Bool
     @ViewBuilder let content: (Pane) -> Content
@@ -267,6 +277,8 @@ private struct PaneStack<Content: View>: View {
     /// its own either way, so the drag is wrapped up from here too.
     @GestureState private var isDragging = false
 
+    private var panes: [Pane] { slots.map(\.pane) }
+
     private static var dividerWidth: CGFloat { 1 }
     /// How far to either side of the hairline a drag may start.
     private static var grabMargin: CGFloat { 4 }
@@ -275,8 +287,8 @@ private struct PaneStack<Content: View>: View {
         GeometryReader { proxy in
             let widths = widths(fitting: proxy.size.width)
             HStack(spacing: 0) {
-                ForEach(Array(panes.enumerated()), id: \.element.id) { index, pane in
-                    content(pane)
+                ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
+                    content(slot.pane)
                         .frame(width: widths[index])
                         .frame(maxHeight: .infinity)
                     if index < panes.count - 1 {
@@ -393,6 +405,8 @@ private struct PaneView: View {
             HeldWidth(width: window.heldPaneWidths[pane.id], isCentered: shownInterface == .acp) {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // PaneView is reused across worktrees, but its content has to start fresh.
+                    .id(pane.id)
             }
         }
         .background(surface.color)
@@ -404,11 +418,13 @@ private struct PaneView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .animation(reduceMotion ? nil : Motion.hover, value: isDimmed)
+                .id(pane.id)
         }
         // Above the veil, or the highlight would be paler over a pane without the focus.
         .overlay {
             PaneDropLayer(worktree: worktree, pane: pane)
                 .padding(.top, PaneTabBar.height)
+                .id(pane.id)
         }
         // A dark terminal in a light window needs light text and dark glass in its tab row, and
         // the other way round. Always set, so a change of tab never changes the view's identity.
@@ -417,13 +433,19 @@ private struct PaneView: View {
         // and ignores opacity, so the content always cuts. A fading tab row then showed the wrong
         // surface color for the length of the fade, or longer while the main thread was busy
         // mounting a long chat.
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-            window.paneFrames[pane.id] = frame
-        }
-        .onAppear { window.mountedPanes.insert(pane.id) }
-        .onDisappear {
-            window.paneFrames[pane.id] = nil
-            window.mountedPanes.remove(pane.id)
+        // Has the pane's identity, because PaneView is reused: the next worktree's pane often has the same
+        // frame, and onGeometryChange would never report it.
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    window.paneFrames[pane.id] = frame
+                }
+                .onAppear { window.mountedPanes.insert(pane.id) }
+                .onDisappear {
+                    window.paneFrames[pane.id] = nil
+                    window.mountedPanes.remove(pane.id)
+                }
+                .id(pane.id)
         }
     }
 

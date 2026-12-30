@@ -27,8 +27,8 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     private let ruler: LineNumberRuler
     private let buffer: TextBuffer
     private let layoutManager = NSLayoutManager()
+    private let findRuns: SyntaxHighlighter.FindRuns
     private var highlightTask: Task<Void, Never>?
-    private var editCount = 0
     private var pendingReveal: Int?
     private var metrics: EditorMetrics
     /// What the highlighter found in the text as it is now; empty from an edit until the next pass.
@@ -40,8 +40,10 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     /// Long enough to skip highlighting between keystrokes, short enough to feel immediate.
     private static let highlightDelay = Duration.milliseconds(250)
 
-    init(buffer: TextBuffer, metrics: EditorMetrics = .actualSize) {
+    /// `findRuns` is only replaced by tests, which count the passes.
+    init(buffer: TextBuffer, metrics: EditorMetrics = .actualSize, findRuns: @escaping SyntaxHighlighter.FindRuns = SyntaxHighlighter.findRuns) {
         self.buffer = buffer
+        self.findRuns = findRuns
         self.metrics = metrics
         buffer.use(metrics)
         layoutManager.allowsNonContiguousLayout = true
@@ -79,7 +81,12 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
         } else {
             restoreViewState()
         }
-        highlight(after: .zero)
+        if let runs = buffer.highlightRuns {
+            // `tile()` applies the colours once the view has a size.
+            self.runs = runs
+        } else {
+            highlight(after: .zero)
+        }
     }
 
     @available(*, unavailable)
@@ -250,7 +257,6 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
 
     @objc private func storageChanged(_ notification: Notification) {
         guard buffer.textStorage.editedMask.contains(.editedCharacters) else { return }
-        editCount += 1
         // They count in the text before the edit. The colours already set move with the text.
         runs = []
         ruler.lineIndex = LineIndex(buffer.text)
@@ -266,12 +272,14 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     private func highlight(after delay: Duration) {
         highlightTask?.cancel()
         guard let grammar = buffer.grammar else { return }
-        let edit = editCount
-        highlightTask = Task { [weak self] in
+        highlightTask = Task { [weak self, weak buffer, findRuns] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled, let text = self?.buffer.text else { return }
-            let runs = await SyntaxHighlighter.shared.runs(for: text, grammar: grammar)
-            guard let self, !Task.isCancelled, self.editCount == edit else { return }
+            guard !Task.isCancelled, let text = buffer?.text, let version = buffer?.textVersion else { return }
+            let runs = await findRuns(text, grammar)
+            // Kept even if this view is gone, the next one can use them. Nothing is kept after a failed or
+            // cancelled pass, so the next view tries again.
+            if let runs { buffer?.keep(runs, for: version) }
+            guard let self, !Task.isCancelled, self.buffer.textVersion == version else { return }
             self.apply(runs ?? [], length: (text as NSString).length)
         }
     }

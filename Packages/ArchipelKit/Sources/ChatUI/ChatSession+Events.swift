@@ -7,29 +7,98 @@ import Synchronization
 ///
 /// The reader appends from a background task and asks for a drain only when none is pending, so
 /// a burst of streamed chunks ends up in one drain and one view update instead of one per token.
+///
+/// Each drain updates the whole chat, and agents stream text faster than anyone can read it. After a
+/// drain that only had streamed text, more text waits a moment. Any other event drains right away,
+/// together with the text queued before it.
 final class EventInbox: Sendable {
-    private struct State {
-        var events: [ACPEvent] = []
-        var drainScheduled = false
+    /// What the caller has to do after appending an event.
+    enum Request: Equatable {
+        case nothing
+        case drain
+        case drainAfter(Duration)
+        /// The event was an `ACPEvent.read` that can be acknowledged right away. It isn't queued.
+        case confirmRead
     }
 
-    private let state = Mutex(State())
+    private enum Drain {
+        case none
+        /// A delayed drain is scheduled for queued text.
+        case later
+        case now
+    }
 
-    /// Returns true when the caller has to schedule a drain.
-    func append(_ event: ACPEvent) -> Bool {
+    private struct State {
+        var events: [ACPEvent] = []
+        var drain = Drain.none
+        /// The earliest time for the next drain of only text.
+        var nextText: ContinuousClock.Instant?
+        /// Bytes acknowledged while their events are still queued.
+        var confirmedBytes = 0
+    }
+
+    /// A remote agent pauses when too much of its output is unacknowledged. Queued text shouldn't slow it
+    /// down, but without a limit it could fill memory while the main thread is busy.
+    static let confirmedBytesLimit = 256 << 10
+
+    private let state = Mutex(State())
+    private let textInterval: Duration
+    private let now: @Sendable () -> ContinuousClock.Instant
+
+    init(textInterval: Duration = .zero, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.textInterval = textInterval
+        self.now = now
+    }
+
+    func append(_ event: ACPEvent) -> Request {
         state.withLock { state in
+            if case let .read(bytes) = event, state.drain == .later, state.confirmedBytes + bytes <= Self.confirmedBytesLimit {
+                state.confirmedBytes += bytes
+                return .confirmRead
+            }
             state.events.append(event)
-            guard !state.drainScheduled else { return false }
-            state.drainScheduled = true
-            return true
+            guard state.drain != .now else { return .nothing }
+            if event.isStreamedText {
+                if state.drain == .later { return .nothing }
+                if let next = state.nextText {
+                    let wait = next - now()
+                    if wait > .zero {
+                        state.drain = .later
+                        return .drainAfter(wait)
+                    }
+                }
+            }
+            state.drain = .now
+            return .drain
         }
     }
 
+    /// Whether queued text is waiting for its delayed drain.
+    var holdsText: Bool { state.withLock { $0.drain == .later } }
+
+    /// Can return less than expected, or nothing, if another drain got there first.
     func takeAll() -> [ACPEvent] {
         state.withLock { state in
-            state.drainScheduled = false
+            state.drain = .none
+            state.confirmedBytes = 0
             defer { state.events = [] }
+            let others = state.events.filter { if case .read = $0 { false } else { true } }
+            if !others.isEmpty { state.nextText = others.allSatisfy(\.isStreamedText) ? now() + textInterval : nil }
             return state.events
+        }
+    }
+}
+
+private extension ACPEvent {
+    /// A text chunk of a reply or a thought. These can wait, nothing else depends on them.
+    var isStreamedText: Bool {
+        guard case let .sessionUpdate(notification) = self else { return false }
+        switch notification.update {
+        case let .agentMessageChunk(chunk), let .agentThoughtChunk(chunk):
+            if case .text = chunk.content { return true }
+            return false
+        default:
+            return false
         }
     }
 }
@@ -41,8 +110,17 @@ extension ChatSession {
         let events = client.events
         Task.detached { [weak self] in
             for await event in events {
-                guard inbox.append(event) else { continue }
+                let wait: Duration
+                switch inbox.append(event) {
+                case .nothing: continue
+                case .drain: wait = .zero
+                case let .drainAfter(time): wait = time
+                case .confirmRead:
+                    if case let .read(bytes) = event { client.handled(bytes) }
+                    continue
+                }
                 Task { @MainActor [weak self] in
+                    if wait > .zero { try? await Task.sleep(for: wait) }
                     let events = inbox.takeAll()
                     self?.fold(events, from: inbox)
                     // Also what nobody wants any more. The agent waits for it.
@@ -53,7 +131,16 @@ extension ChatSession {
     }
 
     func drain(_ inbox: EventInbox) {
-        fold(inbox.takeAll(), from: inbox)
+        let events = inbox.takeAll()
+        fold(events, from: inbox)
+        guard inbox === self.inbox, let client else { return }
+        for case let .read(bytes) in events { client.handled(bytes) }
+    }
+
+    /// Applies queued text right away. Call it before anything that depends on what the agent has said so
+    /// far or appends to the transcript, but never from inside a drain.
+    func drainHeldText() {
+        if let inbox, inbox.holdsText { drain(inbox) }
     }
 
     private func fold(_ all: [ACPEvent], from inbox: EventInbox) {
@@ -262,6 +349,9 @@ extension ChatSession {
                 let outages = self?.outages
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self else { return }
+                // If there was more of the reply, applying it cancels this task.
+                self.drainHeldText()
+                guard !Task.isCancelled else { return }
                 if self.hadOutage(since: outages) {
                     // The rest of the reply may be waiting on the other machine.
                     await self.waitUntilReachable()
@@ -284,6 +374,7 @@ extension ChatSession {
     /// The adapter doesn't report when workflows and monitors end, so the owner reads it from the
     /// transcript. Claude replies to each one that wasn't stopped, unless it already has.
     public func backgroundTasksEnded(_ ends: [TaskEnd]) {
+        drainHeldText()
         let old = BackgroundWork(transcript)
         let known = ends.filter { end in old.tasks.contains { $0.id == end.id } }
         guard !known.isEmpty, closeReason == nil, past == nil, catchUp == nil else { return }

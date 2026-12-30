@@ -227,14 +227,14 @@ final class AppModel {
     var gitWorktrees: [Project.ID: [GitWorktreeEntry]] = [:]
     /// Tracked worktrees whose folder was deleted behind our back.
     var missingWorktrees: Set<Worktree.ID> = []
-    @ObservationIgnored var worktreeDiscoveryGeneration = 0
+    @ObservationIgnored var worktreeDiscoveryPending = RefreshScope<Project.ID>()
     @ObservationIgnored var worktreeDiscoveryInFlight = false
     @ObservationIgnored var missingFolderCheckInFlight = false
     @ObservationIgnored var missingFolderCheckRequested = false
     /// Counts the branch switches made in the app, per worktree. A branch name git reported before
     /// a switch must not be written after it; see `refreshBranches()`.
     @ObservationIgnored var branchGenerations: [Worktree.ID: Int] = [:]
-    @ObservationIgnored private var branchRefresh = (inFlight: false, queued: false)
+    @ObservationIgnored private var branchRefresh = (inFlight: false, pending: RefreshScope<Project.ID>())
     @ObservationIgnored var gitRefresh = GitRefreshState()
     @ObservationIgnored var gitWatch = GitWatchState()
     let store: WorkspaceStore
@@ -818,8 +818,7 @@ final class AppModel {
         Task { await refreshLoginEnvironment() }
         refreshAgentAvailabilityOnMachines()
         if !isGitAvailable { lookForGitAgain() }
-        refreshBranches()
-        refreshWorktreeDiscovery()
+        refreshCheckoutsAfterReturning()
         refreshGitStatus(lookingUpPullRequests: true, minimumPullRequestAge: .seconds(30))
         fetchRemotesIfDue()
         startGitStatusTimer()
@@ -1757,16 +1756,16 @@ final class AppModel {
 
     /// The branch of a checkout changes behind our back whenever the user or
     /// an agent switches branches, so the stored name is only a cache.
-    func refreshBranches() {
+    ///
+    /// - Parameter projects: The projects to refresh, or nil for all.
+    func refreshBranches(in projects: Set<Project.ID>? = nil) {
         guard isGitAvailable else { return }
         // Activation can come several times in a row. One pass at a time, and one more afterwards
         // for whatever changed while it ran.
-        guard !branchRefresh.inFlight else {
-            branchRefresh.queued = true
-            return
-        }
+        branchRefresh.pending.add(projects)
+        guard !branchRefresh.inFlight, let scope = branchRefresh.pending.take() else { return }
         branchRefresh.inFlight = true
-        let worktrees = workspace.allWorktrees
+        let worktrees = workspace.islands.flatMap(\.projects).filter { scope.contains($0.id) }.flatMap(\.worktrees)
         Task {
             let present = await worktreesWithFolders(worktrees)
             for worktree in worktrees {
@@ -1782,10 +1781,7 @@ final class AppModel {
                 mutate { $0.updateWorktree(id: worktree.id) { $0.branch = branch } }
             }
             branchRefresh.inFlight = false
-            if branchRefresh.queued {
-                branchRefresh.queued = false
-                refreshBranches()
-            }
+            if !branchRefresh.pending.isEmpty { refreshBranches(in: []) }
         }
     }
 

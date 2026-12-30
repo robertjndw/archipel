@@ -179,6 +179,83 @@ struct DiffViewerModelTests {
         #expect(model.highlights?.new.isEmpty == false)
     }
 
+    /// Replaces highlight.js and records what it was asked for. The runs are as long as the text.
+    private final class Passes: Sendable {
+        private let asked = Mutex<[String]>([])
+        private let failing = Mutex<Set<String>>([])
+
+        /// The texts since the last call, sorted because the two sides are highlighted in any order.
+        func take() -> [String] { asked.withLock { let texts = $0.sorted(); $0 = []; return texts } }
+        func fail(_ texts: Set<String>) { failing.withLock { $0 = texts } }
+
+        static func runs(_ text: String) -> [HighlightRun] { [HighlightRun(location: 0, length: text.utf16.count, scope: .keyword)] }
+
+        var findRuns: SyntaxHighlighter.FindRuns {
+            { text, _ in
+                self.asked.withLock { $0.append(text) }
+                return self.failing.withLock { $0.contains(text) } ? nil : Self.runs(text)
+            }
+        }
+    }
+
+    private func model(_ passes: Passes) -> DiffViewerModel {
+        let source = source
+        return DiffViewerModel(root: URL(filePath: "/repo"), path: "notes.swift", staged: false, loadDiff: { _, _, _ in try await source.load() }, findRuns: passes.findRuns)
+    }
+
+    private func show(_ old: String, _ new: String, in model: DiffViewerModel) async throws {
+        await show(.success(edit("notes.swift", from: old, to: new)), in: model)
+        try await waitUntil("the highlights are there", timeout: .seconds(120)) { model.highlights?.documentVersion == model.documentVersion }
+    }
+
+    @Test func onlyTheSideThatChangedIsHighlightedAgain() async throws {
+        let passes = Passes()
+        let model = model(passes)
+        try await show("a", "b", in: model)
+        #expect(passes.take() == ["a", "b"])
+
+        try await show("a", "longer", in: model)
+        #expect(passes.take() == ["longer"])
+        #expect(model.highlights == DiffHighlights(documentVersion: 2, old: Passes.runs("a"), new: Passes.runs("longer")))
+
+        // Staging changes the old side.
+        try await show("other", "longer", in: model)
+        #expect(passes.take() == ["other"])
+        #expect(model.highlights == DiffHighlights(documentVersion: 3, old: Passes.runs("other"), new: Passes.runs("longer")))
+
+        // Equal as strings, but with a different length.
+        try await show("other", "caf\u{E9}", in: model)
+        _ = passes.take()
+        try await show("changed", "cafe\u{301}", in: model)
+        #expect(passes.take() == ["cafe\u{301}", "changed"])
+        #expect(model.highlights?.new == Passes.runs("cafe\u{301}"))
+    }
+
+    @Test func aSideThatFailedToHighlightIsRetried() async throws {
+        let passes = Passes()
+        passes.fail(["a"])
+        let model = model(passes)
+        try await show("a", "b", in: model)
+        #expect(passes.take() == ["a", "b"])
+        #expect(model.highlights?.old == [])
+
+        // Failed, which is not the same as having nothing to colour.
+        passes.fail([])
+        try await show("a", "c", in: model)
+        #expect(passes.take() == ["a", "c"])
+        #expect(model.highlights == DiffHighlights(documentVersion: 2, old: Passes.runs("a"), new: Passes.runs("c")))
+    }
+
+    @Test func runsAreNotReusedOnceTheDiffIsGone() async throws {
+        let passes = Passes()
+        let model = model(passes)
+        try await show("a", "b", in: model)
+        await show(.success(nil), in: model)
+        _ = passes.take()
+        try await show("a", "c", in: model)
+        #expect(passes.take() == ["a", "c"])
+    }
+
     @Test func renamedFromFollowsTheDiffIncludingPlaceholders() async {
         let model = model(path: "new.txt")
         await show(.success(edit("new.txt", oldPath: "old.txt")), in: model)

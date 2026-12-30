@@ -50,6 +50,7 @@ struct UserMessageView: View {
 /// The agent's reply: Markdown straight on the page, as wide as the column.
 struct AgentMessageView: View {
     let message: ChatMessage
+    var isStreaming = false
     /// Keeps a line free under the reply for the Copy button, which shows on hover, so the button
     /// never moves anything. Only the reply that ends a turn gets it: between two tool calls the free
     /// line would tear the turn apart.
@@ -67,7 +68,7 @@ struct AgentMessageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Self.spacing) {
             if !message.text.isEmpty {
-                MarkdownText(presentation.folding(message.text))
+                MarkdownText(presentation.folding(message.text), isStreaming: isStreaming)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             let chips = message.attachments.compactMap(AttachmentChip.Item.init(block:))

@@ -20,8 +20,11 @@ struct SidebarWorktreeRow: View {
     let tint: Color
     @Binding var removing: Worktree?
     @Binding var renaming: RenameTarget?
-    /// Called when the pull request badge is clicked. Nil in previews and the settings sample.
-    var showPullRequest: (() -> Void)?
+    /// Whether the worktree is open in another window. Passed in like the rest: a row that reads the
+    /// workspace or takes a closure is redrawn on every change anywhere in the workspace.
+    var isOpenElsewhere = false
+    /// Whether the pull request badge can be clicked. Off in previews and the settings sample.
+    var opensPullRequests = false
     @Environment(\.sidebarDensity) private var density
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.projectReorder) private var reorder
@@ -250,8 +253,10 @@ struct SidebarWorktreeRow: View {
         }
     }
 
-    private var isOpenElsewhere: Bool {
-        window?.isOpenElsewhere(worktree.id) == true
+    /// Opens the pull request when its badge is clicked.
+    private var showPullRequest: (() -> Void)? {
+        guard opensPullRequests, let window else { return nil }
+        return { [model] in model.showPullRequest(of: worktree.id, in: window) }
     }
 
     private var openElsewhereGlyph: some View {
@@ -520,22 +525,34 @@ struct SidebarSessionRow: View {
         .onHover { if content.agent != nil { peek?.hover(session: content.id, $0) } }
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("sidebar.session")
-        .contextMenu {
-            Button(content.agent == nil ? "Show Run" : "Show Session", systemImage: content.agent == nil ? OrchestratorTab.symbolName : "terminal") { window.select(session: content.id) }
-            if let session = model.workspace.session(id: content.id) {
-                Divider()
-                SidebarMenuContent(entries: SessionMenuEntries.entries(window: window, session: session, renaming: $renaming) {
-                    window.select(session: content.id)
-                })
-            }
-            if let tab = model.workspace.tab(showing: content.id) ?? model.workspace.tab(showingRun: content.id) {
-                Divider()
-                Button("Close Tab", systemImage: "xmark") { window.close(tab: tab.id) }
-            }
-        }
+        .contextMenu { SidebarSessionMenu(id: content.id, isRun: content.agent == nil, renaming: $renaming) }
     }
 
     private var isCurrent: Bool { isInSelectedWorktree && content.isFocused }
+}
+
+/// A session line's context menu. A separate view, so the line isn't redrawn for things only the menu
+/// reads and the menu isn't rebuilt whenever the line is.
+private struct SidebarSessionMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    let id: UUID
+    let isRun: Bool
+    @Binding var renaming: RenameTarget?
+
+    var body: some View {
+        Button(isRun ? "Show Run" : "Show Session", systemImage: isRun ? OrchestratorTab.symbolName : "terminal") { window.select(session: id) }
+        if let session = model.workspace.session(id: id) {
+            Divider()
+            SidebarMenuContent(entries: SessionMenuEntries.entries(window: window, session: session, renaming: $renaming) {
+                window.select(session: id)
+            })
+        }
+        if let tab = model.workspace.tab(showing: id) ?? model.workspace.tab(showingRun: id) {
+            Divider()
+            Button("Close Tab", systemImage: "xmark") { window.close(tab: tab.id) }
+        }
+    }
 }
 
 /// The row's context menu. Its hover "More" button shows the same entries as an AppKit menu.
