@@ -12,6 +12,14 @@ public enum TabContent: Codable, Hashable, Sendable {
     /// workspace. The id shares the keyspace of session ids for status tracking, so it must never
     /// collide with one.
     case orchestrator(runID: UUID)
+
+    /// The session or run in the tab, which its status is kept under. Nil for a tab without one.
+    public var statusID: UUID? {
+        switch self {
+        case .session(let id), .orchestrator(let id): id
+        case .file, .diff, .web: nil
+        }
+    }
 }
 
 public struct Tab: Codable, Equatable, Identifiable, Sendable {

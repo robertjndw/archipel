@@ -34,7 +34,7 @@ extension AppModel {
                         agentName: adapter.displayName,
                         symbol: adapter.symbolName,
                         location: "\(project.name) / \(branch)",
-                        detail: Self.menuBarDetail(of: activity)
+                        detail: activity.label
                     ))
                 }
                 // A run is counted with the sessions in the icon, so it is listed with them too.
@@ -49,7 +49,7 @@ extension AppModel {
                         symbol: OrchestratorTab.symbolName,
                         location: "\(project.name) / \(branch)",
                         // A run says what it waits for, which tells more than that it waits.
-                        detail: activity.needsUser ? activity.lastMessage ?? Self.menuBarDetail(of: activity) : Self.menuBarDetail(of: activity)
+                        detail: activity.needsUser ? activity.lastMessage ?? activity.label : activity.label
                     ))
                 }
             }
@@ -71,15 +71,6 @@ extension AppModel {
         case nil: nil
         }
     }
-
-    private static func menuBarDetail(of activity: SessionActivity) -> String {
-        switch activity.status {
-        case .needsAttention(.permission): String(localized: "Needs your approval")
-        case .needsAttention(.question): String(localized: "Asked you a question")
-        // An unread session is not always a finished turn: it may have exited.
-        default: activity.label
-        }
-    }
 }
 
 /// The menu bar glyph: the app icon's islands, colored by the most pressing state across all
@@ -88,16 +79,20 @@ extension AppModel {
 struct MenuBarExtraLabel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
     var body: some View {
         let summary = model.workspaceAttention
         let description = summary.accessibilityDescription
-        let isWorking = summary.working > 0 && summary.needsAttention == 0
+        // Only while the color says so too: a red or green icon must not fade as if it worked.
+        let isWorking = summary.dominant == .working
         HStack(spacing: 3) {
             Image(nsImage: Self.image(for: Self.color(for: summary)))
             if summary.needsAttention > 0 {
                 Text(summary.needsAttention, format: .number)
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            } else if differentiateWithoutColor, let mark = Self.mark(for: summary) {
+                Image(systemName: mark)
             }
         }
         .accessibilityLabel(description.isEmpty ? "Archipel" : "Archipel, \(description)")
@@ -114,6 +109,15 @@ struct MenuBarExtraLabel: View {
         case .working: .systemBlue
         case .unread: .systemGreen
         case nil: nil
+        }
+    }
+
+    /// Beside the glyph when its color alone must not tell a failure from a result.
+    private static func mark(for summary: AttentionSummary) -> String? {
+        switch summary.dominant {
+        case .failed: "exclamationmark.triangle.fill"
+        case .unread: "checkmark.circle.fill"
+        case .needsAttention, .working, nil: nil
         }
     }
 
@@ -192,6 +196,9 @@ enum StatusItemBreathing {
 
 struct MenuBarExtraContent: View {
     @Environment(AppModel.self) private var model
+    /// About ten sessions, which leaves the commands below them on the screen of any Mac.
+    private static let maxListHeight: CGFloat = 420
+    @State private var listHeight: CGFloat?
 
     var body: some View {
         let entries = model.menuBarEntries
@@ -202,9 +209,17 @@ struct MenuBarExtraContent: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
-                ForEach(entries) { entry in
-                    MenuBarRow(entry: entry) { show(entry.id) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(entries) { entry in
+                            MenuBarRow(entry: entry) { show(entry.id) }
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                // A scroll view takes all the height it is offered, however short its content.
+                .frame(height: min(listHeight ?? Self.maxListHeight, Self.maxListHeight))
             }
             Divider().padding(.vertical, 4)
             MenuBarButton(title: "Open Archipel", systemImage: "macwindow") { model.showActiveWindow() }
@@ -297,6 +312,16 @@ private func previewMenuBarModel(_ activities: [Session.ID: SessionActivity]) ->
     MenuBarExtraContent()
         .environment(AppModel.preview())
         .preferredColorScheme(.dark)
+}
+
+#Preview("Panel, Many Sessions") {
+    let sessions = (1...24).map { Session(title: "Task \($0)", agent: .claude) }
+    let worktree = Worktree(path: URL(filePath: "/Users/sam/Developer/orbit"), branch: "main", isMain: true, sessions: sessions)
+    let project = Project(name: "Orbit", folderURL: worktree.path, worktrees: [worktree])
+    MenuBarExtraContent().environment(AppModel(
+        preview: Workspace(islands: [Island(name: "Work", projects: [project])]),
+        activities: Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, SessionActivity(status: .finished, unread: true, completedTurn: true)) })
+    ))
 }
 
 #Preview("Label") {

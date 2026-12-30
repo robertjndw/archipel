@@ -452,7 +452,7 @@ private extension View {
     }
 }
 
-/// A session inside its worktree's row, shown when the worktree has more than one. A click picks the
+/// A session or a run inside its worktree's row, shown when the worktree has more than one. A click picks the
 /// session; the list itself only ever selects worktrees.
 struct SidebarSessionRow: View {
     @Environment(AppModel.self) private var model
@@ -469,7 +469,7 @@ struct SidebarSessionRow: View {
             window.select(session: content.id)
         } label: {
             HStack(spacing: 7) {
-                Image(symbol: content.agent.adapter.symbolName)
+                Image(symbol: content.agent?.adapter.symbolName ?? OrchestratorTab.symbolName)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 16)
@@ -487,7 +487,7 @@ struct SidebarSessionRow: View {
                 BackgroundTaskBadge(count: content.activity.backgroundTasks)
                 SubagentBadge(count: content.activity.subagents.count)
                 if content.activity.status != .notStarted {
-                    StatusGlyph(activity: content.activity)
+                    StatusGlyph(activity: content.activity, isBesideBadges: true)
                         .controlSize(.mini)
                         .scaleEffect(0.85)
                 }
@@ -498,11 +498,12 @@ struct SidebarSessionRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .onHover { peek?.hover(session: content.id, $0) }
+        // A run has nothing to peek at, so the row's own peek stays in charge over its line.
+        .onHover { if content.agent != nil { peek?.hover(session: content.id, $0) } }
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("sidebar.session")
         .contextMenu {
-            Button("Show Session", systemImage: "terminal") { window.select(session: content.id) }
+            Button(content.agent == nil ? "Show Run" : "Show Session", systemImage: content.agent == nil ? OrchestratorTab.symbolName : "terminal") { window.select(session: content.id) }
             if let session = model.workspace.session(id: content.id) {
                 Divider()
                 SidebarMenuContent(entries: SessionMenuEntries.entries(window: window, session: session, renaming: $renaming) {
@@ -874,6 +875,59 @@ private struct WorktreeRowsPreview: View {
     WorktreeRowsPreview()
         .frame(width: 260, height: 560)
         .preferredColorScheme(.dark)
+}
+
+/// Single sessions whose result was read, and a run beside a session, which gets a line like one.
+private struct ReadResultsPreview: View {
+    @State private var model = Self.model()
+
+    private static func worktree(_ branch: String) -> Worktree {
+        Worktree(
+            path: URL(filePath: "/Users/sam/Developer/orbit"), branch: branch, isMain: true,
+            sessions: [Session(title: "Claude Code", agent: .claude)]
+        )
+    }
+
+    private static func model() -> AppModel {
+        let finished = worktree("feat/finished"), failed = worktree("fix/rate-limit"), crashed = worktree("fix/crashed")
+        let idle = worktree("chore/never-ran"), mixed = worktree("feat/run-and-session")
+        var failure = SessionActivity(status: .working)
+        failure.apply(.turnFailed(message: "API Error: Rate limit reached"), isBeingViewed: true)
+        failure.markViewed()
+        let run = OrchestratorPreviews.runID
+        let project = Project(name: "Orbit", folderURL: finished.path, worktrees: [finished, failed, crashed, idle, mixed])
+        var workspace = Workspace(islands: [Island(name: "Work", projects: [project])])
+        workspace.openTab(.orchestrator(runID: run), in: mixed.id, preview: false)
+        let model = AppModel(preview: workspace, activities: [
+            finished.sessions[0].id: SessionActivity(status: .finished, completedTurn: true),
+            failed.sessions[0].id: failure,
+            crashed.sessions[0].id: SessionActivity(status: .exited(code: 1)),
+            mixed.sessions[0].id: SessionActivity(status: .finished, completedTurn: true),
+            run: SessionActivity(status: .needsAttention(.question), unread: true, lastMessage: "Plan ready: 3 tasks"),
+        ])
+        model.orchestrator.add(.preview(.preview(.planProposed)), for: run)
+        return model
+    }
+
+    var body: some View {
+        List {
+            ForEach(model.workspace.allWorktrees) { worktree in
+                HStack(spacing: 0) {
+                    SidebarWorktreeRow(
+                        worktree: worktree, content: model.rowContent(for: worktree), sessions: model.sessionRows(for: worktree),
+                        isSelected: false, tint: .blue, removing: .constant(nil), renaming: .constant(nil)
+                    )
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .previewEnvironment(model)
+    }
+}
+
+#Preview("Read Results and a Run") {
+    ReadResultsPreview()
+        .frame(width: 260, height: 330)
 }
 
 // Outside a List, so the baselines of the line counts, icons and numbers can be checked on their own,

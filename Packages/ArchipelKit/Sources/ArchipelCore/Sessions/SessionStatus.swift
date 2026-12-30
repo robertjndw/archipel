@@ -71,6 +71,9 @@ public enum AgentEvent: Equatable, Sendable {
     /// The turn ended in an error, such as a rate limit, and the agent is back at its prompt.
     /// `message` is the error text.
     case turnFailed(message: String?)
+    /// The agent never got to its prompt, and can be started again without a new launch, as a chat can.
+    /// `message` says what is wrong.
+    case startFailed(message: String?)
     /// The full list of background tasks changed. Only from agents that report each task as it
     /// starts and ends, also between turns.
     case backgroundTasksChanged([BackgroundTask])
@@ -85,7 +88,8 @@ public enum AgentEvent: Equatable, Sendable {
     /// OSC 9 / OSC 777 desktop notification from the terminal.
     case terminalNotification(title: String, body: String)
     case bell
-    case processExited(code: Int32)
+    /// `isShell` is for a shell the user types into, which ends with the code of its last command.
+    case processExited(code: Int32, isShell: Bool = false)
     /// An agent the user started by hand in a shell tab exited, and the shell's prompt is back. The
     /// terminal itself keeps running, so this is not an exit.
     case agentLeft

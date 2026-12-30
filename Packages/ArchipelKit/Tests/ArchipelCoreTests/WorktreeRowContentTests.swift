@@ -143,11 +143,11 @@ struct WorktreeRowContentTests {
     @Test func sessionRowsOnlyForSeveralSessions() {
         let a = makeSession("a"), b = makeSession("b")
         let single = makeWorktree("w", sessions: [a])
-        #expect(SessionRowContent.rows(for: single, activities: [:], focusedSessionID: a.id).isEmpty)
+        #expect(SessionRowContent.rows(for: single, activities: [:], focusedID: a.id, runTitle: { _ in "" }).isEmpty)
 
         let working = SessionActivity(status: .working)
         let worktree = makeWorktree("w", sessions: [a, b])
-        let rows = SessionRowContent.rows(for: worktree, activities: [b.id: working], focusedSessionID: b.id)
+        let rows = SessionRowContent.rows(for: worktree, activities: [b.id: working], focusedID: b.id, runTitle: { _ in "" })
         #expect(rows.map(\.id) == [a.id, b.id])
         #expect(rows.map(\.title) == ["a", "b"])
         #expect(rows[0].activity == SessionActivity())
@@ -155,11 +155,34 @@ struct WorktreeRowContentTests {
         #expect(rows.map(\.isFocused) == [false, true])
     }
 
+    /// A run lights up the worktree's row, so something under it has to say that it is the run.
+    @Test func aRunBesideASessionGetsARow() throws {
+        let a = makeSession("a"), run = UUID()
+        var worktree = makeWorktree("w", branch: "b", sessions: [a])
+        _ = worktree.openTab(.orchestrator(runID: run), pane: nil, preview: false)
+        let waiting = SessionActivity(status: .needsAttention(.question), unread: true)
+        let rows = SessionRowContent.rows(for: worktree, activities: [run: waiting], focusedID: run) { $0 == run ? "Migrate auth" : "" }
+        #expect(rows.map(\.id) == [a.id, run])
+        #expect(rows.map(\.title) == ["a", "Migrate auth"])
+        #expect(rows.map(\.agent) == [.claude, nil])
+        #expect(rows[1].activity == waiting)
+        #expect(rows.map(\.isFocused) == [false, true])
+        #expect(WorktreeRowContent(worktree: worktree, activity: waiting, git: nil).agent == nil)
+
+        let tab = try #require(worktree.panes[0].tabs.first { $0.content == .orchestrator(runID: run) })
+        worktree.moveTab(id: tab.id, toPane: worktree.panes[0].id, at: 0)
+        #expect(SessionRowContent.rows(for: worktree, activities: [:], focusedID: nil) { _ in "" }.map(\.id) == [run, a.id])
+
+        var onlyRun = makeWorktree("r")
+        _ = onlyRun.openTab(.orchestrator(runID: run), pane: nil, preview: false)
+        #expect(SessionRowContent.rows(for: onlyRun, activities: [:], focusedID: nil) { _ in "" }.isEmpty)
+    }
+
     @Test func sessionRowsFollowTheTabBars() throws {
         let a = makeSession("a"), b = makeSession("b"), c = makeSession("c")
         var worktree = makeWorktree("w", sessions: [a, b, c])
         func order() -> [String] {
-            SessionRowContent.rows(for: worktree, activities: [:], focusedSessionID: nil).map(\.title)
+            SessionRowContent.rows(for: worktree, activities: [:], focusedID: nil, runTitle: { _ in "" }).map(\.title)
         }
         #expect(order() == ["a", "b", "c"])
 
@@ -187,9 +210,9 @@ struct WorktreeRowContentTests {
         let other = makeSession("other")
         let two = makeWorktree("w", sessions: [shell, other])
         #expect(WorktreeRowContent(worktree: two, activity: nil, git: nil, agentOverrides: [shell.id: .claude]).agent == nil)
-        let rows = SessionRowContent.rows(for: two, activities: [:], focusedSessionID: nil, agentOverrides: [shell.id: .claude])
+        let rows = SessionRowContent.rows(for: two, activities: [:], focusedID: nil, agentOverrides: [shell.id: .claude], runTitle: { _ in "" })
         #expect(rows.map(\.agent) == [.claude, .claude])
-        let plain = SessionRowContent.rows(for: two, activities: [:], focusedSessionID: nil)
+        let plain = SessionRowContent.rows(for: two, activities: [:], focusedID: nil, runTitle: { _ in "" })
         #expect(plain.map(\.agent) == [.shell, .claude])
     }
 

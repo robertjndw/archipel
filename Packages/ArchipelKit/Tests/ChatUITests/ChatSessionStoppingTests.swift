@@ -49,6 +49,8 @@ struct ChatSessionStoppingTests {
         await harness.session.retry()
         #expect(harness.session.phase == .ready)
         #expect(harness.session.agentSessionID == "s-2")
+        // Without the first of these the chat would go on being shown as failed while it starts.
+        #expect(harness.events.suffix(2) == [.agent(.launched), .agent(.sessionStarted)])
         #expect(harness.launchCount == 2)
         await harness.session.shutDown()
     }
@@ -118,8 +120,10 @@ struct ChatSessionStoppingTests {
         }
         harness.session.cancelStart()
         let failure = try #require(harness.session.phase.failure)
-        #expect(failure.reason == .couldNotStart)
+        #expect(failure.reason == .canceled)
         #expect(failure.message == "Starting Fake Agent was canceled.")
+        // The user did it, so it is no news to them.
+        #expect(failure.statusEvent == nil)
         await start.value
         #expect(sawCancellation.withLock { $0 })
         // Nothing the abandoned start does afterwards changes what is shown.

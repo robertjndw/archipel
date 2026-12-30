@@ -366,11 +366,11 @@ private struct SidebarHeader: View {
                             .offset(x: 3, y: -2)
                     }
             }
-            .help(needsMeHelp(waiting: waiting))
+            .help(needsMeHelp(attention))
             .popoverTip(window.isActive ? SidebarTips.group.currentTip as? NeedsMeTip : nil, arrowEdge: .bottom)
             .tipViewStyle(CompactTipStyle())
             .accessibilityIdentifier("sidebar.needsMe")
-            .accessibilityValue(window.showsOnlyNeedsMe ? "On" : waiting > 0 ? "Off, \(waiting) waiting" : "Off")
+            .accessibilityValue(needsMeValue(attention))
             .frame(width: Self.slotWidth)
             ProjectsDisclosureButton()
                 .labelStyle(.iconOnly)
@@ -428,10 +428,24 @@ private struct SidebarHeader: View {
         return Double(min(1, max(0, 1 - (clearance - minX) / fade)))
     }
 
-    private func needsMeHelp(waiting: Int) -> String {
+    /// What the dot stands for, the working ones left out.
+    private func needsMeState(_ attention: AttentionSummary) -> String {
+        var listed = attention
+        listed.working = 0
+        return listed.accessibilityDescription
+    }
+
+    private func needsMeValue(_ attention: AttentionSummary) -> String {
+        guard !window.showsOnlyNeedsMe else { return String(localized: "On") }
+        let state = needsMeState(attention)
+        return state.isEmpty ? String(localized: "Off") : String(localized: "Off, \(state)")
+    }
+
+    private func needsMeHelp(_ attention: AttentionSummary) -> String {
         if window.showsOnlyNeedsMe { return String(localized: "Show everything again (⌥⌘U). ⇧⌘U jumps to the next waiting session.") }
         let action = String(localized: "Show what needs you, from every island, and jump to it (⌥⌘U)")
-        return waiting > 0 ? String(localized: "\(waiting) waiting. \(action)") : action
+        let state = needsMeState(attention)
+        return state.isEmpty ? action : String(localized: "\(state). \(action)")
     }
 }
 

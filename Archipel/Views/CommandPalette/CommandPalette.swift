@@ -205,7 +205,7 @@ private struct PalettePanel: View {
                                 .contentShape(.rect)
                                 .onTapGesture { palette.activate(index) }
                                 .accessibilityElement(children: .ignore)
-                                .accessibilityLabel([row.title, row.subtitle, row.trailingText].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: ", "))
+                                .accessibilityLabel(row.spokenLabel)
                                 .accessibilityAddTraits(index == palette.selection ? [.isButton, .isSelected] : .isButton)
                                 .accessibilityIdentifier(row.accessibilityIdentifier)
                                 .onContinuousHover { phase in
@@ -232,7 +232,8 @@ private struct PalettePanel: View {
                     guard palette.rows.indices.contains(selection) else { return }
                     proxy.scrollTo(palette.rows[selection].id)
                     // Rows are not focusable, so VoiceOver would not hear the arrow keys otherwise.
-                    CommandPaletteModel.announce(palette.rows[selection].title)
+                    let row = palette.rows[selection]
+                    CommandPaletteModel.announce([row.title, row.activity?.statusDescription].compactMap(\.self).joined(separator: ", "))
                 }
                 .onChange(of: palette.rows.first?.id) {
                     if let first = palette.rows.first { proxy.scrollTo(first.id, anchor: .top) }

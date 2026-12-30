@@ -59,12 +59,8 @@ final class AppModel {
     /// header, an island other than the selected one on its button in the switcher.
     private(set) var projectPulses: [Project.ID: StatusPulseCount] = [:]
     private(set) var islandPulses: [Island.ID: StatusPulseCount] = [:]
-    /// Glows of changes that happened while Archipel was in the background. They would play behind
-    /// another app where nobody sees them, so they wait for the app to come back.
-    @ObservationIgnored private var pulsesAwaitingActivation: [Worktree.ID: StatusPulse] = [:]
-    /// Sessions whose result has had no glow and no banner, because another one in the worktree was
-    /// still busy. Newest last.
-    @ObservationIgnored private var unannouncedResults: [Session.ID] = []
+    /// Also keeps the glows that wait for the app to come back to the front.
+    @ObservationIgnored private var statusRouter = StatusRouter()
     @ObservationIgnored private var awaitedPulsesTask: Task<Void, Never>?
     @ObservationIgnored private var subagentExpiry: (date: Date, task: Task<Void, Never>)?
     /// Shown as an alert, one message at a time. Assigning while another message is still up puts
@@ -788,10 +784,7 @@ final class AppModel {
 
     func select(tab id: Tab.ID, in window: WindowPlace.ID) {
         changingSelection(in: window, keyboard: .wentToTab) { $0.selectTab(id: id) }
-        switch workspace.tab(id: id)?.content {
-        case .session(let viewed)?, .orchestrator(let viewed)?: markViewed(viewed)
-        default: break
-        }
+        if let viewed = workspace.tab(id: id)?.content.statusID { markViewed(viewed) }
     }
 
     /// Observed here rather than in a view: the app keeps running, and agents keep working, after
@@ -852,14 +845,12 @@ final class AppModel {
             // once, for whatever needs the user most.
             var order: [PulseTarget] = []
             var pulses: [PulseTarget: StatusPulse] = [:]
-            for id in workspace.allWorktrees.lazy.map(\.id) {
-                guard let pulse = pulsesAwaitingActivation[id] else { continue }
+            for (id, pulse) in statusRouter.takeAwaitedGlows(in: workspace.allWorktrees, activities: activities) {
                 for target in pulseTargets(for: id) {
                     if pulses[target] == nil { order.append(target) }
                     pulses[target] = max(pulses[target] ?? pulse, pulse)
                 }
             }
-            pulsesAwaitingActivation.removeAll()
             for target in order {
                 guard let pulse = pulses[target] else { continue }
                 play(pulse, on: target)
@@ -1059,7 +1050,7 @@ final class AppModel {
     private func clearUnread(_ id: Session.ID) {
         // Observers fire on every write, equal or not, and this runs on every selection change.
         if activities[id]?.unread == true { activities[id]?.markViewed() }
-        unannouncedResults.removeAll { $0 == id }
+        statusRouter.seen(id)
         notifier.clear(sessionID: id)
     }
 
@@ -1731,7 +1722,7 @@ final class AppModel {
         if !statusPulses.keys.allSatisfy(worktrees.contains) {
             statusPulses = statusPulses.filter { worktrees.contains($0.key) }
         }
-        pulsesAwaitingActivation = pulsesAwaitingActivation.filter { worktrees.contains($0.key) }
+        statusRouter.forget(except: worktrees)
         branchGenerations = branchGenerations.filter { worktrees.contains($0.key) }
         gitStates.forget(except: worktrees)
         let projects = Set(workspace.islands.lazy.flatMap(\.projects).map(\.id))
@@ -2093,7 +2084,7 @@ final class AppModel {
     /// The one activity that represents a worktree in the sidebar, ranked the way a collapsed
     /// project and the menu bar rank theirs.
     func activity(for worktree: Worktree) -> SessionActivity? {
-        mostPressing(of: worktree.attentionIDs, activities: activities).flatMap { activities[$0] }
+        rowSubject(of: worktree.attentionIDs, activities: activities).flatMap { activities[$0] }
     }
 
     var hasWorkingSessions: Bool {
@@ -2338,9 +2329,10 @@ final class AppModel {
                     self.apply(.bell, to: id)
                 case .childExited(let exitCode):
                     if self.remoteSurfaceEnded(id, exitCode: exitCode) { break }
+                    let isShell = self.effectiveAgent(for: id)?.kind == .shell && self.scriptSessions[id] == nil
                     // After `exec claude` the tab ends with the agent. That is an exit, not the shell returning.
                     self.forgetRuntimeAgent(id)
-                    self.apply(.processExited(code: Int32(truncatingIfNeeded: exitCode)), to: id)
+                    self.apply(.processExited(code: Int32(truncatingIfNeeded: exitCode), isShell: isShell), to: id)
                 case .titleChanged(let title):
                     self.receiveTerminalTitle(title, for: id)
                     self.checkForInterruptionSoon(id)
@@ -2415,7 +2407,7 @@ final class AppModel {
         forgetInterruptions(of: id)
         taskWatches[id] = nil
         halfTypedPrompts.remove(id)
-        unannouncedResults.removeAll { $0 == id }
+        statusRouter.seen(id)
         activities[id] = nil
         forgetAttentionLine(of: id)
         launchFailures[id] = nil
@@ -2532,46 +2524,16 @@ final class AppModel {
         store(activity, replacing: before, of: id)
         let statusChanged = activity.status != before.status
         let worktree = worktree(of: subject)
-        let siblingIDs = (worktree?.attentionIDs ?? []).filter { $0 != id }
-        let siblings = siblingIDs.lazy.compactMap { self.activities[$0] }
-        let heldBack = unannouncedResults.last { siblingIDs.contains($0) && activities[$0]?.completedTurn == true }
-        let pulse = StatusPulse.kind(from: before, to: activity, siblings: siblings, releasesSibling: heldBack != nil, isOver: isOver)
-        if pulse == .finished {
-            unannouncedResults.removeAll { $0 == id || siblingIDs.contains($0) }
-        } else if pulse == nil, activity.completedTurn, StatusPulse.kind(from: before, to: activity, siblings: [], isOver: isOver) == .finished {
-            unannouncedResults.removeAll { $0 == id }
-            unannouncedResults.append(id)
+        let effects = statusRouter.route(StatusRouter.Change(
+            id: id, from: before, to: activity, in: worktree, activities: activities,
+            isViewed: viewed, isAppActive: NSApp.isActive, isOver: isOver
+        ))
+        if let glow = effects.glow, let worktreeID = worktree?.id {
+            for target in pulseTargets(for: worktreeID) { play(glow, on: target) }
         }
-        if let worktreeID = worktree?.id, activity.isUnfinished, !before.isUnfinished, pulsesAwaitingActivation[worktreeID] == .finished {
-            // Working again before anyone saw the glow. The next result plays its own.
-            pulsesAwaitingActivation[worktreeID] = nil
-        }
-        if let pulse, let worktreeID = worktree?.id {
-            if NSApp.isActive {
-                for target in pulseTargets(for: worktreeID) { play(pulse, on: target) }
-            } else {
-                pulsesAwaitingActivation[worktreeID] = max(pulsesAwaitingActivation[worktreeID] ?? pulse, pulse)
-            }
-        }
-        // A second request while the first still waits leaves the status as it is, and is news
-        // all the same.
-        let asksSomethingNew = activity.asksSomethingNew(since: before)
         // Before posting: buttons on an older notification of this session must not answer whatever comes next.
-        if statusChanged || asksSomethingNew { notifier.invalidate(sessionID: id) }
-
-        // Finished banners follow the glow, so they wait until the whole worktree is done.
-        let hasResult = activity.completedTurn || activity.failedTurn
-        let worthABanner = activity.status == .finished ? pulse != nil && hasResult : statusChanged || asksSomethingNew
-        // The session stays unread while on screen, but a banner about the thing you are looking at
-        // is noise.
-        if activity.unread, !viewed, worthABanner {
-            notify(subject, activity: activity)
-        }
-        // A stopped turn has nothing to announce, but the result that waited for it does.
-        if pulse == .finished, !activity.completedTurn, let heldBack, let held = activities[heldBack], held.unread,
-           !isBeingViewed(heldBack), let subject = attentionSubject(heldBack) {
-            notify(subject, activity: held)
-        }
+        if effects.outdatesNotification { notifier.invalidate(sessionID: id) }
+        if effects.notifies { notify(subject, activity: activity) }
         // What follows a session's status, such as delivering review comments, is about sessions.
         if statusChanged, case .session = subject {
             sessionStatusChanged(id, from: before.status, to: activity.status)
@@ -2605,6 +2567,12 @@ final class AppModel {
             self?.expireQuietSubagents()
         }
         subagentExpiry = (next, task)
+    }
+
+    /// For a run that was already over when it was loaded.
+    func restoreEnded(_ id: UUID, as activity: SessionActivity) {
+        // One brought back while the app runs may still hold a result nobody has seen.
+        if activities[id]?.completedTurn != true { activities[id] = activity }
     }
 
     /// For a session whose activity is no longer this Mac's to follow.
@@ -2685,7 +2653,7 @@ final class AppModel {
     /// Follows `workspaceAttention`, which calls this when it changes. The one other caller is the
     /// setting that turns the badge on and off.
     func refreshDockBadge() {
-        notifier.setDockBadge(settings.showsDockBadge ? workspaceAttention.needsAttention : 0)
+        notifier.setDockBadge(settings.showsDockBadge ? workspaceAttention.dockBadge : 0)
     }
 
     private func refreshAttention() {
@@ -2742,7 +2710,7 @@ final class AppModel {
                     let entered = window.openWorktree?.focusedPaneID != pane.id
                     window.focus(pane: pane.id)
                     if entered { window.enteredPane() }
-                    if case .session(let id)? = pane.selectedTab?.content { self.acknowledge(id) }
+                    if let id = pane.selectedTab?.content.statusID { self.acknowledge(id) }
                 }
             }
             return event

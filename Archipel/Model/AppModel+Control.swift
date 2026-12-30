@@ -44,7 +44,7 @@ extension AppModel {
 
     private func status(_ resolver: ControlResolver) -> ControlResponse {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-        let states = workspace.allSessionIDs.map { ControlResult.SessionInfo.State(activity(for: $0)) }
+        let states = workspace.allAttentionIDs.map { ControlResult.SessionInfo.State(activity(for: $0)) }
         let defaultID = defaultAgent.id
         let agents = enabledAgents.filter { isInstalled($0) }.map { agent in
             ControlResult.AgentInfo(

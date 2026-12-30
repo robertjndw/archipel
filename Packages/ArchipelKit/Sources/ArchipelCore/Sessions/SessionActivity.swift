@@ -22,7 +22,11 @@ public struct SessionActivity: Equatable, Sendable {
     public var completedTurn: Bool
     /// The last turn ended in an error. The status is still `.finished`, since the agent is back at
     /// its prompt, but this must not be shown as a result.
-    public private(set) var failedTurn = false
+    public private(set) var failedTurn = false {
+        didSet { if !failedTurn { failedStart = false } }
+    }
+    /// What failed was the agent's start. The next start that works clears it.
+    public private(set) var failedStart = false
     /// What the last turn ended with, a result or an error. A subagent that asks after it takes over
     /// `lastMessage` until it has its answer.
     private var turnMessage: String?
@@ -224,7 +228,7 @@ public struct SessionActivity: Equatable, Sendable {
     /// A result or a request stays unread until the user actually engages with the session, by
     /// clicking into it or sending a prompt. Merely being on screen is not enough: people leave the
     /// window open and walk away. `isBeingViewed` only quiets the terminal bell, which fires while
-    /// someone is typing.
+    /// someone is typing, and a process that ends from its prompt the way the user ends one.
     public mutating func apply(_ event: AgentEvent, isBeingViewed: Bool, at now: Date = Date()) {
         // A dead process stays dead until the app relaunches it.
         if case .exited = status, event != .launched { return }
@@ -250,6 +254,10 @@ public struct SessionActivity: Equatable, Sendable {
         case .sessionStarted:
             // Hooks can arrive late, so this must not pull a busy session back to idle.
             // It is also not a result worth badging, hence the early return.
+            if failedStart {
+                failedTurn = false
+                unread = false
+            }
             if status == .starting || status == .notStarted { status = .finished }
             return
         case .subagentStarted:
@@ -353,6 +361,19 @@ public struct SessionActivity: Equatable, Sendable {
             // Shown even while other work is running, which may well fail the same way.
             unread = true
             return
+        case .startFailed(let message):
+            completedTurn = false
+            failedTurn = true
+            failedStart = true
+            awaitsTurnEnd = false
+            preparedRequests = []
+            setTasks([])
+            lastMessage = Self.displayed(message)
+            turnMessage = lastMessage
+            // Not `.exited`, which would refuse what the next try reports.
+            status = .finished
+            unread = true
+            return
         case .backgroundTasksChanged(let tasks):
             // The status stays, but a finished turn may have been waiting for the last task. The
             // check below handles that.
@@ -378,11 +399,14 @@ public struct SessionActivity: Equatable, Sendable {
             if status == .working || status == .starting { status = .needsAttention(.question) }
         case .bell:
             if !isBeingViewed { unread = true }
-        case .processExited(let code):
+        case .processExited(let code, let isShell):
             status = .exited(code: code)
             preparedRequests = []
             setTasks([])
             awaitsTurnEnd = false
+            // Mostly the user's own `exit`, typed at the prompt. A shell then ends with the code of its
+            // last command, which is no crash.
+            if code == 0 || isShell, isBeingViewed, !previous.isMidTurn { return }
         case .agentLeft:
             // Idle, but with no completed turn to show. What the agent did is in the scrollback,
             // not in a result the sidebar could link to.

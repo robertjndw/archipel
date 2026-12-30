@@ -212,7 +212,7 @@ public struct WorktreeRowContent: Equatable, Sendable {
         attentionLine: AttentionLines.Display = .raw
     ) {
         title = worktree.displayName
-        agent = worktree.sessions.count == 1
+        agent = worktree.sessions.count == 1 && worktree.orchestratorRunIDs.isEmpty
             ? agentOverrides[worktree.sessions[0].id] ?? worktree.sessions[0].agent
             : nil
         isUnread = activity?.unread == true
@@ -300,31 +300,37 @@ public struct WorktreeRowContent: Equatable, Sendable {
     }
 }
 
-/// A session listed under its worktree row.
+/// A session or an orchestrator run listed under its worktree row.
 public struct SessionRowContent: Equatable, Sendable, Identifiable {
-    public var id: Session.ID
+    /// The session's id, or the run's.
+    public var id: UUID
     public var title: String
-    public var agent: AgentKind
+    /// Nil for a run, which has several.
+    public var agent: AgentKind?
     public var activity: SessionActivity
-    /// The session in the worktree's focused pane, which is what the content area shows.
+    /// The one in the worktree's focused pane, which is what the content area shows.
     public var isFocused: Bool
 
-    /// Only worktrees with several sessions get session rows: with one, the worktree row already is the
-    /// session, and an extra row would just repeat it. Rows use tab bar order.
+    /// Only worktrees with several sessions or runs get these rows: with one, the worktree row already is
+    /// the session, and an extra row would just repeat it. Rows use tab bar order. `focusedID` can be
+    /// either's.
     public static func rows(
         for worktree: Worktree,
         activities: [Session.ID: SessionActivity],
-        focusedSessionID: Session.ID?,
-        agentOverrides: [Session.ID: AgentKind] = [:]
+        focusedID: UUID?,
+        agentOverrides: [Session.ID: AgentKind] = [:],
+        runTitle: (UUID) -> String
     ) -> [SessionRowContent] {
-        guard worktree.sessions.count > 1 else { return [] }
-        return worktree.sessionsInTabOrder.map { session in
-            SessionRowContent(
-                id: session.id,
-                title: session.displayTitle,
-                agent: agentOverrides[session.id] ?? session.agent,
-                activity: activities[session.id] ?? SessionActivity(),
-                isFocused: session.id == focusedSessionID
+        guard worktree.attentionIDs.count > 1 else { return [] }
+        let sessions = Dictionary(worktree.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return worktree.attentionIDsInTabOrder.map { id in
+            let session = sessions[id]
+            return SessionRowContent(
+                id: id,
+                title: session?.displayTitle ?? runTitle(id),
+                agent: session.map { agentOverrides[id] ?? $0.agent },
+                activity: activities[id] ?? SessionActivity(),
+                isFocused: id == focusedID
             )
         }
     }

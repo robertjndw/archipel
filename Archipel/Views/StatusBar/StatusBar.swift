@@ -418,10 +418,20 @@ private struct AgentsItem: View {
         }
         .buttonStyle(.plain)
         // Not disabled when nothing is waiting: that would dim the working count as well.
-        .help(summary.needsAttention > 0 ? "Go to the next session waiting for you (⇧⌘U)" : "Agents in all islands")
+        .help(help(for: summary))
         .accessibilityLabel("Agents")
         .accessibilityValue(summary.accessibilityDescription.isEmpty ? String(localized: "None working") : summary.accessibilityDescription)
         .accessibilityIdentifier("statusBar.agents")
+    }
+
+    /// Where the click goes.
+    private func help(for summary: AttentionSummary) -> LocalizedStringKey {
+        switch summary.next {
+        case .needsUser: "Go to the next session waiting for you (⇧⌘U)"
+        case .failed: "Go to the next session stopped by an error (⇧⌘U)"
+        case .unread: "Go to the next finished session (⇧⌘U)"
+        case .working, nil: "Agents in all islands"
+        }
     }
 }
 
@@ -432,7 +442,7 @@ struct AgentsLabel: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if summary.working == 0, summary.needsAttention == 0 {
+            if summary.dominant == nil {
                 Text("No agents working")
                     .foregroundStyle(.tertiary)
                     .transition(swap)
@@ -450,20 +460,28 @@ struct AgentsLabel: View {
                 .foregroundStyle(.secondary)
                 .transition(swap)
             }
-            if summary.needsAttention > 0 {
-                HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange)
-                    Text("\(summary.needsAttention) waiting")
-                        .foregroundStyle(.primary)
-                        .contentTransition(.numericText(value: Double(summary.needsAttention)))
-                        .animation(reduceMotion ? nil : Motion.disclosure, value: summary.needsAttention)
-                }
-                .transition(swap)
-            }
+            count(summary.needsAttention, "\(summary.needsAttention) waiting", symbol: "exclamationmark.circle.fill", color: StatusPulse.needsInput.color)
+            count(summary.failed, "\(summary.failed) stopped", symbol: "exclamationmark.triangle.fill", color: StatusPulse.failed.color)
+            count(summary.unread, "\(summary.unread) finished", symbol: "checkmark.circle.fill", color: StatusPulse.finished.color)
         }
         .lineLimit(1)
         .fixedSize()
+    }
+
+    /// Same symbols as in the Live Activity.
+    @ViewBuilder
+    private func count(_ value: Int, _ text: LocalizedStringKey, symbol: String, color: Color) -> some View {
+        if value > 0 {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .foregroundStyle(color)
+                Text(text)
+                    .foregroundStyle(.primary)
+                    .contentTransition(.numericText(value: Double(value)))
+                    .animation(reduceMotion ? nil : Motion.disclosure, value: value)
+            }
+            .transition(swap)
+        }
     }
 
     /// "No agents working" and "1 working" take the same spot, so a plain fade shows both texts
@@ -521,6 +539,25 @@ private func previewStatusBars() -> some View {
 #Preview("Status Bar, Dark") {
     previewStatusBars()
         .preferredColorScheme(.dark)
+}
+
+#Preview("Agents") {
+    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+        ForEach([
+            ("Nothing going on", AttentionSummary()),
+            ("Working", AttentionSummary(working: 2)),
+            ("Stopped by an error", AttentionSummary(failed: 1)),
+            ("Finished, not seen", AttentionSummary(unread: 1)),
+            ("All of it", AttentionSummary(needsAttention: 1, failed: 1, unread: 3, working: 2)),
+        ], id: \.0) { name, summary in
+            GridRow {
+                Text(name).foregroundStyle(.secondary)
+                AgentsLabel(summary: summary)
+            }
+        }
+    }
+    .font(.caption)
+    .padding()
 }
 
 #Preview("Usage Items") {

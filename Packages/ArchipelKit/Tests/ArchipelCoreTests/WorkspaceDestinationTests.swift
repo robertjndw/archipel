@@ -15,17 +15,19 @@ struct DestinationTests {
         let first = ws.islands[0].id
         ws.addProject(project, to: first)
         let second = ws.addIsland(name: "Work")
+        let run = UUID()
+        ws.openTab(.orchestrator(runID: run), in: feature.id, preview: false)
 
-        let entries = ws.destinationEntries()
+        let entries = ws.destinationEntries { $0 == run ? "Migrate auth" : "" }
         let mainWorktree = project.worktrees[0]
         #expect(entries.map(\.destination) == [
             .island(first), .worktree(mainWorktree.id), .session(s1.id),
-            .worktree(feature.id), .session(s2.id), .island(second),
+            .worktree(feature.id), .session(s2.id), .run(run), .island(second),
         ])
-        #expect(entries.map(\.title) == ["Personal", "Proj", "Fix bug", "feat/x", "Refactor", "Work"])
+        #expect(entries.map(\.title) == ["Personal", "Proj", "Fix bug", "feat/x", "Refactor", "Migrate auth", "Work"])
         #expect(entries.map(\.subtitle) == [
             "1 project", "Personal / Proj", "Personal / Proj / Proj",
-            "Personal / Proj", "Personal / Proj / feat/x", "0 projects",
+            "Personal / Proj", "Personal / Proj / feat/x", "Personal / Proj / feat/x", "0 projects",
         ])
     }
 }

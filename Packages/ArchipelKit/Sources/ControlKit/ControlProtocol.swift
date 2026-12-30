@@ -314,7 +314,7 @@ public struct ControlResult: Codable, Equatable, Sendable {
             case working
             /// Waiting for the user to answer or approve something.
             case needsInput = "needs-input"
-            /// The last turn ended in an error.
+            /// The last turn, or the process itself, ended in an error.
             case failed
             /// At its prompt, with nothing running.
             case idle

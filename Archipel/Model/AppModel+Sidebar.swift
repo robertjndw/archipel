@@ -72,8 +72,9 @@ extension AppModel {
         SessionRowContent.rows(
             for: worktree,
             activities: activities,
-            focusedSessionID: workspace.focusedSessionID(in: worktree.id),
-            agentOverrides: agentOverrides
+            focusedID: worktree.focusedPane?.selectedTab?.content.statusID,
+            agentOverrides: agentOverrides,
+            runTitle: runTitle
         )
     }
 
@@ -265,7 +266,7 @@ extension WindowModel {
         }
         // Filter before selecting, so the selection pins the row we jump to.
         showsOnlyNeedsMe = true
-        if let focused = focusedSessionID, app.activities[focused]?.needsMe == true { return }
+        if let focused = focusedSessionID ?? focusedRunID, app.activities[focused]?.needsMe == true { return }
         // The filter is this window's, so the jump stays in it.
         selectNextNeedingAttention(staying: true)
     }

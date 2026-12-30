@@ -43,7 +43,7 @@ extension ChatSession {
     public enum Event: Sendable, Equatable {
         /// `.sessionStarted`, `.promptSubmitted`, `.activity` (throttled), `.attentionRequested`
         /// with `.permission` or `.question`, `.attentionSettled`, `.turnFinished`, `.turnFailed` and
-        /// `.processExited`.
+        /// `.processExited`. Also `.launched` when a start that failed is tried again.
         /// Never sent for history that is being replayed, nor for what an agent did while the app was closed: of that the owner
         /// hears once how things stand. `.turnInterrupted` comes when the user stopped the turn, or
         /// when one from an earlier run turns out to be lost with its agent.
@@ -162,6 +162,8 @@ public struct ChatFailure: Sendable, Equatable {
         case nodeMissing
         case installFailed
         case couldNotStart
+        /// The user stopped the start.
+        case canceled
         /// The agent runs but answered with `error` when asked for the conversation, which may work
         /// another time.
         case couldNotRestore(error: String)
@@ -195,6 +197,15 @@ public struct ChatFailure: Sendable, Equatable {
             title: String(localized: "Sign In to \(agentName)"),
             message: String(localized: "\(agentName) needs you to sign in before it can answer.")
         )
+    }
+
+    /// What the failure does to the session's status. Nil when the user canceled the start.
+    public var statusEvent: AgentEvent? {
+        switch reason {
+        case .canceled: nil
+        case .signInRequired: .attentionRequested(.question, message: title)
+        case .nodeMissing, .installFailed, .couldNotStart, .couldNotRestore, .unsupportedProtocolVersion: .startFailed(message: title)
+        }
     }
 
     /// The agent could not be prepared, started or initialized.

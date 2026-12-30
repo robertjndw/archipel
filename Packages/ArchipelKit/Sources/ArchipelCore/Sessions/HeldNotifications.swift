@@ -34,7 +34,7 @@ public struct HeldNotifications: Equatable, Sendable {
             case .needsAttention:
                 summary.needYou += 1
                 if summary.needYouTarget == nil { summary.needYouTarget = id }
-            case .finished where activity.failedTurn:
+            case .finished where activity.hasFailed, .exited where activity.hasFailed:
                 summary.failed += 1
                 if summary.otherTarget == nil { summary.otherTarget = id }
             case .finished:

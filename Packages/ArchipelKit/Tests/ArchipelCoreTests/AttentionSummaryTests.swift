@@ -74,12 +74,12 @@ struct AttentionTests {
         #expect(AttentionSummary.zero.accessibilityDescription.isEmpty)
         #expect(AttentionSummary(working: 2).dominant == .working)
         #expect(AttentionSummary(failed: 1, unread: 2, working: 2).dominant == .failed)
-        #expect(AttentionSummary(failed: 1, unread: 2).accessibilityDescription == "1 stopped by an error, 2 unread")
+        #expect(AttentionSummary(failed: 1, unread: 2).accessibilityDescription == "1 stopped by an error, 2 finished")
         #expect(AttentionSummary(unread: 1).dominant == .unread)
         #expect(AttentionSummary(unread: 1, working: 2).dominant == .working)
         let all = AttentionSummary(needsAttention: 3, unread: 1, working: 1)
         #expect(all.dominant == .needsAttention(3))
-        #expect(all.accessibilityDescription == "3 waiting for you, 1 unread, 1 agent working")
+        #expect(all.accessibilityDescription == "3 waiting for you, 1 finished, 1 agent working")
     }
 
     @Test func startingCountsAsWorking() {
@@ -122,16 +122,78 @@ struct AttentionTests {
         #expect(SessionActivity(status: .notStarted).attention == nil)
     }
 
-    /// An exit is unread news like a result: what counts it also lists it and jumps to it.
+    /// An exit is news like a result: what counts it also lists it and jumps to it. A crash is no result
+    /// though, so it must not get the mark of one.
     @Test func anUnreadExitIsCountedListedAndJumpedTo() {
         let ws = workspace()
         var exited = SessionActivity(status: .working)
         exited.apply(.processExited(code: 1), isBeingViewed: false)
         let acts = [c.id: exited]
-        #expect(exited.attention == .unread)
-        #expect(attentionSummary(of: ws, activities: acts) == .init(unread: 1))
+        #expect(exited.attention == .failed)
+        #expect(attentionSummary(of: ws, activities: acts) == .init(failed: 1))
+        #expect(attentionSummary(of: ws, activities: [c.id: exited, a.id: SessionActivity(status: .working)]).dominant == .failed)
         #expect(worktreesNeedingAttention(in: ws, activities: acts) == [ws.islands[0].projects[1].worktrees[0].id])
         #expect(nextSessionNeedingAttention(after: nil, in: ws, activities: acts) == c.id)
+    }
+
+    @Test func aCleanExitIsNewsOnlyToSomeoneWhoDidNotSeeIt() {
+        var exited = SessionActivity(status: .finished)
+        exited.apply(.processExited(code: 0), isBeingViewed: false)
+        #expect(exited.attention == .unread)
+        var watched = SessionActivity(status: .finished)
+        watched.apply(.processExited(code: 0), isBeingViewed: true)
+        #expect(watched.attention == nil)
+        var crashed = SessionActivity(status: .finished)
+        crashed.apply(.processExited(code: 1), isBeingViewed: true)
+        #expect(crashed.attention == .failed)
+        crashed.markViewed()
+        #expect(crashed.attention == nil)
+    }
+
+    /// `exit` after a command that failed hands on that command's code.
+    @Test func leavingAShellIsNoCrash() {
+        func activity(from status: SessionStatus = .finished, isShell: Bool = true, isBeingViewed: Bool = true) -> SessionActivity {
+            var activity = SessionActivity(status: status)
+            activity.apply(.processExited(code: 1, isShell: isShell), isBeingViewed: isBeingViewed)
+            return activity
+        }
+        #expect(activity().attention == nil)
+        #expect(activity(isShell: false).attention == .failed)
+        #expect(activity(isBeingViewed: false).attention == .failed)
+        #expect(activity(from: .working).attention == .failed)
+    }
+
+    /// The row of a session that ended cleanly says so, whatever its last turn came to.
+    @Test func aCleanExitAfterAFailedTurnIsNoError() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFailed(message: "API Error"), isBeingViewed: false)
+        activity.markViewed()
+        activity.apply(.processExited(code: 0), isBeingViewed: false)
+        #expect(activity.attention == .unread)
+        #expect(activity.statusDescription == "Ended")
+    }
+
+    @Test func theJumpAndTheBadgeFollowTheSummary() {
+        #expect(AttentionSummary(working: 1).next == nil)
+        #expect(AttentionSummary(unread: 1, working: 1).next == .unread)
+        #expect(AttentionSummary(failed: 1, unread: 1).next == .failed)
+        #expect(AttentionSummary(needsAttention: 2, failed: 1).next == .needsUser)
+        #expect(AttentionSummary(needsAttention: 2, failed: 1, unread: 4, working: 1).dockBadge == 2)
+        #expect(AttentionSummary(failed: 1, unread: 4).dockBadge == 0)
+    }
+
+    /// With one session no row but the worktree's own shows how its last turn ended.
+    @Test func anOnlySessionStandsForItsWorktreeOnceRead() {
+        var failed = SessionActivity(status: .working)
+        failed.apply(.turnFailed(message: "API Error"), isBeingViewed: false)
+        failed.markViewed()
+        for read in [failed, SessionActivity(status: .finished, completedTurn: true), SessionActivity(status: .exited(code: 1))] {
+            #expect(rowSubject(of: [a.id], activities: [a.id: read]) == a.id)
+            #expect(rowSubject(of: [a.id, b.id], activities: [a.id: read]) == nil)
+            #expect(rowSubject(of: [a.id, b.id], activities: [a.id: read, b.id: SessionActivity(status: .working)]) == b.id)
+        }
+        #expect(rowSubject(of: [a.id], activities: [a.id: SessionActivity(status: .finished)]) == nil)
+        #expect(rowSubject(of: [a.id], activities: [:]) == nil)
     }
 
     @Test func aGroupIsStoodForByItsMostPressingSession() {

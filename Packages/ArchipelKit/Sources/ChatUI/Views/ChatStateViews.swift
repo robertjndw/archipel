@@ -181,7 +181,7 @@ struct ChatFailureView: View {
         switch failure.reason {
         case .signInRequired: "person.crop.circle"
         case .nodeMissing: "shippingbox"
-        case .installFailed, .couldNotStart, .couldNotRestore, .unsupportedProtocolVersion: "exclamationmark.triangle"
+        case .installFailed, .couldNotStart, .canceled, .couldNotRestore, .unsupportedProtocolVersion: "exclamationmark.triangle"
         }
     }
 
@@ -216,7 +216,7 @@ struct ChatFailureView: View {
                     .prominence(false)
                     .accessibilityIdentifier("chat.startNewConversation")
             }
-        case .installFailed, .couldNotStart, .unsupportedProtocolVersion:
+        case .installFailed, .couldNotStart, .canceled, .unsupportedProtocolVersion:
             tryAgain.prominence(true)
             Button("Agent Settings…", action: actions.openAgentSettings)
                 .prominence(false)

@@ -217,7 +217,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         try sendHook(["hook_event_name": "UserPromptSubmit", "session_id": conversation], hook: hook, launch: started)
         try sendHook(["hook_event_name": "Stop", "session_id": conversation, "last_assistant_message": "Done."], hook: hook, launch: started)
         // Being on screen is not enough to have seen a result, so the session on screen is unread.
-        waitUntil("the finished turn is unread") { self.agentsStatus == "1 unread" }
+        waitUntil("the finished turn is unread") { self.agentsStatus == "1 finished" }
 
         chooseMenu("Project", "Mark as Read")
         waitUntil("the window shows nothing left to read") { self.agentsStatus == "None working" }
@@ -247,7 +247,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
 
         try sendHook(["hook_event_name": "SessionStart", "session_id": conversation], hook: hook, launch: started)
         try endTurn(leaving: [shell])
-        waitUntil("the tab says a background task is running") { session.value as? String == "1 background task running" }
+        waitUntil("the tab says a background task is running") { session.value as? String == "Working, 1 background task running" }
         // The shell is still running, so the turn must not be announced yet.
         XCTAssertEqual(agentsStatus, "1 agent working")
 
@@ -260,8 +260,8 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         assertExists(session, "Cancel should leave the session open.")
 
         try endTurn(leaving: [])
-        waitUntil("the tab no longer says so") { session.value as? String != "1 background task running" }
-        waitUntil("the turn is announced") { self.agentsStatus == "1 unread" }
+        waitUntil("the tab no longer says so") { session.value as? String != "Working, 1 background task running" }
+        waitUntil("the turn is announced") { self.agentsStatus == "1 finished" }
     }
 
     func testMarkAsReadKeepsARequestNobodyAnswered() throws {
@@ -301,7 +301,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
         // Hooks say when the request was dealt with, so ending the turn clears it without the user
         // having to look at the session.
         try stub.finishTurn()
-        waitUntil("the turn is finished") { self.agentsStatus == "1 unread" }
+        waitUntil("the turn is finished") { self.agentsStatus == "1 finished" }
     }
 
     func testOpenCodePluginReportsTheRequestAndTheEndOfTheTurn() throws {
@@ -315,7 +315,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
 
         // The plugin says when the request was dealt with, so ending the turn clears it.
         try stub.finishTurn()
-        waitUntil("the turn is finished") { self.agentsStatus == "1 unread" }
+        waitUntil("the turn is finished") { self.agentsStatus == "1 finished" }
     }
 
     func testReviewCommentsArePastedIntoTheAgent() throws {

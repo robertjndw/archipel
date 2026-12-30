@@ -36,8 +36,7 @@ extension AppModel {
 
     /// Called whenever a session's `lastMessage` changes. That only happens when a turn ends or the
     /// agent asks for something (not with each message it streams), so there are no bursts to
-    /// debounce, and starting here instead of at banner time usually has the line ready before a
-    /// finished banner is due: those wait for the whole worktree to settle.
+    /// debounce, and starting here instead of at banner time has the line ready sooner.
     func attentionMessageChanged(of id: UUID, to activity: SessionActivity) {
         let state = attentionLineState
         state.generations.removeValue(forKey: id)?.cancel()

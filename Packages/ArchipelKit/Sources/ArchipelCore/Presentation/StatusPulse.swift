@@ -44,7 +44,13 @@ public enum StatusPulse: Comparable, Sendable {
         releasesSibling: Bool = false,
         isOver: Bool = false
     ) -> StatusPulse? {
-        if after.failedTurn { return before.failedTurn ? nil : .failed }
+        if after.failedTurn {
+            // A start that fails again after the user tried it once more is a failure of its own.
+            let failsAgain = after.failedStart && after.unread && !before.unread
+            return before.failedTurn && !failsAgain ? nil : .failed
+        }
+        // An exit that leaves nothing to look at, as when the user left a shell.
+        if case .exited = after.status, !after.unread { return nil }
         let releasesResult = (before.awaitsTasks || (isOver && before.isUnfinished && before.completedTurn)) && after.status == .finished && after.completedTurn
         guard let kind = kind(from: before.status, to: after.status) ?? (releasesResult ? .finished : nil) else { return nil }
         guard kind == .finished else { return kind }

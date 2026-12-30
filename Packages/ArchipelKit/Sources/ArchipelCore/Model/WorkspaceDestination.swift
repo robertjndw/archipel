@@ -5,6 +5,8 @@ public enum WorkspaceDestination: Hashable, Sendable {
     case island(Island.ID)
     case worktree(Worktree.ID)
     case session(Session.ID)
+    /// An orchestrator run, by its id.
+    case run(UUID)
 }
 
 public struct WorkspaceDestinationEntry: Equatable, Sendable {
@@ -22,8 +24,9 @@ public struct WorkspaceDestinationEntry: Equatable, Sendable {
 }
 
 public extension Workspace {
-    /// Every island, worktree and session in sidebar order: an island, then its worktrees, each followed by its sessions.
-    func destinationEntries() -> [WorkspaceDestinationEntry] {
+    /// Every island, worktree, session and run in sidebar order: an island, then its worktrees, each followed by
+    /// its sessions and runs. A run's title is in its own file, so the caller names it.
+    func destinationEntries(runTitle: (UUID) -> String) -> [WorkspaceDestinationEntry] {
         var entries: [WorkspaceDestinationEntry] = []
         for island in islands {
             let count = island.projects.count
@@ -44,6 +47,13 @@ public extension Workspace {
                         entries.append(WorkspaceDestinationEntry(
                             destination: .session(session.id),
                             title: session.displayTitle,
+                            subtitle: "\(context) / \(worktree.displayName)"
+                        ))
+                    }
+                    for run in worktree.orchestratorRunIDs {
+                        entries.append(WorkspaceDestinationEntry(
+                            destination: .run(run),
+                            title: runTitle(run),
                             subtitle: "\(context) / \(worktree.displayName)"
                         ))
                     }

@@ -34,7 +34,9 @@ struct OrchestratorRunAttentionTests {
         planning.agentSessions[0].awaitingReply = false
         #expect(RunAttention.state(of: planning, pendingPermission: nil) == .replied(nil))
         planning.hold = .plannerNeedsUser(question: "Which database?")
-        #expect(RunAttention.state(of: planning, pendingPermission: nil) == .replied("Which database?"))
+        #expect(RunAttention.state(of: planning, pendingPermission: nil) == .waiting(.question, "Which database?"))
+        planning.hold = .plannerNeedsUser(question: "")
+        #expect(RunAttention.state(of: planning, pendingPermission: nil) == .waiting(.question, "The planner has a question for you."))
     }
 
     @Test func aPlannerStillStartingIsWorkNotTheUsersTurn() {
@@ -138,11 +140,20 @@ struct OrchestratorRunAttentionTests {
     }
 
     @Test func aResultIsUnreadWhetherItFollowsWorkOrArrivesFromRest() {
-        for path in [[RunAttentionState.working, .finished("2 tasks done")], [.finished("2 tasks done")], [.replied("Which database?")]] {
+        for path in [[RunAttentionState.working, .finished("2 tasks done")], [.finished("2 tasks done")], [.replied(nil)]] {
             let result = activity(after: path)
             #expect(result.status == .finished)
             #expect(result.unread)
         }
+    }
+
+    @Test func aRunThatWasOverWhenItWasOpenedIsNoNews() throws {
+        let reopened = try #require(RunAttention.activity(reopening: .finished("2 tasks done")))
+        #expect(reopened.statusDescription == "Finished")
+        #expect(reopened.attention == nil)
+        #expect(reopened.lastMessage == "2 tasks done")
+        #expect(RunAttention.activity(reopening: .waiting(.question, "Plan ready")) == nil)
+        #expect(RunAttention.activity(reopening: .idle) == nil)
     }
 
     @Test func pausingEndsTheWorkWithoutAResult() {
