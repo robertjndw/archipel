@@ -1,6 +1,7 @@
 import ArchipelCore
 import ChatUI
 import SwiftUI
+import UISupport
 
 /// A task of a running plan: its conversation, its handoff, or the task as planned.
 struct TaskDetail: View {
@@ -110,7 +111,7 @@ struct TaskInfoView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) {
                     RunSectionTitle(String(localized: "Instructions"))
-                    Text(task.instructions.isEmpty ? String(localized: "No instructions.") : task.instructions)
+                    Text(task.instructions.isEmpty ? AttributedString(localized: "No instructions.") : AttributedString(inlineCode: task.instructions))
                         .foregroundStyle(task.instructions.isEmpty ? .secondary : .primary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -120,7 +121,7 @@ struct TaskInfoView: View {
                         RunSectionTitle(String(localized: "Acceptance Checks"))
                         ForEach(Array(task.acceptanceChecks.enumerated()), id: \.offset) { _, check in
                             Label {
-                                Text(check)
+                                Text(AttributedString(inlineCode: check))
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             } icon: {
@@ -157,7 +158,7 @@ struct RunNotesList: View {
                 RunSectionTitle(title)
                 ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(note.message)
+                        Text(AttributedString(inlineCode: note.message))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
@@ -217,7 +218,7 @@ struct RunDetailHeader<Trailing: View>: View {
     let entry = OrchestratorStore.Entry.preview(run)
     entry.viewState.detail = .handoff
     return TaskDetail(
-        run: run, task: run.plan.task(id: "T2")!, status: .needsUser, runtime: entry.runtime, viewState: entry.viewState,
+        run: run, task: run.plan.task(id: "T2")!, status: .needsUser(.question), runtime: entry.runtime, viewState: entry.viewState,
         worktreeID: PreviewFixtures.mainWorktreeID, worktreeRoot: PreviewFixtures.mainWorktree.path
     )
     .environment(AppModel.preview())

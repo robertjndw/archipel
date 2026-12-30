@@ -84,8 +84,13 @@ struct RemoveWorktreesSheet: View {
         if let stops = work.stopWarning { warnings.append(stops) }
         let idle = chosen.reduce(0) { $0 + $1.sessions.count } - work.sessions.count
         if idle > 0 {
-            let other = work.sessions.isEmpty ? "" : String(localized: "other ")
-            warnings.append(idle == 1 ? String(localized: "One \(other)session is closed too.") : String(localized: "\(idle) \(other)sessions are closed too."))
+            let closed = switch (idle, work.sessions.isEmpty) {
+            case (1, true): String(localized: "One session is closed too.")
+            case (1, false): String(localized: "One other session is closed too.")
+            case (_, true): String(localized: "\(idle) sessions are closed too.")
+            case (_, false): String(localized: "\(idle) other sessions are closed too.")
+            }
+            warnings.append(closed)
         }
         if chosen.contains(where: { deletesFromDisk($0) && surveys[$0.id]?.hasSubmodules == true }) {
             warnings.append(String(localized: "Submodules are deleted with their folders, along with any commits in them that aren't pushed."))
@@ -93,14 +98,15 @@ struct RemoveWorktreesSheet: View {
         let detached = chosen.filter { $0.branch == nil && deletesFromDisk($0) }
         if !detached.isEmpty {
             let which = switch (detached.count, chosen.count) {
-            case (1, 1): String(localized: "This worktree is")
-            case (1, _): String(localized: "One of these worktrees is")
-            case (let count, _) where count == chosen.count: String(localized: "These worktrees are")
-            case (let count, _): String(localized: "\(count) of these worktrees are")
+            case (1, 1): String(localized: "This worktree is on a detached HEAD.")
+            case (1, _): String(localized: "One of these worktrees is on a detached HEAD.")
+            case (let count, _) where count == chosen.count: String(localized: "These worktrees are on a detached HEAD.")
+            case (let count, _): String(localized: "\(count) of these worktrees are on a detached HEAD.")
             }
-            let place = detached.count == 1 ? String(localized: "there") : String(localized: "in them")
-            let folders = detached.count == 1 ? String(localized: "its folder is") : String(localized: "their folders are")
-            warnings.append(String(localized: "\(which) on a detached HEAD. Commits made \(place) aren't on any branch, and are only reachable through the reflog once \(folders) deleted."))
+            let loss = detached.count == 1
+                ? String(localized: "Commits made there aren't on any branch, and are only reachable through the reflog once its folder is deleted.")
+                : String(localized: "Commits made in them aren't on any branch, and are only reachable through the reflog once their folders are deleted.")
+            warnings.append("\(which) \(loss)")
         }
         let unsaved = chosen.reduce(0) { $0 + model.unsavedDocuments(under: $1.path).count }
         if unsaved > 0 {

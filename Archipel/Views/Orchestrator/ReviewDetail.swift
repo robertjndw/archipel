@@ -2,6 +2,7 @@ import ArchipelCore
 import ChatUI
 import EditorUI
 import SwiftUI
+import UISupport
 
 /// A review round: what the reviewer found, each finding pointing at the fix task it became, with
 /// the reviewer's own conversation one switch away.
@@ -62,7 +63,9 @@ struct ReviewDetail: View {
         case nil: status == .interrupted ? String(localized: "Interrupted") : String(localized: "Reviewing the changes")
         case .pass: review.findings.isEmpty ? String(localized: "Passed") : String(localized: "Passed with notes")
         case .changesRequested:
-            String(localized: "Changes requested · \(review.findings.count) \(review.findings.count == 1 ? String(localized: "finding") : String(localized: "findings"))")
+            review.findings.count == 1
+                ? String(localized: "Changes requested · 1 finding")
+                : String(localized: "Changes requested · \(review.findings.count) findings")
         }
     }
 
@@ -78,7 +81,7 @@ struct ReviewDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if !review.summary.isEmpty {
-                        Text(review.summary)
+                        Text(AttributedString(inlineCode: review.summary))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -131,7 +134,7 @@ private struct FindingRow: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(severityStyle)
                     .accessibilityLabel("Severity: \(severity)")
-                Text(finding.title.isEmpty ? finding.id : finding.title)
+                Text(finding.title.isEmpty ? AttributedString(finding.id) : AttributedString(inlineCode: finding.title))
                     .font(.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -148,13 +151,13 @@ private struct FindingRow: View {
                 .help("Open \(file)")
             }
             if !finding.detail.isEmpty {
-                Text(finding.detail)
+                Text(AttributedString(inlineCode: finding.detail))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let verify = finding.verify, !verify.isEmpty {
-                Label(verify, systemImage: "checkmark.circle")
+                Label { Text(AttributedString(inlineCode: verify)) } icon: { Image(systemName: "checkmark.circle") }
                     .symbolRenderingMode(.hierarchical)
                     .font(.callout)
                     .foregroundStyle(.secondary)

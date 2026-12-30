@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// A change the planner made to the plan mid-run: why, and which tasks came, went and changed.
 struct PlanRevisionView: View {
@@ -24,7 +25,7 @@ struct PlanRevisionView: View {
                     if !note.rationale.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             RunSectionTitle(String(localized: "Why"))
-                            Text(note.rationale)
+                            Text(AttributedString(inlineCode: note.rationale))
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                         }

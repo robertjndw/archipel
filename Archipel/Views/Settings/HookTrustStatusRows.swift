@@ -19,9 +19,13 @@ struct HookTrustStatusRows: View {
                     .foregroundStyle(.secondary)
                     .symbolRenderingMode(.multicolor)
             } else {
-                Label("Not active", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.secondary)
-                    .symbolRenderingMode(.multicolor)
+                Label {
+                    Text("Not active")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                .foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier(accessibilityIdentifier)

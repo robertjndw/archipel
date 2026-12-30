@@ -101,7 +101,7 @@ final class ChangesModelTests {
         let selected = SelectedChanges(Set(status.unstaged.map { ChangeID(path: $0.path, staged: false) }), in: status)
         #expect(selected.stageable.map(\.path) == ["a"])
         #expect(selected.discard?.changes.map(\.path) == ["a"])
-        #expect(selected.discard?.title == "Discard changes to a?")
+        #expect(selected.discard?.title == "Discard changes to “a”?")
         #expect(selected.paths == ["a", "b", "c/"])
     }
 

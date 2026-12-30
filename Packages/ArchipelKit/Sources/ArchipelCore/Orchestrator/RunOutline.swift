@@ -12,7 +12,8 @@ public enum RunItemID: Hashable, Sendable {
 }
 
 public enum RunItemStatus: Sendable, Equatable {
-    case queued, working, needsUser, done, failed, blocked, interrupted
+    case queued, working, done, failed, blocked, interrupted
+    case needsUser(AttentionReason)
 }
 
 /// What the Orchestrator tab's list shows, derived from a run so a `List` can render it directly.
@@ -112,7 +113,7 @@ public struct RunOutline: Equatable, Sendable {
 
         for s in sections.indices {
             for r in sections[s].rows.indices where waiting.contains(sections[s].rows[r].id) {
-                sections[s].rows[r].status = .needsUser
+                sections[s].rows[r].status = .needsUser(.permission)
             }
         }
         self.sections = sections
@@ -203,9 +204,9 @@ public struct RunOutline: Equatable, Sendable {
     private static func plannerRow(_ run: OrchestratorRun, asks: Bool) -> Row {
         let status: RunItemStatus
         if case .plannerNeedsUser = run.hold {
-            status = .needsUser
+            status = .needsUser(.question)
         } else if asks {
-            status = .needsUser
+            status = .needsUser(.question)
         } else if run.agentSessions.isEmpty, run.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // A new run has a planner to show before it has anything for it to do.
             status = .queued
@@ -215,7 +216,7 @@ public struct RunOutline: Equatable, Sendable {
             case .planning, .replanning:
                 let planner = run.agentSessions.last { $0.role == .planner }?.id
                 status = mayBeWorking(run, session: planner) ? .working : .interrupted
-            case .awaitingPlanApproval: status = .needsUser
+            case .awaitingPlanApproval: status = .needsUser(.question)
             default: status = .done
             }
         }
@@ -246,7 +247,7 @@ public struct RunOutline: Equatable, Sendable {
         }
         switch hold {
         case .blocker(let id, _), .stalled(let id), .checkFailed(let id), .checkpointFailed(let id, _):
-            if id == task.id { status = .needsUser }
+            if id == task.id { status = .needsUser(.question) }
         default:
             break
         }
@@ -270,12 +271,12 @@ public struct RunOutline: Equatable, Sendable {
         case .changesRequested:
             status = .done
             let n = review.findings.count
-            detail = "\(n) \(n == 1 ? String(localized: "finding") : String(localized: "findings"))"
+            detail = n == 1 ? String(localized: "1 finding") : String(localized: "\(n) findings")
         }
         if latest {
             switch run.hold {
-            case .signOff(let id) where id == review.milestoneID: status = .needsUser
-            case .reviewCapReached(let id) where id == review.milestoneID: status = .needsUser
+            case .signOff(let id) where id == review.milestoneID: status = .needsUser(.question)
+            case .reviewCapReached(let id) where id == review.milestoneID: status = .needsUser(.question)
             default: break
             }
         }

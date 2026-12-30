@@ -66,7 +66,7 @@ struct RootView: View {
             }
         }
         .confirmationDialog(
-            "Do you want to save the changes you made to \(closingFileName)?",
+            "Do you want to save the changes you made to “\(closingFileName)”?",
             item: $window.tabAwaitingCloseDecision
         ) { tab in
             Button("Save") { window.resolveClose(of: tab, saving: true) }
@@ -126,12 +126,12 @@ struct RootView: View {
         .sheet(item: $window.islandBeingEdited) { island in
             IslandEditor(mode: .edit(island))
         }
-        .confirmationDialog("Delete the island \(window.islandAwaitingDeletion?.name ?? "")?", item: $window.islandAwaitingDeletion) { island in
+        .confirmationDialog("Delete the island “\(window.islandAwaitingDeletion?.name ?? "")”?", item: $window.islandAwaitingDeletion) { island in
             Button("Delete Island", role: .destructive) { model.removeIsland(island.id) }
         } message: { island in
             Text(model.deletionMessage(for: island))
         }
-        .confirmationDialog("Remove the project \(window.projectAwaitingRemoval?.name ?? "")?", item: $window.projectAwaitingRemoval) { project in
+        .confirmationDialog("Remove the project “\(window.projectAwaitingRemoval?.name ?? "")”?", item: $window.projectAwaitingRemoval) { project in
             Button("Remove Project", role: .destructive) { model.removeProject(project) }
         } message: { project in
             Text(model.removalMessage(for: project))
@@ -153,7 +153,7 @@ struct RootView: View {
             guard window.contains(notification.object as? NSWindow) else { return }
             model.returnToArchive(in: window)
         }
-        .confirmationDialog("Release \(window.branchReleaseRequest?.error.branch ?? "")?", item: $window.branchReleaseRequest) { request in
+        .confirmationDialog("Release “\(window.branchReleaseRequest?.error.branch ?? "")”?", item: $window.branchReleaseRequest) { request in
             Button("Release Branch", role: .destructive) { model.resolve(request, in: window) }
         } message: { request in
             Text(request.error.question)
@@ -174,6 +174,7 @@ struct RootView: View {
         // Below everything presented above: a sheet takes its tint from the view it is attached to,
         // and attached outside this it would show the system accent instead of the island's color.
         .tint(window.selectedIsland?.tint.color)
+        .environment(\.solidTint, window.selectedIsland?.tint.color ?? .accentColor)
     }
 
     /// The sidebar and the content with the inspector next to them.

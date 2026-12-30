@@ -23,7 +23,7 @@ struct SidebarAttentionBadge: View {
                     .background(.orange, in: .capsule)
                     .contentTransition(.numericText(value: Double(count)))
             case .failed:
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: StatusGlyph.failedSymbol)
                     .font(.system(size: 9))
                     .foregroundStyle(StatusPulse.failed.color)
             case .unread:

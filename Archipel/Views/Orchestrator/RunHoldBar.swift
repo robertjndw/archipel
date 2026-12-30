@@ -357,14 +357,20 @@ struct RunActionBar: View {
         let folded = folds ? Array(actions.dropLast()) : []
         BottomActionBar(message, systemImage: systemImage) {
             if !folded.isEmpty {
-                Button("More Actions", systemImage: "ellipsis") { showMenu(folded) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    // The island's tint would fill a glass button; only the primary action is colored.
-                    .untinted()
-                    .background(MenuAnchorView(anchor: anchor))
-                    .help("More Actions")
-                    .accessibilityIdentifier("orchestrator.action.more")
+                Button { showMenu(folded) } label: {
+                    ZStack {
+                        // The dots alone make a button half as tall as the ones with a title.
+                        Text(verbatim: " ").hidden()
+                        Image(systemName: "ellipsis")
+                    }
+                }
+                .accessibilityLabel("More Actions")
+                .buttonStyle(.glass)
+                // The island's tint would fill a glass button; only the primary action is colored.
+                .untinted()
+                .background(MenuAnchorView(anchor: anchor))
+                .help("More Actions")
+                .accessibilityIdentifier("orchestrator.action.more")
             }
             buttons(shown)
         }
@@ -424,6 +430,7 @@ struct RunActionBar: View {
 
 #if DEBUG
 private struct RunBarsGallery: View {
+    var width: CGFloat = 720
     let engine = OrchestratorStore.Entry.preview(.preview(.running)).engine
     private static let holds: [RunHold] = [
         .userPaused, .interrupted, .blocker(taskID: "T2", question: "Keep the old column?"), .signOff(milestoneID: "M1"),
@@ -458,12 +465,12 @@ private struct RunBarsGallery: View {
                 bars(nil, phase: .awaitingPlanApproval, isEdited: true, persistenceError: "The disk is full.", waiting: [.task("T4"), .planner])
             }
         }
-        .frame(width: 720, height: 1000)
+        .frame(width: width, height: 1000)
         .background(Color(nsColor: .textBackgroundColor))
     }
 }
 
 #Preview("Bars") { RunBarsGallery() }
 #Preview("Bars, Dark") { RunBarsGallery().preferredColorScheme(.dark) }
-#Preview("Bars, Narrow") { RunBarsGallery().frame(width: 420) }
+#Preview("Bars, Narrow") { RunBarsGallery(width: 420) }
 #endif

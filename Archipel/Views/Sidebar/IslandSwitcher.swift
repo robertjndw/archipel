@@ -131,7 +131,7 @@ struct IslandSwitcher: View {
             IslandEditor(mode: mode)
         }
         .confirmationDialog(
-            "Delete the island \(deleting?.name ?? "")?",
+            "Delete the island “\(deleting?.name ?? "")”?",
             item: $deleting
         ) { island in
             Button("Delete Island", role: .destructive) { model.removeIsland(island.id) }
@@ -661,7 +661,7 @@ struct IslandEditor: View {
             Image(systemName: symbol)
                 .symbolVariant(.fill)
                 .font(.system(size: 28, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(.legible(on: tint.color))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 60, height: 60)
                 // The icon tile proportion `ProjectIconTile` uses (size * 0.26), so an island's

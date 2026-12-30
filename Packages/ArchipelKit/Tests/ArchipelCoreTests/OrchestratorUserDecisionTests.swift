@@ -23,7 +23,7 @@ struct OrchestratorUserDecisionTests {
         d.send(.turnEnded(d.session(of: "T1"), .handoff(Handoff(status: .blocked, blocker: "Key?"))))
         let turns: Set = [d.session(of: "T1")]
         #expect(RunAttention.state(of: d.run, pendingPermission: nil) == .waiting(.question, "Title T1 asks: Key?"))
-        #expect(row(RunOutline(d.run), .task("T1")) == .needsUser)
+        #expect(row(RunOutline(d.run), .task("T1")) == .needsUser(.question))
 
         #expect(RunAttention.state(of: d.run, pendingPermission: nil, userTurns: turns) == .working)
         #expect(d.run.openHold(userTurns: turns) == nil)
@@ -39,7 +39,7 @@ struct OrchestratorUserDecisionTests {
         d.send(.turnEnded(d.plannerSession!, .noBlock("Which database?")))
         let turns: Set = [d.plannerSession!]
         #expect(RunAttention.state(of: d.run, pendingPermission: nil, userTurns: turns) == .working)
-        #expect(row(RunOutline(d.run), .planner) == .needsUser)
+        #expect(row(RunOutline(d.run), .planner) == .needsUser(.question))
         #expect(row(RunOutline(d.run, userTurns: turns), .planner) == .working)
     }
 
@@ -407,7 +407,7 @@ struct OrchestratorUserDecisionTests {
         let waiting = RunOutline.items(waitingFor: [PendingPermission(ask: ask, role: .worker, taskID: "R2")], in: d.run)
         let outline = RunOutline(d.run, waiting: Set(waiting))
         #expect(row(outline, .task("R1")) == .working)
-        #expect(row(outline, .task("R2")) == .needsUser)
+        #expect(row(outline, .task("R2")) == .needsUser(.permission))
     }
 }
 

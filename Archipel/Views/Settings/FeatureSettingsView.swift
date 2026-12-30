@@ -218,7 +218,6 @@ private struct FeatureCard: View {
                     }
                     if isOn, feature.hasOptions {
                         Button("Options…", action: showOptions)
-                            .buttonBorderShape(.capsule)
                             .accessibilityIdentifier("settings.\(feature.rawValue).options")
                             .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
                     }
@@ -406,7 +405,7 @@ struct FeatureUnavailableNote: View {
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+                .foregroundStyle(.orange)
         }
         .font(.footnote)
         .foregroundStyle(.secondary)

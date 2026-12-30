@@ -385,7 +385,7 @@ private func previewWidths(_ width: CGFloat) -> some View {
         previewHeader(.init(title: longTitle, status: .working, statusLabel: "Planning"), width: width)
         Divider()
         previewHeader(.init(
-            title: longTitle, status: .needsUser, statusLabel: "Needs you", done: 0, total: 5, isEditingPlan: true, canApprove: true
+            title: longTitle, status: .needsUser(.question), statusLabel: "Needs you", done: 0, total: 5, isEditingPlan: true, canApprove: true
         ), width: width)
         Divider()
         previewHeader(.init(
@@ -393,7 +393,7 @@ private func previewWidths(_ width: CGFloat) -> some View {
         ), width: width)
         Divider()
         previewHeader(.init(
-            title: longTitle, status: .needsUser, statusLabel: "Needs you", done: 3, total: 8, isPlanApproved: true, canPause: true,
+            title: longTitle, status: .needsUser(.question), statusLabel: "Needs you", done: 3, total: 8, isPlanApproved: true, canPause: true,
             picker: .init(outline: outline, current: .planner)
         ), width: width)
         Divider()

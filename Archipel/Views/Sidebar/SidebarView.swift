@@ -451,7 +451,7 @@ private struct SidebarHeader: View {
         menu.autoenablesItems = false
         // The button is disabled while the list is filtered, and an AppKit overlay ignores that.
         let enabled = !window.showsOnlyNeedsMe
-        menu.addItem(actions.item(String(localized: "Add Folder…"), enabled: enabled) { [window] in window.isAddingProject = true })
+        menu.addItem(actions.item(String(localized: "Add Project…"), enabled: enabled) { [window] in window.isAddingProject = true })
         if model.settings.remoteMachinesEnabled {
             menu.addItem(actions.item(String(localized: "Add Remote Project…"), enabled: enabled) { [window] in window.addRemoteProject() })
         }

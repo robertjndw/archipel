@@ -31,6 +31,8 @@ struct StatusGlyph: View {
 
     private var shown: Shown { Shown(subject: subject, status: activity.status) }
 
+    static let failedSymbol = "exclamationmark.triangle.fill"
+
     /// Whether the glyph for `activity` is a spinner: the same test that counts a session as
     /// working in the status bar and the menu bar, so a spinner never disagrees with those counts.
     static func showsSpinner(_ activity: SessionActivity) -> Bool {
@@ -76,8 +78,7 @@ struct StatusGlyph: View {
 
     private var lastKnownSymbol: String {
         switch activity.status {
-        case .needsAttention(.permission): "hand.raised.fill"
-        case .needsAttention: "questionmark.bubble.fill"
+        case .needsAttention(let reason): reason.symbolName
         default: "circle.dotted"
         }
     }
@@ -90,7 +91,7 @@ struct StatusGlyph: View {
                 .accessibilityLabel(activity.status.label)
                 .help(activity.status.label)
         case .finished where activity.failedTurn:
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: Self.failedSymbol)
                 .foregroundStyle(.red)
                 .accessibilityLabel(activity.label)
                 .help(activity.lastMessage ?? activity.label)
@@ -111,7 +112,7 @@ struct StatusGlyph: View {
                     .help(description)
             }
         case .exited(let code):
-            Image(systemName: code == 0 ? "stop.circle" : "exclamationmark.triangle.fill")
+            Image(systemName: code == 0 ? "stop.circle" : Self.failedSymbol)
                 .foregroundStyle(code == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.red))
                 .accessibilityLabel(description)
                 .help(description)
@@ -120,6 +121,15 @@ struct StatusGlyph: View {
             // of them, and a glyph on every one of them says nothing. Selecting it starts it.
             // The other two always spin.
             EmptyView()
+        }
+    }
+}
+
+extension AttentionReason {
+    var symbolName: String {
+        switch self {
+        case .permission: "hand.raised.fill"
+        case .question: "questionmark.bubble.fill"
         }
     }
 }
@@ -138,7 +148,7 @@ private struct AttentionGlyph: View {
 
     var body: some View {
         // One image for both reasons, so going from one to the other keeps the view and its count.
-        Image(systemName: reason == .permission ? "hand.raised.fill" : "questionmark.bubble.fill")
+        Image(systemName: reason.symbolName)
             .foregroundStyle(.orange)
             .symbolEffect(.bounce, options: .nonRepeating, value: bounces)
             .onAppear { if isNew { bounce() } }

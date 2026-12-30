@@ -171,7 +171,7 @@ final class WorktreeTests: ArchipelUITestCase {
 
         sidebarWorktree("feature").click()
         chooseMenu("Project", "Remove Worktree…")
-        assertExists(sheet.staticTexts["Remove the worktree feature?"], "The sheet should name what it removes.")
+        assertExists(sheet.staticTexts["Remove the worktree “feature”?"], "The sheet should name what it removes.")
         let deleteFolder = sheet.switches.element(boundBy: 0)
         assertExists(deleteFolder, "The sheet should offer to delete the folder.")
         deleteFolder.click()

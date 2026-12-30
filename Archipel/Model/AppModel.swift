@@ -2158,7 +2158,7 @@ final class AppModel {
         let message: String
         switch action {
         case .close:
-            title = String(localized: "Close \"\(session.displayTitle)\" while \(state)?")
+            title = String(localized: "Close “\(session.displayTitle)” while \(state)?")
             message = if agent.isDetected {
                 // Archipel never resumes a hand-started Claude, so closing loses no conversation.
                 String(localized: "\(agent.adapter.displayName) will be stopped.")
@@ -2174,7 +2174,7 @@ final class AppModel {
                 String(localized: "The running command will be stopped.")
             }
         case .restart(let fresh):
-            title = String(localized: "Restart \"\(session.displayTitle)\" while \(state)?")
+            title = String(localized: "Restart “\(session.displayTitle)” while \(state)?")
             message = if agent.isDetected {
                 String(localized: "\(agent.adapter.displayName) will be stopped and the shell starts again.")
             } else if mayRunCommand(session) {
@@ -2190,13 +2190,19 @@ final class AppModel {
                 String(localized: "The agent will be stopped. Its conversation is kept and resumes when the session starts again.")
             }
         case .switchInterface(let interface):
-            let place = interface == .acp ? String(localized: "Chat") : String(localized: "Terminal")
-            title = String(localized: "Switch \"\(session.displayTitle)\" to \(place) while \(state)?")
+            title = switch interface {
+            case .acp: String(localized: "Switch “\(session.displayTitle)” to Chat while \(state)?")
+            case .terminal: String(localized: "Switch “\(session.displayTitle)” to Terminal while \(state)?")
+            }
             // Only agents that can carry the conversation over are offered the switch, unless there
             // is no conversation yet; see `canSwitchInterface`.
-            message = session.agentSessionID == nil
-                ? String(localized: "The agent will be stopped and starts again with a new conversation.")
-                : String(localized: "The agent will be stopped. Its conversation is kept and continues in the \(place.lowercased()).")
+            message = if session.agentSessionID == nil {
+                String(localized: "The agent will be stopped and starts again with a new conversation.")
+            } else if interface == .acp {
+                String(localized: "The agent will be stopped. Its conversation is kept and continues in the chat.")
+            } else {
+                String(localized: "The agent will be stopped. Its conversation is kept and continues in the terminal.")
+            }
         }
         return SessionInterruption(sessionID: id, action: action, title: title, message: message)
     }

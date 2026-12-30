@@ -160,21 +160,20 @@ public struct WorktreeRowContent: Equatable, Sendable {
             case .pullRequest(let badge):
                 return badge.accessibilityLabel
             case .diff(let insertions, let deletions):
-                return String(localized: "\(Self.count(insertions, String(localized: "line"))) added, \(Self.count(deletions, String(localized: "line"))) removed")
+                return [
+                    insertions == 1 ? String(localized: "1 line added") : String(localized: "\(insertions) lines added"),
+                    deletions == 1 ? String(localized: "1 line removed") : String(localized: "\(deletions) lines removed"),
+                ].joined(separator: ", ")
             case .changedFiles(let count):
                 return count == 1 ? String(localized: "1 changed file") : String(localized: "\(count) changed files")
             case .aheadBehind(let ahead, let behind):
                 var parts: [String] = []
-                if ahead > 0 { parts.append(String(localized: "\(Self.count(ahead, String(localized: "commit"))) ahead")) }
-                if behind > 0 { parts.append(String(localized: "\(Self.count(behind, String(localized: "commit"))) behind")) }
+                if ahead > 0 { parts.append(ahead == 1 ? String(localized: "1 commit ahead") : String(localized: "\(ahead) commits ahead")) }
+                if behind > 0 { parts.append(behind == 1 ? String(localized: "1 commit behind") : String(localized: "\(behind) commits behind")) }
                 return parts.joined(separator: ", ")
             case .folder(let name):
                 return String(localized: "Folder \(name)")
             }
-        }
-
-        private static func count(_ value: Int, _ noun: String) -> String {
-            value == 1 ? String(localized: "1 \(noun)") : String(localized: "\(value) \(noun)s")
         }
 
         /// Lower survives longer when the row is narrow. The pull request is what the user acts on
@@ -269,7 +268,14 @@ public struct WorktreeRowContent: Equatable, Sendable {
         }
         // Agents send multi-line messages; the row has one line, and a leading blank line would show nothing.
         let flattened = message.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return flattened.isEmpty ? nil : flattened
+        guard !flattened.isEmpty else { return nil }
+        // A request can quote a command, where a backtick may be the shell's.
+        return message == activity.pendingRequest?.summary ? flattened : withoutCodeMarks(flattened)
+    }
+
+    /// Agents write Markdown, and the row has no inline code to show for the backticks around one.
+    private static func withoutCodeMarks(_ text: String) -> String {
+        text.replacing(/`([^`]+)`/) { $0.1 }
     }
 
     static func metadataItems(worktree: Worktree, git: WorktreeGitState?, options: Options) -> [MetadataItem] {
@@ -286,8 +292,11 @@ public struct WorktreeRowContent: Equatable, Sendable {
         }
         // The folder only adds something when the first line shows the branch instead of it, and the
         // main checkout's folder is the project, which the section header already names.
-        if items.isEmpty, !worktree.isMain, worktree.branch != nil, worktree.path.lastPathComponent != worktree.branch {
-            items.append(.folder(worktree.path.lastPathComponent))
+        // Worktrees made here have their folder named after the branch, which says nothing new either.
+        let folder = worktree.path.lastPathComponent
+        if items.isEmpty, !worktree.isMain, let branch = worktree.branch,
+           folder != branch, folder != WorktreeLocation.folderName(forBranch: branch) {
+            items.append(.folder(folder))
         }
         return items
     }

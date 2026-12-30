@@ -420,7 +420,7 @@ private struct FolderRow: View {
             Image(systemName: row.folder.isRepository ? "arrow.triangle.branch" : "folder")
                 .foregroundStyle(row.folder.isRepository ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(width: 18)
-            Text.highlighting(row.folder.name, matches: row.matches)
+            Text.highlighting(row.folder.name, matches: row.matches, isSelected: isSelected)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)

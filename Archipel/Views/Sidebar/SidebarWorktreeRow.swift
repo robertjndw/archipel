@@ -42,6 +42,9 @@ struct SidebarWorktreeRow: View {
     private static let trailingWidthWithArchive: CGFloat = 42
     /// How much further left the list places a section header's content than a row's.
     static let headerAlignmentInset: CGFloat = 3
+    /// The width of a row's status glyph, and how far a header's has to move in to line up with it.
+    static let statusWidth: CGFloat = 18
+    static let headerStatusInset: CGFloat = 14
     /// Worktrees step in from their project, the way Mail nests mailboxes under an account. Only the
     /// content moves; the selection highlight keeps the full width, as it does in Mail. At this step a
     /// worktree's icon starts where its project's tile ends.
@@ -361,13 +364,15 @@ struct SidebarMetadataLine: View {
         case .pullRequest(let badge):
             badge.statusHelp.map { "\(badge.title) - \($0)" } ?? badge.title
         case .diff(let insertions, let deletions):
-            String(localized: "\(insertions) \(insertions == 1 ? String(localized: "line") : String(localized: "lines")) added, \(deletions) removed, not committed yet")
+            insertions == 1
+                ? String(localized: "1 line added, \(deletions) removed, not committed yet")
+                : String(localized: "\(insertions) lines added, \(deletions) removed, not committed yet")
         case .changedFiles(let count):
             count == 1 ? String(localized: "1 file with uncommitted changes") : String(localized: "\(count) files with uncommitted changes")
         case .aheadBehind(let ahead, let behind):
             [
-                ahead > 0 ? String(localized: "\(ahead) \(ahead == 1 ? String(localized: "commit") : String(localized: "commits")) to push") : nil,
-                behind > 0 ? String(localized: "\(behind) \(behind == 1 ? String(localized: "commit") : String(localized: "commits")) to pull") : nil,
+                ahead == 0 ? nil : ahead == 1 ? String(localized: "1 commit to push") : String(localized: "\(ahead) commits to push"),
+                behind == 0 ? nil : behind == 1 ? String(localized: "1 commit to pull") : String(localized: "\(behind) commits to pull"),
             ].compactMap { $0 }.joined(separator: ", ")
         case .folder(let name):
             String(localized: "Folder \(name)")
@@ -514,6 +519,10 @@ struct SidebarSessionRow: View {
                     window.select(session: content.id)
                 })
             }
+            if let tab = model.workspace.tab(showing: content.id) ?? model.workspace.tab(showingRun: content.id) {
+                Divider()
+                Button("Close Tab", systemImage: "xmark") { window.close(tab: tab.id) }
+            }
         }
     }
 
@@ -567,6 +576,8 @@ struct SidebarWorktreeMenu: View {
             }))
         }
         entries.append(.divider)
+        // The last status read outlives the folder.
+        if !isMissing { entries += syncEntries(window: window, worktree: worktree.id) }
         entries += FolderActions.entries(model: model, folder: worktree.path, isMissing: isMissing)
         if worktree.branch != nil || model.gitState(for: worktree.id)?.status != nil {
             entries.append(.button(SidebarMenuButton(
@@ -619,6 +630,23 @@ struct SidebarWorktreeMenu: View {
             }))
         }
         return entries
+    }
+
+    /// Left out rather than disabled, as in the menu of several worktrees.
+    private static func syncEntries(window: WindowModel, worktree id: Worktree.ID) -> [SidebarMenuEntry] {
+        let model = window.app
+        var entries: [SidebarMenuEntry] = []
+        if model.canSync(.pull, id) {
+            entries.append(.button(SidebarMenuButton(title: String(localized: "Pull"), symbol: "arrow.down") {
+                model.sync(.pull, worktree: id, askingIn: window)
+            }))
+        }
+        if model.canSync(.push, id) {
+            entries.append(.button(SidebarMenuButton(title: model.pushTitle(id), symbol: model.pushPublishes(id) ? "icloud.and.arrow.up" : "arrow.up") {
+                model.sync(.push, worktree: id, askingIn: window)
+            }))
+        }
+        return entries.isEmpty ? [] : entries + [.divider]
     }
 
     /// Offered only while the feature is on and a check is failing, since that is what the agent is

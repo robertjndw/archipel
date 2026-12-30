@@ -579,7 +579,7 @@ private struct SendButton: View {
     }
 
     private var glyphStyle: AnyShapeStyle {
-        isEnabled ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary)
+        isEnabled ? AnyShapeStyle(.legibleOnTint) : AnyShapeStyle(.tertiary)
     }
 
     private var fillStyle: AnyShapeStyle {
@@ -633,3 +633,24 @@ private struct QueuedPromptList: View {
         return line.isEmpty ? prompt.attachments.map(\.lastPathComponent).joined(separator: ", ") : line
     }
 }
+
+#if DEBUG
+#Preview("Send and Stop on Island Colors") {
+    let tints: [Color] = [.blue, .purple, .pink, .red, .orange, .yellow, .green, .teal, .gray]
+    VStack(spacing: 10) {
+        ForEach([false, true], id: \.self) { isReplying in
+            HStack(spacing: 10) {
+                ForEach(tints, id: \.self) { tint in
+                    SendButton(
+                        isAgentReplying: isReplying, isCancelling: false, isCancelIgnored: false, canSend: !isReplying, canQueue: false,
+                        agentName: "Claude Code", send: {}, stop: {}
+                    )
+                    .tint(tint)
+                    .environment(\.solidTint, tint)
+                }
+            }
+        }
+    }
+    .padding()
+}
+#endif

@@ -69,7 +69,7 @@ private struct OutlineArrivalPreview: View {
         VStack(alignment: .leading, spacing: 8) {
             Button(isWide ? "Narrow" : "Widen") { isWide.toggle() }
             OrchestratorTabView(runID: OrchestratorPreviews.runID, tabID: UUID(), worktree: PreviewFixtures.mainWorktree, isFocused: true)
-                .environment(model)
+                .previewEnvironment(model)
                 .frame(width: isWide ? 900 : 500, height: 560)
         }
         .padding(8)

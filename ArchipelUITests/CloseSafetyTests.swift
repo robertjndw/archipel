@@ -127,7 +127,7 @@ final class CloseSafetyTests: ArchipelUITestCase {
 
         tab("One").rightClick()
         chooseContextMenu("Close Other Tabs")
-        let question = sheet.staticTexts["Do you want to save the changes you made to notes.txt?"]
+        let question = sheet.staticTexts["Do you want to save the changes you made to “notes.txt”?"]
         assertExists(question, "The file with unsaved edits should ask before it is closed.")
         sheet.buttons["Don't Save"].click()
 

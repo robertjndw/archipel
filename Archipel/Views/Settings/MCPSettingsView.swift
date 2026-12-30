@@ -103,8 +103,8 @@ struct MCPSettingsView: View {
             .filter { adapter in model.chatFacts.facts[adapter.id].map { !accepts($0) } ?? false }
             .map(\.displayName)
         guard !names.isEmpty else { return nil }
-        let list = names.count == 1 ? names[0] : String(localized: "\(names.dropLast().joined(separator: ", ")) and \(names[names.count - 1])")
-        return String(localized: "Not available in \(list), which \(names.count == 1 ? String(localized: "doesn't") : String(localized: "don't")) support \(label).")
+        guard names.count > 1 else { return String(localized: "Not available in \(names[0]), which doesn't support \(label).") }
+        return String(localized: "Not available in \(names.formatted(.list(type: .and))), which don't support \(label).")
     }
 
     private static func summary(of server: MCPServerConfig) -> String {

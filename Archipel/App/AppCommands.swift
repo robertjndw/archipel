@@ -882,7 +882,7 @@ private struct ProjectMenuItems: View {
             // Mail's shortcut for Archive.
             .keyboardShortcut("a", modifiers: [.command, .control])
             .disabled(actions.archivableWorktrees.isEmpty)
-        Button(actions.removeWorktreesTitle, systemImage: "minus.circle") { actions.removeSelectedWorktree() }
+        Button(actions.removeWorktreesTitle, systemImage: "trash") { actions.removeSelectedWorktree() }
             .disabled(actions.removableWorktrees.isEmpty)
         Button("Show Archive…", systemImage: "archivebox") { model.showArchive() }
             .disabled(model.archiveEntries.isEmpty)

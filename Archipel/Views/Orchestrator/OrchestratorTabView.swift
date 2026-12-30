@@ -101,7 +101,7 @@ private struct RunTabContent: View {
             OrchestratorHeader(
                 engine: engine,
                 summary: Self.summary(
-                    of: run, hold: hold, waiting: !asking.isEmpty || plannerAsks, plannerIsAnswering: plannerIsAnswering,
+                    of: run, hold: hold, waiting: !asking.isEmpty ? .permission : plannerAsks ? .question : nil, plannerIsAnswering: plannerIsAnswering,
                     awaitedMachine: model.machineAwaited(byRun: run.id), picker: picker
                 ),
                 select: select,
@@ -239,7 +239,7 @@ private struct RunTabContent: View {
     }
 
     private static func summary(
-        of run: OrchestratorRun, hold: RunHold?, waiting: Bool, plannerIsAnswering: Bool, awaitedMachine: String?, picker: OrchestratorHeader.ItemPicker?
+        of run: OrchestratorRun, hold: RunHold?, waiting: AttentionReason?, plannerIsAnswering: Bool, awaitedMachine: String?, picker: OrchestratorHeader.ItemPicker?
     ) -> OrchestratorHeader.Summary {
         let progress = run.progress
         let (status, symbol, label) = headerStatus(of: run, hold: hold, waiting: waiting, plannerIsAnswering: plannerIsAnswering, awaitedMachine: awaitedMachine)
@@ -267,21 +267,22 @@ private struct RunTabContent: View {
     }
 
     private static func headerStatus(
-        of run: OrchestratorRun, hold: RunHold?, waiting: Bool, plannerIsAnswering: Bool, awaitedMachine: String?
+        of run: OrchestratorRun, hold: RunHold?, waiting: AttentionReason?, plannerIsAnswering: Bool, awaitedMachine: String?
     ) -> (RunItemStatus?, String?, String) {
         switch run.phase {
         case .completed: return (.done, nil, String(localized: "Finished"))
         case .stopped: return (nil, "stop.circle", String(localized: "Stopped"))
         default: break
         }
+        let needsUser = RunItemStatus.needsUser(waiting ?? .question)
         switch hold {
-        case .userPaused? where waiting: return (.needsUser, nil, String(localized: "Needs you"))
+        case .userPaused? where waiting != nil: return (needsUser, nil, String(localized: "Needs you"))
         case .userPaused? where run.isPausing: return (.working, nil, String(localized: "Pausing"))
         case .userPaused?, .interrupted?: return (.interrupted, nil, String(localized: "Paused"))
-        case .some: return (.needsUser, nil, String(localized: "Needs you"))
+        case .some: return (needsUser, nil, String(localized: "Needs you"))
         case nil: break
         }
-        if waiting || run.isEditingPlan { return (.needsUser, nil, String(localized: "Needs you")) }
+        if waiting != nil || run.isEditingPlan { return (needsUser, nil, String(localized: "Needs you")) }
         if !run.hasStarted { return (nil, "circle.dashed", String(localized: "Not started")) }
         if let awaitedMachine { return (nil, "hourglass", String(localized: "Waiting for \(awaitedMachine)")) }
         if run.phase == .planning {

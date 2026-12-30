@@ -225,7 +225,7 @@ struct PullRequestTab: View {
                 ForEach(files, id: \.self) { path in
                     ConflictRow(path: path) { show(path) }
                         .contextMenu {
-                            Button("Show in Editor", systemImage: "doc.text") { show(path) }
+                            Button("Open File", systemImage: "doc.text") { show(path) }
                         }
                 }
                 if let error = conflicts.loadError {
@@ -317,7 +317,7 @@ struct PullRequestTab: View {
 
     @ViewBuilder
     private func threadMenu(_ thread: ReviewThread) -> some View {
-        Button("Show in Editor", systemImage: "doc.text") { jump(to: thread) }
+        Button("Open File", systemImage: "doc.text") { jump(to: thread) }
         if let sendMenu {
             Divider()
             SendMenuItems(menu: sendMenu, isSending: isSending) { target in
@@ -513,7 +513,7 @@ private struct LoadErrorLine: View {
                 .lineLimit(lineLimit)
                 .help(message)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Retry", action: retry)
+            Button("Try Again", action: retry)
                 .buttonStyle(.borderless)
         }
         .font(.callout)

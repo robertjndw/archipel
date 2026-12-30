@@ -4,9 +4,10 @@ import UISupport
 
 /// The state of a row in the run's outline, or of the run as a whole in its header.
 ///
-/// Working is the spinner the rest of the app shows for work going on. Every other state is a
-/// symbol, and one symbol gives way to the next with the system's replace transition. Arriving at
-/// done it bounces once, like a tab's icon when its session finishes.
+/// Working, needing the user and failing look as they do in `StatusGlyph`, which the run's tab shows
+/// right above its header. Done is a green check here rather than that one's quiet gray, since in a
+/// list of tasks it is what you look for. One symbol gives way to the next with the system's replace
+/// transition, and arriving at done it bounces once, like a tab's icon when its session finishes.
 struct RunStatusGlyph: View {
     let status: RunItemStatus?
     /// Shown for a row whose state needs no glyph of its own, such as the planner once it is done.
@@ -24,7 +25,7 @@ struct RunStatusGlyph: View {
                     .transition(.opacity)
             } else {
                 Image(systemName: symbol)
-                    .symbolRenderingMode(.hierarchical)
+                    .symbolRenderingMode(looksLikeSession ? .monochrome : .hierarchical)
                     .foregroundStyle(style)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                     .symbolEffect(.bounce, options: .nonRepeating, value: finishBounce)
@@ -44,13 +45,20 @@ struct RunStatusGlyph: View {
         .accessibilityHidden(true)
     }
 
+    private var looksLikeSession: Bool {
+        switch status {
+        case .needsUser, .failed: true
+        default: false
+        }
+    }
+
     private var symbol: String {
         switch status {
         case .queued: "circle"
         case .working: "circle"
-        case .needsUser: "exclamationmark.circle.fill"
+        case .needsUser(let reason): reason.symbolName
         case .done: restingSymbol ?? "checkmark.circle.fill"
-        case .failed: "xmark.circle.fill"
+        case .failed: StatusGlyph.failedSymbol
         case .blocked: "questionmark.circle.fill"
         case .interrupted: "pause.circle"
         case nil: restingSymbol ?? "circle"
@@ -71,7 +79,7 @@ struct RunStatusGlyph: View {
 
 #if DEBUG
 #Preview("Glyphs") {
-    let states: [RunItemStatus?] = [.queued, .working, .needsUser, .done, .failed, .blocked, .interrupted, nil]
+    let states: [RunItemStatus?] = [.queued, .working, .needsUser(.permission), .needsUser(.question), .done, .failed, .blocked, .interrupted, nil]
     VStack(alignment: .leading, spacing: 8) {
         ForEach(Array(states.enumerated()), id: \.offset) { _, status in
             HStack {

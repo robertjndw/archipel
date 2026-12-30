@@ -49,7 +49,7 @@ public enum RunAttention {
             return isWorking(planner) || userTurns.contains(planner.id) ? .working : .replied(nil)
         case .awaitingPlanApproval:
             let count = run.plan.allTasks.count
-            return .waiting(.question, String(localized: "Plan ready: \(count) \(count == 1 ? String(localized: "task") : String(localized: "tasks"))"))
+            return .waiting(.question, count == 1 ? String(localized: "Plan ready: 1 task") : String(localized: "Plan ready: \(count) tasks"))
         case .executing, .reviewing, .replanning, .finalReview:
             return .working
         case .completed, .stopped:
@@ -79,7 +79,7 @@ public enum RunAttention {
 
     private static func summary(of run: OrchestratorRun) -> String {
         let done = run.progress.done
-        return String(localized: "\(done) \(done == 1 ? String(localized: "task") : String(localized: "tasks")) done")
+        return done == 1 ? String(localized: "1 task done") : String(localized: "\(done) tasks done")
     }
 
     /// The activity of a run that was already over when it was loaded, as read: its end was announced when

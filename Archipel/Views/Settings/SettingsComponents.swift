@@ -274,24 +274,28 @@ struct UsageDisplayPreview: View {
     let display: AppSettings.UsageDisplay
     let fill: AppSettings.UsageBarFill
 
+    /// The numbers of `StatusBarPreview`, which shows right above.
+    static let windows = [
+        UsageWindow(usedPercent: 42, windowMinutes: 5 * 60, resetsAt: nil),
+        UsageWindow(usedPercent: 18, windowMinutes: 7 * 24 * 60, resetsAt: nil),
+    ]
+
     var body: some View {
         HStack(spacing: 5) {
-            Text("Claude")
-                .foregroundStyle(.secondary)
+            Image(symbol: ClaudeAdapter().symbolName)
             switch display {
             case .numbers:
-                HStack(spacing: 3) {
-                    Text("5h").foregroundStyle(.tertiary)
-                    Text("42%").foregroundStyle(.secondary)
-                }
-                HStack(spacing: 3) {
-                    Text("7d").foregroundStyle(.tertiary)
-                    Text("18%").foregroundStyle(.secondary)
+                ForEach(Self.windows, id: \.windowMinutes) { window in
+                    HStack(spacing: 3) {
+                        Text(window.shortLabel)
+                        Text("\(Int(window.usedPercent))%")
+                    }
+                    .foregroundStyle(.secondary)
                 }
             case .bars:
                 VStack(spacing: 2) {
-                    UsageBar(usedPercent: 42, fill: fill, height: 4)
-                    UsageBar(usedPercent: 18, fill: fill, height: 3)
+                    UsageBar(usedPercent: Self.windows[0].usedPercent, fill: fill, height: 4)
+                    UsageBar(usedPercent: Self.windows[1].usedPercent, fill: fill, height: 3)
                 }
                 .frame(width: 44)
             }
