@@ -21,13 +21,13 @@ extension AppModel {
     /// run to many megabytes, so off the main actor.
     func refreshPromptCache(for id: Session.ID) {
         guard let path = sessionContexts[id]?.transcriptPath, let reader = transcriptReader(for: id) else { return }
-        promptCacheReads[id]?.cancel()
-        promptCacheReads[id] = Task {
+        sessionStates[id]?.promptCacheRead?.cancel()
+        sessionStates[id, default: SessionState()].promptCacheRead = Task {
             let url = URL(fileURLWithPath: path)
             let state = await Task.detached(priority: .utility) { reader.promptCache(at: url) }.value
             // A newer read was started meanwhile, or the session went away.
             guard !Task.isCancelled, sessionContexts[id]?.transcriptPath == path else { return }
-            promptCacheReads[id] = nil
+            sessionStates[id]?.promptCacheRead = nil
             // A transcript that could not be read says nothing new, so what was known stays.
             if let state, state != promptCaches[id] { promptCaches[id] = state }
         }
@@ -47,7 +47,8 @@ extension AppModel {
     }
 
     func forgetContext(of id: Session.ID) {
-        promptCacheReads.removeValue(forKey: id)?.cancel()
+        sessionStates[id]?.promptCacheRead?.cancel()
+        sessionStates[id]?.promptCacheRead = nil
         if sessionContexts[id] != nil { sessionContexts[id] = nil }
         if promptCaches[id] != nil { promptCaches[id] = nil }
     }

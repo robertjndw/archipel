@@ -81,7 +81,7 @@ extension AppModel {
 
     /// Closes the sign-in terminal of `id`, if it has one, whatever state it is in.
     func endSignIn(of id: Session.ID) {
-        signInWatches.removeValue(forKey: id)?.cancel()
+        processStates[id]?.cancel(.signIn)
         closeSignIn(of: id)
     }
 
@@ -92,7 +92,7 @@ extension AppModel {
     }
 
     private func watchSignIn(_ terminal: TerminalSession, of chat: ChatSession, for id: Session.ID) {
-        signInWatches[id] = Task { [weak self] in
+        processStates[id, default: SessionProcessState()].jobs[.signIn] = Task { [weak self] in
             for await event in terminal.events {
                 guard let self, self.signIns[id]?.terminal === terminal else { return }
                 switch event {
@@ -102,7 +102,7 @@ extension AppModel {
                         return
                     }
                     // Not through `endSignIn`, which would cancel this task and with it the retry.
-                    self.signInWatches[id] = nil
+                    self.processStates[id]?.jobs[.signIn] = nil
                     self.closeSignIn(of: id)
                     guard self.chats[id] === chat else { return }
                     await chat.retry(afterSignIn: true)

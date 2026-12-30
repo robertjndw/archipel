@@ -26,13 +26,6 @@ public enum RunScheduler {
         case planFinished
     }
 
-    /// Task ids to start now. Empty while the run holds or is not executing.
-    public static func nextBatch(_ run: OrchestratorRun) -> [String] {
-        guard run.hold == nil, run.phase == .executing, run.pendingCheckpoint == nil else { return [] }
-        if case .start(let ids) = situation(run) { return ids }
-        return []
-    }
-
     /// The first milestone with a task that is not done or dropped, or that is not yet reviewed.
     public static func currentMilestoneIndex(_ plan: Plan) -> Int? {
         plan.milestones.firstIndex { !$0.isReviewed || $0.tasks.contains { !$0.status.isSettled } }

@@ -70,11 +70,11 @@ extension AppModel {
     /// the delay coalesce into one check.
     func checkForegroundSoon(_ id: Session.ID) {
         guard let session = workspace.session(id: id), isPlainShell(session) else { return }
-        foregroundChecks[id]?.cancel()
-        foregroundChecks[id] = Task { [weak self] in
+        processStates[id]?.cancel(.foregroundCheck)
+        processStates[id, default: SessionProcessState()].jobs[.foregroundCheck] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let self else { return }
-            self.foregroundChecks[id] = nil
+            self.processStates[id]?.jobs[.foregroundCheck] = nil
             guard let terminal = self.terminals[id], !terminal.hasExited,
                   let session = self.workspace.session(id: id), self.isPlainShell(session),
                   let observation = self.foregroundObservation(of: terminal, for: id)
@@ -88,7 +88,7 @@ extension AppModel {
         // Progress some other program left set, or an agent killed mid-turn, would otherwise make
         // the next agent found here look busy from the start.
         if observation.shellInForeground, runtimeAgents[id]?.agent == nil {
-            progressTurns[id] = nil
+            processStates[id]?.progressTurn = nil
             stopFollowingProgress(id)
         }
     }
@@ -156,7 +156,7 @@ extension AppModel {
         let hooked = runtimeAgents[id]?.agent?.reportsThroughHooks == true
         // The progress may have been set before a scan found the agent. Without hooks it is the
         // only sign that the agent is working, so keep it.
-        let working = !hooked && progressTurns[id]?.isActive == true
+        let working = !hooked && processStates[id]?.progressTurn?.isActive == true
         var activity = before
         activity.status = working ? .working : .finished
         activity.completedTurn = false
@@ -165,7 +165,7 @@ extension AppModel {
 
     private func agentLeft(_ id: Session.ID, kind: AgentKind) {
         stopFollowingProgress(id)
-        progressTurns[id] = nil
+        processStates[id]?.progressTurn = nil
         // Drop them before the status changes. The status change is what delivers pending reviews,
         // and they would now be typed into the shell.
         if let pending = pendingReviews.removeValue(forKey: id) {
@@ -178,9 +178,9 @@ extension AppModel {
     /// For a terminal that closed or exited. The agent went with the shell, so there is no
     /// transition to report.
     func forgetRuntimeAgent(_ id: Session.ID) {
-        foregroundChecks.removeValue(forKey: id)?.cancel()
+        processStates[id]?.cancel(.foregroundCheck)
         stopFollowingProgress(id)
-        progressTurns[id] = nil
+        processStates[id]?.progressTurn = nil
         if runtimeAgents[id] != nil { runtimeAgents[id] = nil }
     }
 
@@ -209,10 +209,10 @@ extension AppModel {
             updateRuntimeAgent(id) { accepted = $0.hookEvent(kind: agent, agentSessionID: message.agentSessionID, sender: sender) }
             guard accepted else { return }
             if let path = message.decoded.transcriptPath {
-                interruptionWatches[id, default: InterruptionWatch()].transcriptPath = path
+                processStates[id, default: SessionProcessState()].interruptions.transcriptPath = path
                 noteTranscript(path, for: id)
             }
-            if HookIntake.isOfMainConversation(event) { interruptionWatches[id, default: InterruptionWatch()].lastEventAt = .now }
+            if HookIntake.isOfMainConversation(event) { processStates[id, default: SessionProcessState()].interruptions.lastEventAt = .now }
             if let sender { updateRuntimeAgent(id) { $0.attach(sender) } }
             // The conversation id is not saved. The session is a shell, and resuming the
             // conversation on the next launch would start the agent where the user asked for a shell.
@@ -244,9 +244,9 @@ extension AppModel {
         case .error?, nil: false
         }
         // Kept even before an agent is found, so a turn that started before the scan is not lost.
-        var turn = progressTurns[id] ?? ProgressTurn()
+        var turn = processStates[id]?.progressTurn ?? ProgressTurn()
         let change = turn.receive(active: active, at: .now)
-        progressTurns[id] = turn
+        processStates[id, default: SessionProcessState()].progressTurn = turn
 
         guard let agent = runtimeAgents[id]?.agent else {
             if change == .started { checkForegroundSoon(id) }
@@ -257,7 +257,7 @@ extension AppModel {
         case .none:
             break
         case .started:
-            progressChecks.removeValue(forKey: id)?.cancel()
+            processStates[id]?.cancel(.progressCheck)
             apply(.activity, to: id)
         case .mayHaveEnded(let checkAt):
             scheduleProgressCheck(id, at: checkAt)
@@ -265,12 +265,12 @@ extension AppModel {
     }
 
     private func stopFollowingProgress(_ id: Session.ID) {
-        progressChecks.removeValue(forKey: id)?.cancel()
+        processStates[id]?.cancel(.progressCheck)
     }
 
     private func scheduleProgressCheck(_ id: Session.ID, at date: Date) {
-        progressChecks[id]?.cancel()
-        progressChecks[id] = Task { [weak self] in
+        processStates[id]?.cancel(.progressCheck)
+        processStates[id, default: SessionProcessState()].jobs[.progressCheck] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
             guard !Task.isCancelled, let self else { return }
             await self.checkProgressTurn(id)
@@ -279,7 +279,7 @@ extension AppModel {
 
     /// Decides whether a cleared progress ended the turn, asked for something, or only paused.
     private func checkProgressTurn(_ id: Session.ID) async {
-        guard let turn = progressTurns[id], !turn.isActive, turn.clearedAt != nil,
+        guard let turn = processStates[id]?.progressTurn, !turn.isActive, turn.clearedAt != nil,
               let agent = runtimeAgents[id]?.agent, !agent.reportsThroughHooks,
               activity(for: id).status == .working,
               let terminal = terminals[id]
@@ -289,7 +289,7 @@ extension AppModel {
             Self.hasToolProcess(under: agent.process, inGroup: group, startedSince: turn)
         }.value
         // State may have changed while the process table was read off the main actor.
-        guard !Task.isCancelled, progressTurns[id] == turn, terminals[id] === terminal,
+        guard !Task.isCancelled, processStates[id]?.progressTurn == turn, terminals[id] === terminal,
               runtimeAgents[id]?.agent?.reportsThroughHooks == false
         else { return }
         // The live grid, not the viewport, for the reason given in `answer(_:)`.
@@ -305,13 +305,13 @@ extension AppModel {
         case .keepWorking(let recheckAt):
             scheduleProgressCheck(id, at: recheckAt)
         case .finished:
-            progressChecks[id] = nil
+            processStates[id]?.jobs[.progressCheck] = nil
             apply(.turnFinished(message: nil), to: id)
         case .needsAttention(let reason):
-            progressChecks[id] = nil
+            processStates[id]?.jobs[.progressCheck] = nil
             apply(.attentionRequested(reason, message: nil), to: id)
         case .ignore:
-            progressChecks[id] = nil
+            processStates[id]?.jobs[.progressCheck] = nil
         }
     }
 

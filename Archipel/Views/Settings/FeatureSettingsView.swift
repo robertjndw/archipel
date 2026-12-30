@@ -279,95 +279,133 @@ private struct FeatureOptionsSheet: View {
     }
 }
 
-/// A run in miniature: the goal, then three tasks that are worked through and checked off. It
-/// plays when the feature is turned on and again on hover. Off, it waits in gray.
-private struct OrchestratorFeaturePreview: View {
+/// Where the picture of a feature is drawn. Off, it waits in gray.
+private struct FeaturePictureSurface: ViewModifier {
     let isOn: Bool
+    let alignment: Alignment
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let size = CGSize(width: 156, height: 96)
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
+        content
+            .frame(width: Self.size.width, height: Self.size.height, alignment: alignment)
+            .background(Color(nsColor: .windowBackgroundColor), in: shape)
+            .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
+            .saturation(isOn ? 1 : 0)
+            .opacity(isOn ? 1 : 0.6)
+            .animation(reduceMotion ? nil : .smooth, value: isOn)
+    }
+}
+
+extension View {
+    fileprivate func featurePictureSurface(isOn: Bool, alignment: Alignment = .topLeading) -> some View {
+        modifier(FeaturePictureSurface(isOn: isOn, alignment: alignment))
+    }
+}
+
+/// A picture that goes through its steps when the feature is turned on and again on hover.
+private struct FeaturePicture<Content: View>: View {
+    let isOn: Bool
+    let lastStep: Int
+    /// How long to wait before a step.
+    let pause: (_ step: Int) -> Duration
+    /// Draws a step, 0 being the picture before anything has happened. `finishes` counts the times it
+    /// got to the end.
+    @ViewBuilder let content: (_ step: Int, _ finishes: Int) -> Content
     @State private var step: Int
     @State private var playback = 0
     @State private var finishes = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(isOn: Bool) {
+    init(isOn: Bool, lastStep: Int, pause: @escaping (_ step: Int) -> Duration, @ViewBuilder content: @escaping (_ step: Int, _ finishes: Int) -> Content) {
         self.isOn = isOn
-        // Opened with the feature on, the run shows as done instead of playing every time.
-        _step = State(initialValue: isOn ? Self.lastStep : 0)
+        self.lastStep = lastStep
+        self.pause = pause
+        self.content = content
+        // Opened with the feature on, it shows the end instead of playing every time.
+        _step = State(initialValue: isOn ? lastStep : 0)
     }
 
-    static let size = CGSize(width: 156, height: 96)
-    private static let taskWidths: [CGFloat] = [58, 76, 46]
-    /// Each task takes two steps: working, then done.
-    private static let lastStep = 2 * taskWidths.count
-
-    private enum Status { case pending, working, done }
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: OrchestratorTab.symbolName)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .symbolEffect(.bounce, value: finishes)
-                    .frame(width: 12)
-                line(width: 84, style: .secondary)
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(Self.taskWidths.indices, id: \.self) { index in
-                    let status = status(of: index)
-                    HStack(spacing: 6) {
-                        Image(systemName: symbol(for: status))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(color(for: status))
-                            // Magic replace draws the check into the ring instead of swapping glyphs.
-                            // A rotating working ring would leave the check tilted, so it pulses.
-                            .contentTransition(.symbolEffect(.replace.magic(fallback: .replace)))
-                            .symbolEffect(.pulse, isActive: status == .working && !reduceMotion)
-                            .frame(width: 12)
-                        line(width: Self.taskWidths[index], style: status == .pending ? .quaternary : .tertiary)
-                    }
+        content(step, finishes)
+            .padding(12)
+            .featurePictureSurface(isOn: isOn)
+            .onChange(of: isOn) {
+                if isOn {
+                    playback += 1
+                } else {
+                    withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
                 }
             }
-        }
-        .padding(12)
-        .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .saturation(isOn ? 1 : 0)
-        .opacity(isOn ? 1 : 0.6)
-        .animation(reduceMotion ? nil : .smooth, value: isOn)
-        .onChange(of: isOn) {
-            if isOn {
-                playback += 1
-            } else {
-                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
+            .onHover { inside in
+                if inside, isOn, step == lastStep { playback += 1 }
             }
-        }
-        .onHover { inside in
-            if inside, isOn, step == Self.lastStep { playback += 1 }
-        }
-        .task(id: playback) { await play() }
+            .task(id: playback) { await play() }
     }
 
     private func play() async {
         guard playback > 0, isOn else { return }
         if reduceMotion {
-            step = Self.lastStep
+            step = lastStep
             return
         }
         withAnimation(.smooth(duration: 0.2)) { step = 0 }
-        for next in 1...Self.lastStep {
-            // Working is held a little longer than the tick that follows, as real tasks take a while.
-            let pause: Duration = next.isMultiple(of: 2) ? .milliseconds(650) : .milliseconds(300)
-            do { try await Task.sleep(for: pause) } catch { return }
+        for next in 1...lastStep {
+            do { try await Task.sleep(for: pause(next)) } catch { return }
             // Turning the feature off does not cancel this task, only the switch's own change does.
             guard isOn else { return }
             withAnimation(Motion.selection) { step = next }
         }
         finishes += 1
     }
+}
 
-    private func status(of index: Int) -> Status {
+/// A run in miniature: the goal, then three tasks that are worked through and checked off. It
+/// plays when the feature is turned on and again on hover. Off, it waits in gray.
+private struct OrchestratorFeaturePreview: View {
+    let isOn: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Each task takes two steps: working, then done.
+    private static let taskWidths: [CGFloat] = [58, 76, 46]
+
+    private enum Status { case pending, working, done }
+
+    var body: some View {
+        // Working is held a little longer than the tick that follows, as real tasks take a while.
+        FeaturePicture(isOn: isOn, lastStep: 2 * Self.taskWidths.count, pause: { .milliseconds($0.isMultiple(of: 2) ? 650 : 300) }) { step, finishes in
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    Image(systemName: OrchestratorTab.symbolName)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tint)
+                        .symbolEffect(.bounce, value: finishes)
+                        .frame(width: 12)
+                    line(width: 84, style: .secondary)
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(Self.taskWidths.indices, id: \.self) { index in
+                        let status = status(of: index, at: step)
+                        HStack(spacing: 6) {
+                            Image(systemName: symbol(for: status))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(color(for: status))
+                                // Magic replace draws the check into the ring instead of swapping glyphs.
+                                // A rotating working ring would leave the check tilted, so it pulses.
+                                .contentTransition(.symbolEffect(.replace.magic(fallback: .replace)))
+                                .symbolEffect(.pulse, isActive: status == .working && !reduceMotion)
+                                .frame(width: 12)
+                            line(width: Self.taskWidths[index], style: status == .pending ? .quaternary : .tertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func status(of index: Int, at step: Int) -> Status {
         if step >= 2 * index + 2 { return .done }
         if step == 2 * index + 1 { return .working }
         return .pending
@@ -419,15 +457,6 @@ struct SuggestionsFeaturePreview: View {
     static let symbolName = "sparkles"
 
     let isOn: Bool
-    @State private var step: Int
-    @State private var playback = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(isOn: Bool) {
-        self.isOn = isOn
-        // Opened with the feature on, everything shows as written instead of playing every time.
-        _step = State(initialValue: isOn ? Self.lastStep : 0)
-    }
 
     private struct Row {
         var symbol: String
@@ -444,33 +473,15 @@ struct SuggestionsFeaturePreview: View {
         Row(symbol: "text.bubble", before: "Claude 2", after: "Login crash"),
         Row(symbol: "bell", before: nil, blankWidth: 100, after: "Crash fixed and tested"),
     ]
-    private static let lastStep = rows.count
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 7) {
-            ForEach(Self.rows.indices, id: \.self) { index in
-                row(Self.rows[index], isWritten: step > index)
+        FeaturePicture(isOn: isOn, lastStep: Self.rows.count, pause: { .milliseconds($0 == 1 ? 400 : 550) }) { step, _ in
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Self.rows.indices, id: \.self) { index in
+                    row(Self.rows[index], isWritten: step > index)
+                }
             }
         }
-        .padding(12)
-        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .saturation(isOn ? 1 : 0)
-        .opacity(isOn ? 1 : 0.6)
-        .animation(reduceMotion ? nil : .smooth, value: isOn)
-        .onChange(of: isOn) {
-            if isOn {
-                playback += 1
-            } else {
-                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
-            }
-        }
-        .onHover { inside in
-            if inside, isOn, step == Self.lastStep { playback += 1 }
-        }
-        .task(id: playback) { await play() }
     }
 
     private func row(_ row: Row, isWritten: Bool) -> some View {
@@ -505,20 +516,6 @@ struct SuggestionsFeaturePreview: View {
             .font(.system(size: 9, weight: .medium, design: isCode ? .monospaced : .default))
             .lineLimit(1)
     }
-
-    private func play() async {
-        guard playback > 0, isOn else { return }
-        if reduceMotion {
-            step = Self.lastStep
-            return
-        }
-        withAnimation(.smooth(duration: 0.2)) { step = 0 }
-        for next in 1...Self.lastStep {
-            do { try await Task.sleep(for: .milliseconds(next == 1 ? 400 : 550)) } catch { return }
-            guard isOn else { return }
-            withAnimation(Motion.selection) { step = next }
-        }
-    }
 }
 
 /// A pull request in miniature. It conflicts and one of its checks fails, then an agent fixes one
@@ -528,19 +525,8 @@ struct PullRequestFixesFeaturePreview: View {
     private static let conflictSymbolName = "arrow.triangle.merge"
 
     let isOn: Bool
-    @State private var step: Int
-    @State private var playback = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(isOn: Bool) {
-        self.isOn = isOn
-        // Opened with the feature on, everything shows as fixed instead of playing every time.
-        _step = State(initialValue: isOn ? Self.lastStep : 0)
-    }
-
-    /// Conflicts go first, as they do in the Pull Request tab: checks rerun once the branch is up
-    /// to date. Each problem takes two steps, with the agent and then fixed.
-    private static let lastStep = 4
     private static let passingWidth: CGFloat = 52
     private static let conflictWidth: CGFloat = 70
     private static let failingWidth: CGFloat = 40
@@ -552,54 +538,38 @@ struct PullRequestFixesFeaturePreview: View {
     private enum Status { case broken, working, fixed }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.pull")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .frame(width: 12)
-                Capsule().fill(.secondary).frame(width: 84, height: 4)
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                conflictRow
+        // Conflicts go first, as they do in the Pull Request tab: checks rerun once the branch is up to
+        // date. Each problem takes two steps, with the agent and then fixed. The agent's turn is held
+        // longer than the wait before it, since a fix takes a while.
+        FeaturePicture(isOn: isOn, lastStep: 4, pause: { .milliseconds($0.isMultiple(of: 2) ? 900 : 450) }) { step, _ in
+            let checkStatus = status(from: 2, at: step)
+            VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 6) {
-                    glyph("checkmark.circle.fill", color: AnyShapeStyle(.green), isWorking: false)
-                    Capsule().fill(.tertiary).frame(width: Self.passingWidth, height: 4)
+                    Image(systemName: "arrow.triangle.pull")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tint)
+                        .frame(width: 12)
+                    Capsule().fill(.secondary).frame(width: 84, height: 4)
                 }
-                HStack(spacing: 6) {
-                    glyph(
-                        symbol(for: checkStatus, broken: "xmark.circle.fill", working: Self.symbolName),
-                        color: color(for: checkStatus, broken: .red), isWorking: checkStatus == .working
-                    )
-                    Capsule().fill(.tertiary).frame(width: Self.failingWidth, height: 4)
+                VStack(alignment: .leading, spacing: 7) {
+                    conflictRow(status(from: 0, at: step))
+                    HStack(spacing: 6) {
+                        glyph("checkmark.circle.fill", color: AnyShapeStyle(.green), isWorking: false)
+                        Capsule().fill(.tertiary).frame(width: Self.passingWidth, height: 4)
+                    }
+                    HStack(spacing: 6) {
+                        glyph(
+                            symbol(for: checkStatus, broken: "xmark.circle.fill", working: Self.symbolName),
+                            color: color(for: checkStatus, broken: .red), isWorking: checkStatus == .working
+                        )
+                        Capsule().fill(.tertiary).frame(width: Self.failingWidth, height: 4)
+                    }
                 }
             }
         }
-        .padding(12)
-        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .saturation(isOn ? 1 : 0)
-        .opacity(isOn ? 1 : 0.6)
-        .animation(reduceMotion ? nil : .smooth, value: isOn)
-        .onChange(of: isOn) {
-            if isOn {
-                playback += 1
-            } else {
-                withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
-            }
-        }
-        .onHover { inside in
-            if inside, isOn, step == Self.lastStep { playback += 1 }
-        }
-        .task(id: playback) { await play() }
     }
 
-    private var conflictStatus: Status { status(from: 0) }
-    private var checkStatus: Status { status(from: 2) }
-
-    private func status(from first: Int) -> Status {
+    private func status(from first: Int, at step: Int) -> Status {
         if step >= first + 2 { return .fixed }
         if step == first + 1 { return .working }
         return .broken
@@ -608,12 +578,12 @@ struct PullRequestFixesFeaturePreview: View {
     /// Both sides share one stack that closes up as they fade, so the lines read as merging into
     /// one rather than being swapped. The stack is as tall as a glyph, so the row keeps its height
     /// in every step.
-    private var conflictRow: some View {
-        let isResolved = conflictStatus == .fixed
+    private func conflictRow(_ status: Status) -> some View {
+        let isResolved = status == .fixed
         return HStack(spacing: 6) {
             glyph(
-                symbol(for: conflictStatus, broken: "exclamationmark.triangle.fill", working: Self.conflictSymbolName),
-                color: color(for: conflictStatus, broken: .orange), isWorking: conflictStatus == .working
+                symbol(for: status, broken: "exclamationmark.triangle.fill", working: Self.conflictSymbolName),
+                color: color(for: status, broken: .orange), isWorking: status == .working
             )
             ZStack(alignment: .leading) {
                 Capsule()
@@ -659,21 +629,6 @@ struct PullRequestFixesFeaturePreview: View {
         case .fixed: AnyShapeStyle(.green)
         }
     }
-
-    private func play() async {
-        guard playback > 0, isOn else { return }
-        if reduceMotion {
-            step = Self.lastStep
-            return
-        }
-        withAnimation(.smooth(duration: 0.2)) { step = 0 }
-        for next in 1...Self.lastStep {
-            // The agent's turn is held longer than the wait before it, since a fix takes a while.
-            do { try await Task.sleep(for: next.isMultiple(of: 2) ? .milliseconds(900) : .milliseconds(450)) } catch { return }
-            guard isOn else { return }
-            withAnimation(Motion.selection) { step = next }
-        }
-    }
 }
 
 /// A worktree in miniature: two of its files being changed, and one file outside it that locks
@@ -693,7 +648,6 @@ struct WorktreeBoundariesFeaturePreview: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 glyph("folder.fill", style: AnyShapeStyle(.tint))
@@ -718,12 +672,7 @@ struct WorktreeBoundariesFeaturePreview: View {
             }
         }
         .padding(12)
-        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .saturation(isOn ? 1 : 0)
-        .opacity(isOn ? 1 : 0.6)
-        .animation(reduceMotion ? nil : .smooth, value: isOn)
+        .featurePictureSurface(isOn: isOn)
         .onHover { inside in
             if inside, isOn, isLocked, !reduceMotion { bounces += 1 }
         }
@@ -763,7 +712,6 @@ struct RemoteMachinesFeaturePreview: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
         HStack(spacing: 6) {
             window
             line
@@ -773,12 +721,7 @@ struct RemoteMachinesFeaturePreview: View {
                 .symbolEffect(.bounce, value: arrivals)
         }
         .padding(.horizontal, 14)
-        .frame(width: OrchestratorFeaturePreview.size.width, height: OrchestratorFeaturePreview.size.height)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .saturation(isOn ? 1 : 0)
-        .opacity(isOn ? 1 : 0.6)
-        .animation(reduceMotion ? nil : .smooth, value: isOn)
+        .featurePictureSurface(isOn: isOn, alignment: .center)
         .onChange(of: isOn) {
             if isOn {
                 playback += 1

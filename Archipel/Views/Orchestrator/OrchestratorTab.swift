@@ -193,16 +193,6 @@ extension RunAutonomy {
             }
         }
 
-        /// The header's short name for it.
-        var shortTitle: String {
-            switch self {
-            case .startWithoutApproval: String(localized: "No Approval")
-            case .handsOff: String(localized: "Hands-Off")
-            case .milestoneSignOff: String(localized: "Milestone Sign-Off")
-            case .askEverything: String(localized: "Ask Every Time")
-            }
-        }
-
         var symbolName: String {
             switch self {
             case .startWithoutApproval: "forward"

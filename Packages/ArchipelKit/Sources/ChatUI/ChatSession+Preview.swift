@@ -1,3 +1,4 @@
+#if DEBUG
 import ACPKit
 import Foundation
 
@@ -188,3 +189,4 @@ extension ChatSession {
         }
     }
 }
+#endif

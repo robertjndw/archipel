@@ -138,7 +138,8 @@ struct RunQuietMessage: View {
     }
 }
 
-#if DEBUG
+// The UI test build has no sample chats, see `AppModel.chatPreview`.
+#if DEBUG && !UITESTS
 #Preview("Chat") {
     RunChatPane(chat: .preview(.finished), role: .worker, agentSymbolName: "claude.logo", worktreeID: PreviewFixtures.mainWorktreeID, runID: OrchestratorPreviews.runID)
         .environment(AppModel.preview())

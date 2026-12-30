@@ -86,6 +86,7 @@ public struct ClaudeAdapter: AgentAdapter {
             usage: UsageReporting(provider: Self.usageProvider, name: "Claude", firstReading: "once a session has answered", refresh: nil),
             reportsContextInTerminal: true,
             tracksSubagents: true,
+            canWorkFromThisMac: true,
             presetPlaceholder: "--model opus",
             settingsSections: [
                 AgentSettingsSection(
@@ -451,7 +452,7 @@ public struct ClaudeAdapter: AgentAdapter {
     /// Interrupt only goes to a Claude known to have it. One that doesn't opens with a warning about
     /// the settings, and before 2.1.101 it ignored all of them. On this Mac the transcript says the
     /// same, so there the version is not looked up, and the user's own settings never name it.
-    static func hookEvents(version: String?) -> [String] {
+    public static func hookEvents(version: String?) -> [String] {
         guard let version, version.compare("2.1.335", options: .numeric) != .orderedAscending else { return hookEvents }
         return hookEvents + ["Interrupt"]
     }

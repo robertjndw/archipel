@@ -53,11 +53,6 @@ public enum PlanEdits {
         plan.milestones[m].tasks = moved(plan.milestones[m].tasks, fromOffsets: fromOffsets, toOffset: toOffset)
     }
 
-    public static func renameMilestone(_ id: String, to title: String, in plan: inout Plan) {
-        guard let m = plan.milestones.firstIndex(where: { $0.id == id }) else { return }
-        plan.milestones[m].title = title
-    }
-
     /// A task id not in `usedIDs`: the lowest free "T<n>".
     public static func freshTaskID(usedIDs: Set<String>) -> String {
         var n = 1

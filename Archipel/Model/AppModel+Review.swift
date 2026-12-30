@@ -187,7 +187,7 @@ extension AppModel {
             // The settle time counts from when the agent reported ready, not from when its terminal was
             // created: Claude's hook fires seconds after launch, by which time a pause measured from the
             // launch would already be used up.
-            if old == .starting { terminalStartTimes[id] = .now }
+            if old == .starting { processStates[id, default: SessionProcessState()].startedAt = .now }
             deliverPendingReview(to: id)
         }
         let endedWork = switch new {
@@ -215,7 +215,7 @@ extension AppModel {
         }
         if let chat = chats[id] { return deliver(pending, to: chat, of: id) }
         guard let terminal = terminals[id], status != .starting, status != .notStarted,
-              let startedAt = terminalStartTimes[id]
+              let startedAt = processStates[id]?.startedAt
         else { return }
 
         let agent = effectiveAgent(for: session)
@@ -248,7 +248,7 @@ extension AppModel {
             return
         }
         terminal.sendText(text)
-        halfTypedPrompts.insert(id)
+        processStates[id, default: SessionProcessState()].isPromptHalfTyped = true
         // Only pasted, not submitted: an Esc in the agent would lose them, so they stay restorable.
         if case .diffComments(let root) = pending.payload { reviewComments.markSent(in: root) }
         noteFeedbackDelivery(pending.payload, to: id)

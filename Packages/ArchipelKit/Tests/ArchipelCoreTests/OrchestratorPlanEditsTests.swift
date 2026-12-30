@@ -47,7 +47,6 @@ struct OrchestratorPlanEditsTests {
         PlanEdits.setChecks(["x"], ofTask: "nope", in: &p)
         PlanEdits.deleteTask("nope", in: &p)
         PlanEdits.moveTasks(inMilestone: "nope", fromOffsets: IndexSet(integer: 0), toOffset: 2, in: &p)
-        PlanEdits.renameMilestone("nope", to: "x", in: &p)
         #expect(PlanEdits.addTask(toMilestone: "nope", title: "x", usedIDs: [], in: &p) == nil)
         #expect(p == plan())
     }
@@ -98,13 +97,6 @@ struct OrchestratorPlanEditsTests {
         #expect(PlanEdits.freshTaskID(usedIDs: []) == "T1")
         #expect(PlanEdits.freshTaskID(usedIDs: ["T1", "T2", "T4"]) == "T3")
         #expect(PlanEdits.freshTaskID(usedIDs: ["X1", "t1"]) == "T1")
-    }
-
-    @Test func renameMilestone() {
-        var p = plan()
-        PlanEdits.renameMilestone("M2", to: "Second", in: &p)
-        #expect(p.milestones[1].title == "Second")
-        #expect(p.milestones[0].title == "One")
     }
 
     // Expected results are SwiftUI's `move(fromOffsets:toOffset:)` computed by hand.

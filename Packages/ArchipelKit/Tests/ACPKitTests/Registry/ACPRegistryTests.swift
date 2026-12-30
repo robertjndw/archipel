@@ -129,18 +129,6 @@ struct ACPRegistryTests {
         #expect(index.agent(id: "nothing-fits")?.distribution(for: .darwinArm64) == nil)
     }
 
-    @Test func directLaunchSpecs() throws {
-        let index = try decode()
-        let npx = try #require(index.agent(id: "auggie")?.distribution(for: .darwinArm64)?.directLaunchSpec)
-        #expect(npx.command == .named("npx"))
-        #expect(npx.arguments == ["-y", "@augmentcode/auggie@0.37.0", "--acp"])
-        #expect(npx.environment["AUGMENT_DISABLE_AUTO_UPDATE"] == "1")
-        let uvx = try #require(index.agent(id: "minion-code")?.distribution(for: .darwinArm64)?.directLaunchSpec)
-        #expect(uvx.command == .named("uvx"))
-        #expect(uvx.arguments == ["minion-code@0.1.44", "acp"])
-        #expect(index.agent(id: "opencode")?.distribution(for: .darwinArm64)?.directLaunchSpec == nil)
-    }
-
     @Test func currentPlatformIsDarwin() {
         #expect([ACPPlatform.darwinArm64, .darwinX64].contains(ACPPlatform.current))
     }

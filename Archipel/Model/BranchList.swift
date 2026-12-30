@@ -39,13 +39,6 @@ struct BranchSuggestion: Identifiable, Equatable {
         }
     }
 
-    var isActionable: Bool {
-        switch kind {
-        case .current, .elsewhere(nil): false
-        default: true
-        }
-    }
-
     /// Sort order of the groups before ranking. Ranking is stable, so ties keep this order.
     var order: Int {
         switch kind {

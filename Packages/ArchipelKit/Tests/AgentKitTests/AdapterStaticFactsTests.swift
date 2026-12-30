@@ -1,5 +1,6 @@
 import AgentKit
 import ArchipelCore
+import ControlKit
 import Foundation
 import Testing
 
@@ -17,6 +18,16 @@ struct AdapterStaticFactsTests {
 
     @Test func theShellHasNoInstallLink() {
         #expect(ShellAdapter().installURL == nil)
+    }
+
+    @Test func onlyClaudeCanWorkFromThisMac() {
+        #expect(AgentRegistry.builtIn.adapters.filter(\.capabilities.canWorkFromThisMac).map(\.id) == ["claude"])
+    }
+
+    /// The command line can't see the adapters, so it has its own list of who reads skills.
+    @Test func everyAgentThatTakesPromptsCanGetTheSkill() {
+        let agents = AgentRegistry.builtIn.adapters.filter(\.capabilities.acceptsPrompts).map(\.id)
+        #expect(Set(agents) == Set(SkillAgent.allCases.map(\.rawValue)))
     }
 
     @Test func onlyClaudeSeedsPresets() {

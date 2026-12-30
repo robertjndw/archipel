@@ -193,7 +193,7 @@ extension AppModel {
             unsentPrompts.take(from: chat, of: id, keepingQueue: true)
             chat.terminateNow()
         }
-        eventTasks.removeValue(forKey: id)?.cancel()
+        processStates[id]?.cancel(.terminalEvents)
         terminals.removeValue(forKey: id)?.close()
     }
 
@@ -341,7 +341,7 @@ extension AppModel {
             do {
                 let sessionID = try await runningSession(of: id, on: remote, system: system, at: place)
                 let terminal = try await remote.attachTerminal(sessionID, size: try await relay.size(), theme: terminalTheme)
-                guard !Task.isCancelled, launch == launchGenerations[id], remoteSessions[id] != nil else { return terminal.detach() }
+                guard !Task.isCancelled, launch == sessionStates[id]?.launchGeneration, remoteSessions[id] != nil else { return terminal.detach() }
                 relay.show(terminal)
                 remoteSessions[id]?.terminal = terminal
                 remoteSessions[id]?.stage = .shown
@@ -355,7 +355,7 @@ extension AppModel {
             } catch {
                 // The connection can also have been what failed, under whatever name.
                 guard connection.system != nil else { continue }
-                guard !Task.isCancelled, launch == launchGenerations[id] else { return }
+                guard !Task.isCancelled, launch == sessionStates[id]?.launchGeneration else { return }
                 letGoOfRemoteSession(id)
                 return failRemotely(id, error.localizedDescription)
             }
@@ -401,19 +401,17 @@ extension AppModel {
         mutate {
             $0.updateSession(id: id) {
                 $0.remoteID = started
-                if session.agent == .claude { $0.runsOnThisMac = false }
+                if session.agent.adapter.capabilities.canWorkFromThisMac { $0.runsOnThisMac = false }
             }
         }
         apply(.launched, to: id)
-        terminalStartTimes[id] = .now
+        processStates[id, default: SessionProcessState()].startedAt = .now
         try await remote.createSession(RemoteSessionRequest(
             id: started, kind: .terminal, argv: command.machineArguments, folder: place.absolutePath,
             environment: command.environment.mapValues { $0 }, theme: terminalTheme, note: id.uuidString
         ))
-        initialPrompts[id] = nil
+        noteLaunch(of: session, with: scriptSessions[id] == nil ? command.arguments : nil)
         let adapter = session.agent.adapter
-        let launched = scriptSessions[id] == nil ? adapter.launchedModel(in: command.arguments) : nil
-        if launchedModels[id] != launched { launchedModels[id] = launched }
         if scriptSessions[id]?.kind == .setup {
             apply(.activity, to: id)
         } else if !adapter.capabilities.reportsLifecycleThroughHooks || system.hookPath == nil, !hookedSessions.contains(id) {
@@ -481,10 +479,10 @@ extension AppModel {
         return RemoteClaudeLaunch.ignoredOptions(in: presets.map { ArgumentSplitter.split($0.arguments) })
     }
 
-    /// Where a new session of `agent` looks for its program: a Claude that works on a machine may run
-    /// on this Mac, which is nil.
+    /// Where a new session of `agent` looks for its program: one that works on a machine may run on
+    /// this Mac, which is nil.
     func home(of agent: any AgentAdapter, workingOn machine: Machine.ID?) -> Machine.ID? {
-        guard agent.id == AgentKind.claude.adapter.id, let machine, remoteMachines.machine(machine)?.claudeRunsOn == .thisMac else { return machine }
+        guard agent.capabilities.canWorkFromThisMac, let machine, remoteMachines.machine(machine)?.claudeRunsOn == .thisMac else { return machine }
         return nil
     }
 
@@ -501,7 +499,7 @@ extension AppModel {
     /// Whether the session's conversation belongs to a Claude on this Mac. Only a terminal can show
     /// that one. A chat's agent would run on the machine and need a login there.
     func keepsClaudeHere(_ session: Session, on machine: Machine) -> Bool {
-        guard session.agent == .claude else { return false }
+        guard session.agent.adapter.capabilities.canWorkFromThisMac else { return false }
         if session.agentSessionID != nil, let known = session.runsOnThisMac { return known }
         return machine.claudeRunsOn == .thisMac
     }
@@ -544,14 +542,14 @@ extension AppModel {
             }
             let claude = try await VerifiedClaude.verify(URL(filePath: executable))
             let endpoint = try await server.start()
-            guard !Task.isCancelled, launch == launchGenerations[id], remoteSessions[id] != nil else { return server.stop() }
+            guard !Task.isCancelled, launch == sessionStates[id]?.launchGeneration, remoteSessions[id] != nil else { return server.stop() }
 
             let saved = session.agentSessionID.flatMap { adapter.acceptsSessionID($0) ? $0 : nil }
             let started = try RemoteClaudeLaunch(RemoteClaudeRequest(
                 claude: claude, project: project, endpoint: endpoint,
                 conversation: saved.map { .resumed(id: $0) } ?? .new(id: adapter.makePresetSessionID()),
                 userArguments: session.arguments.map(ArgumentSplitter.split) ?? settings.extraArguments(for: adapter.id),
-                prompt: saved == nil ? initialPrompts[id] : nil,
+                prompt: saved == nil ? sessionStates[id]?.initialPrompt : nil,
                 hook: ownsHookSocket ? .init(program: hookExecutableURL, socket: hookServer.socketURL, archipelSessionID: id) : nil,
                 supportFolder: Self.remoteClaudeFolder,
                 environment: LoginEnvironment.resolvedEnvironment(exported: exported).merging(["TERM": "xterm-ghostty", "TERM_PROGRAM": "ghostty"]) { $1 }
@@ -570,17 +568,13 @@ extension AppModel {
                 isRemote: true
             ))
             refuseFiles(for: terminal, on: machine)
-            terminals[id] = terminal
-            terminalStartTimes[id] = .now
-            initialPrompts[id] = nil
-            terminal.setOccluded(!sessionIDsOnScreen.contains(id))
-            observe(terminal, for: id)
+            show(terminal, for: session, launchedWith: started.acceptedArguments)
             mutate { $0.updateSession(id: id) { $0.runsOnThisMac = true } }
             remoteSessions[id]?.stage = .shown
             if !ownsHookSocket { apply(.sessionStarted, to: id) }
         } catch {
             server.stop()
-            guard !Task.isCancelled, launch == launchGenerations[id] else { return }
+            guard !Task.isCancelled, launch == sessionStates[id]?.launchGeneration else { return }
             dropRemote(id)
             failRemotely(id, error.localizedDescription)
         }
@@ -616,11 +610,11 @@ extension AppModel {
     /// No file events come from another machine, but an agent that reports has probably just done
     /// something. Several reports in a row lead to one look.
     func lookSoon(afterReportOf id: Session.ID) {
-        guard remoteLooks[id] == nil else { return }
-        remoteLooks[id] = Task { [weak self] in
+        guard processStates[id]?.jobs[.remoteLook] == nil else { return }
+        processStates[id, default: SessionProcessState()].jobs[.remoteLook] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
-            remoteLooks[id] = nil
+            processStates[id]?.jobs[.remoteLook] = nil
             guard let worktree = workspace.worktree(containing: id), let machine = worktree.path.machineID else { return }
             RemoteFiles.changed(on: machine)
             if gitStatusTargets.contains(worktree.id) { refreshGitStatus(of: [worktree.id], lookingUpPullRequests: false) }
@@ -695,7 +689,7 @@ extension AppModel {
                 let name = remoteMachines.machine(state.machine)?.name ?? String(localized: "the machine")
                 refreshAgentAvailability(on: state.machine)
                 forgetRemoteID(of: id)
-                eventTasks.removeValue(forKey: id)?.cancel()
+                processStates[id]?.cancel(.terminalEvents)
                 terminals.removeValue(forKey: id)?.close()
                 launchFailures[id] = String(localized: "\(session.agent.adapter.displayName) isn't installed on \(name).")
             }
@@ -703,7 +697,7 @@ extension AppModel {
         case .lost?:
             let name = remoteMachines.machine(state.machine)?.name ?? String(localized: "the machine")
             forgetRemoteID(of: id)
-            eventTasks.removeValue(forKey: id)?.cancel()
+            processStates[id]?.cancel(.terminalEvents)
             terminals.removeValue(forKey: id)?.close()
             launchFailures[id] = String(localized: "The session is gone from \(name). Restarting the machine ends its sessions.")
             return false
@@ -758,7 +752,7 @@ extension AppModel {
         guard let state = remoteSessions.removeValue(forKey: id) else { return }
         state.launch?.cancel()
         state.reports?.cancel()
-        remoteLooks.removeValue(forKey: id)?.cancel()
+        processStates[id]?.cancel(.remoteLook)
         state.relay?.stop()
         if let claude = state.claude {
             claude.server.stop()

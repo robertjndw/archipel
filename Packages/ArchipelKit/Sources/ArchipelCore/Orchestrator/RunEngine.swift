@@ -194,7 +194,6 @@ public final class RunEngine {
     public func branchRenamed(from old: String, to new: String) { send(.branchRenamed(from: old, to: new)) }
     public func updateSettings(_ settings: RunSettings) { send(.settingsChanged(settings)) }
     public func rename(_ title: String?) { send(.renamed(title)) }
-    public func editGoal(_ goal: String) { send(.goalEdited(goal)) }
 
     /// Sends what the user lets the run go on with, unless the worktree has been switched to another
     /// branch meanwhile. The run then holds and says so before an agent works on the wrong one.

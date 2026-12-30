@@ -21,7 +21,9 @@ extension AppModel {
         let connection = remoteMachines.connection(to: machine)
         guard let remote = connection.remote else { return failRemotely(id, String(localized: "\(machine.name) isn't connected.")) }
         // Its conversation is on the machine from here on, also when it goes on in a terminal.
-        if session.agent == .claude, session.runsOnThisMac != false { mutate { $0.updateSession(id: id) { $0.runsOnThisMac = false } } }
+        if session.agent.adapter.capabilities.canWorkFromThisMac, session.runsOnThisMac != false {
+            mutate { $0.updateSession(id: id) { $0.runsOnThisMac = false } }
+        }
         SidebarTips.chatOpened()
         // Launched only once there is a machine to launch on, or a chat that waits for one counts as working.
         forgetActivity(of: id)
@@ -29,7 +31,7 @@ extension AppModel {
         remoteMachines.connect(machine, asking: false)
         Task { [self] in
             await waitForStoppingChat(of: id)
-            guard launch == launchGenerations[id], chats[id] == nil, terminals[id] == nil, let session = workspace.session(id: id) else { return }
+            guard launch == sessionStates[id]?.launchGeneration, chats[id] == nil, terminals[id] == nil, let session = workspace.session(id: id) else { return }
             var configuration = chatOpener.configuration(
                 for: .conversation(
                     folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)), resuming: session.agentSessionID, mcpServers: { [] }

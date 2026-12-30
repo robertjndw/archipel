@@ -74,6 +74,8 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
     public var executable: String
     public var arguments: [String]
     public var workingFolder: URL
+    /// Arguments of the user that Claude got.
+    public var acceptedArguments: [String]
     /// Arguments of the user that were left out. `ignoredOptions` tells them before.
     public var ignoredArguments: [String]
     /// Profile, address of the tools, variables with a password in them and temp folder. To be removed
@@ -156,6 +158,7 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         executable = "/usr/bin/env"
         self.arguments = arguments
         workingFolder = working
+        acceptedArguments = user.allowed
         ignoredArguments = user.ignored
         sessionFolder = folder
     }

@@ -104,17 +104,4 @@ struct OrchestratorSchedulerTests {
         ))
         #expect(RunScheduler.situation(run) == .waiting)
     }
-
-    @Test func nextBatchIsEmptyWhileHeldOrNotExecuting() {
-        var run = executingRun(makePlan(("M1", [makeTask("W1")])))
-        #expect(RunScheduler.nextBatch(run) == ["W1"])
-        run.hold = .userPaused
-        #expect(RunScheduler.nextBatch(run).isEmpty)
-        run.hold = nil
-        run.phase = .reviewing(milestoneID: "M1")
-        #expect(RunScheduler.nextBatch(run).isEmpty)
-        run.phase = .executing
-        run.pendingCheckpoint = PendingCheckpoint(taskID: nil, index: 0, message: "Base")
-        #expect(RunScheduler.nextBatch(run).isEmpty)
-    }
 }

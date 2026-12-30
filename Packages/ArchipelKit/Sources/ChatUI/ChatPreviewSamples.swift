@@ -1,3 +1,4 @@
+#if DEBUG
 import ACPKit
 import Foundation
 
@@ -438,3 +439,4 @@ public enum ChatPreviewSamples {
         return transcript
     }
 }
+#endif

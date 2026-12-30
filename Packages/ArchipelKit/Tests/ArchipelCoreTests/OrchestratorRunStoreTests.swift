@@ -110,17 +110,4 @@ struct OrchestratorRunStoreTests {
         try Data().write(to: root.appendingPathComponent(UUID().uuidString))
         #expect(Set(try store.storedRunIDs()) == [a.id, b.id])
     }
-
-    @Test func removeOrphansKeepsListedRuns() throws {
-        let root = tempRoot()
-        defer { cleanUp(root) }
-        let store = RunStore(root: root)
-        let keep = OrchestratorRun(goal: "keep"), drop1 = OrchestratorRun(goal: "1"), drop2 = OrchestratorRun(goal: "2")
-        for run in [keep, drop1, drop2] { try store.save(run) }
-
-        let removed = try store.removeOrphans(keeping: [keep.id, UUID()])
-        #expect(Set(removed) == [drop1.id, drop2.id])
-        #expect(try store.storedRunIDs() == [keep.id])
-        #expect(try store.removeOrphans(keeping: [keep.id]).isEmpty)
-    }
 }

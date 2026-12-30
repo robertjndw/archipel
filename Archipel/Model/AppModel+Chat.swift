@@ -62,7 +62,7 @@ extension AppModel {
             await waitForStoppingChat(of: id)
             // The same checks as a terminal launch. Nothing is awaited between them and storing the
             // chat, so a launch that went stale meanwhile never gets as far as starting a process.
-            guard launch == launchGenerations[id], chats[id] == nil, terminals[id] == nil,
+            guard launch == sessionStates[id]?.launchGeneration, chats[id] == nil, terminals[id] == nil,
                   let session = workspace.session(id: id)
             else { return }
             guard FileManager.default.fileExists(atPath: worktree.path.path) else {
@@ -226,7 +226,8 @@ extension AppModel {
             }
             // An answer proves the agent is signed in.
             if !isRemote, case .turnFinished = event { agentSuggestions.needSignIn.remove(session.agent.rawValue) }
-            if event == .sessionStarted, let chat = chats[id], let prompt = initialPrompts.removeValue(forKey: id) {
+            if event == .sessionStarted, let chat = chats[id], let prompt = sessionStates[id]?.initialPrompt {
+                sessionStates[id]?.initialPrompt = nil
                 // Taken first, so no later start can send it again. A chat that cannot take it now,
                 // such as one a review comment just began a turn in, gets it as its draft instead.
                 if !chat.send(text: prompt) { chat.addToDraft(prompt) }

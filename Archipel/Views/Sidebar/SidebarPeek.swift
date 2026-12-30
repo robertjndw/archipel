@@ -554,7 +554,8 @@ struct SidebarPeekKeyMonitor: NSViewRepresentable {
     }
 }
 
-#if DEBUG
+// The UI test build has no sample chats, see `AppModel.chatPreview`.
+#if DEBUG && !UITESTS
 // Previews never have a live terminal, so the peek shows its placeholder instead of output.
 #Preview("Running") {
     // Wider than the peek, like most real panes.

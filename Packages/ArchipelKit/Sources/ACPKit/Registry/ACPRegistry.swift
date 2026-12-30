@@ -232,19 +232,6 @@ public enum ACPDistribution: Sendable, Equatable {
     case binary(archive: URL, cmd: String, args: [String], env: [String: String], sha256: String?)
     case npx(package: String, args: [String], env: [String: String])
     case uvx(package: String, args: [String], env: [String: String])
-
-    /// The launch recipe for distributions that need no install step. Nil for `.binary`, which
-    /// must go through `ACPInstaller` first.
-    public var directLaunchSpec: ACPLaunchSpec? {
-        switch self {
-        case .binary:
-            nil
-        case .npx(let package, let args, let env):
-            ACPLaunchSpec(command: .named("npx"), arguments: ["-y", package] + args, environment: env)
-        case .uvx(let package, let args, let env):
-            ACPLaunchSpec(command: .named("uvx"), arguments: [package] + args, environment: env)
-        }
-    }
 }
 
 extension ACPRegistryAgent {
