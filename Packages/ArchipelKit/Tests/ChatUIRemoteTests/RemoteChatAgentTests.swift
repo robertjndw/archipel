@@ -456,6 +456,95 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    /// Quits the way the app does, and starts the chat in the next run.
+    private func quit(_ run: RemoteChatRig.Run, of rig: RemoteChatRig) async -> (kept: UnsentPrompt?, next: RemoteChatRig.Run) {
+        let id = Session.ID()
+        let kept = UnsentPrompts().all(with: [(id, run.session)])
+        run.quit(isComposerKept: true)
+        let next = rig.launch()
+        var prompts = UnsentPrompts(kept)
+        prompts.give(to: next.session, of: id)
+        await next.session.start()
+        return (kept[id], next)
+    }
+
+    @Test func aQuitLeavesTheQueueToTheAgent() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.session.draft = "Queued"
+        first.session.send()
+        first.session.draft = "Half typed"
+
+        let (kept, second) = await quit(first, of: rig)
+        #expect(kept == UnsentPrompt(text: "Half typed"))
+        #expect(second.session.draft == "Half typed")
+        #expect(second.session.queuedPrompts.map(\.text) == ["Queued"])
+        rig.tearDown()
+    }
+
+    /// The journal still has the prompt as it was before the user changed or cleared it.
+    @Test(arguments: ["Fix the logout bug", ""]) func aReturnedPromptStaysAsTheUserLeftIt(draft: String) async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.session.draft = "Fix the login bug"
+        first.session.send()
+        rig.helper.say(#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Rate limit"}}"#)
+        try await waitUntil("the queue comes back") { first.session.draft == "Fix the login bug" }
+        first.session.draft = draft
+
+        let second = await quit(first, of: rig).next
+        #expect(second.session.draft == draft)
+        // Once more, with nothing changed.
+        let third = await quit(second, of: rig).next
+        #expect(third.session.draft == draft)
+        rig.tearDown()
+    }
+
+    /// The turn fails while the app is closed, so nobody has seen its queue come back.
+    @Test func aQueueReturnedAfterAQuitIsNotLost() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.session.draft = "Queued"
+        first.session.send()
+        first.session.draft = "Half typed"
+        let id = Session.ID()
+        var prompts = UnsentPrompts(UnsentPrompts().all(with: [(id, first.session)]))
+        first.quit(isComposerKept: true)
+        rig.helper.say(#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Rate limit"}}"#)
+        let second = rig.launch()
+        prompts.give(to: second.session, of: id)
+        await second.session.start()
+        try await waitUntil("the queue comes back") { second.session.draft == "Queued\n\nHalf typed" }
+        #expect(second.session.queuedPrompts.isEmpty)
+        rig.tearDown()
+    }
+
+    /// The agent that refused the prompt is gone, and the new one has not heard of it yet.
+    @Test func aRefusedPromptSurvivesAQuitDuringTheRetry() async throws {
+        let rig = RemoteChatRig(ScriptedProgram(refused: [ACPMethod.sessionPrompt: JSONRPCError(code: JSONRPCError.authenticationRequired, message: "no")]))
+        let first = try await rig.start()
+        first.session.draft = "Hello"
+        first.session.send()
+        try await waitUntil("it asks for a sign-in") { first.session.phase.failure != nil }
+        #expect(first.session.unsentPrompt == nil)
+        rig.helper.edit { $0.program = ScriptedProgram(ignored: [ACPMethod.initialize]) }
+        let retry = Task { await first.session.retry(afterSignIn: true) }
+        try await waitUntil("the new agent starts") { rig.helper.session?.program.requests(ACPMethod.initialize) == 1 && rig.helper.edit { $0.ended.count } == 1 }
+        rig.helper.edit { $0.program = ScriptedProgram() }
+        let second = await quit(first, of: rig).next
+        await retry.value
+        #expect(second.session.draft == "Hello" && second.session.queuedPrompts.isEmpty)
+        // By the agent that refused it, and not again.
+        #expect(rig.helper.heardPrompts == ["Hello"])
+        rig.tearDown()
+    }
+
     @Test func aTurnThatFailedMeanwhileIsReported() async throws {
         let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
         let first = try await rig.start()

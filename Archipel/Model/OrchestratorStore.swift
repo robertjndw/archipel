@@ -72,11 +72,24 @@ final class OrchestratorStore {
             self.engine = engine
             self.runtime = runtime
         }
+
+        var unsentGoal: String? {
+            let goal = viewState.goalDraft
+            return engine.run.hasStarted || goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : goal
+        }
     }
 
     private(set) var entries: [UUID: Entry] = [:]
     /// Runs whose file could not be opened, with the reason to show in their tab.
     private(set) var unavailable: [UUID: String] = [:]
+
+    /// Goals typed for runs that are not loaded and have not started, for when they are.
+    @ObservationIgnored var keptGoals: [UUID: String] = [:]
+
+    /// Those, and what is typed in the open ones.
+    var unsentGoals: [UUID: String] {
+        keptGoals.merging(entries.compactMapValues(\.unsentGoal)) { $1 }
+    }
 
     func entry(for run: UUID) -> Entry? {
         entries[run]
@@ -89,11 +102,14 @@ final class OrchestratorStore {
     func add(_ entry: Entry, for run: UUID) {
         unavailable[run] = nil
         entries[run] = entry
+        if let goal = keptGoals.removeValue(forKey: run), !entry.engine.run.hasStarted { entry.viewState.goalDraft = goal }
     }
 
     /// The caller ends the run's agents.
     func release(_ run: UUID) {
-        entries.removeValue(forKey: run)?.watcher?.cancel()
+        guard let entry = entries.removeValue(forKey: run) else { return }
+        keptGoals[run] = entry.unsentGoal
+        entry.watcher?.cancel()
     }
 
     func markUnavailable(_ run: UUID, reason: String) {
@@ -107,6 +123,7 @@ final class OrchestratorStore {
         var gone: [OrchestratorRun] = []
         for id in entries.keys.filter({ !runs.contains($0) }) {
             guard let entry = entries.removeValue(forKey: id) else { continue }
+            keptGoals[id] = entry.unsentGoal
             entry.watcher?.cancel()
             gone.append(entry.engine.run)
             Task { await entry.engine.terminate() }

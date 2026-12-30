@@ -489,7 +489,10 @@ extension ChatSession {
             transcript.endTurn(nil)
             let prompt = runningPrompt
             endTurnState(transcript: &transcript)
-            if let prompt, let blocks = prompt.blocks { pendingRetry = .prompt(blocks, prompt.source) }
+            if let prompt, let blocks = prompt.blocks {
+                pendingRetry = .prompt(blocks, prompt.source)
+                refusalJournal = journal
+            }
             let failure = signInFailure()
             if past != nil {
                 past?.failure = failure

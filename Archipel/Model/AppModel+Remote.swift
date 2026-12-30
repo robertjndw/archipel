@@ -193,7 +193,7 @@ extension AppModel {
             live(id)?.process.chat = nil
             // The queue is in the journal, and the next chat finds it there.
             unsentPrompts.take(from: chat, of: id, keepingQueue: true)
-            chat.terminateNow()
+            chat.terminateNow(isComposerKept: true)
         }
         closeTerminal(of: id)
     }
