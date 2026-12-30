@@ -289,11 +289,8 @@ private final class IslandStripView: NSView {
     private var lastVisited: Island.ID?
     /// The last visited island's page once the strip has no more use for it, kept out of sight.
     /// Going back to the island you just left is the most common switch, and this way it does not
-    /// have to build the list again. Only one page, so the lists that are kept do not add up, and only
-    /// for a while, since a hidden page still updates with every model change.
+    /// have to build the list again. Only one page, so the lists that are kept do not add up.
     private var parked: (id: Island.ID, page: NSHostingView<AnyView>)?
-    private var parking: Task<Void, Never>?
-    private static let parkingTime = Duration.seconds(30)
     private var springKeys: [String] = []
     private var nextSpringKey = 0
     private var shownFlight = 0
@@ -343,10 +340,6 @@ private final class IslandStripView: NSView {
             unpark()
             page.isHidden = true
             parked = (id, page)
-            parking = Task { [weak self] in
-                try? await Task.sleep(for: Self.parkingTime)
-                if !Task.isCancelled { self?.unpark() }
-            }
             return
         }
         rememberScroll(of: id, in: page)
@@ -355,7 +348,6 @@ private final class IslandStripView: NSView {
 
     /// Lets go of the parked page for good.
     private func unpark() {
-        parking?.cancel()
         guard let (id, page) = parked else { return }
         parked = nil
         rememberScroll(of: id, in: page)
@@ -372,7 +364,6 @@ private final class IslandStripView: NSView {
     /// The page for `id`: the parked one if it is that island's, a new one otherwise.
     private func page(for id: Island.ID?, content: (Island.ID?) -> AnyView) -> (page: NSHostingView<AnyView>, isNew: Bool) {
         guard let parked, parked.id == id else { return (addPage(id, content: content), true) }
-        parking?.cancel()
         self.parked = nil
         parked.page.rootView = content(id)
         parked.page.isHidden = false
