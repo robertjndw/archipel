@@ -183,11 +183,11 @@ struct PaneTabBar: View {
                         // the whole row's frame, and a click on its center lands on another tab.
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Tabs")
-                        // Left-aligns the tabs and makes the empty area a drop target for appending. Has to come
-                        // before the containers.
+                        // Left-aligns the tabs and makes the empty area part of the drop target, so a tab dropped
+                        // there is added at the end. Has to come before the containers.
                         .frame(minWidth: max(0, rowWidth - Self.rowInset.leading - Self.rowInset.trailing), alignment: .leading)
-                        // The empty area needs a shape to take a drop. Only during a tab drag, so it never gets in the
-                        // way of moving the window by it.
+                        // Without a shape the empty area doesn't accept drops. Only added during a tab drag, because
+                        // that area is also used to move the window.
                         .background { if model.tabDrag != nil { Color.clear.contentShape(.rect) } }
                         .reorderContainer(for: ArchipelCore.Tab.self, isEnabled: acceptsTabs) { difference in
                             insertion.slot = nil
@@ -324,7 +324,7 @@ struct PaneTabBar: View {
         }
     }
 
-    /// Resets everything that was about the previous pane's tabs.
+    /// Resets the state that belonged to the previous pane.
     private func startOver() {
         frozenTabCount = isPointerInRow ? pane.tabs.count : nil
         wheelTarget = nil

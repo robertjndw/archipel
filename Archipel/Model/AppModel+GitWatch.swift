@@ -18,7 +18,7 @@ struct GitWatchState {
     var followUps: [Worktree.ID: (token: UUID, task: Task<Void, Never>)] = [:]
     var observesOcclusion = false
     var visibleRefreshAt: ContinuousClock.Instant?
-    /// When every repository's branches and worktrees were last read, see `refreshCheckoutsAfterReturning()`.
+    /// When we last read the branches and worktrees of all repositories, see `refreshCheckoutsAfterReturning()`.
     var checkoutsReadAt: ContinuousClock.Instant?
     /// Set for good by `stopGitWatching()`, so a common directory still being looked up then does
     /// not start a watcher during quit.

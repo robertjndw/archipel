@@ -236,7 +236,7 @@ struct CodeTextViewTests {
         return view
     }
 
-    @Test func comingBackToAnUnchangedTextDoesNotHighlightItAgain() async throws {
+    @Test func unchangedTextIsNotHighlightedAgain() async throws {
         let buffer = buffer("let a = 1\n")
         let passes = Passes()
         let first = sizedView(buffer, passes)
@@ -252,7 +252,7 @@ struct CodeTextViewTests {
         #expect(passes.texts == ["let a = 1\n"])
     }
 
-    @Test func everyChangeOfTheTextIsHighlighted() async throws {
+    @Test func everyEditIsHighlighted() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "CodeTextViewTests-\(UUID().uuidString).swift")
         try Data("let a = 1\n".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -286,7 +286,7 @@ struct CodeTextViewTests {
         #expect(passes.texts.count == 4)
     }
 
-    @Test func aTextChangedWhileNoViewShowsItIsHighlightedByTheNext() async throws {
+    @Test func editsWithoutAViewAreHighlightedByTheNextOne() async throws {
         let buffer = buffer("let a = 1\n")
         let passes = Passes()
         let first = sizedView(buffer, passes)
@@ -300,7 +300,7 @@ struct CodeTextViewTests {
         #expect(passes.texts == ["let a = 1\n", "let b = 1\n"])
     }
 
-    @Test func runsOfAnEarlierTextAreNotKept() {
+    @Test func outdatedRunsAreDropped() {
         let buffer = buffer("let a = 1\n")
         let runs = [HighlightRun(location: 0, length: 3, scope: .keyword)]
         let version = buffer.textVersion
@@ -311,7 +311,7 @@ struct CodeTextViewTests {
         #expect(buffer.highlightRuns == runs)
     }
 
-    @Test func aPassThatFailedIsTriedAgainByTheNextView() async throws {
+    @Test func aFailedPassIsRetriedByTheNextView() async throws {
         let buffer = buffer("let a = 1\n")
         let passes = Passes()
         passes.fail(true)

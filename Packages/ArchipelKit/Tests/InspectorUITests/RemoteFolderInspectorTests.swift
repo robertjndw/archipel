@@ -101,7 +101,7 @@ struct RemoteFolderInspectorTests {
         #expect((keys[0] + "/x").isAtOrBelow(keys[0]) && !(keys[1] + "/x").isAtOrBelow(keys[0]))
     }
 
-    @Test func aSelectedFileIsNotMistakenForItsOtherSpelling() async throws {
+    @Test func filesWithDifferentlyEncodedNamesAreKeptApart() async throws {
         let machine = UUID()
         func url(_ path: String, isDirectory: Bool = false) throws -> URL {
             try #require(RemotePath(machine: machine, absolutePath: path)).url(isDirectory: isDirectory)

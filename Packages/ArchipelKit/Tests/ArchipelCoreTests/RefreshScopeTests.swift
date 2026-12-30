@@ -2,7 +2,7 @@ import Testing
 @testable import ArchipelCore
 
 struct RefreshScopeTests {
-    @Test func requestsAddUpUntilTheyAreTaken() throws {
+    @Test func requestsAreCollectedUntilTaken() throws {
         var scope = RefreshScope<Int>()
         #expect(scope.isEmpty)
         scope.add([1])
@@ -15,7 +15,7 @@ struct RefreshScopeTests {
         #expect(nothing == nil)
     }
 
-    @Test func everythingIncludesWhatWasNotNamed() throws {
+    @Test func requestingEverythingIncludesAllIDs() throws {
         var scope = RefreshScope<Int>()
         scope.add([1])
         scope.add(nil)
@@ -26,7 +26,7 @@ struct RefreshScopeTests {
         #expect(!scope.contains(1))
     }
 
-    @Test func askingForNothingInParticularIsNoRequest() {
+    @Test func anEmptyRequestIsIgnored() {
         var scope = RefreshScope<Int>()
         scope.add([])
         #expect(scope.isEmpty)

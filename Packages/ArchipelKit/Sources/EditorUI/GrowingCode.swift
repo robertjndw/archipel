@@ -17,7 +17,7 @@ struct GrowingCode {
 
     private var code = ""
     private var highlightedCode: String?
-    /// The highlighting didn't match the code so far, but might once more of it has arrived.
+    /// The highlighting doesn't match the current code, but may match once more of it has arrived.
     private var hasStrayColors = false
     private var parts: [CodePart] = []
 

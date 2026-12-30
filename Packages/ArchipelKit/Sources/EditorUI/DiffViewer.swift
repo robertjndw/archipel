@@ -551,7 +551,7 @@ final class DiffViewerModel {
 
     private func highlight(_ document: DiffDocument, version: Int, known: SideRuns) {
         highlightTask?.cancel()
-        // All we have for the new document until the task finishes.
+        // What we already know about the new document, until the task finishes.
         sideRuns = known
         guard let grammar else { return }
         highlightTask = Task { [weak self, findRuns] in

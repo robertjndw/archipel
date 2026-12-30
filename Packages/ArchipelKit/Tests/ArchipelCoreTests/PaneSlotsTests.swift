@@ -9,7 +9,7 @@ struct PaneSlotsTests {
         return worktree
     }
 
-    @Test func thePlaceStaysWhenTheWindowGoesToAnotherWorktree() {
+    @Test func slotsAreReusedForAnotherWorktree() {
         var slots = PaneSlots()
         let first = slots.slots(for: worktree(panes: 1))
         let second = slots.slots(for: worktree(panes: 1))
@@ -17,7 +17,7 @@ struct PaneSlotsTests {
         #expect(first.map(\.pane.id) != second.map(\.pane.id))
     }
 
-    @Test func askingAgainChangesNothing() {
+    @Test func askingTwiceGivesTheSameSlots() {
         var slots = PaneSlots()
         let shown = worktree(panes: 3)
         let ids = slots.slots(for: shown).map(\.id)
@@ -27,7 +27,7 @@ struct PaneSlotsTests {
         #expect(Set(ids).count == 3)
     }
 
-    @Test func aPaneKeepsItsPlaceWhenTheOneBeforeItCloses() {
+    @Test func aPaneKeepsItsSlotWhenAnotherCloses() {
         var slots = PaneSlots()
         var shown = worktree(panes: 3)
         let ids = slots.slots(for: shown).map(\.id)
@@ -35,7 +35,7 @@ struct PaneSlotsTests {
         #expect(slots.slots(for: shown).map(\.id) == Array(ids.dropFirst()))
     }
 
-    @Test func aPaneSplitOffInTheMiddleGetsAPlaceOfItsOwn() {
+    @Test func aNewPaneGetsANewSlot() {
         var slots = PaneSlots()
         var shown = worktree(panes: 2)
         let ids = slots.slots(for: shown).map(\.id)
@@ -45,7 +45,7 @@ struct PaneSlotsTests {
         #expect(!ids.contains(after[1]))
     }
 
-    @Test func aWorktreeWithAnotherNumberOfPanesStartsOver() {
+    @Test func slotsAreNotReusedForADifferentNumberOfPanes() {
         var slots = PaneSlots()
         let one = slots.slots(for: worktree(panes: 1)).map(\.id)
         let two = slots.slots(for: worktree(panes: 2)).map(\.id)

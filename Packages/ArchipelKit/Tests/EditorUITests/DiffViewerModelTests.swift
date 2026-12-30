@@ -231,7 +231,7 @@ struct DiffViewerModelTests {
         #expect(model.highlights?.new == Passes.runs("cafe\u{301}"))
     }
 
-    @Test func aSideThatCouldNotBeHighlightedIsTriedAgain() async throws {
+    @Test func aSideThatFailedToHighlightIsRetried() async throws {
         let passes = Passes()
         passes.fail(["a"])
         let model = model(passes)
@@ -246,7 +246,7 @@ struct DiffViewerModelTests {
         #expect(model.highlights == DiffHighlights(documentVersion: 2, old: Passes.runs("a"), new: Passes.runs("c")))
     }
 
-    @Test func nothingIsTakenOverFromADiffThatLeftTheScreen() async throws {
+    @Test func runsAreNotReusedOnceTheDiffIsGone() async throws {
         let passes = Passes()
         let model = model(passes)
         try await show("a", "b", in: model)

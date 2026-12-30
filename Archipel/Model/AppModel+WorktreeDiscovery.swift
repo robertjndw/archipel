@@ -26,14 +26,14 @@ extension AppModel {
         }
     }
 
-    /// Asks git for the worktrees of `projects`, nil for all of them, and notes tracked ones whose folder
-    /// has vanished.
+    /// Reads the worktrees of `projects` from git, or of every project if nil, and marks tracked
+    /// worktrees whose folder is gone.
     func refreshWorktreeDiscovery(in projects: Set<Project.ID>? = nil) {
         refreshMissingWorktrees()
         guard isGitAvailable else { return }
         // Requests come in bursts (activation, adding projects, removing a worktree). One pass runs
-        // at a time; a project asked for while it runs is read once more after it, so the pass neither
-        // overlaps a second one nor finishes with a list from before whatever prompted the request.
+        // at a time. A project requested while it runs is read again afterwards, so we never end up
+        // with a list from before the change that triggered the request.
         worktreeDiscoveryPending.add(projects)
         guard !worktreeDiscoveryInFlight, !worktreeDiscoveryPending.isEmpty else { return }
         worktreeDiscoveryInFlight = true

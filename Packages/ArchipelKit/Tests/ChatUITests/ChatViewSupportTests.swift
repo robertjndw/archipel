@@ -452,7 +452,7 @@ struct ChatRowTests {
     }
 
     /// Folds are compared by their counts, so those have to differ whenever the text does.
-    @Test func foldsThatReadDifferentlyAreNotEqual() {
+    @Test func foldsWithDifferentTextAreNotEqual() {
         func fold(_ kinds: [ToolKind], failed: Bool = false) -> ActivityFold {
             ActivityFold(items: kinds.enumerated().map { index, kind in
                 .toolCall(ToolCall(toolCallId: "\(index)", title: "", kind: kind, status: failed && index == 1 ? .failed : .completed))
@@ -468,7 +468,7 @@ struct ChatRowTests {
         #expect(fold([]).summary.isEmpty && fold([]).symbolName == ToolKind.other.symbolName)
     }
 
-    @Test func aGroupHasTheStepsAndSubagentsOfItsOwnCalls() throws {
+    @Test func aGroupOnlyHasStepsAndSubagentsOfItsCalls() throws {
         func subagent(_ id: String) -> ChatItem {
             var call = ToolCall(toolCallId: id, title: id, kind: .think, status: .completed)
             call.toolName = "Agent"

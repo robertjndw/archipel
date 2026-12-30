@@ -77,8 +77,8 @@ extension ChatSession {
         public var followUpPickup: Duration
         /// How long to wait after a reply ended, in case the next one starts right away.
         public var followUpSettle: Duration
-        /// Minimum time between two updates of streamed text. One frame at 120 Hz: it only has to merge bursts,
-        /// and at 33 ms the text came in visibly less smoothly.
+        /// Minimum time between two updates of streamed text. One frame at 120 Hz is enough to merge bursts.
+        /// With 33 ms, streaming looked choppy.
         public var textInterval: Duration
 
         public init(

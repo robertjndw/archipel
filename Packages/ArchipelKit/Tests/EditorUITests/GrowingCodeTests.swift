@@ -30,7 +30,7 @@ struct GrowingCodeTests {
         #expect(joined(after) == AttributedString(code + " and more\n\nand more"))
     }
 
-    @Test func anEmptyLineIsNoPartOfItsOwn() {
+    @Test func anEmptyLineNeverGetsItsOwnPart() {
         let code = Array(repeating: "x", count: GrowingCode.linesPerPart).joined(separator: "\n")
         var growing = GrowingCode()
         #expect(growing.update(code + "\n", highlighted: nil).map { String($0.text.characters) } == [code + "\n"])

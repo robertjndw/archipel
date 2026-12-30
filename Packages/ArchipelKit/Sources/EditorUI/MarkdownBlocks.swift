@@ -471,9 +471,9 @@ struct MarkdownStreamParser {
 
     /// Tracks top-level fenced code blocks line by line.
     ///
-    /// Mistaking text for code would break links, so this is careful. It only trusts fences in the first
-    /// column, which are always top-level blocks outside of HTML, and gives up for good at the first line
-    /// that could throw it off.
+    /// Treating normal text as code would break its links. So this only looks at fences in the first
+    /// column, which are always top-level blocks outside of HTML, and stops at the first line it can't
+    /// be sure about.
     private struct FenceScanner {
         private var open: (marker: UInt8, length: Int)?
         private var isLost: Bool
@@ -504,7 +504,7 @@ struct MarkdownStreamParser {
             // More backticks later in the line make it inline code.
             guard length >= 3, marker == UInt8(ascii: "~") || !rest.contains(UInt8(ascii: "`")) else { return false }
             guard indent == 0, !rest.contains(0) else {
-                // It could belong to a list item and end with it. With a null character it may not be a fence.
+                // Could be part of a list item. With a null character it may not be a fence at all.
                 isLost = true
                 return false
             }

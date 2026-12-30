@@ -1757,7 +1757,7 @@ final class AppModel {
     /// The branch of a checkout changes behind our back whenever the user or
     /// an agent switches branches, so the stored name is only a cache.
     ///
-    /// - Parameter projects: Whose worktrees to ask about, nil for all of them.
+    /// - Parameter projects: The projects to refresh, or nil for all.
     func refreshBranches(in projects: Set<Project.ID>? = nil) {
         guard isGitAvailable else { return }
         // Activation can come several times in a row. One pass at a time, and one more afterwards

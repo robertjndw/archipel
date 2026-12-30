@@ -54,7 +54,7 @@ struct ActivityFold: Equatable, Sendable {
         }
     }
 
-    /// The symbol of what it mostly holds.
+    /// The symbol of the most frequent kind of step.
     var symbolName: String {
         switch tally {
         case let .steps(steps): steps.symbolName
@@ -123,7 +123,7 @@ struct ActivityFold: Equatable, Sendable {
         }
     }
 
-    /// How many steps of each kind a finished stretch holds.
+    /// The number of steps of each kind in a fold.
     struct StepTally: Equatable, Sendable {
         struct Entry: Equatable, Sendable {
             var step: Step

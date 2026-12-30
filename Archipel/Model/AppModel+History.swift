@@ -26,9 +26,9 @@ final class ChatHistories {
         /// Where the next page comes from.
         var cursor: Cursor?
 
-        /// A cursor is only good for the agent process that gave it out, so it is kept with the chat
-        /// whose connection asked. Weakly: the lists stay until the app quits, and would keep a closed
-        /// chat's whole transcript with them.
+        /// A cursor only works for the agent process that returned it, so it is stored with that chat.
+        /// The chat is weak because these lists live until the app quits, and would otherwise keep the
+        /// whole transcript of a closed chat in memory.
         struct Cursor {
             weak var chat: ChatSession?
             let value: String

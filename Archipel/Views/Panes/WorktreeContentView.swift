@@ -405,7 +405,7 @@ private struct PaneView: View {
             HeldWidth(width: window.heldPaneWidths[pane.id], isCentered: shownInterface == .acp) {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    // PaneView is reused across worktrees, its content must not be.
+                    // PaneView is reused across worktrees, but its content has to start fresh.
                     .id(pane.id)
             }
         }

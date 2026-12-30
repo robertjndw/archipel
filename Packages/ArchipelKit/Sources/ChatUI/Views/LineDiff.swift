@@ -157,7 +157,7 @@ enum LineDiff {
 enum OutputTail {
     struct Result: Equatable {
         var lines: [String]
-        /// The lines as one text, which is what Find looks through.
+        /// The lines as a single text, which is what Find searches.
         var text: String
         /// Lines left out at the start.
         var hiddenLines: Int
@@ -170,9 +170,9 @@ enum OutputTail {
             text = lines.joined(separator: "\n")
         }
 
-        /// The text split into parts that add up to all of it when joined with line breaks. Cut at multiples of
-        /// `size` in the whole output, not in the tail: the tail loses its first line with every new one, so
-        /// counting from there would change every part.
+        /// Splits the text into parts of `size` lines. The cuts are counted from the start of the whole output,
+        /// not of the tail: the tail drops its first line whenever a new one arrives, so counting from there
+        /// would change every part.
         func parts(of size: Int = 40) -> [Part] {
             var parts: [Part] = []
             var first = 0

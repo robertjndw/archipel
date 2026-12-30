@@ -20,7 +20,7 @@ struct EventInboxTests {
 
     private let end = ACPEvent.promptFinished(sessionId: "s", result: .success(PromptResponse(stopReason: .endTurn)))
 
-    @Test func textAfterTextWaits() {
+    @Test func textRightAfterTextIsDelayed() {
         let inbox = inbox()
         #expect(inbox.append(text("a")) == .drain)
         #expect(inbox.append(text("b")) == .nothing)
@@ -36,7 +36,7 @@ struct EventInboxTests {
         #expect(inbox.append(text("e")) == .drain)
     }
 
-    @Test func anythingElseIsDrainedAtOnceWithTheTextBeforeIt() {
+    @Test func otherEventsDrainAtOnceWithEarlierText() {
         let others: [ACPEvent] = [
             end, .closed(.endOfStream), .permissionRequestWithdrawn(id: .int(1)), .caughtUp,
             .sessionUpdate(SessionNotification(sessionId: "s", update: .toolCall(ToolCall(toolCallId: "t", title: "t")))),
@@ -57,7 +57,7 @@ struct EventInboxTests {
     }
 
     /// A remote agent only continues once its output was acknowledged.
-    @Test func readingIsConfirmedWhileTextWaits() {
+    @Test func readsAreAcknowledgedWhileTextWaits() {
         let inbox = inbox()
         #expect(inbox.append(.read(bytes: 10)) == .drain)
         _ = inbox.append(text("a"))
@@ -85,7 +85,7 @@ struct ChatHeldTextTests {
         return (harness, agent, id)
     }
 
-    @Test func theEndOfATurnBringsItAlong() async throws {
+    @Test func textIsShownWhenTheTurnEnds() async throws {
         let (harness, agent, id) = try await harness()
         try agent.finishPrompt(id)
         try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
@@ -93,20 +93,20 @@ struct ChatHeldTextTests {
         #expect(harness.agentEvents.last == .turnFinished(message: "One two"))
     }
 
-    @Test func theEndOfTheAgentBringsItAlong() async throws {
+    @Test func textIsShownWhenTheAgentExits() async throws {
         let (harness, agent, _) = try await harness()
         agent.close()
         try await waitUntil("the chat ends") { harness.session.phase.ending != nil }
         #expect(harness.session.lastAgentText == "One two")
     }
 
-    @Test func endingTheChatKeepsIt() async throws {
+    @Test func textIsKeptWhenTheChatIsClosed() async throws {
         let (harness, _, _) = try await harness()
         harness.session.terminateNow()
         #expect(harness.session.lastAgentText == "One two")
     }
 
-    @Test func aPromptGoesBehindIt() async throws {
+    @Test func aNewPromptComesAfterWaitingText() async throws {
         let (harness, agent, id) = try await harness()
         try agent.finishPrompt(id)
         try await waitUntil("the turn ends") { !harness.session.isTurnRunning }

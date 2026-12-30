@@ -26,7 +26,7 @@ struct OutputTailTests {
         check(String(repeating: "é", count: 3000) + "\n" + String(repeating: "x", count: 2000) + "\nend")
     }
 
-    @Test func countsLinesLikeSplittingDoesInAnyText() {
+    @Test func countsLinesLikeSplittingDoesForRandomText() {
         // Includes characters that contain some of the bytes of a line break.
         let pieces = ["a", "\n", "\n", "\r", "\r\n", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}", "\u{A8}", "\u{C5}", "\u{2027}", "\u{202A}", "\u{301}", "🎉", "\t", "\u{2068}"]
         var generator = SystemRandomNumberGenerator()
@@ -35,7 +35,7 @@ struct OutputTailTests {
         }
     }
 
-    @Test func partsAreAllOfTheText() {
+    @Test func partsAddUpToTheWholeText() {
         for count in 1...130 {
             for hidden in [0, 1, 38, 39, 40, 41, 100] {
                 for blank in [Set<Int>(), [0], [count - 1], [0, 1, count - 1], Set(0..<count)] {

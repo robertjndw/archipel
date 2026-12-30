@@ -211,7 +211,7 @@ final class FileTreeModelTests {
         #expect(!model.isListed(main))
     }
 
-    @Test func aListedFileIsFoundHoweverItsPathIsSpelled() async throws {
+    @Test func aListedFileIsFoundWithAnySpellingOfItsPath() async throws {
         try FileManager.default.createSymbolicLink(at: root.appending(path: "link"), withDestinationURL: root.appending(path: "Sources"))
         try Data().write(to: root.appending(path: "caf\u{E9}"))
         let model = FileTreeModel(root: root)
