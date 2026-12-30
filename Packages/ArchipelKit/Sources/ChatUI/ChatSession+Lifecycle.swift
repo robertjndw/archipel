@@ -190,7 +190,7 @@ extension ChatSession {
         agentProcesses.register(connection, owner: agentProcessOwner)
         journal = connection.journal
         let client = ACPClient(transport: connection.transport, limits: clientLimits)
-        let inbox = EventInbox()
+        let inbox = EventInbox(textInterval: configuration.timing.textInterval)
         self.client = client
         self.connection = connection
         self.inbox = inbox
@@ -478,6 +478,7 @@ extension ChatSession {
     /// conversation it has open. It gets as long as the close.
     public func shutDown(exitWithin limit: Duration? = nil, closingSession: Bool = false, deletingConversation: Bool = false) async {
         guard !isShuttingDown else { return }
+        drainHeldText()
         isShuttingDown = true
         let client = self.client
         let connection = self.connection
@@ -530,6 +531,8 @@ extension ChatSession {
     /// `isComposerKept` says that the caller has what is in the composer and gives it to the next chat,
     /// which then leaves out what the journal knows of it.
     public func terminateNow(isComposerKept: Bool = false) {
+        // Must come first: events that arrive once the agent has ended are ignored.
+        drainHeldText()
         // Before the agent is let go of, which closes the journal. While a recording is folded, the
         // composer doesn't have what that returns to it yet.
         if isComposerKept, !isShuttingDown, past == nil { journal?.setNote(Data(), for: Self.composerKey) }
@@ -571,6 +574,7 @@ extension ChatSession {
 
     /// Lets go of the current client without hearing from it again, and stops its process.
     func discardClient() {
+        drainHeldText()
         endFollowUp()
         let client = self.client
         agentProcesses.markEnding(connection)

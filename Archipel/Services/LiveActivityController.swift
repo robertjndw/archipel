@@ -197,10 +197,15 @@ final class LiveActivityController {
         sharingWatch = nil
         guard wanted else { return }
         sharingWatch = Task { [weak self] in
+            var last: Bool?
             while !Task.isCancelled {
                 try? await Task.sleep(for: AppModel.sharingPollInterval)
+                // Off the main thread, because it reads the whole process table.
+                let isSharing = await Task.detached(priority: .utility) { ScreenSharingDetector.isSharing() }.value
                 guard let self, !Task.isCancelled else { return }
-                self.setNeedsEvaluation()
+                // Each evaluation registers a new observation, so only do it when the answer changed.
+                if isSharing != last { self.setNeedsEvaluation() }
+                last = isSharing
             }
         }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import Testing
 import TestSupport
 @testable import EditorUI
@@ -207,5 +208,120 @@ struct CodeTextViewTests {
         let layout = view.textView.layoutManager!
         layout.ensureLayout(for: view.textView.textContainer!)
         #expect((view.textView.frame.maxX <= view.contentView.bounds.maxX) == wraps)
+    }
+
+    /// Replaces highlight.js: marks the whole text as a keyword and records what it was asked for.
+    private final class Passes: Sendable {
+        private let asked = Mutex<[String]>([])
+        private let fails = Mutex(false)
+        var texts: [String] { asked.withLock { $0 } }
+
+        func fail(_ fails: Bool) { self.fails.withLock { $0 = fails } }
+
+        var findRuns: SyntaxHighlighter.FindRuns {
+            { text, _ in
+                let fails = self.fails.withLock { $0 }
+                // Must come last: the test continues as soon as it sees this and lets the next pass succeed.
+                self.asked.withLock { $0.append(text) }
+                if fails { return nil }
+                return [HighlightRun(location: 0, length: text.utf16.count, scope: .keyword)]
+            }
+        }
+    }
+
+    private func sizedView(_ buffer: TextBuffer, _ passes: Passes) -> CodeScrollView {
+        let view = CodeScrollView(buffer: buffer, findRuns: passes.findRuns)
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        view.layoutSubtreeIfNeeded()
+        return view
+    }
+
+    @Test func comingBackToAnUnchangedTextDoesNotHighlightItAgain() async throws {
+        let buffer = buffer("let a = 1\n")
+        let passes = Passes()
+        let first = sizedView(buffer, passes)
+        try await waitUntil("the text is coloured", timeout: .seconds(120)) { colour(at: 0, in: first) != nil }
+        first.detach()
+
+        // Zooming changes the attributes but not the text.
+        buffer.use(.at(1.5))
+        let second = sizedView(buffer, passes)
+        defer { second.detach() }
+        try await waitUntil("the new view is coloured", timeout: .seconds(120)) { colour(at: 0, in: second) != nil }
+        #expect(colour(at: 0, in: second) == EditorTheme.color(for: .keyword))
+        #expect(passes.texts == ["let a = 1\n"])
+    }
+
+    @Test func everyChangeOfTheTextIsHighlighted() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "CodeTextViewTests-\(UUID().uuidString).swift")
+        try Data("let a = 1\n".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let buffer = TextBuffer(url: url) { _ in }
+        await buffer.reload()
+        let passes = Passes()
+        let view = sizedView(buffer, passes)
+        defer { view.detach() }
+        func settle(_ text: String) async throws {
+            #expect(buffer.text == text)
+            try await waitUntil("\(text) is highlighted", timeout: .seconds(120)) { buffer.highlightRuns != nil }
+            #expect(buffer.highlightRuns == [HighlightRun(location: 0, length: text.utf16.count, scope: .keyword)])
+            #expect(passes.texts.last == text)
+        }
+        try await settle("let a = 1\n")
+
+        view.textView.setSelectedRange(NSRange(location: 9, length: 0))
+        keyPress(buffer) { type("2", in: view) }
+        #expect(buffer.highlightRuns == nil)
+        try await settle("let a = 12\n")
+
+        buffer.undoManager.undo()
+        #expect(buffer.highlightRuns == nil)
+        try await settle("let a = 1\n")
+
+        // Same length as before, so only the version differs.
+        try Data("let b = 1\n".utf8).write(to: url)
+        await buffer.reload()
+        #expect(buffer.highlightRuns == nil)
+        try await settle("let b = 1\n")
+        #expect(passes.texts.count == 4)
+    }
+
+    @Test func aTextChangedWhileNoViewShowsItIsHighlightedByTheNext() async throws {
+        let buffer = buffer("let a = 1\n")
+        let passes = Passes()
+        let first = sizedView(buffer, passes)
+        try await waitUntil("the text is highlighted", timeout: .seconds(120)) { buffer.highlightRuns != nil }
+        first.detach()
+        buffer.textStorage.replaceCharacters(in: NSRange(location: 4, length: 1), with: "b")
+
+        let second = sizedView(buffer, passes)
+        defer { second.detach() }
+        try await waitUntil("the new text is coloured", timeout: .seconds(120)) { colour(at: 0, in: second) != nil }
+        #expect(passes.texts == ["let a = 1\n", "let b = 1\n"])
+    }
+
+    @Test func runsOfAnEarlierTextAreNotKept() {
+        let buffer = buffer("let a = 1\n")
+        let runs = [HighlightRun(location: 0, length: 3, scope: .keyword)]
+        let version = buffer.textVersion
+        buffer.textStorage.replaceCharacters(in: NSRange(location: 0, length: 1), with: "s")
+        buffer.keep(runs, for: version)
+        #expect(buffer.highlightRuns == nil)
+        buffer.keep(runs, for: buffer.textVersion)
+        #expect(buffer.highlightRuns == runs)
+    }
+
+    @Test func aPassThatFailedIsTriedAgainByTheNextView() async throws {
+        let buffer = buffer("let a = 1\n")
+        let passes = Passes()
+        passes.fail(true)
+        let first = sizedView(buffer, passes)
+        try await waitUntil("the text was looked at", timeout: .seconds(120)) { passes.texts.count == 1 }
+        first.detach()
+        passes.fail(false)
+        let second = sizedView(buffer, passes)
+        defer { second.detach() }
+        try await waitUntil("the text is coloured", timeout: .seconds(120)) { colour(at: 0, in: second) != nil }
+        #expect(passes.texts.count == 2)
     }
 }

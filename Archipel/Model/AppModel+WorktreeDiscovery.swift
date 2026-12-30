@@ -8,31 +8,48 @@ import RemoteFolderKit
 /// repository's worktrees. They are only ever suggested, never added on their own: a repository
 /// can have dozens of agent scratch worktrees, and showing all of them is what we want to avoid.
 extension AppModel {
-    /// Asks git for every project's worktrees and notes tracked ones whose folder has vanished.
-    /// Cheap enough to run whenever the app comes to the front.
-    func refreshWorktreeDiscovery() {
+    /// How long we rely on the repository watchers before reading everything again.
+    private static let checkoutsLifetime = Duration.seconds(600)
+
+    /// Catches up on branches and worktrees when the user comes back to the app. Projects with a running
+    /// watcher are skipped unless the last full pass is a while ago: with 40 projects a full pass starts
+    /// about 90 git processes, and people switch apps all the time.
+    func refreshCheckoutsAfterReturning() {
+        if gitWatch.checkoutsReadAt.map({ $0.duration(to: .now) >= Self.checkoutsLifetime }) ?? true {
+            gitWatch.checkoutsReadAt = .now
+            refreshBranches()
+            refreshWorktreeDiscovery()
+        } else {
+            let unwatched = Set(workspace.islands.flatMap(\.projects).map(\.id).filter { gitWatch.watchers[$0] == nil })
+            refreshBranches(in: unwatched)
+            refreshWorktreeDiscovery(in: unwatched)
+        }
+    }
+
+    /// Asks git for the worktrees of `projects`, nil for all of them, and notes tracked ones whose folder
+    /// has vanished.
+    func refreshWorktreeDiscovery(in projects: Set<Project.ID>? = nil) {
         refreshMissingWorktrees()
         guard isGitAvailable else { return }
         // Requests come in bursts (activation, adding projects, removing a worktree). One pass runs
-        // at a time; a request made while it runs makes it start over, so it neither overlaps a
-        // second pass nor finishes with a list from before whatever prompted the request.
-        worktreeDiscoveryGeneration += 1
-        guard !worktreeDiscoveryInFlight else { return }
+        // at a time; a project asked for while it runs is read once more after it, so the pass neither
+        // overlaps a second one nor finishes with a list from before whatever prompted the request.
+        worktreeDiscoveryPending.add(projects)
+        guard !worktreeDiscoveryInFlight, !worktreeDiscoveryPending.isEmpty else { return }
         worktreeDiscoveryInFlight = true
         Task {
-            var generation: Int
-            repeat {
-                generation = worktreeDiscoveryGeneration
-                for project in workspace.islands.flatMap(\.projects) {
+            while let scope = worktreeDiscoveryPending.take() {
+                for project in workspace.islands.flatMap(\.projects) where scope.contains(project.id) {
+                    guard !worktreeDiscoveryPending.contains(project.id) else { continue }
                     // Fails for a plain folder, which has no worktrees; dropping the entry hides any stale suggestion.
                     let entries = try? await git.worktrees(of: project.folderURL)
-                    guard generation == worktreeDiscoveryGeneration else { break }
+                    guard !worktreeDiscoveryPending.contains(project.id) else { continue }
                     let current = workspace.project(id: project.id) ?? project
                     let aligned = entries.flatMap { Self.aligned($0, to: current) }
                     if gitWorktrees[project.id] != aligned { gitWorktrees[project.id] = aligned }
                     if aligned != nil, current.rootCommits == nil { await noteRootCommits(of: current) }
                 }
-            } while generation != worktreeDiscoveryGeneration
+            }
             worktreeDiscoveryInFlight = false
             let known = Set(workspace.islands.flatMap(\.projects).map(\.id))
             if !gitWorktrees.keys.allSatisfy(known.contains) {

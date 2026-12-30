@@ -115,10 +115,10 @@ struct SubagentPresentationTests {
     // MARK: Groups
 
     @Test func theGroupSummaryCountsWhatIsGoingOn() {
-        #expect(SubagentGroup.summary(of: [.running, .running, .running, .finished, .finished]) == "5 subagents, 3 running")
-        #expect(SubagentGroup.summary(of: [.running, .needsAnswer, .finished, .finished]) == "4 subagents, 1 running, 1 needs your answer")
-        #expect(SubagentGroup.summary(of: [.needsAnswer, .needsAnswer, .finished, .stopped(.failed(nil))]) == "4 subagents, 2 need your answer, 1 failed")
-        #expect(SubagentGroup.summary(of: [.finished, .finished, .finished, .finished]) == "4 subagents")
+        #expect(SubagentTally([.running, .running, .running, .finished, .finished]).summary == "5 subagents, 3 running")
+        #expect(SubagentTally([.running, .needsAnswer, .finished, .finished]).summary == "4 subagents, 1 running, 1 needs your answer")
+        #expect(SubagentTally([.needsAnswer, .needsAnswer, .finished, .stopped(.failed(nil))]).summary == "4 subagents, 2 need your answer, 1 failed")
+        #expect(SubagentTally([.finished, .finished, .finished, .finished]).summary == "4 subagents")
         #expect(SubagentGroup.isWorking([.finished, .running]))
         #expect(!SubagentGroup.isWorking([.finished, .needsAnswer]))
         #expect(SubagentGroup.isOpen([.finished, .needsAnswer], openedByReader: false))

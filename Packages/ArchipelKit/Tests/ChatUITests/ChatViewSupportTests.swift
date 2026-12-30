@@ -445,10 +445,50 @@ struct ChatRowTests {
             .toolCall(ToolCall(toolCallId: id, title: id, kind: kind, status: status))
         }
         let mixed = [step("a", .read), step("b", .execute), step("c", .execute, .failed), .agentThought(message("t")), step("d", .search)]
-        #expect(ActivityFold.describe(mixed).summary == "Ran 2 commands, read 1 file, searched once, 1 failed")
-        #expect(ActivityFold.describe(mixed).symbolName == ToolKind.execute.symbolName)
+        #expect(ActivityFold(items: mixed, isOpen: false).summary == "Ran 2 commands, read 1 file, searched once, 1 failed")
+        #expect(ActivityFold(items: mixed, isOpen: false).symbolName == ToolKind.execute.symbolName)
         let thoughts: [ChatItem] = [.agentThought(message("t")), .agentThought(message("v")), .agentThought(message("w"))]
-        #expect(ActivityFold.describe(thoughts).summary == "Thought 3 times")
+        #expect(ActivityFold(items: thoughts, isOpen: false).summary == "Thought 3 times")
+    }
+
+    /// Folds are compared by their counts, so those have to differ whenever the text does.
+    @Test func foldsThatReadDifferentlyAreNotEqual() {
+        func fold(_ kinds: [ToolKind], failed: Bool = false) -> ActivityFold {
+            ActivityFold(items: kinds.enumerated().map { index, kind in
+                .toolCall(ToolCall(toolCallId: "\(index)", title: "", kind: kind, status: failed && index == 1 ? .failed : .completed))
+            }, isOpen: false)
+        }
+        // Same count for each, so the first one wins.
+        let (reads, searches) = (fold([.read, .search]), fold([.search, .read]))
+        #expect(reads.summary == "Read 1 file, searched once" && reads.symbolName == ToolKind.read.symbolName)
+        #expect(searches.summary == "Searched once, read 1 file" && searches.symbolName == ToolKind.search.symbolName)
+        #expect(reads != searches)
+        #expect(fold([.read, .read]) != fold([.read, .read], failed: true))
+        #expect(fold([.think, .read, .think]).summary == "Read 1 file")
+        #expect(fold([]).summary.isEmpty && fold([]).symbolName == ToolKind.other.symbolName)
+    }
+
+    @Test func aGroupHasTheStepsAndSubagentsOfItsOwnCalls() throws {
+        func subagent(_ id: String) -> ChatItem {
+            var call = ToolCall(toolCallId: id, title: id, kind: .think, status: .completed)
+            call.toolName = "Agent"
+            return .toolCall(call)
+        }
+        func step(_ id: String, of parent: String) -> ChatItem {
+            var call = ToolCall(toolCallId: id, title: id, kind: .read, status: .completed)
+            call.parentToolCallId = parent
+            return .toolCall(call)
+        }
+        let items = [edit("a"), subagent("s1"), step("x", of: "s1"), .agentMessage(message("empty", "")), edit("b"), .agentThought(message("t")), subagent("s2"), step("y", of: "s2")]
+        let rows = ChatRow.rows(for: items, isTurnRunning: true)
+        #expect(rows.map(\.id) == ["tool:a", "t", "tool:s2"])
+        guard case let .tools(_, calls, steps, subagents) = rows[0], case let .tools(_, _, laterSteps, laterSubagents) = rows[2] else {
+            Issue.record("expected two tool groups")
+            return
+        }
+        #expect(calls.map(\.toolCallId) == ["a", "s1", "b"])
+        #expect(steps.mapValues { $0.map(\.toolCallId) } == ["s1": ["x"]] && Array(subagents.statuses.keys) == ["s1"])
+        #expect(laterSteps.mapValues { $0.map(\.toolCallId) } == ["s2": ["y"]] && Array(laterSubagents.statuses.keys) == ["s2"])
     }
 
     @Test func aGroupKeepsItsIdAsItGrows() {

@@ -450,15 +450,75 @@ struct MarkdownStreamParser {
 
     /// Errs towards yes: a false alarm only costs full parses. Looks for `[label]:` at the start
     /// of a line, after any quote or list markers, since definitions can live inside those too.
+    ///
+    /// Skips fenced code, otherwise a line like `[key: string]: unknown` slows down the rest of the reply.
+    /// `text` has to start at a top-level block.
     static func mayContainDefinition(_ text: String) -> Bool {
+        var text = text
+        return text.withUTF8 { bytes in
+            var fences = FenceScanner(bytes)
+            var start = 0
+            while start < bytes.count {
+                var end = start
+                while end < bytes.count, bytes[end] != UInt8(ascii: "\n"), bytes[end] != UInt8(ascii: "\r") { end += 1 }
+                let line = UnsafeBufferPointer(rebasing: bytes[start..<end])
+                if !fences.isCode(line), mayStartDefinition(line) { return true }
+                start = end + 1
+            }
+            return false
+        }
+    }
+
+    /// Tracks top-level fenced code blocks line by line.
+    ///
+    /// Mistaking text for code would break links, so this is careful. It only trusts fences in the first
+    /// column, which are always top-level blocks outside of HTML, and gives up for good at the first line
+    /// that could throw it off.
+    private struct FenceScanner {
+        private var open: (marker: UInt8, length: Int)?
+        private var isLost: Bool
+
+        init(_ text: UnsafeBufferPointer<UInt8>) {
+            // cmark skips a byte order mark, so a fence right after one would be missed here.
+            isLost = text.starts(with: [0xEF, 0xBB, 0xBF])
+        }
+
+        /// Whether `line` is part of a code block, including its fences.
+        mutating func isCode(_ line: UnsafeBufferPointer<UInt8>) -> Bool {
+            guard !isLost else { return false }
+            let indent = line.prefix { $0 == UInt8(ascii: " ") }.count
+            // With more indentation it can't be a top-level fence.
+            guard indent <= 3, indent < line.count else { return open != nil }
+            let marker = line[indent]
+            let isFence = marker == UInt8(ascii: "`") || marker == UInt8(ascii: "~")
+            let length = isFence ? line[indent...].prefix { $0 == marker }.count : 0
+            let rest = line[(indent + length)...]
+            if let fence = open {
+                if marker == fence.marker, length >= fence.length, rest.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) { open = nil }
+                return true
+            }
+            if marker == UInt8(ascii: "<") {
+                isLost = true
+                return false
+            }
+            // More backticks later in the line make it inline code.
+            guard length >= 3, marker == UInt8(ascii: "~") || !rest.contains(UInt8(ascii: "`")) else { return false }
+            guard indent == 0, !rest.contains(0) else {
+                // It could belong to a list item and end with it. With a null character it may not be a fence.
+                isLost = true
+                return false
+            }
+            open = (marker, length)
+            return true
+        }
+    }
+
+    private static func mayStartDefinition(_ line: UnsafeBufferPointer<UInt8>) -> Bool {
         var atLineStart = true
         var seenBracket = false
         var previous: UInt8 = 0
-        for byte in text.utf8 {
+        for byte in line {
             switch byte {
-            case UInt8(ascii: "\n"), UInt8(ascii: "\r"):
-                atLineStart = true
-                seenBracket = false
             case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: ">"), UInt8(ascii: "-"), UInt8(ascii: "*"),
                  UInt8(ascii: "+"), UInt8(ascii: "."), UInt8(ascii: ")"), UInt8(ascii: "0")...UInt8(ascii: "9"):
                 break

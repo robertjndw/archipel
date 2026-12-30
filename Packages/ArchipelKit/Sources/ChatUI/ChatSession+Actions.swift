@@ -193,6 +193,7 @@ extension ChatSession {
     /// nothing else would bring back in the next run.
     private func submit(showing bubble: [ContentBlock]?, source prompt: QueuedPrompt?, isKept: Bool, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
         guard let client, let sessionID = agentSessionID, canAcceptPrompt else { return false }
+        drainHeldText()
         // Before anything is awaited: from here on the composer no longer has it.
         if isKept, let prompt { keep(prompt) }
         if let bubble { transcript.appendUserPrompt(bubble) }
@@ -418,6 +419,7 @@ extension ChatSession {
     /// this again then stops the agent and ends the chat: it can no longer be trusted to be in
     /// any particular state, and a turn that goes on in the background would be worse.
     public func cancel() async {
+        drainHeldText()
         guard isAgentReplying, let client, let agentSessionID, let configuration else { return }
         if isCancelling {
             if isCancelIgnored { stopUnresponsiveAgent() }

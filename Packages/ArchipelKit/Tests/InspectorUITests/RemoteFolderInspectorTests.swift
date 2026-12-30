@@ -101,6 +101,26 @@ struct RemoteFolderInspectorTests {
         #expect((keys[0] + "/x").isAtOrBelow(keys[0]) && !(keys[1] + "/x").isAtOrBelow(keys[0]))
     }
 
+    @Test func aSelectedFileIsNotMistakenForItsOtherSpelling() async throws {
+        let machine = UUID()
+        func url(_ path: String, isDirectory: Bool = false) throws -> URL {
+            try #require(RemotePath(machine: machine, absolutePath: path)).url(isDirectory: isDirectory)
+        }
+        let root = try url("/repo", isDirectory: true)
+        let (composed, decomposed) = (try url("/repo/caf\u{E9}"), try url("/repo/cafe\u{301}", isDirectory: true))
+        // Not a real folder, because a Mac's disk can't hold both names.
+        let one = FileTreeModel(root: root) { _ in [FileNode(url: decomposed, name: "cafe\u{301}", isDirectory: true)] }
+        await one.load(root)
+        #expect(!one.isListed(composed) && !one.isDirectory(composed))
+        #expect(one.isListed(decomposed) && one.isDirectory(decomposed))
+        let both = FileTreeModel(root: root) { _ in
+            [FileNode(url: decomposed, name: "cafe\u{301}", isDirectory: true), FileNode(url: composed, name: "caf\u{E9}", isDirectory: false)]
+        }
+        await both.load(root)
+        #expect(both.isListed(composed) && !both.isDirectory(composed))
+        #expect(both.isListed(decomposed) && both.isDirectory(decomposed))
+    }
+
     // MARK: Trash
 
     @Test func aRemoteFileIsNotTrashedHere() async throws {

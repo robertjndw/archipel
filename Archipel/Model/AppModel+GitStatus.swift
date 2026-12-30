@@ -113,11 +113,13 @@ extension AppModel {
     func fetchRemotesIfDue() {
         guard settings.fetchesAutomatically, isGitAvailable else { return }
         let islands = Set(windowModels.compactMap { $0.place?.selectedIslandID })
+        let targets = Set(gitStatusTargets)
         for project in workspace.islands.filter({ islands.contains($0.id) }).flatMap(\.projects) {
             if let last = gitRefresh.fetchedAt[project.id], last.duration(to: .now) < Self.fetchInterval { continue }
             guard !gitRefresh.fetchesInFlight.contains(project.id) else { continue }
             // Without an upstream anywhere there is nothing a fetch could make "behind".
-            let ids = project.worktrees.map(\.id)
+            // Rows of a collapsed project aren't listed. The next tick after it is opened fetches it.
+            let ids = project.worktrees.map(\.id).filter(targets.contains)
             // One that is gone or not there yet counts: the fetch is what notices the branch being pushed.
             guard ids.contains(where: {
                 guard let status = gitStates.existingState(for: $0)?.status else { return false }

@@ -20,7 +20,6 @@ struct SidebarProjectHeader: View {
     @State private var isPressed = false
     @State private var isOverAddButton = false
     @State private var pressMonitor: Any?
-    @State private var isConfirmingRemoval = false
 
     var body: some View {
         let summary = attentionSummary(of: project, activities: model.activities)
@@ -111,11 +110,6 @@ struct SidebarProjectHeader: View {
                 Button("Move Down") { model.moveProject(project.id, by: 1) }
             }
         }
-        .confirmationDialog("Remove the project “\(project.name)”?", isPresented: $isConfirmingRemoval) {
-            Button("Remove Project", role: .destructive) { model.removeProject(project) }
-        } message: {
-            Text(removalMessage)
-        }
     }
 
     private var machine: Machine? {
@@ -168,10 +162,6 @@ struct SidebarProjectHeader: View {
 
     private var isCreatingWorktree: Bool {
         model.placeholderCreations.contains(project.id)
-    }
-
-    private var removalMessage: String {
-        model.removalMessage(for: project)
     }
 
     /// The "Needs Me" list ignores collapsing and lists the project's waiting rows right below this
@@ -302,7 +292,11 @@ struct SidebarProjectHeader: View {
             }
         }
         Divider()
-        Button("Remove Project…", systemImage: "trash", role: .destructive) { isConfirmingRemoval = true }
+        Button("Remove Project…", systemImage: "trash", role: .destructive) {
+            // Presented by the window. With a dialog on each header, SwiftUI built the message on every
+            // redraw, and that looks up the processes of all the project's sessions.
+            window.projectAwaitingRemoval = project
+        }
     }
 }
 

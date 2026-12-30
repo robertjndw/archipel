@@ -15,8 +15,9 @@ struct ActivityFold: Equatable, Sendable {
     var id: String
     /// The transcript items inside, in order.
     var itemIDs: [String]
-    var summary: String
-    var symbolName: String
+    /// The counts behind the line's text. All folds are rebuilt on every transcript change, and building
+    /// the localized text for each took most of that time, so only visible rows do it.
+    var tally: Tally
     var isOpen: Bool
     /// Subagents side by side rather than a finished stretch; see `SubagentGroup`.
     var holdsSubagents = false
@@ -26,7 +27,7 @@ struct ActivityFold: Equatable, Sendable {
     init(items: [ChatItem], isOpen: Bool) {
         id = Self.id(firstItemID: items.first?.id ?? "")
         itemIDs = items.map(\.id)
-        (summary, symbolName) = Self.describe(items)
+        tally = .steps(StepTally(items))
         self.isOpen = isOpen
     }
 
@@ -34,11 +35,31 @@ struct ActivityFold: Equatable, Sendable {
     init(subagents items: [ChatItem], phases: [SubagentPhase], openedByReader: Bool, closedByReader: Bool = false) {
         id = Self.id(firstItemID: items.first?.id ?? "")
         itemIDs = items.map(\.id)
-        summary = SubagentGroup.summary(of: phases)
-        symbolName = "arrow.triangle.branch"
+        tally = .subagents(SubagentTally(phases))
         isOpen = SubagentGroup.isOpen(phases, openedByReader: openedByReader, closedByReader: closedByReader)
         holdsSubagents = true
         isWorking = SubagentGroup.isWorking(phases)
+    }
+
+    enum Tally: Equatable, Sendable {
+        case steps(StepTally)
+        case subagents(SubagentTally)
+    }
+
+    /// The line a closed fold shows. Built on every call, so only use it for visible rows.
+    var summary: String {
+        switch tally {
+        case let .steps(steps): steps.summary
+        case let .subagents(subagents): subagents.summary
+        }
+    }
+
+    /// The symbol of what it mostly holds.
+    var symbolName: String {
+        switch tally {
+        case let .steps(steps): steps.symbolName
+        case .subagents: "arrow.triangle.branch"
+        }
     }
 
     static func id(firstItemID: String) -> String {
@@ -64,7 +85,7 @@ struct ActivityFold: Equatable, Sendable {
         }
     }
 
-    private enum Step: CaseIterable {
+    enum Step: CaseIterable {
         case command, read, search, fetch, tool, thought
 
         init(_ kind: ToolKind) {
@@ -102,38 +123,56 @@ struct ActivityFold: Equatable, Sendable {
         }
     }
 
-    /// The line a closed fold shows, and the symbol of what it mostly holds.
-    static func describe(_ items: [ChatItem]) -> (summary: String, symbolName: String) {
-        var counts: [Step: Int] = [:]
-        var order: [Step] = []
-        var failed = 0
-        for item in items {
-            let step: Step
-            switch item {
-            case .agentThought:
-                step = .thought
-            case let .toolCall(call):
-                step = Step(call.kind)
-                if call.status == .failed { failed += 1 }
-            case .userMessage, .agentMessage, .turnStop, .compaction, .question:
-                continue
-            }
-            if counts[step] == nil { order.append(step) }
-            counts[step, default: 0] += 1
+    /// How many steps of each kind a finished stretch holds.
+    struct StepTally: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
+            var step: Step
+            var count: Int
         }
-        // Thoughts are only mentioned when the fold holds nothing else.
-        if order.count > 1 { order.removeAll { $0 == .thought } }
-        // Most frequent first; `order` breaks ties by which came first.
-        let ranked = order.enumerated()
-            .sorted { lhs, rhs in
-                let (left, right) = (counts[lhs.element] ?? 0, counts[rhs.element] ?? 0)
-                return left != right ? left > right : lhs.offset < rhs.offset
+
+        /// In order of first appearance.
+        private(set) var entries: [Entry] = []
+        private(set) var failed = 0
+
+        init(_ items: [ChatItem]) {
+            for item in items {
+                let step: Step
+                switch item {
+                case .agentThought:
+                    step = .thought
+                case let .toolCall(call):
+                    step = Step(call.kind)
+                    if call.status == .failed { failed += 1 }
+                case .userMessage, .agentMessage, .turnStop, .compaction, .question:
+                    continue
+                }
+                if let index = entries.firstIndex(where: { $0.step == step }) {
+                    entries[index].count += 1
+                } else {
+                    entries.append(Entry(step: step, count: 1))
+                }
             }
-            .map(\.element)
-        var parts = ranked.map { $0.phrase(counts[$0] ?? 0) }
-        if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
-        let text = parts.joined(separator: ", ")
-        return (text.prefix(1).uppercased() + text.dropFirst(), (ranked.first ?? .tool).symbolName)
+        }
+
+        /// Most frequent first. Ties keep the order of first appearance.
+        private var ranked: [Entry] {
+            // Thoughts are only mentioned when the fold holds nothing else.
+            let named = entries.count > 1 ? entries.filter { $0.step != .thought } : entries
+            return named.enumerated()
+                .sorted { $0.element.count != $1.element.count ? $0.element.count > $1.element.count : $0.offset < $1.offset }
+                .map(\.element)
+        }
+
+        var summary: String {
+            var parts = ranked.map { $0.step.phrase($0.count) }
+            if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
+            let text = parts.joined(separator: ", ")
+            return text.prefix(1).uppercased() + text.dropFirst()
+        }
+
+        var symbolName: String {
+            (ranked.first?.step ?? .tool).symbolName
+        }
     }
 }
 
@@ -162,12 +201,13 @@ struct ActivityFoldRow: View {
     @State private var isHovered = false
 
     var body: some View {
+        let summary = fold.summary
         Button(action: toggle) {
             HStack(spacing: ChatMetrics.symbolSpacing) {
                 Image(systemName: fold.symbolName)
                     .zoomedFont(size: 12)
                     .zoomedFrame(width: ChatMetrics.symbolColumn)
-                Text(fold.summary)
+                Text(summary)
                     .lineLimit(1)
                     // Counts change in place as subagents finish, without the line moving.
                     .contentTransition(reduceMotion ? .identity : .interpolate)
@@ -179,7 +219,7 @@ struct ActivityFoldRow: View {
             }
             // On the line rather than the text, so the chevron moves with a summary that changed
             // width instead of jumping ahead of it.
-            .animation(reduceMotion ? nil : Motion.change, value: fold.summary)
+            .animation(reduceMotion ? nil : Motion.change, value: summary)
             .zoomedFont(.callout)
             .foregroundStyle(.secondary)
             .zoomedFrame(height: ChatMetrics.activityRowHeight)
@@ -192,7 +232,7 @@ struct ActivityFoldRow: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(fold.summary)
+        .accessibilityLabel(summary)
         .accessibilityValue(fold.isOpen ? "Expanded" : "Collapsed")
         .accessibilityIdentifier(fold.holdsSubagents ? "chat.subagents.fold" : "chat.activityFold")
         .onHover { isHovered = $0 }

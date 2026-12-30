@@ -752,7 +752,7 @@ private struct ChatRowView: View, Equatable {
         case let .user(message):
             UserMessageView(message: message)
         case let .agent(message, isStreaming, endsTurn):
-            AgentMessageView(message: message, showsCopyButton: endsTurn && !isStreaming)
+            AgentMessageView(message: message, isStreaming: isStreaming, showsCopyButton: endsTurn && !isStreaming)
         case let .thought(message, _):
             ThoughtRow(message: message, isExpanded: expanded.contains(message.id), toggle: { toggle(message.id) })
         case let .tools(_, calls, steps, subagents):

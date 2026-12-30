@@ -77,11 +77,13 @@ extension ChatSession {
         public var followUpPickup: Duration
         /// How long to wait after a reply ended, in case the next one starts right away.
         public var followUpSettle: Duration
+        /// Minimum time between two updates of streamed text.
+        public var textInterval: Duration
 
         public init(
             request: Duration = .seconds(30), loadSession: Duration = .seconds(60), cancelGrace: Duration = .seconds(5),
             followUpQuiet: Duration = .seconds(90), followUpPickup: Duration = .seconds(10),
-            followUpSettle: Duration = .milliseconds(1500)
+            followUpSettle: Duration = .milliseconds(1500), textInterval: Duration = .milliseconds(33)
         ) {
             self.request = request
             self.loadSession = loadSession
@@ -89,6 +91,7 @@ extension ChatSession {
             self.followUpQuiet = followUpQuiet
             self.followUpPickup = followUpPickup
             self.followUpSettle = followUpSettle
+            self.textInterval = textInterval
         }
     }
 

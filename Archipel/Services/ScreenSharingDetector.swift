@@ -17,7 +17,7 @@ import Darwin
 /// Focus modes are deliberately not detected here. `INFocusStatusCenter` needs the Communication
 /// Notifications entitlement, and macOS already keeps banners of apps a Focus does not allow
 /// out of sight on its own.
-enum ScreenSharingDetector {
+nonisolated enum ScreenSharingDetector {
     static let sharingProcessNames: Set<String> = ["screensharingd", "CptHost"]
 
     static func isSharing() -> Bool {

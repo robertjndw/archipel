@@ -210,4 +210,24 @@ final class FileTreeModelTests {
         #expect(!model.isListed(root.appending(path: "README.md")))
         #expect(!model.isListed(main))
     }
+
+    @Test func aListedFileIsFoundHoweverItsPathIsSpelled() async throws {
+        try FileManager.default.createSymbolicLink(at: root.appending(path: "link"), withDestinationURL: root.appending(path: "Sources"))
+        try Data().write(to: root.appending(path: "caf\u{E9}"))
+        let model = FileTreeModel(root: root)
+        await model.refresh()
+        await model.load(root.appending(path: "Sources"))
+        for path in ["Sources", "Sources/", "Sources/App/", "Sources/../README.md", "./README.md", "link", "link/", "caf\u{E9}", "cafe\u{301}"] {
+            #expect(model.isListed(URL(filePath: root.path + "/" + path)), "\(path)")
+        }
+        // The temporary folder is a symlink, so the listing has a longer path than the one used here.
+        let other = root.path.hasPrefix("/private/") ? String(root.path.dropFirst("/private".count)) : "/private" + root.path
+        #expect(model.isListed(URL(filePath: other + "/README.md")))
+        #expect(model.isDirectory(URL(filePath: other + "/Sources")))
+        // Not listed: a name from another folder, one below a symlink, which isn't followed, and one in a
+        // different case, which counts as a different file here even if the disk ignores case.
+        #expect(!model.isListed(root.appending(path: "Sources/README.md")))
+        #expect(!model.isListed(root.appending(path: "link/App")))
+        #expect(!model.isListed(root.appending(path: "readme.md")))
+    }
 }
