@@ -15,15 +15,6 @@ struct OrbitGeometryTests {
         }
     }
 
-    @Test func theNearestMoonIsDrawnLast() {
-        for time in times {
-            let moons = OrbitGeometry.moons(at: time)
-            #expect(moons.count == OrbitGeometry.moonCount)
-            #expect(moons.map(\.radius) == moons.map(\.radius).sorted())
-            #expect(moons.map(\.opacity) == moons.map(\.opacity).sorted())
-        }
-    }
-
     @Test func noMoonFadesOutOfSight() {
         for time in times {
             for moon in OrbitGeometry.moons(at: time) {

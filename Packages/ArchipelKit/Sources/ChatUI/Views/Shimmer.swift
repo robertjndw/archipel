@@ -27,8 +27,8 @@ enum ShimmerSweep {
 /// something is at work, with no shape next to the text.
 ///
 /// It sets the text's color, from `base` to `highlight` inside the band, so the text must not set
-/// one itself. Stands still under Reduce Motion and while scrolled out of view, and redraws
-/// thirty times a second while it moves.
+/// one itself. Stands still under Reduce Motion and while it cannot be seen: scrolled away, or in a
+/// window that is covered or minimized. While it moves, it redraws thirty times a second.
 private struct Shimmer: ViewModifier {
     let isActive: Bool
     let base: Color
@@ -37,15 +37,17 @@ private struct Shimmer: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Assumed until a scroll view says otherwise: outside one nothing ever reports.
     @State private var isOnScreen = true
+    @State private var isInSight = true
 
     func body(content: Content) -> some View {
         let moves = isActive && !reduceMotion
         // One structure whether it moves or not, so turning the shimmer off never rebuilds the
         // text and drops a transition it is in the middle of.
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moves || !isOnScreen)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moves || !isOnScreen || !isInSight)) { context in
             content.foregroundStyle(moves ? style(at: context.date) : AnyShapeStyle(base))
         }
         .onScrollVisibilityChange(threshold: 0.01) { isOnScreen = $0 }
+        .onSightChange(isEnabled: moves) { isInSight = $0 }
     }
 
     private func style(at date: Date) -> AnyShapeStyle {
