@@ -3,6 +3,9 @@ import Foundation
 /// What is known about the servers one session named in its output. Takes the text, says which
 /// ports to look at, and takes what was found there. Where the ports are, on this Mac or on
 /// another machine, makes no difference to it.
+///
+/// The caller searches the text, so that it can do so off the main actor: `isNew` says whether that
+/// is needed, and `read` takes the result.
 public struct DevServerScan: Sendable {
     /// Confirmed servers, oldest first.
     public private(set) var links: [DevServerLink] = []
@@ -22,13 +25,17 @@ public struct DevServerScan: Sendable {
 
     public init() {}
 
-    /// Only scans text that changed.
-    public mutating func read(_ text: String) {
+    /// Whether `text` differs from the one last asked about.
+    public mutating func isNew(_ text: String) -> Bool {
         let hash = text.hashValue
-        guard hash != textHash else { return }
-        textHash = hash
+        defer { textHash = hash }
+        return hash != textHash
+    }
+
+    /// `detected` are the servers named in the newest text.
+    public mutating func read(_ detected: [DevServerLink]) {
         let known = Set(links.map(\.port))
-        let fresh = DevServerDetector.links(in: text).filter { !known.contains($0.port) }
+        let fresh = detected.filter { !known.contains($0.port) }
         for link in fresh where probesLeft[link.port] == nil { probesLeft[link.port] = Self.candidateProbes }
         candidates = DevServerDetector.merge(known: candidates, detected: fresh)
     }
