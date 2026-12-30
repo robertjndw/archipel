@@ -108,6 +108,11 @@ extension ChatSession {
         return submit(QueuedPrompt(text: text))
     }
 
+    /// Puts text into the composer that could not be sent, below what is typed there.
+    public func addToDraft(_ text: String) {
+        draft = draft.isEmpty ? text : draft + "\n\n" + text
+    }
+
     /// Sends `text` while the transcript shows `line` in its place. An orchestrator's prompt to a
     /// worker runs to pages of instructions; what the reader wants to see is which task it was.
     @discardableResult
@@ -147,6 +152,8 @@ extension ChatSession {
         // The first update of every turn is reported, however close to the last turn's.
         lastActivityReport = nil
         emit(.agent(.promptSubmitted))
+        // A subagent from the turn before can still be waiting for its answer.
+        if nextRequestToAnnounce != nil { announceNextRequest() }
         let launchID = generation
         Task {
             let blocks = await makeBlocks()
@@ -159,7 +166,7 @@ extension ChatSession {
                 prompt.map(forget)
                 transcript.endTurn(.cancelled)
                 endTurnState()
-                emit(.agent(.turnFinished(message: nil)))
+                reportInterruption()
                 return
             }
             runningPrompt?.blocks = blocks
@@ -358,9 +365,11 @@ extension ChatSession {
             return
         }
         isCancelling = true
+        let open = pendingRequestCount
         permissionRequests.removeAll { $0.subagentID == nil }
         // `client.cancel` answers them; only the ones tied to the chat's own requests stay.
         dropElicitations(where: { $0.sessionId != nil && $0.subagentID == nil }, transcript: &transcript)
+        if pendingRequestCount != open { announceNextRequest() }
         startCancelGrace(configuration.timing.cancelGrace)
         // Quitting before it is on its way must not lose it.
         journal?.setNote(Data(), for: Self.stopKey)
@@ -383,7 +392,14 @@ extension ChatSession {
         takeBackUndeliveredPrompt(transcript: &transcript)
         transcript.endTurn(.cancelled)
         endTurnState()
-        emit(.agent(.turnFinished(message: nil)))
+        reportInterruption()
+    }
+
+    private func reportInterruption() {
+        var effects: [Event] = [.agent(.turnInterrupted)]
+        effects += BackgroundWork(transcript).subagentsStillRunning
+        announceArrival(effects: &effects)
+        emit(effects)
     }
 
     func startCancelGrace(_ grace: Duration) {

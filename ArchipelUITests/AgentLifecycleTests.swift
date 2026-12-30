@@ -152,7 +152,7 @@ final class AgentLifecycleTests: ArchipelUITestCase {
             try sandbox.savedWorkspace().allSessions.first?.agentSessionID == conversation
         }
         // A finished turn has nothing in flight, so the restart should not ask first.
-        waitUntil("the window shows the turn has ended") { !self.agentsStatus.contains("working") }
+        waitUntil("the window shows the turn has ended") { !self.agentIsWorking }
 
         chooseMenu("Session", "Restart Session")
         let resumed = try waitForLaunch(2, recordedIn: stub.launches)

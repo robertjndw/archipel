@@ -231,6 +231,7 @@ extension AppModel {
             return
         }
         terminal.sendText(text)
+        halfTypedPrompts.insert(id)
         // Only pasted, not submitted: an Esc in the agent would lose them, so they stay restorable.
         if case .diffComments(let root) = pending.payload { reviewComments.markSent(in: root) }
         noteFeedbackDelivery(pending.payload, to: id)
@@ -248,7 +249,7 @@ extension AppModel {
     private func deliver(_ pending: PendingReview, to chat: ChatSession, of id: Session.ID) {
         pendingReviews[id] = nil
         guard let prompt = text(of: pending.payload) else { return }
-        chat.draft = chat.draft.isEmpty ? prompt : chat.draft + "\n\n" + prompt
+        chat.addToDraft(prompt)
         if case .diffComments(let root) = pending.payload { reviewComments.removeAll(in: root) }
         noteFeedbackDelivery(pending.payload, to: id)
         // Selecting swapped tabs, and a composer that is not on screen yet misses the request.

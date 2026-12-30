@@ -452,7 +452,7 @@ struct RemoteChatAgentTests {
 
         let second = try await rig.start()
         #expect(second.session.permissionRequests == [card])
-        #expect(second.agentEvents == [.sessionStarted, .activity, .attentionRequested(.permission, message: "Edit a.swift")])
+        #expect(second.agentEvents == [.sessionStarted, .activity, .attentionRequested(.permission, message: "Edit a.swift", request: "0")])
         await second.session.respond(to: card, optionId: "reject")
         try await second.settled()
         #expect(second.attentions == 1 && rig.helper.session?.program.answered == [.int(0)])
@@ -658,7 +658,7 @@ struct RemoteChatAgentTests {
         await second.session.cancel()
         try await second.settled()
         #expect(second.session.draft == "Delete it all\n\nTyped since" && second.session.transcript.readableItems == ["user: Hello", "agent: Re: Hello"])
-        #expect(second.agentEvents == [.sessionStarted, .promptSubmitted, .turnFinished(message: nil)])
+        #expect(second.agentEvents == [.sessionStarted, .promptSubmitted, .turnInterrupted])
         second.quit()
         await starting.value
 

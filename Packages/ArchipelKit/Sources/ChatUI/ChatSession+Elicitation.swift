@@ -55,6 +55,22 @@ public struct ChatElicitation: Sendable, Equatable, Identifiable {
         self.isAwaitingCompletion = isAwaitingCompletion
         isAnswerable = if case let .form(schema) = content { schema.isAnswerable } else { true }
     }
+
+    /// The field a plain reply fills in: the text of a form that asks for nothing else, or the
+    /// "Something else" of a single choice. Nil for forms a reply would leave partly unanswered.
+    public var replyField: ElicitationField? {
+        guard case let .form(schema) = content else { return nil }
+        if schema.fields.count == 1, case .text = schema.fields[0].kind { return schema.fields[0] }
+        guard let pages = QuestionLayout.pages(in: schema, message: message), pages.count == 1, !pages[0].field.isRequired else { return nil }
+        return pages[0].custom
+    }
+
+    /// `text` as the answer, or nil when the question takes no reply or not this one.
+    public func values(forReply text: String) -> [String: ElicitationValue]? {
+        guard case let .form(schema) = content, let field = replyField else { return nil }
+        let values = [field.name: ElicitationValue.string(text)]
+        return schema.problems(in: values).isEmpty ? values : nil
+    }
 }
 
 /// Whatever the agent waits on the user for: a permission request or a question.
@@ -73,6 +89,14 @@ public enum ChatPendingRequest: Sendable, Equatable, Identifiable {
         switch self {
         case let .permission(request): request.arrival
         case let .elicitation(elicitation): elicitation.arrival
+        }
+    }
+
+    /// The id as the owner is told it. An agent can use 1 and "1" for two different requests.
+    static func key(of id: JSONRPCID) -> String {
+        switch id {
+        case let .int(number): String(number)
+        case let .string(text): "\"\(text)\""
         }
     }
 }
@@ -119,16 +143,25 @@ extension ChatSession {
     /// After an answer: the owner hears of the next request as it heard of the first, since the
     /// chat still waits. With none left, the turn is back to work.
     func announceNextRequest() {
-        switch nextRequestToAnnounce {
-        case let .permission(request)?: emit(Self.attentionEvent(for: request))
-        case let .elicitation(elicitation)?: emit(Self.attentionEvent(for: elicitation))
-        case nil: if isTurnRunning || followUpTask != nil || catchUp?.followUp.goesOn == true { emit(.agent(.activity)) }
-        }
+        if let next = nextAnnouncement { emit(next) }
+    }
+
+    /// Nil while the chat is starting, since the end of that is reported anyway.
+    var nextAnnouncement: Event? {
+        if let request = nextRequestToAnnounce { return Self.attentionEvent(for: request) }
+        if isTurnRunning || followUpTask != nil || catchUp?.followUp.goesOn == true { return .agent(.activity) }
+        return phase.isReady ? .agent(.attentionSettled) : nil
+    }
+
+    /// The open request the owner was told of as `key`.
+    public func openRequest(_ key: String?) -> ChatPendingRequest? {
+        if let request = permissionRequests.first(where: { ChatPendingRequest.key(of: $0.id) == key }) { return .permission(request) }
+        return elicitations.first { ChatPendingRequest.key(of: $0.id) == key }.map(ChatPendingRequest.elicitation)
     }
 
     static func attentionEvent(for elicitation: ChatElicitation) -> Event {
         let message = elicitation.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .agent(.attentionRequested(.question, message: message.isEmpty ? nil : message))
+        return .agent(.attentionRequested(.question, message: message.isEmpty ? nil : message, request: ChatPendingRequest.key(of: elicitation.id)))
     }
 
     // MARK: Answering
@@ -136,6 +169,7 @@ extension ChatSession {
     /// Sends the form's answers, keyed by field name. Returns what is wrong with them, and sends
     /// nothing, when they do not fit the form; empty once they went out, or when the question is
     /// no longer open. An empty string or list counts as no answer.
+    @discardableResult
     public func submit(_ elicitation: ChatElicitation, values: [String: ElicitationValue]) async -> [String: ElicitationProblem] {
         guard let open = openElicitation(elicitation.id), !open.isAwaitingCompletion, case let .form(schema) = open.content else { return [:] }
         let problems = schema.problems(in: values)
@@ -237,6 +271,10 @@ extension ChatSession {
         var subagentID: String?
         if let sessionId = request.scope.sessionId {
             switch transcript.target(of: sessionId) {
+            case .main where isCancelling:
+                // Asked before the agent noticed the stop, which is the answer.
+                if let client { Task { await client.answerAsCancelled(id) } }
+                return
             case .main:
                 break
             case let .subagent(child):
@@ -274,7 +312,7 @@ extension ChatSession {
         elicitations.append(elicitation)
         // Unlike a permission request, also during a replay: questions are never replayed, so one
         // that comes then is live, and a run's chat must hear of it to dismiss it.
-        effects.append(Self.attentionEvent(for: elicitation))
+        announceArrival(effects: &effects)
     }
 
     func elicitationWithdrawn(_ id: JSONRPCID, transcript: inout ChatTranscript) {

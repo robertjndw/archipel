@@ -42,10 +42,11 @@ extension ChatSession {
     /// are facts to store.
     public enum Event: Sendable, Equatable {
         /// `.sessionStarted`, `.promptSubmitted`, `.activity` (throttled), `.attentionRequested`
-        /// with `.permission` or `.question`, `.turnFinished`, `.turnFailed` and `.processExited`.
+        /// with `.permission` or `.question`, `.attentionSettled`, `.turnFinished`, `.turnFailed` and
+        /// `.processExited`.
         /// Never sent for history that is being replayed, nor for what an agent did while the app was closed: of that the owner
-        /// hears once how things stand. `.turnInterrupted` comes when a turn from an earlier run
-        /// turns out to be lost with its agent.
+        /// hears once how things stand. `.turnInterrupted` comes when the user stopped the turn, or
+        /// when one from an earlier run turns out to be lost with its agent.
         case agent(AgentEvent)
         /// The agent's own session id, sent once the first prompt got an update or a result: an
         /// agent that merely started has no conversation worth resuming. Not sent for the id the

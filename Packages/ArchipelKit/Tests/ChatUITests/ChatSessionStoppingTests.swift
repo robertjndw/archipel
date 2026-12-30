@@ -222,7 +222,7 @@ struct ChatSessionStoppingTests {
         #expect(harness.session.turnError == nil)
         #expect(harness.session.transcript.lastStopReason == .cancelled)
         #expect(!harness.session.isCancelling)
-        #expect(harness.events.contains(.agent(.turnFinished(message: nil))))
+        #expect(harness.events.contains(.agent(.turnInterrupted)))
         await harness.session.shutDown()
     }
 

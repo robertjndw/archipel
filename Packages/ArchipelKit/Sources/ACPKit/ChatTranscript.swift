@@ -313,6 +313,13 @@ public struct ChatTranscript: Sendable, Equatable {
         lastAgentMessageIndex.flatMap { items[$0].message?.text }
     }
 
+    /// Like `lastAgentText`, but nil when the agent has said nothing since the last prompt.
+    public var lastAgentTextOfTurn: String? {
+        guard let index = lastAgentMessageIndex else { return nil }
+        let isFromEarlierTurn = items[(index + 1)...].contains { if case .userMessage = $0 { true } else { false } }
+        return isFromEarlierTurn ? nil : items[index].message?.text
+    }
+
     // MARK: Updates from the agent
 
     public mutating func apply(_ update: SessionUpdate) {

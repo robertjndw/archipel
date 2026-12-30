@@ -36,16 +36,20 @@ public enum StatusPulse: Comparable, Sendable {
     /// for subagents.
     ///
     /// `siblings` are the worktree's other sessions, which this change did not touch.
+    /// `releasesSibling` says one of them has a result that was held back and never glowed.
     public static func kind(
         from before: SessionActivity,
         to after: SessionActivity,
         siblings: some Sequence<SessionActivity>,
+        releasesSibling: Bool = false,
         isOver: Bool = false
     ) -> StatusPulse? {
         if after.failedTurn { return before.failedTurn ? nil : .failed }
         let releasesResult = (before.awaitsTasks || (isOver && before.isUnfinished && before.completedTurn)) && after.status == .finished && after.completedTurn
         guard let kind = kind(from: before.status, to: after.status) ?? (releasesResult ? .finished : nil) else { return nil }
         guard kind == .finished else { return kind }
+        // A turn the user stopped has no result of its own.
+        guard after.completedTurn || releasesSibling else { return nil }
         return after.isUnfinished || siblings.contains(where: \.isBusy) ? nil : .finished
     }
 }

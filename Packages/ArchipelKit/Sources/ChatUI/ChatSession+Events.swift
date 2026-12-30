@@ -98,7 +98,7 @@ extension ChatSession {
                 // The end of the turn before the reply is old news. The reply has its own.
                 effects.removeAll {
                     switch $0 {
-                    case .agent(.turnFinished), .agent(.turnFailed): true
+                    case .agent(.turnFinished), .agent(.turnFailed), .agent(.turnInterrupted): true
                     default: false
                     }
                 }
@@ -119,6 +119,7 @@ extension ChatSession {
             settle(work, since: workBefore, active: activeSubagents, followUp: followUp, afterTurn: wasTurnRunning, into: &effects)
             if wasTurnRunning, !isTurnRunning, followUpTask == nil { record(.reported) }
         }
+        if effects.contains(.agent(.turnInterrupted)) { effects += work.subagentsStillRunning }
         transcript = working
         if transcript.isMissingBeginning, !isHistoryUnavailable { isHistoryUnavailable = true }
         refreshPermissionToolCalls()
@@ -226,10 +227,12 @@ extension ChatSession {
         }
         let begins = followUp.goesOn && !isTurnRunning && followUpTask == nil
         if begins { record(followUp.isUncertain ? .held : .open) }
-        if begins, !afterTurn { changes.insert(.agent(.activity), at: 0) }
+        // An open request keeps the session waiting. Its answer reports the reply as under way.
+        let reportsReply = begins && nextRequestToAnnounce == nil
+        if reportsReply, !afterTurn { changes.insert(.agent(.activity), at: 0) }
         // Before the other events, in case the turn ends in the same drain.
         effects = changes + effects
-        if begins, afterTurn { effects.append(.agent(.activity)) }
+        if reportsReply, afterTurn { effects.append(.agent(.activity)) }
 
         guard !isTurnRunning, begins || followUpTask != nil else { return }
         if followUp.goesOn { followUpWait = followUp.isUncertain ? .pickup : .reply }
@@ -260,7 +263,7 @@ extension ChatSession {
                 } else if !self.isMidFollowUp {
                     self.endFollowUp()
                     self.record(.reported)
-                    self.emit(.agent(.turnFinished(message: self.transcript.lastAgentText)))
+                    self.emit(.agent(.turnFinished(message: self.transcript.lastAgentTextOfTurn)))
                     return
                 }
             }
@@ -313,7 +316,9 @@ extension ChatSession {
                 }
             }
             if case let .subagent(update) = notification.update, !transcript.isReplaying {
+                let open = pendingRequestCount
                 subagentChanged(update, transcript: &transcript)
+                requestsChanged(from: open, effects: &effects)
             }
             if target == .main, case let .notice(notice) = notification.update, !transcript.isReplaying, past == nil {
                 let shown = ChatAgentNotice(severity: notice.severity, title: notice.title, description: notice.description)
@@ -323,7 +328,8 @@ extension ChatSession {
             }
             guard isTurnRunning, !transcript.isReplaying else { return }
             confirmSessionID(into: &effects)
-            if !reportedActivity, activityReportIsDue() {
+            // While a request is open the agent waits, whatever else it goes on with.
+            if nextRequestToAnnounce == nil, !reportedActivity, activityReportIsDue() {
                 reportedActivity = true
                 effects.append(.agent(.activity))
             }
@@ -331,6 +337,10 @@ extension ChatSession {
         case let .permissionRequest(id, request):
             let subagentID: String?
             switch transcript.target(of: request.sessionId) {
+            case .main where isCancelling:
+                // Asked before the agent noticed the stop, which is the answer.
+                if let client { Task { await client.answerAsCancelled(id) } }
+                return
             case .main:
                 subagentID = nil
             case let .subagent(child):
@@ -352,19 +362,25 @@ extension ChatSession {
             permission.arrival = nextArrival()
             permissionRequests.append(permission)
             guard !transcript.isReplaying else { return }
-            effects.append(Self.attentionEvent(for: permission))
+            announceArrival(effects: &effects)
 
         case let .permissionRequestWithdrawn(id):
+            let open = pendingRequestCount
             permissionRequests.removeAll { $0.id == id }
+            requestsChanged(from: open, effects: &effects)
 
         case let .elicitationRequest(id, request):
             receiveElicitation(id: id, request, transcript: &transcript, effects: &effects)
 
         case let .elicitationWithdrawn(id):
+            let open = pendingRequestCount
             elicitationWithdrawn(id, transcript: &transcript)
+            requestsChanged(from: open, effects: &effects)
 
         case let .elicitationCompleted(elicitationId):
+            let open = pendingRequestCount
             elicitationCompleted(elicitationId, transcript: &transcript)
+            requestsChanged(from: open, effects: &effects)
 
         case let .promptFinished(sessionId, result):
             guard isOwnSession(sessionId), isTurnRunning else { return }
@@ -401,7 +417,17 @@ extension ChatSession {
     /// What the owner hears while `request` waits for an answer.
     static func attentionEvent(for request: ChatPermissionRequest) -> Event {
         let title = request.toolCall.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .agent(.attentionRequested(.permission, message: title.isEmpty ? nil : title))
+        return .agent(.attentionRequested(.permission, message: title.isEmpty ? nil : title, request: ChatPendingRequest.key(of: request.id)))
+    }
+
+    /// The owner hears of the request the chat shows, which is the oldest one. A newer one gets its
+    /// turn when that is answered.
+    func announceArrival(effects: inout [Event]) {
+        if let request = nextRequestToAnnounce { effects.append(Self.attentionEvent(for: request)) }
+    }
+
+    private func requestsChanged(from count: Int, effects: inout [Event]) {
+        if pendingRequestCount != count, let next = nextAnnouncement { effects.append(next) }
     }
 
     /// A prompt result or a replay for another session than ours could only come from a confused
@@ -436,7 +462,12 @@ extension ChatSession {
             // last queued prompt is.
             let continues = response.stopReason == .endTurn && !queuedPrompts.isEmpty
             endTurnState(continuesWithQueue: continues, transcript: &transcript)
-            if !continues { effects.append(.agent(.turnFinished(message: transcript.lastAgentText))) }
+            if response.stopReason == .cancelled {
+                effects.append(.agent(.turnInterrupted))
+            } else if !continues {
+                effects.append(.agent(.turnFinished(message: transcript.lastAgentTextOfTurn)))
+            }
+            announceArrival(effects: &effects)
 
         case let .failure(error) where error.isAuthenticationRequired:
             // Claude lets a signed-out user open a session and only refuses the first prompt.
@@ -465,7 +496,8 @@ extension ChatSession {
             confirmSessionID(into: &effects)
             transcript.endTurn(.cancelled)
             endTurnState(transcript: &transcript)
-            effects.append(.agent(.turnFinished(message: transcript.lastAgentText)))
+            effects.append(.agent(.turnInterrupted))
+            announceArrival(effects: &effects)
 
         case let .failure(error):
             isCheckingSignIn = false
@@ -473,6 +505,7 @@ extension ChatSession {
             endTurnState(transcript: &transcript)
             turnError = Self.readableTurnError(error)
             effects.append(.agent(.turnFailed(message: turnError)))
+            announceArrival(effects: &effects)
         }
     }
 
@@ -492,7 +525,7 @@ extension ChatSession {
             Task { [weak self] in
                 guard let self, !self.sendNextQueuedPrompt() else { return }
                 // The queue was emptied in the meantime, so this was the last turn after all.
-                self.emit(.agent(.turnFinished(message: self.transcript.lastAgentText)))
+                self.emit(.agent(.turnFinished(message: self.transcript.lastAgentTextOfTurn)))
             }
         } else {
             returnQueueToDraft()
@@ -687,6 +720,12 @@ struct BackgroundWork {
                 ))
             }
         }
+    }
+
+    /// For after a `.turnInterrupted`, which makes the owner forget every subagent. The ones in the
+    /// background go on.
+    var subagentsStillRunning: [ChatSession.Event] {
+        subagents.sorted().map { .agent(.subagentStarted(id: $0)) }
     }
 
     func hasEnded(since old: BackgroundWork) -> Bool {

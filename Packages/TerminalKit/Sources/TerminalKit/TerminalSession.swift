@@ -73,6 +73,9 @@ public final class TerminalSession: Identifiable {
     /// without this the key does nothing unless the host closes on request.
     public var onReturnAfterExit: (() -> Void)?
 
+    /// Run with everything the user types, pastes or drops.
+    public var onInput: ((TerminalInput) -> Void)?
+
     /// Run with the files that were dropped, pasted or passed to `pasteFileURLs` in a remote session.
     /// Their paths mean nothing over there, so nothing is pasted, and without this they are ignored.
     public var onFilesForRemote: (([URL]) -> Void)?
@@ -101,6 +104,7 @@ public final class TerminalSession: Identifiable {
         surfaceView.acceptsDroppedText = { [weak app] text in app?.acceptsDroppedText?(text) ?? true }
         surfaceView.takesFiles = { [weak self] in self.map { !$0.isRemote || $0.onFilesForRemote != nil } ?? false }
         surfaceView.takeRemoteFiles = { [weak self] urls in self?.takeRemoteFiles(urls) ?? false }
+        surfaceView.onInput = { [weak self] input in self?.onInput?(input) }
         surfaceView.returnAfterExit = { [weak self] in
             guard let self, self.hasExited, let action = self.onReturnAfterExit else { return false }
             action()

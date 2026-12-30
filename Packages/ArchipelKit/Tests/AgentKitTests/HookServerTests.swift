@@ -318,7 +318,7 @@ struct HookServerTests {
         #expect(run.status == 0)
         let message = try #require(await collect(1, from: server).first)
         #expect(message.agentSessionID == "ses_big")
-        guard case .attentionRequested(.permission, let text, _, _)? = message.event else {
+        guard case .attentionRequested(.permission, let text, _, _, _)? = message.event else {
             Issue.record("Expected a permission request, got \(String(describing: message.event))")
             return
         }

@@ -128,7 +128,7 @@ public struct SubagentRoster: Equatable, Sendable {
             lastSeen = Dictionary(running.map { ($0, now) }) { first, _ in first }.merging(waiting) { listed, _ in listed }
             listed = Set(running)
             forgetGone()
-        case .turnFailed, .activity, .backgroundTaskStarted, .attentionRequested, .attentionReminder, .attentionPrepared, .attentionConfirmed, .backgroundTasksChanged, .backgroundTasksAreServers, .terminalNotification, .bell:
+        case .turnFailed, .activity, .backgroundTaskStarted, .attentionRequested, .attentionSettled, .attentionReminder, .attentionPrepared, .attentionConfirmed, .backgroundTasksChanged, .backgroundTasksAreServers, .terminalNotification, .bell:
             break
         }
     }

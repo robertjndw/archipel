@@ -35,11 +35,11 @@ struct StatusPulseTests {
     private static let start = Date(timeIntervalSince1970: 1_700_000_000)
 
     /// Applies `event` and returns the glow the worktree plays for it.
-    private func pulse(_ activity: inout SessionActivity, _ event: AgentEvent, siblings: [SessionActivity] = [], at offset: TimeInterval = 0) -> StatusPulse? {
+    private func pulse(_ activity: inout SessionActivity, _ event: AgentEvent, siblings: [SessionActivity] = [], releasesSibling: Bool = false, at offset: TimeInterval = 0) -> StatusPulse? {
         let before = activity
         activity.apply(event, isBeingViewed: false, at: Self.start + offset)
         let isOver = if case .backgroundTasksEnded = event { true } else { false }
-        return StatusPulse.kind(from: before, to: activity, siblings: siblings, isOver: isOver)
+        return StatusPulse.kind(from: before, to: activity, siblings: siblings, releasesSibling: releasesSibling, isOver: isOver)
     }
 
     private func working(subagents: [String] = []) -> SessionActivity {
@@ -51,6 +51,21 @@ struct StatusPulseTests {
     @Test func aTurnEndingInAnIdleWorktreeGlows() {
         var activity = working()
         #expect(pulse(&activity, .turnFinished(message: nil), siblings: [SessionActivity(status: .finished)]) == .finished)
+    }
+
+    @Test func aStoppedTurnDoesNotGlow() {
+        // The other session's result is unread, but it glowed when it came in.
+        let done = SessionActivity(status: .finished, unread: true, completedTurn: true)
+        var activity = working()
+        #expect(pulse(&activity, .turnInterrupted, siblings: [done]) == nil)
+    }
+
+    @Test func aStoppedTurnReleasesTheResultItHeldBack() {
+        let done = SessionActivity(status: .finished, unread: true, completedTurn: true)
+        var activity = working()
+        #expect(pulse(&activity, .turnInterrupted, siblings: [done, SessionActivity(status: .working)], releasesSibling: true) == nil)
+        activity = working()
+        #expect(pulse(&activity, .turnInterrupted, siblings: [done], releasesSibling: true) == .finished)
     }
 
     @Test func theMainStopWithSubagentsRunningDoesNotGlow() {

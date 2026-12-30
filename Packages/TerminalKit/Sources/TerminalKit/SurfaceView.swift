@@ -42,6 +42,8 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
     /// Asked before Return reaches Ghostty; true means the key was handled.
     /// See `TerminalSession.onReturnAfterExit`.
     var returnAfterExit: () -> Bool = { false }
+    /// See `TerminalSession.onInput`.
+    var onInput: (TerminalInput) -> Void = { _ in }
     /// The screen text handed to accessibility, kept until the current event
     /// is done because VoiceOver asks for it many times per announcement.
     var accessibilityTextCache: String?
@@ -443,6 +445,7 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
         }
 
         if Self.isPlainReturn(event), !event.isARepeat, !hasMarkedText(), returnAfterExit() { return }
+        if let input = TerminalInput(keyCode: event.keyCode, modifiers: event.modifierFlags, isComposing: hasMarkedText()) { onInput(input) }
 
         // Options like macos-option-as-alt remove modifiers from translation
         // only. Rebuild the event with those flags, but keep every other bit:
@@ -699,7 +702,10 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
     // MARK: Menu actions
 
     @objc func copy(_ sender: Any?) { performBinding("copy_to_clipboard") }
-    @objc func paste(_ sender: Any?) { performBinding("paste_from_clipboard") }
+    @objc func paste(_ sender: Any?) {
+        onInput(.text)
+        performBinding("paste_from_clipboard")
+    }
     @objc override func selectAll(_ sender: Any?) { performBinding("select_all") }
     @objc func clearScreen(_ sender: Any?) { performBinding("clear_screen") }
 
@@ -823,6 +829,7 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
             return
         }
         if !chars.isEmpty {
+            onInput(.text)
             sendCommittedText(GHOSTTY_ACTION_PRESS, chars)
         }
     }

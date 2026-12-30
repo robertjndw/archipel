@@ -209,7 +209,7 @@ final class IssueWorktreeTests: ArchipelUITestCase {
         waitUntil("the agent was sent the issue") { try !stub.prompts().isEmpty }
         // A prompt sent twice would have been before the turn it started is over.
         waitUntil("the window shows the turn has ended") {
-            !self.agentsStatus.contains("working") && !self.agentsStatus.contains("waiting")
+            !self.agentIsWorking && !self.agentsStatus.contains("waiting")
         }
         let prompts = try stub.prompts()
         XCTAssertEqual(prompts.count, 1, "The issue should be sent once: \(prompts)")

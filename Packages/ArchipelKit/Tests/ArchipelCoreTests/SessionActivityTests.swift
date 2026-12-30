@@ -634,9 +634,9 @@ struct SessionActivityTests {
         var activity = SessionActivity(status: .working)
         activity.apply(.turnFinished(message: String(repeating: "a", count: 50_000)), isBeingViewed: false)
         #expect(activity.lastMessage == String(repeating: "a", count: 500) + "…")
-        // Nothing left to show keeps what was there.
+        // Nothing left to show is the same as no message.
         activity.apply(.turnFinished(message: "\u{200B}\n"), isBeingViewed: false)
-        #expect(activity.lastMessage?.count == 501)
+        #expect(activity.lastMessage == nil)
     }
 
     @Test func aLateInterruptionLeavesBackgroundSubagentsAlone() {
@@ -660,5 +660,41 @@ struct SessionActivityTests {
         #expect(activity.status == .finished)
         #expect(activity.completedTurn)
         #expect(activity.unread)
+    }
+
+    @Test func aRequestTheUserStoppedIsNotLeftUnread() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.attentionRequested(.permission, message: "make"), isBeingViewed: false)
+        #expect(activity.unread)
+        activity.apply(.turnInterrupted, isBeingViewed: false)
+        #expect(!activity.unread)
+    }
+
+    @Test func aTurnWithoutTextDropsWhatWasSaidBefore() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: "All tests pass"), isBeingViewed: false)
+        activity.apply(.promptSubmitted, isBeingViewed: false)
+        activity.apply(.turnFinished(message: nil), isBeingViewed: false)
+        #expect(activity.lastMessage == nil)
+    }
+
+    @Test func aSettledRequestGoesBackToTheFinishedTurn() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.attentionSettled, isBeingViewed: false)
+        #expect(activity.status == .working)
+        activity.apply(.turnFinished(message: "Done"), isBeingViewed: false)
+        activity.apply(.attentionRequested(.permission, message: "make", request: "1"), isBeingViewed: false)
+        #expect(activity.pendingRequest?.id == "1")
+        activity.apply(.attentionSettled, isBeingViewed: false)
+        #expect(activity.status == .finished && activity.completedTurn && activity.unread)
+        #expect(activity.pendingRequests.isEmpty)
+    }
+
+    @Test func aSettledRequestLeavesAFailedTurnUnread() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFailed(message: "Rate limit"), isBeingViewed: false)
+        activity.apply(.attentionRequested(.permission, message: "make", request: "1"), isBeingViewed: false)
+        activity.apply(.attentionSettled, isBeingViewed: false)
+        #expect(activity.status == .finished && activity.failedTurn && activity.unread)
     }
 }
