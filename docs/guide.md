@@ -126,7 +126,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 ![Light mode with an agent session, the file editor and the Files inspector](images/archipel-light.png)
 
 - Split the window into panes, each with tabs for sessions, files and diffs. Split Right moves
-  the selected tab to a new pane, or starts a session there when it is the only one.
+  the selected tab to a new pane, or starts a session there when it is the only one. Drag a tab
+  to the left or right side of a pane to split it there, or to its middle to move the tab in.
 - Side-by-side diffs and an editor with syntax highlighting.
 - Leave comments on diff lines and send them to an agent in one go, from the diff or the
   Changes tab.

@@ -309,6 +309,70 @@ struct PaneTests {
         _ = m
     }
 
+    @Test(arguments: [(PaneSide.left, [["b"], ["a", "c"]]), (.right, [["a", "c"], ["b"]])])
+    func splittingATabToASideOfItsOwnPane(side: PaneSide, expected: [[String]]) throws {
+        var (ws, m, _) = fixture()
+        let tab = try #require(ws.tab(showing: b.id)).id
+        let new = try ws.splitTab(id: tab, beside: wt(ws, m).panes[0].id, on: side).unwrapped()
+        #expect(wt(ws, m).panes.map { titles(ws, $0) } == expected)
+        #expect(wt(ws, m).focusedPane?.id == new)
+        #expect(ws.focusedSessionID(in: m) == b.id)
+        #expect(invariantsHold(ws))
+    }
+
+    @Test func splittingBesideAnotherPaneLeavesTheTabsOfBoth() throws {
+        var (ws, m, _) = fixture()
+        let right = try ws.splitTab(id: try #require(ws.tab(showing: c.id)).id).unwrapped()
+        let tab = try #require(ws.tab(showing: a.id)).id
+        let new = try ws.splitTab(id: tab, beside: right, on: .right).unwrapped()
+        #expect(wt(ws, m).panes.map { titles(ws, $0) } == [["b"], ["c"], ["a"]])
+        #expect(wt(ws, m).focusedPane?.id == new)
+        #expect(invariantsHold(ws))
+    }
+
+    @Test func splittingWithAPanesOnlyTabClosesThatPaneAndUndoes() throws {
+        var (ws, m, _) = fixture()
+        let left = wt(ws, m).panes[0].id
+        let tab = try #require(ws.tab(showing: c.id)).id
+        let right = try ws.splitTab(id: tab).unwrapped()
+        ws.setPaneWidthShares([3, 1], in: m)
+        let before = try #require(ws.placement(ofTab: tab))
+
+        let new = try ws.splitTab(id: tab, beside: left, on: .left).unwrapped()
+        #expect(wt(ws, m).panes.map(\.id) == [new, left])
+        #expect(wt(ws, m).focusedPane?.id == new)
+        #expect(wt(ws, m).paneWidthShares == [0.5, 0.5])
+        let after = try #require(ws.placement(ofTab: tab))
+
+        ws.place(tab: tab, at: before)
+        #expect(wt(ws, m).panes.map(\.id) == [left, right])
+        ws.place(tab: tab, at: after)
+        #expect(wt(ws, m).panes.map(\.id) == [new, left])
+        #expect(invariantsHold(ws))
+    }
+
+    @Test func splittingThatWouldChangeNothingIsRefused() throws {
+        var (ws, m, other) = fixture()
+        ws.addSession(makeSession("solo"), to: other)
+        let left = wt(ws, m).panes[0].id
+        let tab = try #require(ws.tab(showing: c.id)).id
+        let right = try ws.splitTab(id: tab).unwrapped()
+        let before = ws
+        #expect(ws.splitTab(id: tab, beside: right, on: .left) == nil)
+        #expect(ws.splitTab(id: tab, beside: left, on: .right) == nil)
+        #expect(ws.splitTab(id: tab, beside: wt(ws, other).panes[0].id, on: .left) == nil)
+        #expect(ws.splitTab(id: .init(), beside: left, on: .left) == nil)
+        #expect(ws == before)
+    }
+
+    @Test func aPreviewTabStaysOneWhenItIsSplitOff() throws {
+        var (ws, m, _) = fixture()
+        let file = try ws.openTab(fileA, in: m, preview: true).unwrapped()
+        ws.splitTab(id: file, beside: wt(ws, m).panes[0].id, on: .left)
+        #expect(wt(ws, m).panes[0].tabs.map(\.id) == [file])
+        #expect(ws.tab(id: file)?.isPreview == true)
+    }
+
     @Test func addingASessionNextToAnOnlyTabSplits() throws {
         var (ws, _, other) = fixture()
         let solo = makeSession("solo"), new = makeSession("new")

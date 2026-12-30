@@ -38,7 +38,7 @@ struct PaneTabBar: View {
     @State private var frozenTabCount: Int?
     @State private var isPointerInRow = false
     @State private var dragSlot: TabSlot?
-    /// Whether a tab drag started in this row and has not ended yet, see `tabDragWindowID`.
+    /// Whether a tab drag started in this row and has not ended yet, see `tabDrag`.
     @State private var isDragSource = false
     @State private var scrollPosition = ScrollPosition()
     @State private var scroll = HorizontalScroll()
@@ -62,7 +62,7 @@ struct PaneTabBar: View {
     private var isActive: Bool { isFocused || worktree.panes.count == 1 }
 
     /// Not one from another window: a tab stays with its worktree, and that is not this one.
-    private var acceptsTabs: Bool { model.tabDragWindowID == nil || model.tabDragWindowID == window.id }
+    private var acceptsTabs: Bool { model.tabDrag == nil || model.tabDrag?.window == window.id }
 
     /// ⌘R is Reload Page while a web tab has the focus.
     private var isReloadKey: Bool {
@@ -180,7 +180,7 @@ struct PaneTabBar: View {
                             case .initial, .active, .ending: isDragSource = true
                             default: isDragSource = false
                             }
-                            model.tabDragWindowID = isDragSource ? window.id : nil
+                            model.tabDrag = isDragSource ? TabDrag(window: window.id, tab: session.draggedItemIDs(for: ArchipelCore.Tab.ID.self).first) : nil
                         }
                         // reorderContainer only handles this pane's tabs. This picks up tabs
                         // dragged in from other panes.
@@ -188,7 +188,7 @@ struct PaneTabBar: View {
                             let foreign = items.map(\.id).filter { id in !pane.tabs.contains { $0.id == id } }
                             // Taking the last tab of a pane removes that pane and its row, whose
                             // drag session then never reports its end. The drag is over here.
-                            model.tabDragWindowID = nil
+                            model.tabDrag = nil
                             move(foreign, to: session.reorderDestination(for: ArchipelCore.Tab.self)?.position ?? .end)
                         }
                         // One tick per slot the insertion point passes through, never while it stays put.
@@ -282,7 +282,7 @@ struct PaneTabBar: View {
         .renameAlert($renaming)
         // The same flag for a source row that goes away by any other way mid-drag.
         .onDisappear {
-            if isDragSource { model.tabDragWindowID = nil }
+            if isDragSource { model.tabDrag = nil }
         }
     }
 

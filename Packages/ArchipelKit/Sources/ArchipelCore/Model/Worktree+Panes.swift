@@ -206,12 +206,24 @@ extension Worktree {
     }
 
     mutating func splitTab(id: Tab.ID) -> Pane.ID? {
-        guard let (p, _) = tabLocation(id: id), panes[p].tabs.count > 1 else { return nil }
-        let sourceID = panes[p].id
-        guard let tab = removeTab(id: id), let source = paneIndex(id: sourceID) else { return nil }
+        guard let (p, _) = tabLocation(id: id) else { return nil }
+        return splitTab(id: id, beside: panes[p].id, on: .right)
+    }
+
+    mutating func splitTab(id: Tab.ID, beside paneID: Pane.ID, on side: PaneSide) -> Pane.ID? {
+        guard splittingMovesTab(id: id, beside: paneID, on: side),
+              let tab = removeTab(id: id), let neighbor = paneIndex(id: paneID) else { return nil }
         let pane = Pane(tabs: [tab], selectedTabID: tab.id)
-        panes.insert(pane, at: source + 1)
+        panes.insert(pane, at: side == .left ? neighbor : neighbor + 1)
         focusedPaneID = pane.id
         return pane.id
+    }
+
+    /// False when the panes would look the same afterwards: a pane's only tab put next to its own
+    /// pane, or on the side of a neighbor where it already is.
+    func splittingMovesTab(id: Tab.ID, beside paneID: Pane.ID, on side: PaneSide) -> Bool {
+        guard let (source, _) = tabLocation(id: id), let neighbor = paneIndex(id: paneID) else { return false }
+        guard panes[source].tabs.count == 1 else { return true }
+        return source != neighbor && source != (side == .left ? neighbor - 1 : neighbor + 1)
     }
 }

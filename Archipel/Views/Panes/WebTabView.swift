@@ -54,9 +54,7 @@ private struct WebTabContent: View {
                     if isAnnounced { model.webPages.reload(tabID) }
                 }
         } else {
-            WebView(page)
-                .webViewBackForwardNavigationGestures(.enabled)
-                .findNavigator(isPresented: Binding { model.webPages.isFinding(in: tabID) } set: { model.webPages.setFinding($0, in: tabID) })
+            WebPageHost(page: page, tabID: tabID)
         }
     }
 
@@ -91,6 +89,48 @@ private struct WebTabContent: View {
 
     private func name(of machine: Machine.ID) -> String {
         model.remoteMachines.machine(machine)?.name ?? String(localized: "The machine")
+    }
+}
+
+/// The page itself. When the tab moves to another pane, that pane is drawn while the old one still
+/// has the page, so it stays empty for the moment until the page is free.
+private struct WebPageHost: View {
+    @Environment(AppModel.self) private var model
+    let page: WebPage
+    let tabID: ArchipelCore.Tab.ID
+    @State private var id = UUID()
+
+    var body: some View {
+        if model.webPages.isHosted(tabID, elsewhereThan: id) {
+            Color.clear
+        } else {
+            WebView(page)
+                .webViewBackForwardNavigationGestures(.enabled)
+                .findNavigator(isPresented: Binding { model.webPages.isFinding(in: tabID) } set: { model.webPages.setFinding($0, in: tabID) })
+                .background { WebPageHold(store: model.webPages, tabID: tabID, host: id) }
+        }
+    }
+}
+
+/// Marks the page as taken for as long as the web view next to it exists. onAppear and onDisappear
+/// don't match that: in a pane that closes, the web view is still there after onDisappear.
+private struct WebPageHold: NSViewRepresentable {
+    let store: WebPageStore
+    let tabID: ArchipelCore.Tab.ID
+    let host: UUID
+
+    func makeCoordinator() -> WebPageHold { self }
+
+    func makeNSView(context: Context) -> NSView {
+        store.host(tabID, in: host)
+        return NSView()
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: WebPageHold) {
+        // The web view goes in the same pass, maybe after this one.
+        DispatchQueue.main.async { coordinator.store.release(coordinator.tabID, from: coordinator.host) }
     }
 }
 

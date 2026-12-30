@@ -8,7 +8,7 @@ import TerminalKit
 import UISupport
 
 /// The narrowest a pane gets when the divider next to it is dragged.
-private let minimumPaneWidth: CGFloat = 260
+let minimumPaneWidth: CGFloat = 260
 
 /// The content area of the selected worktree: its panes next to each other.
 struct WorktreeContentView: View {
@@ -337,6 +337,11 @@ private struct PaneView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .animation(reduceMotion ? nil : Motion.hover, value: isDimmed)
+        }
+        // Above the veil, or the highlight would be paler over a pane without the focus.
+        .overlay {
+            PaneDropLayer(worktree: worktree, pane: pane)
+                .padding(.top, PaneTabBar.height)
         }
         // A dark terminal in a light window needs light text and dark glass in its tab row, and
         // the other way round. Always set, so a change of tab never changes the view's identity.

@@ -49,6 +49,9 @@ final class WebPageStore {
     }
 
     private var pages: [Tab.ID: Entry] = [:]
+    /// The view each page on screen is in, by an id the view makes up. WebKit crashes when a second
+    /// view takes a page the first one still has.
+    private var hosts: [Tab.ID: UUID] = [:]
     /// The machine a port of this Mac leads to, if it does.
     @ObservationIgnored var machineBehind: (_ port: Int) -> Machine.ID? = { _ in nil }
     /// Opens a link that asks for a window of its own, given as an address the tab could have.
@@ -85,6 +88,14 @@ final class WebPageStore {
         let page = WebPage(configuration: configuration, navigationDecider: decider, dialogPresenter: dialogs)
         pages[tab] = Entry(url: url, page: page, dialogs: dialogs, server: server)
         load(tab, isReload: false)
+    }
+
+    func isHosted(_ tab: Tab.ID, elsewhereThan host: UUID) -> Bool { hosts[tab].map { $0 != host } ?? false }
+
+    func host(_ tab: Tab.ID, in host: UUID) { hosts[tab] = host }
+
+    func release(_ tab: Tab.ID, from host: UUID) {
+        if hosts[tab] == host { hosts[tab] = nil }
     }
 
     /// Reloads the page, or tries its address again when it never got anywhere: WebKit has nothing
