@@ -184,6 +184,53 @@ struct Glob: Sendable {
     }
 }
 
+/// What Grep takes as a filter: several patterns with commas or spaces between them, as Claude writes them
+/// for its own Grep. One with `!` in front leaves files out.
+struct GlobList: Sendable {
+    private var wanted: [Glob] = []
+    private var unwanted: [Glob] = []
+
+    /// Nil when it stands for more patterns than anyone would write.
+    init?(_ text: String) {
+        var patterns = Self.split(text)
+        // A name can have a space or a comma in it, too.
+        if patterns.count > 1, !text.contains("!") { patterns.append(text) }
+        guard patterns.count <= 200 else { return nil }
+        for pattern in patterns {
+            guard let glob = Glob(Self.withoutLoneBraces(pattern)) else { return nil }
+            if pattern.hasPrefix("!") { unwanted.append(glob) } else { wanted.append(glob) }
+        }
+    }
+
+    func matches(_ path: String) -> Bool {
+        (wanted.isEmpty || wanted.contains { $0.matches(path) }) && unwanted.allSatisfy { $0.matches(path) }
+    }
+
+    private static func split(_ text: String) -> [String] {
+        var parts = [""]
+        var depth = 0
+        for character in text {
+            switch character {
+            case "{": depth += 1
+            case "}": depth = max(depth - 1, 0)
+            case ",", " ":
+                if depth == 0 {
+                    parts.append("")
+                    continue
+                }
+            default: break
+            }
+            parts[parts.count - 1].append(character)
+        }
+        return parts.filter { !$0.isEmpty }
+    }
+
+    /// `*.{ts}` is meant as `*.ts`, while `Glob` takes such braces for a part of the name.
+    private static func withoutLoneBraces(_ pattern: String) -> String {
+        pattern.replacing(/\{([^{},]*)\}/) { $0.output.1 }
+    }
+}
+
 /// The languages Claude names in Grep's `type`, as ripgrep defines them.
 enum FileType {
     static let globs: [String: String] = [

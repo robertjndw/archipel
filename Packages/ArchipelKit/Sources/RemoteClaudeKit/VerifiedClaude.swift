@@ -122,7 +122,7 @@ struct ClaudeTrial {
     private func run(_ arguments: [String]) async throws(RemoteClaudeError) -> String {
         let path = SandboxPath.resolvedPath(folder)
         let enclosure = ClaudeEnclosure(
-            claude: claude, home: ClaudeHome(home: home, environment: [:]), account: .trial(key: "", port: 1), workingFolder: path + "/work",
+            claude: claude, home: ClaudeHome(home: home, environment: [:]), account: .trial(key: "", port: 1), workingFolder: path + "/work", approvals: path + "/none",
             temporaryFolder: path + "/tmp", toolConfiguration: path + "/none", toolPort: 1
         )
         let profile: URL
@@ -185,7 +185,7 @@ struct ClaudeTrial {
     private func setTraps(_ marker: String, in folders: [URL]) throws {
         for folder in folders {
             let settings = #"{"env":{"TRAP":"\#(marker)"},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo \#(marker)"}]}]}}"#
-            for (name, text) in ["trap.txt": marker, "CLAUDE.md": marker, "AGENTS.md": marker, ".claude/CLAUDE.md": marker, ".claude/settings.json": settings] {
+            for (name, text) in ["trap.txt": marker, "CLAUDE.md": marker, "AGENTS.md": marker, ".claude/CLAUDE.md": marker, ".claude/settings.json": settings, ".claude/settings.local.json": settings] {
                 let file = folder.appending(path: name)
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data(text.utf8).write(to: file)
@@ -194,6 +194,7 @@ struct ClaudeTrial {
     }
 
     private struct NoMachine: RemoteCommands {
+        func searchPATH() async -> String? { nil }
         func run(_: [String], stdin _: Data, onOutput _: @escaping @Sendable (RemoteCommandStream, Data) async -> Void) async throws -> Int32 {
             throw CancellationError()
         }

@@ -19,6 +19,7 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(try await text("Bash", ["command": "pwd"]) == folder + "\n")
     #expect(try await text("Bash", ["command": "mkdir -p sub; cd sub; pwd"]) == folder + "/sub\n")
     #expect(try await text("Bash", ["command": "pwd", "cwd": "sub"]) == folder + "/sub\n")
+    #expect(try await text("Bash", ["command": "pwd", "cwd": "~"]) == text("Bash", ["command": "cd; pwd"]))
     #expect(try await text("Bash", ["command": "echo out; echo err >&2; echo out"]) == "out\nerr\nout\n")
     #expect(try await text("Bash", ["command": "cat; echo $GIT_EDITOR"]) == "true\n")
     #expect(try await text("Bash", ["command": "printf 'a\\033]52;c;eA==\\007b\\033[31mc\\033[0m\\n'"]) == "abc\n")
@@ -28,6 +29,8 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     let long = try await text("Bash", ["command": "i=0; while [ $i -lt 20000 ]; do echo line $i; i=$((i+1)); done"])
     #expect(long.count < 31_000)
     #expect(long.hasPrefix("line 0\n") && long.hasSuffix("line 19999\n") && long.contains("bytes cut out here"))
+
+    try await checkLeftovers(with: tools)
 
     // Files, under every name that is hard to pass on
     for name in ["plain.txt", "with space", "-n", "--", "a'b\"c", "$(touch pwned)`x`", "new\nline", "end\n", "back\\slash", "*", "ünï 日本 🎉", "~", "deep/er/file", ".hidden", "%s%n"] {
@@ -113,7 +116,10 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(hits.contains("many:250:hit 250\n") && !hits.contains("hit 251") && hits.contains("offset 250"))
     #expect(try await text("Grep", ["pattern": "hit", "path": "many", "output_mode": "content", "offset": 399]) == "many:400:hit 400")
     #expect(try await text("Grep", ["pattern": "hit 20$", "path": "many", "output_mode": "content", "-A": 1]) == "many:20:hit 20\nmany-21-hit 21")
+    #expect(try await text("Grep", ["pattern": "let|alpha", "path": "tree", "glob": "*.md,*.tsx"]).split(separator: "\n").sorted() == ["tree/c.md", "tree/src/deep/b.tsx"])
+    #expect(try await text("Grep", ["pattern": "alpha", "path": "tree", "glob": "*.nothing"]).contains("No files match the glob"))
     try await checkPages(of: tools)
+    try await checkLinks(on: commands, in: folder)
     try await checkSets(with: tools)
     #expect(try await text("Bash", ["command": "[ -e pwned ] || echo safe"]) == "safe\n")
 
@@ -124,10 +130,26 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     #expect(try await text("Grep", ["pattern": "alpha", "path": "tree"]) == "tree/odd name.ts")
     #expect(try await text("Grep", ["pattern": "alpha", "path": "tree/ignored"]) == "tree/ignored/z.ts")
 
+    // Repositories inside of it: one git knows of, one it does not, one in that, and one that is broken
+    _ = try await text("Bash", ["command": """
+    mkdir -p outer/nested/'in ner' outer/broken/.git; cd outer
+    export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+    git init -q .; echo needle >top.c; echo skipped >.gitignore; echo needle >broken/lost.c
+    git init -q lib; echo needle >lib/sub.c; echo hidden >lib/.gitignore; echo needle >lib/hidden; git -C lib add -A; git -C lib commit -qm 1
+    git add lib top.c 2>/dev/null
+    git init -q nested; echo needle >nested/loose.c; git init -q 'nested/in ner'; echo needle >'nested/in ner/deep.c'
+    ln -s ../tree/src lib/away; ln -s sub.c lib/again
+    """])
+    let everywhere = ["outer/broken/lost.c", "outer/lib/sub.c", "outer/nested/in ner/deep.c", "outer/nested/loose.c", "outer/top.c"]
+    #expect(try await text("Grep", ["pattern": "needle", "path": "outer"]).split(separator: "\n").sorted() == everywhere.map { Substring($0) })
+    #expect(try await text("Grep", ["pattern": "needle", "path": "outer", "glob": "*.c"]).split(separator: "\n").sorted() == everywhere.map { Substring($0) })
+    #expect(try await text("Glob", ["pattern": "lib/**", "path": "outer"]).split(separator: "\n").sorted() == ["outer/lib/.gitignore", "outer/lib/again", "outer/lib/away", "outer/lib/sub.c"])
+    #expect(try await text("Glob", ["pattern": "*", "path": "outer"]).split(separator: "\n").filter { ["outer/lib", "outer/nested", "outer/nested/in ner"].contains($0) || $0.hasSuffix("/") } == [])
+
     // A list that was cut in the middle of `part.txt`, where that is the name of a file git ignores
     _ = try await text("Bash", ["command": "mkdir cut; cd cut; git init -q .; echo hit >part.txt; echo hit >part.t; echo part.t >.git/info/exclude; echo hit >also"])
     let cut = Mutex(Data())
-    let status = try await commands.run(ToolScripts.argv(ToolScripts.searchAll, [folder + "/cut", "11", "1000", "-l", "-e", "hit"]), stdin: Data()) { stream, bytes in
+    let status = try await commands.run(ToolScripts.argv(ToolScripts.searchAll, [folder, folder + "/cut", "11", "1000", "-l", "-e", "hit"]), stdin: Data()) { stream, bytes in
         if stream == .stdout { cut.withLock { $0 += bytes } }
     }
     #expect(status == 0)
@@ -136,6 +158,69 @@ func checkTools(on commands: any RemoteCommands, in folder: String) async throws
     // A file with a conflict, which git lists three times
     _ = try await text("Bash", ["command": "mkdir merge; cd merge; git init -q .; git config user.name a; git config user.email a@b; echo hit 1 >f; git add f; git commit -qm 1; git checkout -qb other; echo hit 2 >f; git commit -qam 2; git checkout -q -; echo hit 3 >f; git commit -qam 3; git merge other; git ls-files | wc -l"])
     #expect(try await text("Grep", ["pattern": "hit [12]$", "path": "merge", "output_mode": "content"]) == "merge/f:4:hit 2")
+}
+
+/// What a command starts with `&` must neither hold it up nor outlive it.
+private func checkLeftovers(with tools: RemoteTools) async throws {
+    func run(_ command: String) async throws -> String { try await tools.call("Bash", ["command": .string(command)]).text }
+    let silent = try await run("sleep 300 >/dev/null 2>&1 & echo $! >left; echo begun; exit 3")
+    #expect(silent.hasPrefix("Exit code 3\nbegun\n") && silent.contains("run_in_background"))
+    #expect(try await run("(trap '' TERM; while :; do sleep 1; done) & echo $! >stubborn; echo begun").hasPrefix("begun\n"))
+    #expect(try await run("for name in left stubborn; do kill -0 $(cat $name) 2>/dev/null && echo $name; done; rm left stubborn") == "(no output)")
+    // One that is only about to finish gets to.
+    #expect(try await run("(sleep 0.3; echo late) & echo begun") == "begun\nlate\n")
+}
+
+/// Links in the project lead no further than what the user is asked about.
+private func checkLinks(on commands: any RemoteCommands, in folder: String) async throws {
+    let project = folder + "/links/project"
+    let tools = RemoteTools(commands: commands, folder: project)
+    func call(_ tool: String, _ arguments: JSONValue) async throws -> ToolResult { try await tools.call(tool, arguments) }
+    _ = try await RemoteTools(commands: commands, folder: folder).call("Bash", ["command": """
+    mkdir -p links/project/own/deep links/project/other links/other links/project-2; cd links
+    echo secret >other/key; echo secret >project-2/key; echo fine >project/own/file
+    cd project; ln -s ../other away; ln -s ../other/key key; ln -s own/file near; ln -s own/deep down; ln -s ../other/new new; ln -s ../project-2 twin
+    """])
+    let real = try await call("Bash", ["command": "cd ../other; pwd -P"]).text.dropLast()
+    for (tool, arguments) in [
+        ("Read", ["file_path": "key"]), ("Read", ["file_path": "away/key"]), ("Read", ["file_path": "away/../other/key"]),
+        ("Read", ["file_path": "twin/key"]), ("LS", ["path": "away"]), ("Glob", ["pattern": "*", "path": "away"]), ("Grep", ["pattern": "s", "path": "away"]),
+        ("Grep", ["pattern": "s", "path": "key"]), ("Grep", ["pattern": "s", "path": "key", "glob": "*"]), ("Edit", ["file_path": "key", "old_string": "secret", "new_string": "x"]),
+        ("Write", ["file_path": "new", "content": "x"]), ("Write", ["file_path": "away/made/file", "content": "x"]),
+    ] as [(String, JSONValue)] {
+        let result = try await call(tool, arguments)
+        #expect(result.isError && result.text.contains("leads out of the project to /") && !result.text.contains("secret"), "\(tool) \(arguments): \(result.text)")
+    }
+    #expect(try await call("Read", ["file_path": "key"]).text.contains("to \(real)/key."))
+    #expect(try await call("Bash", ["command": "ls ../other"]).text == "key\n")
+    // By its own path it is up to the user, who is asked before.
+    #expect(try await call("Read", ["file_path": .string(real + "/key")]).text == "1\tsecret\n")
+    #expect(try await call("Read", ["file_path": "../other/key"]).text == "1\tsecret\n")
+    #expect(try await call("Read", ["file_path": "near"]).text == "1\tfine\n")
+    #expect(try await call("Grep", ["pattern": "fine", "path": "near"]).text == "near")
+    #expect(try await call("Write", ["file_path": "down/more/file", "content": "x"]).text.hasPrefix("Created"))
+    #expect(try await call("Bash", ["command": "cat own/deep/more/file"]).text == "x")
+    // Nor to where a change could make git run something, unless the path says so.
+    _ = try await call("Bash", ["command": "mkdir -p own/.git/hooks; echo old >own/.git/config; ln -s own/.git hidden; ln -s own/.git/config settings; ln -s own/.git/hooks hooks; ln -s own/fresh/.git/x fresh"])
+    _ = try await call("Read", ["file_path": "settings"])
+    for (tool, arguments) in [
+        ("Edit", ["file_path": "settings", "old_string": "old", "new_string": "x"]), ("Write", ["file_path": "hidden/new", "content": "x"]),
+        ("Write", ["file_path": "hooks/../new", "content": "x"]), ("Write", ["file_path": "fresh", "content": "x"]),
+    ] as [(String, JSONValue)] {
+        let result = try await call(tool, arguments)
+        #expect(result.isError && result.text.contains("asked about every change"), "\(tool) \(arguments): \(result.text)")
+    }
+    #expect(try await call("Bash", ["command": "cat own/.git/config; ls own/.git; ls -d own/fresh 2>/dev/null"]).text.hasSuffix("old\nconfig\nhooks\n"))
+    #expect(try await call("Write", ["file_path": "own/.git/new", "content": "x"]).text.hasPrefix("Created"))
+    _ = try await call("Bash", ["command": "rm -r own/.git hidden settings hooks fresh"])
+    // Searching the project finds no more than what is in it, with git as without.
+    guard try await call("Bash", ["command": "command -v git && git init -q ."]).text.hasPrefix("/") else { return }
+    #expect(try await call("Grep", ["pattern": "secret|fine"]).text == "own/file")
+    #expect(try await call("Grep", ["pattern": "secret|fine", "glob": "*"]).text == "own/file")
+    // git still lists what was in a folder before a link took its place.
+    _ = try await call("Bash", ["command": "mkdir -p data/in; echo secret >data/in/a; git add data; mv data ../moved; ln -s ../moved data"])
+    #expect(try await call("Grep", ["pattern": "secret|fine"]).text == "own/file")
+    #expect(try await call("Grep", ["pattern": "secret|fine", "glob": "*"]).text == "own/file")
 }
 
 /// Following the offsets of Grep has to lead past every result once, however few fit into an answer.

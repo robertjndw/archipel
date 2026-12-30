@@ -33,6 +33,9 @@ public final class RemoteToolServer: Sendable {
     /// which would be in Claude's arguments then, and tells nothing.
     static let readyPath = "/ready"
     static let readyLimit = Duration.seconds(10)
+    /// Says which calls need no question, see `ToolApprovals`. Without a token for the same reason. A
+    /// stranger learns nothing but what the user is asked about.
+    static let approvalPath = "/approval"
 
     /// Where the server is. The token is what keeps other programs on this Mac, and pages in a
     /// browser, from running commands on the machine.
@@ -46,16 +49,21 @@ public final class RemoteToolServer: Sendable {
     private let token: String
     private let server: LoopbackServer
 
-    public convenience init(project: RemoteClaudeProject, commands: any RemoteCommands) {
-        self.init(project: project, commands: commands, limits: .init())
+    /// The ids of the commands Claude has running in the background, with every change. For one reader.
+    public var backgroundCommands: AsyncStream<[String]> { tools.backgroundCommands }
+
+    /// `supportFolder` is the one the session is started with. What the user allowed for good is kept there.
+    public convenience init(project: RemoteClaudeProject, commands: any RemoteCommands, supportFolder: URL) {
+        self.init(project: project, commands: commands, supportFolder: supportFolder, limits: .init())
     }
 
     /// `delay` holds up the first answer, for tests.
-    init(project: RemoteClaudeProject, commands: any RemoteCommands, limits: LoopbackServer.Limits, delay: Duration = .zero) {
+    init(project: RemoteClaudeProject, commands: any RemoteCommands, supportFolder: URL? = nil, limits: LoopbackServer.Limits = .init(), delay: Duration = .zero) {
         var generator = SystemRandomNumberGenerator()
         let token = (0..<4).map { _ in String(format: "%016llx", generator.next() as UInt64) }.joined()
         let tools = RemoteTools(commands: commands, folder: project.folder.absolutePath)
         let session = MCPSession(tools: tools, machine: ToolText.line(project.machineName, limit: 60), folder: ToolText.line(project.folder.absolutePath, limit: 500), delay: delay)
+        let approvals = ToolApprovals(tools: tools, file: supportFolder.map { RemoteClaudeLaunch.approvalsFile(in: RemoteClaudeLaunch.workingFolder(for: project.folder, in: $0)) })
         self.project = project
         self.tools = tools
         self.token = token
@@ -66,6 +74,7 @@ public final class RemoteToolServer: Sendable {
                 await session.waitUntilListed(atMost: Self.readyLimit)
                 return .json(Data("{}".utf8))
             }
+            if head.target == Self.approvalPath { return .json(approvals.answer(body)) }
             return await session.answer(body, stream)
         }
     }
@@ -84,7 +93,7 @@ public final class RemoteToolServer: Sendable {
     private static func verdict(on head: HTTPHead, port: UInt16, token: String) -> LoopbackServer.Verdict {
         // A page that has its own name point to this Mac sends that name, and every page its origin.
         guard head.headers["host"] == "127.0.0.1:\(port)", head.headers["origin"] == nil else { return .refused(HTTPReply(status: 403)) }
-        if head.target == readyPath, head.method == "POST" { return .anyone }
+        if [readyPath, approvalPath].contains(head.target), head.method == "POST" { return .anyone }
         guard isSame(head.headers["authorization"] ?? "", "Bearer " + token) else { return .refused(HTTPReply(status: 401)) }
         guard head.target == path else { return .refused(HTTPReply(status: 404)) }
         // GET would open a stream for messages from the server, which has none to send.

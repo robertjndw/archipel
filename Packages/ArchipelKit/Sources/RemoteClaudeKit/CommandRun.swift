@@ -13,7 +13,7 @@ final class CommandRun: Sendable {
     private let state = Mutex(State())
 
     func run(_ command: String, in folder: String, with commands: any RemoteCommands) async throws {
-        let status = try await commands.run(ToolScripts.argv(ToolScripts.command, [folder]), stdin: Data(command.utf8)) { [self] _, bytes in
+        let status = try await commands.run(ToolScripts.argv(ToolScripts.command, [folder, commands.searchPATH() ?? ""]), stdin: Data(command.utf8)) { [self] _, bytes in
             state.withLock { $0.output.append(bytes) }
         }
         try Task.checkCancellation()
@@ -66,9 +66,18 @@ final class BackgroundCommands: Sendable {
 
     private let commands: any RemoteCommands
     private let state = Mutex(State())
+    /// The ids of those that run, with every change. Only the latest is kept for a reader that is late.
+    let running: AsyncStream<[String]>
+    private let changes: AsyncStream<[String]>.Continuation
 
     init(_ commands: any RemoteCommands) {
         self.commands = commands
+        (running, changes) = AsyncStream.makeStream(of: [String].self, bufferingPolicy: .bufferingNewest(1))
+    }
+
+    /// While the state is locked, so that the lists come in order.
+    private func report(_ state: State) {
+        changes.yield(state.entries.filter { !$0.value.run.isFinished }.keys.sorted())
     }
 
     func start(_ command: String, in folder: String) throws(ToolFailure) -> String {
@@ -79,8 +88,11 @@ final class BackgroundCommands: Sendable {
             state.started += 1
             let id = "bash_\(state.started)"
             let run = CommandRun()
-            let task = Task { [commands] () -> String? in
-                defer { run.finish() }
+            let task = Task { [weak self, commands] () -> String? in
+                defer {
+                    run.finish()
+                    self?.state.withLock { self?.report($0) }
+                }
                 do {
                     try await run.run(command, in: folder, with: commands)
                     return nil
@@ -91,6 +103,7 @@ final class BackgroundCommands: Sendable {
                 }
             }
             state.entries[id] = Entry(run: run, task: task)
+            report(state)
             return id
         }
     }
@@ -124,6 +137,7 @@ final class BackgroundCommands: Sendable {
             return state.entries.values
         }
         for entry in entries { entry.task.cancel() }
+        changes.finish()
     }
 
     private func entry(_ arguments: ToolArguments) throws(ToolFailure) -> Entry {

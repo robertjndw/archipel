@@ -30,6 +30,8 @@ struct RemoteSessionState {
     var shell = RemoteShellUse()
     /// Set when Claude runs on this Mac. It ends with its terminal, unlike everything else here.
     var claude: (server: RemoteToolServer, launch: RemoteClaudeLaunch)?
+    /// What that Claude has running on the machine. It doesn't list these itself.
+    var claudeTasks: [BackgroundTask] = []
 }
 
 /// A look at which agents a machine has.
@@ -524,7 +526,12 @@ extension AppModel {
         guard let ready, !Task.isCancelled, let terminalApp, let session = workspace.session(id: id) else { return }
         apply(.launched, to: id)
         let project = RemoteClaudeProject(machineName: machine.name, system: ready.summary, folder: place)
-        let server = RemoteToolServer(project: project, commands: MachineCommands { [remoteMachines] in remoteMachines.connections[machine.id]?.remote })
+        let server = RemoteToolServer(
+            project: project, commands: MachineCommands(machine: machine.id) { [remoteMachines] in remoteMachines.connections[machine.id]?.remote },
+            supportFolder: Self.remoteClaudeFolder
+        )
+        // Has it looked up by the time of the first command.
+        _ = await RemoteCommandRunners.searchPATH(on: machine.id, waiting: false)
         do {
             let path = await loginPATH.value
             let exported = await LoginEnvironment.exported.value ?? [:]
@@ -548,6 +555,12 @@ extension AppModel {
                 environment: LoginEnvironment.resolvedEnvironment(exported: exported).merging(["TERM": "xterm-ghostty", "TERM_PROGRAM": "ghostty"]) { $1 }
             ))
             remoteSessions[id]?.claude = (server, started)
+            remoteSessions[id]?.reports = Task { [weak self] in
+                for await commands in server.backgroundCommands {
+                    guard !Task.isCancelled else { return }
+                    self?.noteClaudeCommands(commands, of: id)
+                }
+            }
             // Remote for the terminal as well: what Claude shows can come from the machine.
             let terminal = try terminalApp.makeSession(.init(
                 workingDirectory: started.workingFolder,
@@ -569,6 +582,16 @@ extension AppModel {
             dropRemote(id)
             failRemotely(id, error.localizedDescription)
         }
+    }
+
+    /// Standing, so that they hold no result back: Claude isn't told when one ends, so no turn follows
+    /// that would have another.
+    private func noteClaudeCommands(_ commands: [String], of id: Session.ID) {
+        let tasks = commands.map { BackgroundTask(id: $0, kind: .standing) }
+        remoteSessions[id]?.claudeTasks = tasks
+        // Claude has no tool that would start a task of its own.
+        apply(.backgroundTasksChanged(tasks), to: id)
+        lookSoon(afterReportOf: id)
     }
 
     // MARK: Status
@@ -744,8 +767,11 @@ extension AppModel {
 
 /// The machine as the tools of a Claude on this Mac see it.
 nonisolated private struct MachineCommands: RemoteCommands {
+    let machine: Machine.ID
     /// Asked for every command: another address in Settings replaces the connection.
     let current: @MainActor @Sendable () -> RemoteMachine?
+
+    func searchPATH() async -> String? { await RemoteCommandRunners.searchPATH(on: machine, waiting: true) }
 
     @concurrent
     func run(

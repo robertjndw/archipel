@@ -90,6 +90,10 @@ does not, so a session with one running keeps showing progress. Any other comman
 `go run .`, counts once its port has stayed open for a minute, unless its name says that it
 is a test, a check or a training job.
 
+When Claude runs on this Mac and works on another machine, it isn't told when a background
+command there ends, so no other turn follows and the result is shown right away. The
+session still counts the command, and closing it asks first.
+
 A turn you stop yourself has no result, so it is not announced. Codex and Claude write to
 their transcript when that happens, and Archipel reads it when you press Esc or Control-C
 and when the terminal's title or progress changes. The transcript of a session on another

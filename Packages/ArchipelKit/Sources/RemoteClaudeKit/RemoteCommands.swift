@@ -12,4 +12,7 @@ public protocol RemoteCommands: Sendable {
     func run(
         _ argv: [String], stdin: Data, onOutput: @escaping @Sendable (RemoteCommandStream, Data) async -> Void
     ) async throws -> Int32
+
+    /// The PATH the user's terminals have on the machine, if that is known. May wait for the answer.
+    func searchPATH() async -> String?
 }

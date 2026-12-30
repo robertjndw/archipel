@@ -24,6 +24,22 @@ struct TextTests {
         for path in no { #expect(!glob.matches(path), "\(path)") }
     }
 
+    @Test(arguments: [
+        ("*.ts,*.tsx", ["a.ts", "x/b.tsx"], ["a.js"]),
+        ("*.ts *.tsx", ["a.ts", "x/b.tsx"], ["a.js"]),
+        ("*.{ts,tsx}, *.js", ["a.ts", "b.tsx", "c.js"], ["d.c"]),
+        ("*.{ts}", ["a.ts"], ["a.{ts}", "a.js"]),
+        ("*.ts,!*.test.ts", ["a.ts"], ["a.test.ts", "a.js"]),
+        ("!*.ts", ["a.js"], ["a.ts"]),
+        ("odd name.ts", ["odd name.ts"], ["a.ts"]),
+        (" , ", ["a"], []),
+    ])
+    func `several file patterns in one filter`(text: String, yes: [String], no: [String]) throws {
+        let list = try #require(GlobList(text))
+        for path in yes { #expect(list.matches(path), "\(path)") }
+        for path in no { #expect(!list.matches(path), "\(path)") }
+    }
+
     @Test func `no pattern and no name takes long to match`() {
         let name = String(repeating: "a", count: 3000)
         let start = ContinuousClock.now

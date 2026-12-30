@@ -185,6 +185,23 @@ struct SessionActivityTests {
         #expect(!activity.showsProgress)
     }
 
+    /// Claude on this Mac sends an empty list, whatever its commands on the machine do.
+    @Test func whatOnlyTheAppKnowsToBeRunningOutlivesTheAgentsList() {
+        let commands = [BackgroundTask(id: "bash_1", kind: .standing)]
+        var activity = SessionActivity(status: .working)
+        activity.apply(.backgroundTasksChanged(commands), isBeingViewed: false)
+        #expect(activity.status == .working)
+        activity.apply(AgentEvent.turnFinished(message: "Started it", subagents: [], tasks: []).listing(commands), isBeingViewed: false)
+        #expect(activity.backgroundTasks == 1 && activity.hasWorkInFlight)
+        #expect(activity.unread && !activity.showsProgress)
+        activity.markViewed()
+        activity.apply(.backgroundTasksChanged([]), isBeingViewed: false)
+        #expect(!activity.hasWorkInFlight && !activity.unread)
+
+        #expect(AgentEvent.turnFinished(message: nil).listing(commands) == .turnFinished(message: nil))
+        #expect(AgentEvent.activity.listing(commands) == .activity)
+    }
+
     @Test func aQuestionShowsWhileWorkIsLeftRunning() {
         var activity = SessionActivity(status: .working)
         activity.apply(.turnFinished(message: nil, tasks: [BackgroundTask(id: "a", kind: .job)]), isBeingViewed: false)

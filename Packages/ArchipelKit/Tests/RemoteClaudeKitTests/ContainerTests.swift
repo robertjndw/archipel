@@ -21,10 +21,11 @@ struct ContainerTests {
             let output = try await runProcess(URL(filePath: Self.docker), arguments)
             try #require(output.status == 0, "\(arguments): \(String(decoding: output.stderr, as: UTF8.self))")
         }
-        try await docker("run", "-d", "--rm", "--name", name, image, "sleep", "600")
+        try await docker("run", "-d", "--rm", "--init", "--name", name, image, "sleep", "600")
         do {
             try await docker("exec", name, "sh", "-c", setup + "; mkdir -p '/work/my project'; adduser -D dev 2>/dev/null || useradd -m dev; chown dev '/work/my project'")
-            let commands = LocalCommands(prefix: [Self.docker, "exec", "-i", "-u", "dev", "-e", "SHELL=\(shell)", name], environment: ["HOME": NSHomeDirectory()])
+            // Docker starts a command in no group of its own, unlike the helper.
+            let commands = LocalCommands(prefix: [Self.docker, "exec", "-i", "-u", "dev", "-e", "SHELL=\(shell)", name, "setsid"], environment: ["HOME": NSHomeDirectory()])
             try await checkTools(on: commands, in: "/work/my project")
         } catch {
             try? await docker("rm", "-f", name)

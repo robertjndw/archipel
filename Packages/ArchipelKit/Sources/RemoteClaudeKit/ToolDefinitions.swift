@@ -6,7 +6,8 @@ enum RemoteTool: String, CaseIterable, Sendable {
     case bash = "Bash", read = "Read", edit = "Edit", write = "Write", glob = "Glob", grep = "Grep", list = "LS"
     case taskOutput = "TaskOutput", taskStop = "TaskStop"
 
-    /// Whether it changes nothing on the machine, and may run without asking the user.
+    /// Whether it changes nothing on the machine. In the project folder it then runs without a question,
+    /// see `ToolApprovals`.
     var isReadOnly: Bool {
         switch self {
         case .read, .glob, .grep, .list, .taskOutput: true
@@ -46,7 +47,7 @@ enum RemoteTool: String, CaseIterable, Sendable {
             return (
                 """
                 Runs a command on \(machine) and returns its output. Every command starts in the project folder in a new login shell: neither the working directory nor variables carry over, so use cwd or cd inside of the command. Nothing can be typed into it. Prefer Read, Edit, Write, Glob and Grep over cat, sed, find and grep.
-                Long output is cut in the middle. With run_in_background the command keeps running while you go on. You are not told when it ends; ask with TaskOutput. Commands end with this session or when the connection to the machine is lost.
+                Long output is cut in the middle. With run_in_background the command keeps running while you go on. You are not told when it ends; ask with TaskOutput. Those commands end with this session or when the connection to the machine is lost. Start servers that way and not with &: what a command leaves running with & is ended with it.
                 """,
                 [
                     "command": string("The command"),

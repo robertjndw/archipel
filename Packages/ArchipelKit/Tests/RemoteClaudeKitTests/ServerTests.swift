@@ -171,6 +171,16 @@ struct ServerTests {
         #expect(try await claude.receive(until: "\"id\":2").hasPrefix("HTTP/1.1 200 "))
     }
 
+    @Test func `Claude can ask which calls need no question`() async throws {
+        for (path, isApproved) in [("a", true), ("/etc/passwd", false)] {
+            let client = try RawClient(port: endpoint.port)
+            let body = try JSONEncoder().encode(["tool_name": "mcp__remote__Read", "tool_input": ["file_path": .string(path)]] as JSONValue)
+            client.send(Data(head(["Authorization": nil], target: "/approval", length: body.count).utf8) + body)
+            let reply = try await client.receive()
+            #expect(reply.hasPrefix("HTTP/1.1 200 ") && reply.contains(#""permissionDecision":"allow""#) == isApproved)
+        }
+    }
+
     @Test func `one connection serves many requests, and a call is answered as a stream`() async throws {
         let client = try RawClient(port: endpoint.port)
         let hello = try await post(["jsonrpc": "2.0", "id": 0, "method": "initialize", "params": ["protocolVersion": "2025-06-18"]], on: client, until: #""version":"1"}"#)

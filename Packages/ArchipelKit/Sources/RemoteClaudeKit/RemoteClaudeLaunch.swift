@@ -91,13 +91,13 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         let user = ClaudeArguments(request.userArguments)
         let support = URL(filePath: SandboxPath.resolvedPath(request.supportFolder), directoryHint: .isDirectory)
         let folder = support.appending(path: "sessions/\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
-        let project = request.project.folder
-        let working = Self.workingFolder(for: project, in: support)
+        let working = Self.workingFolder(for: request.project.folder, in: support)
+        let approvals = Self.approvalsFile(in: working)
         let temporary = folder.appending(path: "tmp", directoryHint: .isDirectory)
         let configuration = folder.appending(path: "tools.json")
 
         var enclosure = ClaudeEnclosure(
-            claude: binary, home: home, account: account, workingFolder: Self.path(working), temporaryFolder: Self.path(temporary),
+            claude: binary, home: home, account: account, workingFolder: Self.path(working), approvals: Self.path(approvals), temporaryFolder: Self.path(temporary),
             toolConfiguration: Self.path(configuration), toolPort: request.endpoint.port
         )
         if let hook = request.hook {
@@ -111,7 +111,7 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         let secrets = environment.filter { Self.proxyVariables.contains($0.key) && $0.value.contains("@") }
         var arguments = ["-i"] + environment.filter { secrets[$0.key] == nil }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         do {
-            for url in [working, temporary] + (home.sessionFolders + [home.conversations(of: Self.path(working))].compactMap(\.self)).map({ URL(filePath: $0, directoryHint: .isDirectory) }) {
+            for url in [working, approvals.deletingLastPathComponent(), temporary] + (home.sessionFolders + [home.conversations(of: Self.path(working))].compactMap(\.self)).map({ URL(filePath: $0, directoryHint: .isDirectory) }) {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
             try Self.write(JSONSerialization.data(withJSONObject: Self.toolConfiguration(request.endpoint), options: [.sortedKeys, .withoutEscapingSlashes]), to: configuration)
@@ -134,7 +134,8 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         // the prompt as well.
         arguments += ["--restricted", "--tools", "", "--strict-mcp-config"]
         arguments += ["--mcp-config", Self.path(configuration)]
-        arguments += ["--allowedTools", RemoteTool.allCases.filter(\.isReadOnly).map(\.fullName).joined(separator: ",")]
+        // All that is fine whatever its arguments. For the rest `ToolApprovals` looks at the paths.
+        arguments += ["--allowedTools", RemoteTool.taskOutput.fullName]
         arguments += ["--settings", Self.settings(hook: enclosure.hook?.program, toolPort: request.endpoint.port)]
         arguments += ["--append-system-prompt", ClaudePrompt.text(for: request.project)]
         // Without it Claude may start in a mode that decides by itself what needs a question.
@@ -164,6 +165,9 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
         let digest = SHA256.hash(data: Data(project.absolutePath.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         return supportFolder.appending(path: "\(project.machine.uuidString.lowercased())/\(digest)", directoryHint: .isDirectory)
     }
+
+    /// The only file in there, and Claude's name for it.
+    static func approvalsFile(in workingFolder: URL) -> URL { workingFolder.appending(path: ".claude/settings.local.json") }
 
     /// Which of the arguments the user has set, in one or several sets, a launch would leave out. Each
     /// once and without its value.
@@ -293,6 +297,8 @@ public struct RemoteClaudeLaunch: Sendable, Equatable {
             for event in hookEvents { hooks[event] = [["hooks": [handler]]] }
         }
         hooks["UserPromptSubmit", default: []].append(["hooks": [ready]])
+        let approval: [String: Any] = ["type": "http", "url": "http://127.0.0.1:\(toolPort)\(RemoteToolServer.approvalPath)", "timeout": 15]
+        hooks["PreToolUse", default: []].append(["matcher": "mcp__\(RemoteToolServer.name)__.*", "hooks": [approval]])
         settings["hooks"] = hooks
         let data = try! JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
         return String(decoding: data, as: UTF8.self)

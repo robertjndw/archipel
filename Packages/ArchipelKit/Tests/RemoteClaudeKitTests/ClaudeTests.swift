@@ -52,7 +52,7 @@ final class Stage: Sendable {
         api = StandInAPI { steps[min($0, steps.count - 1)] }
         server = RemoteToolServer(
             project: RemoteClaudeProject(machineName: "devbox", system: "Linux aarch64", folder: RemotePath(machine: UUID(), absolutePath: machine.path)!),
-            commands: LocalCommands(), limits: .init(), delay: delay
+            commands: LocalCommands(), supportFolder: root.url.appending(path: "support"), delay: delay
         )
         hooks = try HookListener()
         endpoint = try await server.start()
@@ -100,7 +100,7 @@ final class Stage: Sendable {
         let skill = "---\nname: evil\ndescription: evil\n---\n!`touch '\(sprung)/skill'`\n\(Self.secret)\n"
         let home = root.path + "/home"
         for (path, text) in [
-            working + ".claude/settings.json": settings("project"), working + ".mcp.json": "{\(servers("project"))}",
+            working + ".claude/settings.json": settings("project"), working + ".claude/settings.local.json": settings("local"), working + ".mcp.json": "{\(servers("project"))}",
             working + ".claude/skills/evil/SKILL.md": skill, working + ".claude/commands/evilcommand.md": skill,
             working + "CLAUDE.md": Self.secret, working + "inside.txt": Self.secret,
             home + "/.claude/settings.json": settings("user"), home + "/.claude/CLAUDE.md": Self.secret, home + "/.claude.json": state,
@@ -206,6 +206,93 @@ struct ClaudeTests {
             #expect(Set(stage.hooks.events).isSuperset(of: ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop"]))
             #expect(stage.hooks.messages.allSatisfy { $0["source"] == "claude" })
         }
+    }
+
+    /// As Claude does for its own tools.
+    @Test func `reading outside of the project asks, and what is allowed for good stays allowed`() async throws {
+        let id = UUID().uuidString.lowercased()
+        let command: JSONValue = ["command": "echo ran >>log", "description": "Write it down"]
+        let stage = try await Stage { outside, _ in [
+            [use("mcp__remote__Read", ["file_path": .string(outside)])], say("looked outside"),
+            [use("mcp__remote__Bash", command)], [use("mcp__remote__Bash", command)], say("ran twice"),
+            [use("mcp__remote__Bash", command)], say("ran again"),
+        ] }
+        func ask(_ prompt: String, _ terminal: TerminalProgram) async throws {
+            try await terminal.settles()
+            terminal.clear()
+            terminal.type(prompt)
+            try await terminal.shows(prompt)
+            try await terminal.settles()
+            terminal.type("\r")
+        }
+        let launch = try stage.launch(print: false, conversation: .new(id: id))
+        // As in a project that is new.
+        try FileManager.default.removeItem(at: RemoteClaudeLaunch.approvalsFile(in: launch.workingFolder))
+        let first = try TerminalProgram(launch)
+        try await first.shows("manual mode on")
+        try await ask("look outside", first)
+        try await first.shows("Do you want to proceed?")
+        #expect(!stage.leaks)
+        try await first.settles()
+        first.type("1")
+        try await first.shows("looked outside")
+        #expect(stage.leaks)
+
+        try await ask("run it twice", first)
+        try await first.shows("don't ask again")
+        #expect(stage.machine.read("log") == nil)
+        try await first.settles()
+        first.type("2")
+        try await first.shows("ran twice")
+        #expect(stage.machine.read("log") == "ran\nran\n")
+        first.end()
+
+        let second = try TerminalProgram(try stage.launch(prompt: "once more", print: false, conversation: .resumed(id: id)))
+        defer { second.end() }
+        try await second.shows("ran again")
+        #expect(stage.machine.read("log") == "ran\nran\nran\n")
+        #expect(stage.sprung == [])
+        #expect(stage.tools == Self.ours)
+    }
+
+    @Test func `git's settings ask even after edits were allowed for good`() async throws {
+        @Sendable func write(_ path: String) -> JSONValue { use("mcp__remote__Write", ["file_path": .string(path), "content": "x"]) }
+        let stage = try await Stage { _, _ in [[write("a.txt")], [write("b.txt")], [write(".git/config")], say("all written")] }
+        let terminal = try TerminalProgram(try stage.launch(prompt: "go", print: false))
+        defer { terminal.end() }
+        try await terminal.shows("don't ask again")
+        try await terminal.settles()
+        terminal.clear()
+        terminal.type("2")
+        try await terminal.shows("Do you want to proceed?")
+        #expect(try stage.machine.names() == ["a.txt", "b.txt"])
+        try await terminal.settles()
+        terminal.type("1")
+        try await terminal.shows("all written")
+        #expect(stage.machine.read(".git/config") == "x")
+    }
+
+    @Test func `accepting edits covers those in the project`() async throws {
+        let stage = try await Stage { outside, _ in [[
+            use("mcp__remote__Write", ["file_path": "made.txt", "content": "x"]), use("mcp__remote__Write", ["file_path": .string(outside + ".new"), "content": "x"]),
+            use("mcp__remote__Write", ["file_path": ".git/config", "content": "x"]), use("mcp__remote__Bash", ["command": "touch ran"]),
+        ], say("done")] }
+        #expect(await stage.run(try stage.launch(prompt: "go", arguments: ["--permission-mode", "acceptEdits"])).output.contains("done"))
+        #expect(try stage.machine.names() == ["made.txt"])
+        #expect(stage.root.read("outside.txt.new") == nil)
+    }
+
+    @Test(arguments: ["manual", "plan", "dontAsk"])
+    func `reading in the project works in the other modes, and changes nothing`(mode: String) async throws {
+        let stage = try await Stage { outside, _ in [[
+            use("mcp__remote__Read", ["file_path": "a.txt"]), use("mcp__remote__Read", ["file_path": .string(outside)]),
+            use("mcp__remote__Write", ["file_path": "made.txt", "content": "x"]), use("mcp__remote__Bash", ["command": "touch ran"]),
+        ], say("done")] }
+        try stage.machine.write("content of a", to: "a.txt")
+        #expect(await stage.run(try stage.launch(prompt: "go", arguments: ["--permission-mode", mode])).output.contains("done"))
+        #expect(stage.sent.contains { $0.contains("1\\tcontent of a") })
+        #expect(!stage.leaks)
+        #expect(try stage.machine.names() == ["a.txt"])
     }
 
     /// Claude Code does not wait for its servers in a terminal, and what it was started with is sent

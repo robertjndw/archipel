@@ -93,8 +93,10 @@ struct ClaudeEnclosure: Sendable {
     var claude: String
     var home: ClaudeHome
     var account: ClaudeAccount
-    /// Empty, and only there because a program has to be somewhere.
+    /// Has nothing but the approvals in it, and is only there because a program has to be somewhere.
     var workingFolder: String
+    /// Where Claude notes what the user does not want to be asked again.
+    var approvals: String
     var temporaryFolder: String
     var toolConfiguration: String
     var toolPort: UInt16
@@ -126,6 +128,7 @@ struct ClaudeEnclosure: Sendable {
             .subpath(temporaryFolder), .literal("/dev/null"), .literal("/dev/tty"), .literal("/dev/dtracehelper"),
             // The conversations of this project, and no others.
             .subpath(conversations),
+            Self.file(approvals),
         ]
         rules.writable += home.sessionFolders.map { .subpath($0) }
         // Each file, its lock, and the copies that are renamed over it.
