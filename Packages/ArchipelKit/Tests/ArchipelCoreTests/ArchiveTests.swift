@@ -162,6 +162,24 @@ struct ArchiveTests {
         #expect(restored.archivedIslands.isEmpty)
     }
 
+    @Test func aRestoredIslandLeavesOutConversationsThatAreOpenAgain() {
+        var ws = Workspace()
+        let second = ws.addIsland(name: "second")
+        var held = a
+        held.agentSessionID = "held"
+        let project = makeProject("two", sessions: [held, b])
+        ws.addProject(project, to: second)
+        ws.archiveIsland(id: second, at: when)
+        var again = makeSession("again")
+        (again.agent, again.agentSessionID) = (held.agent, "held")
+        ws.addProject(makeProject("one", sessions: [again]), to: ws.islands[0].id)
+
+        let ok = ws.restoreArchivedIsland(id: second)
+        #expect(ok)
+        #expect(ws.allSessionIDs == [again.id, b.id])
+        #expect(invariantsHold(ws))
+    }
+
     @Test func aRestoredIslandIsClampedToTheSwitcher() throws {
         var ws = Workspace()
         ws.addIsland(name: "second")

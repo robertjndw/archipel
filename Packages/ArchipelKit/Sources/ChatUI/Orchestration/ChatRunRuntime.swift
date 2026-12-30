@@ -100,6 +100,10 @@ public final class ChatRunRuntime: RunRuntime {
         case .failed(let failure):
             await abandon(chat, in: id)
             if case .signInRequired = failure.reason { throw RunRuntimeError.signInRequired(failure.message) }
+            if case .couldNotRestore(let error) = failure.reason {
+                // The chat's own message goes with its buttons, which a run doesn't show.
+                throw StartError(message: String(localized: "The conversation couldn't be restored. \(error)"))
+            }
             throw StartError(message: failure.message)
         case .ended(let ending):
             await abandon(chat, in: id)

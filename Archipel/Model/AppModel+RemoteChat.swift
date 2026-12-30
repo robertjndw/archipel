@@ -52,6 +52,7 @@ extension AppModel {
                 if case .agent = event { lookSoon(afterReportOf: id) }
             }
             chats[id] = chat
+            unsentPrompts.give(to: chat, of: id)
             deliverPendingReview(to: id)
             await chat.start()
         }

@@ -94,12 +94,13 @@ extension Workspace {
     }
 
     /// Puts the island back, clamped to the switcher as it is now, and selects it with the
-    /// worktree it remembered. False, changing nothing, when the entry is unknown or something in
-    /// it is live again (its id, or the id of a project, worktree or session).
+    /// worktree it remembered. A session whose conversation is open in another tab by now stays away.
+    /// False, changing nothing, when the entry is unknown or something in it is live again (its id,
+    /// or the id of a project, worktree or session).
     @discardableResult
     public mutating func restoreArchivedIsland(id: Island.ID) -> Bool {
         guard let at = archivedIslands.firstIndex(where: { $0.id == id }) else { return false }
-        let entry = archivedIslands[at]
+        var entry = archivedIslands[at]
         let projects = entry.island.projects
         let worktrees = projects.flatMap(\.worktrees)
         guard island(id: id) == nil,
@@ -107,6 +108,9 @@ extension Workspace {
               worktrees.allSatisfy({ worktree(id: $0.id) == nil }),
               allSessionIDs.isDisjoint(with: worktrees.flatMap(\.sessions).map(\.id))
         else { return false }
+        for p in projects.indices {
+            entry.island.projects[p].worktrees = projects[p].worktrees.map(withoutHeldConversations)
+        }
         archivedIslands.remove(at: at)
         islands.insert(entry.island, at: min(max(entry.index, 0), islands.count))
         selectedIslandID = id

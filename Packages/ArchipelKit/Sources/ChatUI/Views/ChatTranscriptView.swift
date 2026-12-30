@@ -53,9 +53,7 @@ struct ChatTranscriptView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if session.isHistoryUnavailable {
-                        Text("Earlier messages aren't available")
-                            .zoomedFont(.callout)
-                            .foregroundStyle(.tertiary)
+                        EarlierMessagesNote()
                             .frame(maxWidth: .infinity)
                             .padding(.bottom, 20)
                     }

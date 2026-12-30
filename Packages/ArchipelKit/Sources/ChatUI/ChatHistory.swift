@@ -391,7 +391,7 @@ extension ChatHistory {
     /// The rule for opening a conversation in a tab's place rather than beside it: nothing would
     /// be lost. No message went out (an unconfirmed conversation id says the agent holds nothing
     /// for it yet), no turn runs, nothing waits in the queue, and the composer is empty, since
-    /// the chat that loads the conversation starts with a new composer.
+    /// what is typed there was not meant for the other conversation.
     public struct BlankCheck: Equatable, Sendable {
         public var hasUserMessage: Bool
         public var isConversationConfirmed: Bool

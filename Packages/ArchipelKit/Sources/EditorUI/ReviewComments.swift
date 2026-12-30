@@ -44,8 +44,10 @@ public final class ReviewCommentStore {
     }
     /// The batch each worktree sent last. Sending only pastes the prompt into the agent's input, where
     /// an Esc or a dropped paste loses it, so it stays restorable until the next send or until a new
-    /// comment shows the review has moved on. Kept in memory only: a relaunch ends that window.
-    private var sentByRoot: [String: [ReviewComment]] = [:]
+    /// comment shows the review has moved on. That input does not survive a quit, so the batch does.
+    private var sentByRoot: [String: [ReviewComment]] = [:] {
+        didSet { if sentByRoot != oldValue { scheduleSave() } }
+    }
     @ObservationIgnored private let fileURL: URL?
     @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
     static let saveDelay = Duration.milliseconds(400)
@@ -54,6 +56,8 @@ public final class ReviewCommentStore {
     private struct Archive: Codable {
         var version = 1
         var commentsByRoot: [String: [ReviewComment]]
+        /// Missing in files of earlier versions.
+        var sentByRoot: [String: [ReviewComment]]?
     }
 
     /// Without a file nothing is read or written. A file that cannot be read gives an empty store;
@@ -63,6 +67,7 @@ public final class ReviewCommentStore {
         if let fileURL, let data = try? Data(contentsOf: fileURL),
            let archive = try? JSONDecoder().decode(Archive.self, from: data) {
             commentsByRoot = archive.commentsByRoot.filter { !$0.value.isEmpty }
+            sentByRoot = archive.sentByRoot ?? [:]
         }
     }
 
@@ -167,7 +172,7 @@ public final class ReviewCommentStore {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try encoder.encode(Archive(commentsByRoot: commentsByRoot)).write(to: fileURL, options: .atomic)
+            try encoder.encode(Archive(commentsByRoot: commentsByRoot, sentByRoot: sentByRoot)).write(to: fileURL, options: .atomic)
         } catch {}
     }
 

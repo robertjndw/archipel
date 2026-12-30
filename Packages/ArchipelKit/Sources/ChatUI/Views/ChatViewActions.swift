@@ -15,6 +15,9 @@ public struct ChatViewActions {
     /// Start the agent again after it ended. Nil when the host restarts agents itself, as an
     /// orchestrator run does for its workers, which hides the button.
     public var restart: (@MainActor () -> Void)?
+    /// Start the agent again without the conversation it could not restore. The host does it, since
+    /// it knows the tab by that conversation's id and title. Nil hides the button.
+    public var startNewConversation: (@MainActor () -> Void)?
     /// Nil when the chat is not a tab of its own to close, which hides the button.
     public var close: (@MainActor () -> Void)?
     /// The user typed or clicked in the chat, which counts as having seen what it shows.
@@ -62,6 +65,7 @@ public struct ChatViewActions {
         signInInTerminal: (@MainActor (AuthMethod) -> Void)? = nil,
         openAgentSettings: @escaping @MainActor () -> Void = {},
         restart: (@MainActor () -> Void)? = nil,
+        startNewConversation: (@MainActor () -> Void)? = nil,
         close: (@MainActor () -> Void)? = nil,
         userInteracted: @escaping @MainActor () -> Void = {},
         history: History? = nil
@@ -71,6 +75,7 @@ public struct ChatViewActions {
         self.signInInTerminal = signInInTerminal
         self.openAgentSettings = openAgentSettings
         self.restart = restart
+        self.startNewConversation = startNewConversation
         self.close = close
         self.userInteracted = userInteracted
         self.history = history

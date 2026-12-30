@@ -11,7 +11,7 @@ private let previewSize = CGSize(width: 900, height: 700)
 private func chatPreview(
     _ session: ChatSession, width: CGFloat = previewSize.width, height: CGFloat = previewSize.height, terminal: Bool = true
 ) -> some View {
-    var actions = ChatViewActions(restart: {}, close: {})
+    var actions = ChatViewActions(restart: {}, startNewConversation: {}, close: {})
     if terminal { actions.signInInTerminal = { _ in } }
     return ChatView(session: session, actions: actions)
         .frame(width: width, height: height)
@@ -328,6 +328,18 @@ private func chatPreview(
     chatPreview(ChatPreviewScenes.couldNotStart)
 }
 
+#Preview("Can't Restore") {
+    chatPreview(ChatPreviewScenes.couldNotRestore)
+}
+
+#Preview("Can't Restore, Narrow") {
+    chatPreview(ChatPreviewScenes.couldNotRestore, width: 320)
+}
+
+#Preview("Earlier Messages Missing") {
+    chatPreview(ChatPreviewScenes.missingHistory)
+}
+
 #Preview("Ended") {
     chatPreview(.preview(.ended))
 }
@@ -609,6 +621,16 @@ private enum ChatPreviewScenes {
         }
         guard let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "" }
         return png.base64EncodedString()
+    }
+
+    static var couldNotRestore: ChatSession {
+        ChatSession(previewAgentName: "Claude Code", phase: .failed(.couldNotRestore(agentName: "Claude Code", error: "Internal error")))
+    }
+
+    static var missingHistory: ChatSession {
+        let session = ChatSession(previewAgentName: "Claude Code", phase: .ready)
+        session.isHistoryUnavailable = true
+        return session
     }
 
     static var couldNotStart: ChatSession {

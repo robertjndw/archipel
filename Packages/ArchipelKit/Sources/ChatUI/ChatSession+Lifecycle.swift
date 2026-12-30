@@ -322,7 +322,9 @@ extension ChatSession {
                 fail(signInFailure())
                 reportUnfinishedSignIn()
             } else {
-                await failToStart(error, launchID: launchID)
+                // Without an id it was the new session that failed.
+                let isRestoring = existingID != nil && agentSessionID == existingID
+                await failToStart(error, launchID: launchID, isRestoring: isRestoring)
             }
             return
         }
@@ -362,12 +364,22 @@ extension ChatSession {
         return String(localized: "\(list) weren't connected: \(agentName) doesn't support their server type.")
     }
 
-    /// Agents report a session they do not know in different ways (-32002, an internal error
-    /// saying "not found", invalid params), so any refusal other than a sign-in request counts.
-    /// A dead connection does not: there is nothing to fall back to then.
+    /// Whether the agent says that it does not have the session, as opposed to failing to load it.
+    /// Agents report one they do not know in different ways: -32002, invalid params, or an internal
+    /// error that says so only in its text, which some put into the error's data.
     static func isMissingSession(_ error: any Error) -> Bool {
-        guard let error = error as? ACPError, case .rpc = error else { return false }
-        return !error.isAuthenticationRequired
+        guard case let .rpc(error) = error as? ACPError else { return false }
+        switch error.code {
+        case JSONRPCError.resourceNotFound, JSONRPCError.invalidParams, JSONRPCError.methodNotFound: return true
+        case JSONRPCError.authenticationRequired: return false
+        default: break
+        }
+        let data = error.data.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+        let text = (error.message + " " + (data ?? "")).lowercased()
+        // Both, since "command not found" says nothing about the session.
+        return ["session", "conversation", "thread"].contains(where: text.contains)
+            && ["not found", "no conversation", "no session", "no such", "no rollout", "unknown session", "invalid session", "not exist", "n't exist"]
+            .contains(where: text.contains)
     }
 
     // MARK: Signing in
@@ -581,7 +593,7 @@ extension ChatSession {
 
     /// A start that broke after the process was spawned. The process is stopped, and its stderr
     /// usually says why.
-    private func failToStart(_ error: any Error, launchID: Int) async {
+    private func failToStart(_ error: any Error, launchID: Int, isRestoring: Bool = false) async {
         if let read = connection?.readStderr {
             await read()
             guard isCurrent(launchID) else { return }
@@ -595,7 +607,11 @@ extension ChatSession {
             Self.readableMessage(error)
         }
         discardClient()
-        fail(.couldNotStart(agentName: agentName, message: message, details: details))
+        if isRestoring, case .rpc = error as? ACPError {
+            fail(.couldNotRestore(agentName: agentName, error: message, details: details))
+        } else {
+            fail(.couldNotStart(agentName: agentName, message: message, details: details))
+        }
     }
 
     private static func closeReason(_ error: ACPError) -> ACPCloseReason? {

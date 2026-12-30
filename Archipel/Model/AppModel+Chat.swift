@@ -96,6 +96,7 @@ extension AppModel {
             }
             // Stored before it starts, so the tab shows it installing or connecting.
             chats[id] = chat
+            unsentPrompts.give(to: chat, of: id)
             // Review comments can go into the composer at once. Waiting for the agent would run
             // into the delivery timeout while a first install downloads.
             deliverPendingReview(to: id)

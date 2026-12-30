@@ -1115,6 +1115,38 @@ struct ChatSessionTests {
         await harness.session.shutDown()
     }
 
+    /// Any other error says nothing about whether the conversation is still there.
+    @Test func aFailedLoadKeepsTheConversation() async throws {
+        var script = ScriptedAgent.Script()
+        script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true))
+        script.load = .error(JSONRPCError.internalError, "Rate limit reached")
+        let harness = ChatHarness(script: script, existingSessionID: "s-old")
+        await harness.session.start()
+        #expect(harness.session.phase.failure?.reason == .couldNotRestore(error: "Rate limit reached"))
+        #expect(harness.session.phase.failure?.details == "Rate limit reached")
+        #expect(try harness.agent().requests(ACPMethod.sessionNew).isEmpty)
+
+        harness.editTemplate { $0.load = .result([:]) }
+        await harness.session.retry()
+        #expect(harness.session.phase == .ready)
+        #expect(harness.session.agentSessionID == "s-old" && harness.session.isAgentSessionIDConfirmed)
+        await harness.session.shutDown()
+    }
+
+    @Test func onlyAnAgentThatSaysSoLacksTheSession() {
+        func isMissing(_ code: Int, _ message: String, data: JSONValue? = nil) -> Bool {
+            ChatSession.isMissingSession(ACPError.rpc(JSONRPCError(code: code, message: message, data: data)))
+        }
+        #expect(isMissing(JSONRPCError.resourceNotFound, "Resource not found"))
+        #expect(isMissing(JSONRPCError.invalidParams, "Invalid params"))
+        #expect(isMissing(JSONRPCError.internalError, "Internal error", data: ["details": "No conversation found with session ID x"]))
+        #expect(isMissing(JSONRPCError.internalError, "no rollout found for thread id x"))
+        #expect(!isMissing(JSONRPCError.internalError, "Internal error"))
+        #expect(!isMissing(JSONRPCError.internalError, "Command not found: node"))
+        #expect(!isMissing(JSONRPCError.authenticationRequired, "Session not found"))
+        #expect(!ChatSession.isMissingSession(ACPError.connectionClosed(.endOfStream)))
+    }
+
     @Test func retryAfterACrashRestoresTheConversation() async throws {
         var script = ScriptedAgent.Script()
         script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true))

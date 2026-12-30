@@ -244,7 +244,8 @@ extension AppModel {
         pendingReviews[id] = nil
         guard let prompt = text(of: pending.payload) else { return }
         chat.addToDraft(prompt)
-        if case .diffComments(let root) = pending.payload { reviewComments.removeAll(in: root) }
+        // Restorable for the same reason: a cleared composer would lose them.
+        if case .diffComments(let root) = pending.payload { reviewComments.markSent(in: root) }
         noteFeedbackDelivery(pending.payload, to: id)
     }
 

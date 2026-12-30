@@ -219,6 +219,20 @@ struct ChatRunRuntimeTests {
         #expect(chat.transcript.readableItems == ["user: Task T1: Add schema", "agent: All done."])
     }
 
+    /// The run shows only this message, so it has to say what went wrong by itself.
+    @Test func aConversationThatFailsToLoadStopsTheSessionWithTheAgentsError() async throws {
+        harness.script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true))
+        harness.script.load = .error(JSONRPCError.internalError, "Rate limit reached")
+        let id = UUID()
+        var request = harness.request(id, role: .planner, access: .explore)
+        request.resumeAgentSessionID = "s-old"
+
+        let error = await #expect(throws: ChatRunRuntime.StartError.self) { _ = try await runtime.startSession(request) }
+        #expect(error?.localizedDescription == "The conversation couldn't be restored. Rate limit reached")
+        #expect(try harness.agent(id).requests(ACPMethod.sessionNew).isEmpty)
+        #expect(!runtime.isOpen(id))
+    }
+
     @Test func aNoticeDuringATurnLeavesItsResultAlone() async throws {
         let id = UUID()
         _ = try await runtime.startSession(harness.request(id))
