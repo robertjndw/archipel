@@ -96,7 +96,7 @@ public struct ClaudeAdapter: AgentAdapter {
                             accessibilityIdentifier: "settings.claudeUserHooks"
                         ),
                     ],
-                    footer: "Gives a Claude you start in a shell tab the same status as one Archipel starts. Adds hooks to your Claude settings.json that only run inside Archipel and leaves your other settings alone. Applies to Claude started after you turn this on."
+                    footer: "Gives a Claude you start in a shell tab the same status as one Archipel starts. Adds hooks to your Claude settings.json that only run inside Archipel and leaves your other settings alone. The file as it was before you first turned this on is kept next to it as settings.json.archipel-backup. Applies to Claude started after you turn this on."
                 ),
             ]
         )

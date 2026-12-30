@@ -42,6 +42,9 @@ are limited to about 100 bytes and agent status stops working beyond that.
 open -n --env ARCHIPEL_SUPPORT_DIR=/tmp/archipel-dev path/to/Archipel.app
 ```
 
+Only one copy at a time can use a support folder. The running one holds a lock on
+`instance.lock` in there, and a second one shows an alert and quits.
+
 ## Project layout
 
 - `Archipel/` - the SwiftUI app. `App/` is the entry point and the menu

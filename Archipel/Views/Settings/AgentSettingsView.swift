@@ -608,6 +608,13 @@ private struct PresetsEditor: View {
         .frame(width: 720, height: 540)
 }
 
+#Preview("Claude Code, whole page") {
+    AgentSettingsView()
+        .environment(AppModel.preview())
+        // Tall enough for the sections that are scrolled out of view in the Settings window.
+        .frame(width: 720, height: 980)
+}
+
 #Preview("Codex off, OpenCode missing") {
     let model = AppModel.preview()
     model.setEnabled(false, for: CodexAdapter())

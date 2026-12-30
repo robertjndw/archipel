@@ -7,6 +7,8 @@ import TipKit
 @main
 struct ArchipelApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    // Before the model, which loads the workspace and starts sessions as soon as it is made.
+    private let instanceLock = SingleInstance.lock
     @State private var model = ArchipelApp.makeModel()
     @State private var updater = Updater()
 

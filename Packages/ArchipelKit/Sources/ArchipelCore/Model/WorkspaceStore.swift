@@ -54,13 +54,27 @@ public struct WorkspaceStore: Sendable {
         try Self.makeEncoder().encode(workspace).write(to: fileURL, options: .atomic)
     }
 
+    /// Whether a damaged workspace file was set aside in the last week and is still there. The user may
+    /// yet put it back, so what belongs to sessions missing from the current workspace has to stay.
+    public func hasRecentBackup(now: Date = Date()) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: fileURL.deletingLastPathComponent().path)) ?? []
+        let oldest = now.addingTimeInterval(-7 * 24 * 60 * 60)
+        return names.contains { name in
+            guard name.hasPrefix(backupPrefix), name.hasSuffix(".\(fileURL.pathExtension)"),
+                  let stamp = Double(name.dropFirst(backupPrefix.count).dropLast(fileURL.pathExtension.count + 1))
+            else { return false }
+            return Date(timeIntervalSince1970: stamp / 1000) > oldest
+        }
+    }
+
+    private var backupPrefix: String { fileURL.deletingPathExtension().lastPathComponent + ".corrupt-" }
+
     // Moved rather than deleted: the next save would otherwise overwrite the user's only copy.
     private func quarantineCorruptFile() throws -> URL {
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let name = fileURL.deletingPathExtension().lastPathComponent
         let target = fileURL
             .deletingLastPathComponent()
-            .appendingPathComponent("\(name).corrupt-\(stamp).\(fileURL.pathExtension)")
+            .appendingPathComponent("\(backupPrefix)\(stamp).\(fileURL.pathExtension)")
         try FileManager.default.moveItem(at: fileURL, to: target)
         return target
     }

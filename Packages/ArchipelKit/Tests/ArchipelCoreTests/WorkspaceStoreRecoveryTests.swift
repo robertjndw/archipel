@@ -47,6 +47,22 @@ final class WorkspaceStoreRecoveryTests {
         #expect(try store.load() == fresh)
     }
 
+    @Test func aBackupCountsForAWeekOrUntilItIsRemoved() throws {
+        let store = WorkspaceStore(fileURL: url)
+        try Data("damaged".utf8).write(to: folder.appending(path: "review-comments.corrupt-\(Int(Date().timeIntervalSince1970 * 1000)).json"))
+        #expect(!store.hasRecentBackup())
+
+        try Data("damaged".utf8).write(to: url)
+        let backup = try quarantinedBackup { try store.load() }
+        try store.save(Workspace())
+        #expect(store.hasRecentBackup())
+        #expect(store.hasRecentBackup(now: Date().addingTimeInterval(6 * 24 * 60 * 60)))
+        #expect(!store.hasRecentBackup(now: Date().addingTimeInterval(8 * 24 * 60 * 60)))
+
+        try FileManager.default.removeItem(at: backup)
+        #expect(!store.hasRecentBackup())
+    }
+
     @Test func unreadableFileIsLeftAloneAndNotQuarantined() throws {
         var ws = Workspace()
         ws.addProject(makeProject(), to: ws.islands[0].id)

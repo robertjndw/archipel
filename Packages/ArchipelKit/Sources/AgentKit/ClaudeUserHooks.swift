@@ -182,7 +182,8 @@ public enum ClaudeUserHooks {
             let updated = try transform(settings)
             if original != nil, NSDictionary(dictionary: updated).isEqual(to: settings) { return }
 
-            let output = try JSONSerialization.data(
+            // Rewriting the whole file would sort the keys and change how decimal numbers are written.
+            let output = try original.flatMap { JSONTextEdit.rewrite($0, from: settings, to: updated) } ?? JSONSerialization.data(
                 withJSONObject: updated,
                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             ) + Data("\n".utf8)
@@ -194,7 +195,7 @@ public enum ClaudeUserHooks {
             if backup, original != nil {
                 // Only once, so the backup is the user's original and not a file we already edited.
                 let copy = target.deletingLastPathComponent().appending(path: target.lastPathComponent + ".archipel-backup")
-                if !manager.fileExists(atPath: copy.path) { try? manager.copyItem(at: target, to: copy) }
+                if !manager.fileExists(atPath: copy.path) { try manager.copyItem(at: target, to: copy) }
             }
             try output.write(to: target, options: .atomic)
             if let permissions { try? manager.setAttributes([.posixPermissions: permissions], ofItemAtPath: target.path) }

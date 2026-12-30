@@ -269,7 +269,7 @@ struct ClaudeUserHooksFileTests {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appending(path: "settings.json")
-        let original = Data(#"{"model":"opus"}"#.utf8)
+        let original = Data("{\"model\":\"opus\"}\n".utf8)
         try original.write(to: file)
 
         try ClaudeUserHooks.install(file: file, link: link, socket: socket)
@@ -294,5 +294,64 @@ struct ClaudeUserHooksFileTests {
         Thread.sleep(forTimeInterval: 0.05)
         try ClaudeUserHooks.install(file: file, link: link, socket: socket)
         #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date == before)
+    }
+
+    /// An order, an indentation and numbers that a JSON writer would not keep.
+    private static let handwritten = """
+    {
+        "zeta": 0.1,   "version": 1.10,
+        "hooks": {
+            "Stop": [ {"hooks": [{"type": "command", "command": "say done", "timeout": 1.0}]} ],
+            "Custom": []
+        },
+
+        "alpha": { "url": "https:\\/\\/example.com" }
+    }
+
+    """
+
+    @Test func theRestOfTheFileStaysAsTheUserWroteIt() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "settings.json")
+        try Data(Self.handwritten.utf8).write(to: file)
+
+        try ClaudeUserHooks.install(file: file, link: link, socket: socket)
+        #expect(try ClaudeUserHooks.status(file: file, link: link, socket: socket) == .installed)
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.hasPrefix("{\n    \"zeta\": 0.1,   \"version\": 1.10,\n    \"hooks\": {\n        \"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\", \"timeout\": 1.0}]}"))
+        #expect(text.hasSuffix("    },\n\n    \"alpha\": { \"url\": \"https:\\/\\/example.com\" }\n}\n"))
+
+        // An app that moved replaces its entries, which must not leave anything behind either.
+        try ClaudeUserHooks.install(file: file, link: link, socket: URL(fileURLWithPath: "/tmp/other.sock"))
+        try ClaudeUserHooks.uninstall(file: file, link: link)
+        #expect(try String(contentsOf: file, encoding: .utf8) == Self.handwritten)
+    }
+
+    @Test(arguments: ["{}", "{\n  \"model\": \"opus\"\n}", "{\"b\":0.1,\"a\":[]}\n"])
+    func turningOffRestoresAFileWithoutHooks(original: String) throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "settings.json")
+        try Data(original.utf8).write(to: file)
+
+        try ClaudeUserHooks.install(file: file, link: link, socket: socket)
+        #expect(try ClaudeUserHooks.status(file: file, link: link, socket: socket) == .installed)
+        try ClaudeUserHooks.uninstall(file: file, link: link)
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
+    }
+
+    @Test func withoutABackupNothingIsInstalled() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "settings.json")
+        try Data("{}".utf8).write(to: file)
+        // A link to nowhere: not there to the check, but in the way of the copy.
+        try FileManager.default.createSymbolicLink(
+            at: directory.appending(path: "settings.json.archipel-backup"), withDestinationURL: directory.appending(path: "missing")
+        )
+
+        #expect(throws: (any Error).self) { try ClaudeUserHooks.install(file: file, link: link, socket: socket) }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{}")
     }
 }
