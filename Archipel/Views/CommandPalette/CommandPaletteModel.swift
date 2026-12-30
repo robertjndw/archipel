@@ -720,7 +720,7 @@ final class CommandPaletteModel {
     }
 
     private func focusFocusedSession() {
-        window?.focusFocusedTabSoon()
+        window?.focusFocusedTab()
     }
 
     // MARK: Ranking

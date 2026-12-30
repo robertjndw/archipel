@@ -83,6 +83,7 @@ public struct ChatView: View {
     private let agentSymbol: Image
     private let zoom: CGFloat
     private let presentation: ChatPresentation
+    private let focusOnMount: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The gutter and not the width it follows from: the width changes on every frame of a resize,
@@ -95,16 +96,19 @@ public struct ChatView: View {
     /// `agentSymbol` is the agent's logo, shown before the first message and while the agent is
     /// being set up. The app owns the artwork, so it passes the image in. `zoom` is how large the
     /// chat is drawn, one of `ChatZoom`'s stops. `presentation` lets a host that uses the chat
-    /// for something more specific than a conversation say so.
+    /// for something more specific than a conversation say so. A host showing several chats sets
+    /// `focusOnMount` for one of them, whose composer then takes the cursor when it appears,
+    /// unless something else in the window has it by then.
     public init(
         session: ChatSession, actions: ChatViewActions = ChatViewActions(), agentSymbol: Image = Image(systemName: "sparkles"),
-        zoom: CGFloat = ChatZoom.actualSize, presentation: ChatPresentation = ChatPresentation()
+        zoom: CGFloat = ChatZoom.actualSize, presentation: ChatPresentation = ChatPresentation(), focusOnMount: Bool = true
     ) {
         self.session = session
         self.actions = actions
         self.agentSymbol = agentSymbol
         self.zoom = ChatZoom.clamped(zoom)
         self.presentation = presentation
+        self.focusOnMount = focusOnMount
     }
 
     public var body: some View {
@@ -127,6 +131,7 @@ public struct ChatView: View {
             .environment(\.chatAgentName, session.agentName)
             .environment(\.chatIsBounded, session.isBounded)
             .environment(\.chatPresentation, presentation)
+            .environment(\.chatFocusOnMount, focusOnMount)
             .environment(\.chatDiffCache, session.diffCache)
             .environment(\.chatImageCache, session.imageCache)
             .environment(\.markdownPathLinker, session.pathLinker)

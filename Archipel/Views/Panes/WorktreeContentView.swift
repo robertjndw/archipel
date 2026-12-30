@@ -508,9 +508,9 @@ private struct SessionContent: View {
                 TerminalView(session: signIn.terminal, focusOnMount: isFocused)
                     .id(signIn.terminal.id)
             } else if let terminal = model.terminals[sessionID] {
-                // Every pane's terminal mounts when a worktree comes on screen. Only the focused
-                // pane's may take the keyboard, or the last one to mount would end up with it
-                // while the tab commands act on the other.
+                // Every pane's terminal or chat mounts when a worktree comes on screen. Only the
+                // focused pane's may take the keyboard, or the last one to mount would end up with
+                // it while the tab commands act on the other.
                 TerminalView(session: terminal, focusOnMount: isFocused)
                     // A new identity per session, so SwiftUI swaps the hosted
                     // terminal view instead of reusing one representable.
@@ -534,7 +534,8 @@ private struct SessionContent: View {
                     chat: chat, sessionID: sessionID, tabID: tabID,
                     hasTerminalEngine: model.hasTerminalEngine,
                     agentSymbolName: model.workspace.session(id: sessionID)?.agent.adapter.symbolName ?? "sparkles",
-                    history: model.chatHistory(forSession: sessionID)
+                    history: model.chatHistory(forSession: sessionID),
+                    isFocused: isFocused
                 )
                 .equatable()
                 .overlay {

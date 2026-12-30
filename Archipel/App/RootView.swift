@@ -493,6 +493,8 @@ private struct WindowRegistration: NSViewRepresentable {
             DispatchQueue.main.async { [weak model, weak window] in
                 guard let model, let window, model.nsWindow === window else { return }
                 model.app.placeFrame(of: model)
+                // AppKit picks a first responder of its own for a new window, such as the sidebar.
+                model.focusFocusedTab()
                 // It may have become key before it had a model to say so to.
                 if window.isKeyWindow { model.app.setActiveWindow(model.id) }
             }

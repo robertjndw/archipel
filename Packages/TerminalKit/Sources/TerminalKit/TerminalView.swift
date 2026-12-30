@@ -7,7 +7,7 @@ import SwiftUI
 public struct TerminalView: NSViewRepresentable {
     public let session: TerminalSession
     /// Make the terminal first responder once it lands in a window, and again whenever this turns
-    /// true while it is there, unless a text field is being edited in the window. A host showing
+    /// true while it is there, unless something else in the window has the keyboard. A host showing
     /// several terminals sets it for one of them.
     public var focusOnMount: Bool
 
@@ -79,7 +79,7 @@ private final class TerminalHostView: NSView {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let session = self.session, session.view.superview === self,
-                      let window = self.window, !Self.keyboardIsInUse(in: window)
+                      let window = self.window, self.isKeyboardFree(in: window)
                 else { return }
                 session.focus()
             }
@@ -87,13 +87,15 @@ private final class TerminalHostView: NSView {
     }
 
     /// A session can land in the window long after the user asked for it (it had to launch first),
-    /// and by then they may be typing into a text field of the same window. Taking the keyboard
-    /// would send the rest of that typing into the terminal. The field editor is only first
-    /// responder while a field is being edited.
+    /// and by then they may be typing elsewhere in the window or moving through a list with the
+    /// keys. Taking the keyboard would send the rest of that into the terminal. A host that wants
+    /// it to go there takes it from whoever has it first.
     ///
     /// A sheet needs no such care: it is a window of its own, and becoming first responder
     /// underneath it is what gives the terminal the keys once the sheet is gone.
-    private static func keyboardIsInUse(in window: NSWindow) -> Bool {
-        (window.firstResponder as? NSText)?.isFieldEditor == true
+    private func isKeyboardFree(in window: NSWindow) -> Bool {
+        guard let responder = window.firstResponder, responder !== window else { return true }
+        // A hosting view is left as first responder when the SwiftUI view that had the focus goes.
+        return (responder as? NSView).map(isDescendant(of:)) ?? false
     }
 }

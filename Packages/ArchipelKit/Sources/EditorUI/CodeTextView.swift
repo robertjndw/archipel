@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 
 /// Editable source text: TextKit 1 with non-contiguous layout, so a 20k-line file only lays out what
 /// is on screen, plus a line number ruler and the standard find and replace bar. The text storage
@@ -184,7 +185,8 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     }
 
     private func takeFocusIfRequested() {
-        guard let window, window.isKeyWindow, window.attachedSheet == nil,
+        // The file may have taken a while to load, and the user may be typing elsewhere by now.
+        guard let window, window.isKeyWindow, window.attachedSheet == nil, window.isKeyboardFree(for: self),
               EditorFocus.claim(buffer.url) else { return }
         window.makeFirstResponder(textView)
     }

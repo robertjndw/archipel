@@ -63,7 +63,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - After a relaunch, agents resume the conversation they were in. Conversation History
   (<kbd>⌘</kbd><kbd>Y</kbd>) reopens an older one.
 - Press <kbd>Space</kbd> in the sidebar to peek at the session under the pointer
-  without switching to it.
+  without switching to it. The arrow keys go through the worktrees and leave the keyboard in
+  the sidebar; <kbd>Return</kbd> moves it to the one you picked.
 - Drop files onto a session to paste their paths.
 - When an agent starts a dev server, its URL shows up as a link on the tab.
 

@@ -74,7 +74,7 @@ struct RunDetail: View {
     @ViewBuilder
     private var content: some View {
         if !run.hasStarted {
-            RunGoalView(engine: engine, settings: run.settings, isFocused: isFocused)
+            RunGoalView(engine: engine, viewState: viewState, settings: run.settings, isFocused: isFocused)
         } else {
             switch selection {
             case .planner:
@@ -93,7 +93,8 @@ struct RunDetail: View {
                             runtime: runtime,
                             viewState: viewState,
                             worktreeID: worktreeID,
-                            worktreeRoot: worktreeRoot
+                            worktreeRoot: worktreeRoot,
+                            isFocused: isFocused
                         )
                     }
                 }
@@ -107,6 +108,7 @@ struct RunDetail: View {
                         viewState: viewState,
                         worktreeID: worktreeID,
                         worktreeRoot: worktreeRoot,
+                        isFocused: isFocused,
                         select: select
                     )
                 }
@@ -134,7 +136,8 @@ struct RunDetail: View {
                 worktreeID: worktreeID,
                 runID: run.id,
                 isRunActive: run.isActive,
-                startingMessage: isReplanning ? String(localized: "Starting the planner to revise the plan") : String(localized: "Starting the planner")
+                startingMessage: isReplanning ? String(localized: "Starting the planner to revise the plan") : String(localized: "Starting the planner"),
+                isFocused: isFocused
             )
         }
     }

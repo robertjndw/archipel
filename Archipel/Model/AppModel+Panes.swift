@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import EditorUI
 import TerminalKit
+import UISupport
 
 /// The keyboard is in one window at a time, so these act on the window they are asked of.
 extension WindowModel {
@@ -11,54 +12,109 @@ extension WindowModel {
     /// shows. Does nothing with a single pane.
     func focusAdjacentPane(offset: Int) {
         guard let pane = openWorktree?.paneID(adjacentToFocused: offset) else { return }
-        // A text field would otherwise keep the keys, the same as when a tab is clicked.
-        endTextFieldEditing()
         focus(pane: pane)
-        switch focusedTab?.content {
-        case .session, .file, .orchestrator:
-            focusFocusedTabSoon()
-        case .diff, .web, nil:
-            guard let window = nsWindow, NSApp.keyWindow === window, window.attachedSheet == nil else { return }
-            if focusFocusedDiff(in: window) { return }
-            // A web page or an empty pane has nothing to hand the keyboard to by name. It still
-            // has to leave the pane behind, or typing would go on in a terminal that no longer
-            // looks focused.
-            window.makeFirstResponder(nil)
+        focusFocusedTab()
+    }
+
+    /// Gives the keyboard to whatever the focused tab shows, so the user can type without clicking
+    /// first. Every way to a tab ends here; `moveKeyboard(_:)` decides whether it should.
+    ///
+    /// Whoever has the keyboard loses it at once. The tab may not be on screen yet, and keys pressed
+    /// until then must not reach the terminal the user just left. A terminal or a chat that mounts
+    /// later, even one that first has to start, takes the keyboard by itself as long as it is free.
+    func focusFocusedTab() {
+        // The palette's own field has it, and the palette hands it on when it closes.
+        guard !isOverlayPresented else { return }
+        nsWindow?.makeFirstResponder(nil)
+        keyboardHandover?.cancel()
+        keyboardHandover = Task { @MainActor [weak self] in
+            // A diff loads first, and a worktree taken from another window mounts here only once
+            // that window has let go of its views.
+            for attempt in 0..<40 {
+                if attempt > 0 { try? await Task.sleep(for: .milliseconds(50)) }
+                guard !Task.isCancelled, let self, !isOverlayPresented, let window = nsWindow,
+                      attempt == 0 || window.isKeyboardFree(), !handKeyboardToFocusedTab(in: window)
+                else { return }
+            }
         }
+    }
+
+    /// False while the tab is not ready to take it.
+    private func handKeyboardToFocusedTab(in window: NSWindow) -> Bool {
+        guard let pane = openWorktree?.focusedPane, let tab = pane.selectedTab else { return true }
+        guard mountedPanes.contains(pane.id) else { return false }
+        switch tab.content {
+        case .session(let id):
+            if let terminal = focusedTerminal {
+                // Focusing one that is still in the window that showed it would move the keyboard there.
+                guard terminal.view.window === window else { return false }
+                terminal.focus()
+            } else {
+                app.chats[id]?.requestComposerFocus()
+            }
+        case .orchestrator:
+            if let chat = focusedRunChat {
+                chat.requestComposerFocus()
+            } else {
+                focusedRunID.flatMap { app.orchestrator.entry(for: $0) }?.viewState.requestGoalFocus()
+            }
+        case .file(let url):
+            EditorFocus.request(url)
+        case .diff:
+            return focusFocusedDiff(in: window)
+        case .web:
+            // A page has nothing to hand the keyboard to by name.
+            break
+        }
+        return true
+    }
+
+    /// The terminal the focused tab shows, which for a chat is the one it signs in with.
+    private var focusedTerminal: TerminalSession? {
+        focusedSessionID.flatMap { app.signIns[$0]?.terminal ?? app.terminals[$0] }
+    }
+
+    /// Called after the focused tab or pane may have changed. `tab` is the one that had the focus before.
+    func moveKeyboard(_ move: KeyboardMove, from tab: Tab.ID?) {
+        guard !isOverlayPresented, move.takesKeyboard(from: keyboardHolder(cameFrom: tab)) else { return }
+        focusFocusedTab()
+    }
+
+    /// The user clicked into another pane. A terminal or an editor takes the keyboard with the
+    /// click, but the tab bar or a chat's transcript does not, and typing would go on in the pane left
+    /// behind.
+    func enteredPane() {
+        Task { @MainActor [weak self] in
+            // Not in the middle of a drag, which may be selecting text to copy.
+            repeat { try? await Task.sleep(for: .milliseconds(20)) } while NSEvent.pressedMouseButtons & 1 != 0
+            guard let self else { return }
+            moveKeyboard(.enteredPane, from: focusedTab?.id)
+        }
+    }
+
+    private func keyboardHolder(cameFrom tab: Tab.ID?) -> KeyboardHolder {
+        guard let window = nsWindow, !window.isKeyboardFree() else { return .nobody }
+        guard let view = window.firstResponder as? NSView, let content = window.contentView else { return .list }
+        // The visible part of a view that does not clip, like a chat's selectable text, is larger than the view.
+        let frame = view.convert(view.visibleRect.intersection(view.bounds), to: nil)
+        // Pane frames have their origin at the top left, AppKit's window at the bottom left.
+        let center = CGPoint(x: frame.midX, y: content.bounds.height - frame.midY)
+        // A pane that was just closed is still among them, until SwiftUI's next update.
+        guard let pane = paneFrames.first(where: { $0.value.contains(center) }) else { return view is NSText ? .textField : .list }
+        // Only the hosting view around the panes covers a whole one. It is left with the keyboard
+        // when the SwiftUI view that had the focus goes.
+        if frame.width >= pane.value.width, frame.height >= pane.value.height { return .nobody }
+        return pane.key == openWorktree?.focusedPaneID && tab == focusedTab?.id ? .shownTab : .otherTab
     }
 
     /// Gives the keyboard to the diff the focused pane shows. The pane is on screen already, so
     /// where it reported its frame is where the diff is.
     private func focusFocusedDiff(in window: NSWindow) -> Bool {
-        guard case .diff? = focusedTab?.content, let pane = openWorktree?.focusedPaneID,
-              let frame = paneFrames[pane], let content = window.contentView
+        guard let pane = openWorktree?.focusedPaneID, let frame = paneFrames[pane], let content = window.contentView
         else { return false }
         // Pane frames have their origin at the top left, AppKit's window at the bottom left.
         let rect = NSRect(x: frame.minX, y: content.bounds.height - frame.maxY, width: frame.width, height: frame.height)
         return DiffFocus.focusDiff(in: window, within: rect)
-    }
-
-    /// For when the focused pane was closed from under the keyboard: the focus moved to another
-    /// pane, whose tab was on screen all along and so does not ask for the keys by itself.
-    /// Only when the keyboard was really left behind. A close by mouse while a text field is being
-    /// edited leaves the field its keys.
-    func focusFocusedTabIfKeyboardIsLost() {
-        Task { @MainActor [weak self] in
-            // The closed pane's view, and the first responder with it, goes with SwiftUI's update.
-            try? await Task.sleep(for: .milliseconds(80))
-            guard let self, let window = nsWindow,
-                  window.attachedSheet == nil, !isOverlayPresented,
-                  // A window whose first responder left it falls back to itself.
-                  window.firstResponder == nil || window.firstResponder === window
-            else { return }
-            if let id = focusedSessionID {
-                app.terminals[id]?.focus()
-            } else if case .file(let url)? = focusedTab?.content {
-                EditorFocus.request(url)
-            } else {
-                _ = focusFocusedDiff(in: window)
-            }
-        }
     }
 
     // MARK: Find
@@ -74,17 +130,12 @@ extension WindowModel {
         return true
     }
 
-    /// A terminal that comes on screen leaves the keyboard with a text field that is being edited,
-    /// so that a session which took a moment to start does not pull the user out of a field they
-    /// went to meanwhile. Going to another tab is the user leaving the field, though, and that has
-    /// to end the editing, or the commit message would keep the keys after a click on a tab.
-    func endTextFieldEditing() {
-        // Not under the palette: its own field is the one being edited, and it hands the keyboard
-        // on itself when it closes.
-        guard !isOverlayPresented, let window = nsWindow,
-              (window.firstResponder as? NSText)?.isFieldEditor == true
-        else { return }
-        window.makeFirstResponder(nil)
+    /// Opens the search of the focused terminal, whatever has the keyboard: the sidebar has it after
+    /// a click on the selected worktree. False when the focused tab shows no terminal.
+    func startTerminalSearch() -> Bool {
+        guard let window = nsWindow, NSApp.keyWindow === window, let terminal = focusedTerminal else { return false }
+        terminal.startSearch()
+        return true
     }
 }
 

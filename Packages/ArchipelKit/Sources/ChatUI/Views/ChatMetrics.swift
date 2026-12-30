@@ -49,6 +49,8 @@ extension EnvironmentValues {
     @Entry var chatAgentName: String?
     /// The chat's agent runs inside the app's sandbox, kept to its worktree.
     @Entry var chatIsBounded = false
+    /// See `ComposerTextView.focusOnMount`.
+    @Entry var chatFocusOnMount = true
     /// How the host wants this chat worded and what it wants folded away.
     @Entry var chatPresentation = ChatPresentation()
     /// False while the composer has text or a permission card is docked there, so tips stay away.

@@ -569,10 +569,10 @@ private struct SaveMenuItems: View {
     }
 }
 
-/// Edit > Find. A focused chat searches its conversation. Everything else gets the standard text
-/// finder actions up the responder chain: the file editor's text view answers them with its find
-/// bar, a terminal with Ghostty's scrollback search. The editor takes the shortcuts itself before
-/// the menu sees them; a terminal hands them to the menu first.
+/// Edit > Find. A focused chat searches its conversation and a focused terminal its scrollback,
+/// whatever has the keyboard. Everything else gets the standard text finder actions up the
+/// responder chain, which the file editor's text view answers with its find bar. The editor takes
+/// the shortcuts itself before the menu sees them; a terminal hands them to the menu first.
 private struct FindMenu: View {
     let model: AppModel
     let actions: AppActions
@@ -599,7 +599,11 @@ private struct FindMenu: View {
     }
 
     private func find() {
-        if chatHasFocus { actions.findInChat() } else { Self.send(.showFindInterface) }
+        if chatHasFocus {
+            actions.findInChat()
+        } else if !actions.window.startTerminalSearch() {
+            Self.send(.showFindInterface)
+        }
     }
 
     /// While a terminal's search is open, the keyboard is usually in its field, and the field's
@@ -618,7 +622,7 @@ private struct FindMenu: View {
         // The tag is how performTextFinderAction(_:) tells the actions apart.
         let sender = NSMenuItem()
         sender.tag = action.rawValue
-        NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: sender)
+        if !NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: sender) { NSSound.beep() }
     }
 }
 

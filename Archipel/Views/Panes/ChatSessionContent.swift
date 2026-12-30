@@ -23,16 +23,18 @@ struct ChatSessionContent: View, Equatable {
     /// The agent's earlier conversations in this worktree, shared with the agent's other chat
     /// tabs there. Nil hides the history.
     var history: ChatHistory?
+    /// Whether the chat is in the focused pane.
+    var isFocused = true
     @AppStorage(LayoutDefaults.chatZoom) private var zoom = Double(ChatZoom.actualSize)
 
     nonisolated static func == (lhs: ChatSessionContent, rhs: ChatSessionContent) -> Bool {
         lhs.chat === rhs.chat && lhs.sessionID == rhs.sessionID && lhs.tabID == rhs.tabID
             && lhs.hasTerminalEngine == rhs.hasTerminalEngine && lhs.agentSymbolName == rhs.agentSymbolName
-            && lhs.history === rhs.history
+            && lhs.history === rhs.history && lhs.isFocused == rhs.isFocused
     }
 
     var body: some View {
-        ChatView(session: chat, actions: actions, agentSymbol: Image(symbol: agentSymbolName), zoom: zoom)
+        ChatView(session: chat, actions: actions, agentSymbol: Image(symbol: agentSymbolName), zoom: zoom, focusOnMount: isFocused)
     }
 
     private var actions: ChatViewActions {

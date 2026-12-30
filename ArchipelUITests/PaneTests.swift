@@ -98,6 +98,32 @@ final class PaneTests: ArchipelUITestCase {
         XCTAssertEqual(shellThatRuns("switchprobe", in: repository), left, "Typing should reach the focused left pane, not the last terminal to mount.")
     }
 
+    func testTypingGoesToTheFocusedShellAndNotToTheChatBesideIt() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let feature = try repository.addWorktree(branch: "feature", in: sandbox.worktreesRoot)
+        let linked = Worktree(path: feature.path, branch: "feature", sessions: [.shell("Feature Shell")])
+        let stub = try sandbox.installChatAgentStub()
+        let chat = Session(title: "OpenCode", agent: .opencode, interface: .acp)
+        try launch(with: repository.splitWorkspace(panes: [[.shell("Left")], [chat]], linkedWorktrees: [linked]), defaultAgent: "opencode")
+        try waitForChatLaunch(1, of: stub)
+        assertExists(chatComposer, "The chat should offer its composer once OpenCode is up.")
+        func hasRun(_ name: String) -> Bool { FileManager.default.fileExists(atPath: repository.url.appending(path: name).path) }
+        runInTerminal("touch ready", in: terminalsLeftToRight(1)[0]) { hasRun("ready") }
+
+        sidebarWorktree("feature").click()
+        assertExists(tab("Feature Shell"), "The other worktree's session should be shown.")
+        sidebarWorktree("main").click()
+        assertExists(chatComposer, "Both panes should be back.")
+        _ = terminalsLeftToRight(1)
+        app.typeText("touch switchprobe\n")
+        waitUntil("the focused shell has run the command") { hasRun("switchprobe") }
+
+        // The chat was on screen all along, so nothing mounts that could ask for the keyboard.
+        tab("OpenCode").click()
+        app.typeText("hello")
+        waitUntil("the chat has the keyboard") { self.chatComposer.value as? String == "hello" }
+    }
+
     // MARK: Moving tabs
 
     func testMovingATabToTheOtherPane() throws {
