@@ -27,8 +27,11 @@ import Testing
     final class WireSlot: Sendable {
         let wire = Mutex<ProcessWire?>(nil)
         let isHeld = Mutex(false)
+        /// The most bytes that ever waited for a slow uplink.
+        let longestLine = Mutex(0)
     }
     private let slot: WireSlot
+    nonisolated var longestLine: Int { slot.longestLine.withLock { $0 } }
 
     /// `uplink` is how many bytes a second get from here to the helper, and otherwise as many as can.
     init(uplink: Int? = nil) throws {
@@ -50,7 +53,7 @@ import Testing
                 executable: folder + "/bin/archipel-remote", arguments: ["bridge", "--dir", folder + "/run"],
                 environment: ["HOME": folder, "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "MACHINE_ONLY": "yes"]
             ))
-            let link = Link(uplink.map { SlowWire(wire, rate: $0) } ?? wire, hasSetup: false)
+            let link = Link(uplink.map { SlowWire(wire, rate: $0, slot) } ?? wire, hasSetup: false)
             try link.start()
             let system = try await link.greet()
             slot.wire.withLock { $0 = wire }
@@ -101,17 +104,22 @@ import Testing
 private final class SlowWire: Wire {
     private let wire: ProcessWire
     private let rate: Int
+    private let slot: LocalHelper.WireSlot
+    private let waiting = Mutex(0)
     private let queue = DispatchQueue(label: "slow-wire")
 
-    init(_ wire: ProcessWire, rate: Int) { (self.wire, self.rate) = (wire, rate) }
+    init(_ wire: ProcessWire, rate: Int, _ slot: LocalHelper.WireSlot) { (self.wire, self.rate, self.slot) = (wire, rate, slot) }
 
     func start(onBytes: @escaping @Sendable (Data) -> Void, onEnd: @escaping @Sendable (WireEnd) -> Void) throws {
         try wire.start(onBytes: onBytes, onEnd: onEnd)
     }
 
     func send(_ data: Data, done: @escaping @Sendable () -> Void) {
-        queue.async { [wire, rate] in
+        let line = waiting.withLock { $0 += data.count; return $0 }
+        slot.longestLine.withLock { $0 = max($0, line) }
+        queue.async { [self] in
             Thread.sleep(forTimeInterval: Double(data.count) / Double(rate))
+            waiting.withLock { $0 -= data.count }
             wire.send(data, done: done)
         }
     }
@@ -139,7 +147,7 @@ private final class Reader: Sendable {
 
 @MainActor @Suite(
     .enabled(if: LocalHelper.program != nil || LocalHelper.isExpected, "RemoteHelper/zig-out/release/macos-aarch64/archipel-remote is missing, or this Mac cannot run it. Build it with `zig build release`."),
-    .timeLimit(.minutes(2))
+    .timeLimit(.minutes(5))
 )
 struct HelperTests {
     /// Numbered lines both ways through 20 kills at random places in the stream.
@@ -362,10 +370,12 @@ struct HelperTests {
     /// that ignores being asked.
     @Test func endingAnAgentTakesAlongWhatItStarted() async throws {
         try await LocalHelper.run { helper in
-            let script = "(trap '' TERM; echo ready; while :; do sleep 0.1; done) & echo $! >\"$1\"; trap 'echo cut >>\"$1\"; exit 1' TERM; cat >/dev/null; sleep 0.5; echo cleaned >>\"$1\""
+            let script = "(trap '' TERM; echo ready; while :; do sleep 0.1; done) & echo $! >\"$1\"; trap 'echo cut >>\"$1\"; exit 1' TERM; while read -r x; do :; done; sleep 0.5; echo cleaned >>\"$1\""
             try await helper.machine.createSession(.init(id: "e", kind: .stdio, argv: ["sh", "-c", script, "sh", helper.file("log")]))
             let stdio = try await helper.machine.attachStdio("e")
             #expect(await stdio.next()?.text == "ready\n")
+            let log = helper.file("log")
+            try await eventually("its number is written") { (try? String(contentsOfFile: log, encoding: .utf8))?.hasSuffix("\n") == true }
             let child = try #require(pid_t(helper.lines(of: "log")[0]))
             try await helper.machine.endSession("e")
             #expect(stdio.end == .exited(.exited(0)))
@@ -387,21 +397,57 @@ struct HelperTests {
             let connection = try await RemoteChatAgent.errand(on: helper.machine)(launch, folder)
             let client = ACPClient(transport: connection.transport)
             await connection.stop(client, exitWithin: .milliseconds(300))
-            // `stop` allows it one second, which a busy Mac can exceed. The session's own limit would
-            // take five.
-            #expect(await connection.waitForExit(.seconds(2)))
+            // That it doesn't take the session's own five seconds is for the next test, without a clock.
+            #expect(await connection.waitForExit(.seconds(30)))
             #expect(try await helper.machine.sessions().isEmpty)
         }
+    }
+
+    @Test func stoppingAChatCutsTheTimeOfItsAgentShort() async throws {
+        let helper = FakeHelper()
+        let machine = RemoteMachine(Machine(name: "m", destination: SSHDestination("m")!), onQuestion: { _ in nil }) { _, _ in
+            let link = Link(helper, hasSetup: false)
+            try link.start()
+            return (link, try await link.greet())
+        }
+        defer { machine.disconnect() }
+        machine.connect()
+        try await eventually("connected") { await machine.phase.isConnected }
+
+        let place = machine.machine.id
+        let launch = ChatLaunch(executable: RemotePath(machine: place, absolutePath: "/bin/agent")!.url(isDirectory: false), place: ChatLaunchPlace(machine: place))
+        let folder = RemotePath(machine: place, absolutePath: "/home/me")!.url(isDirectory: true).path
+        let starting = Task { try await RemoteChatAgent.errand(on: machine)(launch, folder) }
+        helper.send(.listOK, try await helper.next(.list).channel, json: #"{"sessions":[]}"#)
+        let create = try await helper.next(.create)
+        let id = try #require((try JSONSerialization.jsonObject(with: create.payload) as? [String: Any])?["id"] as? String)
+        helper.send(.createOK, create.channel, json: "{}")
+        helper.send(.listOK, try await helper.next(.list).channel, json: #"{"sessions":[{"id":"\#(id)","kind":"stdio","running":true,"attached":false,"meta":"","out_end":0,"out_held":0}]}"#)
+        helper.send(.attachOK, try await helper.next(.attach).channel, json: #"{"kind":"stdio","window":1000,"in_next":0}"#)
+        let connection = try await starting.value
+
+        let client = ACPClient(transport: connection.transport)
+        let stopping = Task { await connection.stop(client, exitWithin: .milliseconds(1)) }
+        // A request to end in its own time can come before this one, and gets no answer.
+        try await eventually("it has to end now") { helper.sent(.kill).contains { $0.payload.text.contains(#""now":true"#) } }
+        helper.watch { [weak helper] frame in
+            if frame.type == .kill { helper?.send(.exit, frame.channel, json: #"{"signal":15}"#) }
+        }
+        for request in helper.sent(.kill) { helper.send(.exit, request.channel, json: #"{"signal":15}"#) }
+        await stopping.value
+        #expect(await connection.waitForExit(.seconds(30)))
     }
 
     /// Quitting the app doesn't wait for that.
     @Test func quittingEndsAnAgentAtOnce() async throws {
         try await LocalHelper.run { helper in
-            try await helper.machine.createSession(.init(id: "w", kind: .stdio, argv: ["sh", "-c", "echo ready; while :; do sleep 0.05; done"]))
+            try await helper.machine.createSession(.init(id: "w", kind: .stdio, argv: ["sh", "-c", "echo ready; while read -r x; do :; done; echo eof >\"$1\"; while :; do sleep 0.05; done", "sh", helper.file("eof")]))
             let stdio = try await helper.machine.attachStdio("w")
             #expect(await stdio.next()?.text == "ready\n")
-            helper.machine.endSessionsBlocking(["w"], limit: .seconds(4))
+            helper.machine.endSessionsBlocking(["w"], limit: .seconds(30))
             #expect(try await helper.machine.sessions().isEmpty)
+            // One that gets its time sees the end of its input first.
+            #expect(!FileManager.default.fileExists(atPath: helper.file("eof")))
         }
     }
 
@@ -427,7 +473,8 @@ struct HelperTests {
             try await eventually("the program is stopped by the full buffer") {
                 try await helper.machine.sessions().first?.isBlocked == true
             }
-            #expect(stdio.channel.heldBytes == 128 * 1024)
+            // The last of it can still be on its way.
+            try await eventually("the window is full") { stdio.channel.heldBytes == 128 * 1024 }
             var count = 0
             while let bytes = await stdio.next() { count += bytes.count }
             #expect(count == total && stdio.end == .exited(.exited(0)))
@@ -545,14 +592,17 @@ struct HelperTests {
 
     /// A dev server left in the background writes for as long as it runs. It has the output of the shell
     /// that is gone, which must not keep the tab or a command open.
-    @Test(.timeLimit(.minutes(1))) func aChattyBackgroundJobDoesNotKeepItOpen() async throws {
+    @Test func aChattyBackgroundJobDoesNotKeepItOpen() async throws {
         try await LocalHelper.run { helper in
             // More than a pipe holds, so the end is still unread when the program exits.
-            let script = "(i=0; while [ $i -lt 150 ]; do sleep 0.2; echo tick; i=$((i+1)); done) & head -c 60000 /dev/zero | tr '\\0' x; echo last"
-            let start = ContinuousClock.now
-            async let command = helper.machine.run(["sh", "-c", script])
-            try await helper.machine.createSession(.init(id: "p", kind: .stdio, argv: ["sh", "-c", script]))
-            try await helper.machine.createSession(.init(id: "t", kind: .terminal, argv: ["sh", "-c", script]))
+            // The job goes on for ten minutes, longer than the time limit, or until its file is gone.
+            let script = "(i=0; while [ -e \"$1\" ] && [ $i -lt 3000 ]; do sleep 0.2; echo tick; i=$((i+1)); done) & head -c 60000 /dev/zero | tr '\\0' x; echo last"
+            let argv = ["sh", "-c", script, "sh", helper.file("go")]
+            let go = try helper.folder.write("", to: "go")
+            defer { try? FileManager.default.removeItem(at: go) }
+            async let command = helper.machine.run(argv)
+            try await helper.machine.createSession(.init(id: "p", kind: .stdio, argv: argv))
+            try await helper.machine.createSession(.init(id: "t", kind: .terminal, argv: argv))
             let stdio = try await helper.machine.attachStdio("p")
             let terminal = try await helper.machine.attachTerminal("t", size: TerminalSize(columns: 80, rows: 24))
             async let shown: Void = { while await terminal.next() != nil {} }()
@@ -560,11 +610,11 @@ struct HelperTests {
             while let bytes = await stdio.next() { text += bytes.text }
             await shown
             #expect(stdio.end == .exited(.exited(0)) && terminal.end == .exited(.exited(0)))
-            #expect(text.contains("xlast\n"))
+            // The job may get a word in before the end.
+            func isWhole(_ text: String) -> Bool { text.count { $0 == "x" } == 60_000 && text.contains("last\n") }
+            #expect(isWhole(text))
             let output = try await command
-            #expect(output.status == 0 && output.stdout.text.contains("xlast\n"))
-            // The job goes on for 30 s.
-            #expect(ContinuousClock.now - start < .seconds(20))
+            #expect(output.status == 0 && isWhole(output.stdout.text))
         }
     }
 

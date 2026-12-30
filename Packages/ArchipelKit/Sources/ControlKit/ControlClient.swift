@@ -30,6 +30,16 @@ public enum ControlClient {
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: socketPath.utf8) }
 
+        // Before connecting, because the app only waits a few seconds for the request after that.
+        var line: Data
+        do {
+            line = try JSONEncoder().encode(request)
+        } catch {
+            // Only a value JSON cannot hold fails here, and a request is strings, numbers and flags.
+            preconditionFailure("A control request could not be encoded: \(error)")
+        }
+        line.append(UInt8(ascii: "\n"))
+
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw ControlClientError.unreachable }
         defer { close(fd) }
@@ -50,14 +60,6 @@ public enum ControlClient {
             throw [EPERM, EACCES].contains(errno) ? ControlClientError.denied : ControlClientError.unreachable
         }
 
-        var line: Data
-        do {
-            line = try JSONEncoder().encode(request)
-        } catch {
-            // Only a value JSON cannot hold fails here, and a request is strings, numbers and flags.
-            preconditionFailure("A control request could not be encoded: \(error)")
-        }
-        line.append(UInt8(ascii: "\n"))
         writeAll(line, to: fd)
         return try readReply(from: fd)
     }

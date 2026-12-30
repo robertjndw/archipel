@@ -144,7 +144,7 @@ struct FuzzyMatcherTests {
         // About a second on a recent Mac, but swift test builds without optimizations and CI
         // runners are several times slower. The bound is only there to catch a blowup, such as
         // the matcher going quadratic, which would take minutes, not seconds.
-        #expect(elapsed < .seconds(10))
-        #expect(rare < .seconds(10))
+        #expect(elapsed < .seconds(60))
+        #expect(rare < .seconds(60))
     }
 }

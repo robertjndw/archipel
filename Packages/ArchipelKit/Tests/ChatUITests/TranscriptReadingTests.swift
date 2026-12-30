@@ -84,6 +84,14 @@ import TestSupport
         try await settle()
     }
 
+    /// The view gets there in steps of its own, which can take longer than `settle()` on a busy Mac.
+    private func waitUntilAtEnd() async throws {
+        try await waitUntil("it is at its end") {
+            hosting.layoutSubtreeIfNeeded()
+            return distanceFromEnd < 2
+        }
+    }
+
     private func scrollUp(by distance: CGFloat) async throws {
         let scrollView = try #require(scrollView)
         // In steps, as a hand would: the rows on the way are built and measured.
@@ -102,7 +110,7 @@ import TestSupport
         try await scrollUp(by: 2000)
         #expect(distanceFromEnd > 1000)
         try await show(second)
-        #expect(distanceFromEnd < 2)
+        try await waitUntilAtEnd()
         #expect(second.viewState.reading.isFollowing)
     }
 
@@ -115,7 +123,10 @@ import TestSupport
         #expect(try !showSameLines(other, left))
         try await show(first)
         #expect(!first.viewState.reading.isFollowing)
-        #expect(try showSameLines(picture(), left))
+        try await waitUntil("it shows the same lines") {
+            hosting.layoutSubtreeIfNeeded()
+            return (try? showSameLines(picture(), left)) == true
+        }
     }
 
     @Test func aChatLeftAtItsEndFollowsWhatCameSince() async throws {
@@ -124,7 +135,7 @@ import TestSupport
         first.transcript.appendUserPrompt([.text("One more")])
         first.transcript.apply(.agentMessageChunk(ContentChunk(content: .text(String(repeating: "New text.\n\n", count: 40)), messageId: "late")))
         try await show(first)
-        #expect(distanceFromEnd < 2)
+        try await waitUntilAtEnd()
     }
 
     @Test func openRowsStayWithTheirChat() async throws {

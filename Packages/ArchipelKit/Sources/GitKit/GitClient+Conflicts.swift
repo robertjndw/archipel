@@ -34,12 +34,16 @@ extension GitClient {
     /// On another machine the fetch may fail, as its address may not be approved. The answer is then
     /// about the base branch as the repository there last saw it.
     public func conflicts(withBase branch: String, in folder: URL) async throws -> BranchConflicts {
+        try await conflicts(withBase: branch, in: folder, fetchTimeout: Self.conflictFetchTimeout)
+    }
+
+    func conflicts(withBase branch: String, in folder: URL, fetchTimeout: Duration) async throws -> BranchConflicts {
         guard let remote = await baseRemote(in: folder) else {
             throw GitError(message: String(localized: "This repository has no remote to fetch \(branch) from."))
         }
         var isCurrent = true
         do {
-            try await fetch(branch: branch, from: remote, in: folder, timeout: Self.conflictFetchTimeout)
+            try await fetch(branch: branch, from: remote, in: folder, timeout: fetchTimeout)
         } catch where folder.isRemote && !(error is CancellationError) {
             isCurrent = false
         }

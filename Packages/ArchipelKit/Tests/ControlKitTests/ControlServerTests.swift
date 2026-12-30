@@ -28,15 +28,25 @@ struct ControlServerTests {
 
     @Test func replySlowerThanTheReadDeadlineStillArrives() async throws {
         let socket = shortSocketURL()
+        let started = Flag()
         let server = ControlServer(socketURL: socket, limits: .init(readDeadline: 0.2)) { _ in
+            started.set()
             try? await Task.sleep(for: .milliseconds(800))
             return ControlResponse(result: ControlResult(opened: "late"))
         }
         try server.start()
         defer { server.stop() }
 
-        let response = try await send(.init(workingDirectory: "/", command: .status), to: socket)
-        #expect(response.result?.opened == "late")
+        let deadline = ContinuousClock.now + .seconds(30)
+        var response: ControlResponse?
+        while response == nil {
+            do {
+                response = try await send(.init(workingDirectory: "/", command: .status), to: socket)
+            } catch ControlClientError.disconnected where !started.isSet && ContinuousClock.now < deadline {
+                // The deadline passed before the request was written, so the handler never ran.
+            }
+        }
+        #expect(response?.result?.opened == "late")
     }
 
     @Test func clientThatHangsUpCancelsItsHandler() async throws {
@@ -123,7 +133,9 @@ struct ControlServerTests {
 
     @Test func oversizedRequestIsRefusedInWords() async throws {
         let socket = shortSocketURL()
-        let server = ControlServer(socketURL: socket) { _ in ControlResponse(result: ControlResult()) }
+        let server = ControlServer(socketURL: socket, limits: .init(readDeadline: 60)) { _ in
+            ControlResponse(result: ControlResult())
+        }
         try server.start()
         defer { server.stop() }
 
@@ -142,11 +154,18 @@ struct ControlServerTests {
         try server.start()
         defer { server.stop() }
 
-        let silent = try connectClient(to: socket)
-        defer { close(silent) }
-        // Half a request, then nothing. The server hangs up without an answer.
-        try writeAll(Data(#"{"version": 1, "workingD"#.utf8), to: silent)
-        #expect(try await readToEnd(silent).isEmpty)
+        // Without the limit set above the deadline would be five seconds.
+        let isQuick = try await isEverQuicker(than: .seconds(3)) {
+            let clock = ContinuousClock()
+            let start = clock.now
+            // Half a request, then nothing. The server hangs up without an answer.
+            let silent = try connectClient(to: socket, writing: #"{"version": 1, "workingD"#)
+            defer { close(silent) }
+            let answer = try await readToEnd(silent)
+            #expect(answer.isEmpty)
+            return clock.now - start
+        }
+        #expect(isQuick)
     }
 
     @Test func largeReplyReachesASlowReader() async throws {
@@ -222,7 +241,7 @@ struct ControlServerTests {
         release.set()
         #expect(try await slow.value.result?.opened == "/slow")
         // The slot is given back as the connection closes, which is just after the client has read.
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(30)
         while (try? await send(.init(workingDirectory: "/after", command: .status), to: socket)) == nil {
             try #require(ContinuousClock.now < deadline, "the slot never came back")
             try await Task.sleep(for: .milliseconds(10))
@@ -243,12 +262,16 @@ struct ControlServerTests {
         defer { close(stuck) }
         try writeAll(requestLine(.init(workingDirectory: "/big", command: .status)), to: stuck)
         // Reading would count as progress, so only peek until the reply starts to arrive, which is
-        // when the stall clock starts, and then give the server well past its timeout.
+        // when the stall clock starts. The server ignores what comes after a request, so sending
+        // more shows when it has hung up.
         try await waitUntil {
             var byte: UInt8 = 0
             return recv(stuck, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 1
         }
-        try await Task.sleep(for: .seconds(1))
+        try await waitUntil {
+            var byte: UInt8 = 0
+            return Darwin.send(stuck, &byte, 1, MSG_DONTWAIT) < 0 && errno != EAGAIN && errno != EINTR
+        }
         let partial = try await readToEnd(stuck)
         #expect(partial.count < 4 << 20)
         #expect(try await send(.init(workingDirectory: "/", command: .status), to: socket).result?.opened == "small")
@@ -381,7 +404,7 @@ private func rawExchange(_ data: Data, with socketURL: URL) async throws -> Data
     return reply.dropLast()
 }
 
-/// Reads until the server hangs up. Reads give up after five seconds, so a server that fails to
+/// Reads until the server hangs up. Reads give up after thirty seconds, so a server that fails to
 /// hang up fails the test instead of blocking it.
 private func readToEnd(_ fd: Int32) async throws -> Data {
     try await blocking {
@@ -402,6 +425,22 @@ private func readToEnd(_ fd: Int32) async throws -> Data {
     }
 }
 
+/// Connects and sends `text`. A server with a short deadline may hang up before a slow test has
+/// written it, so that is tried again.
+private func connectClient(to socketURL: URL, writing text: String) throws -> Int32 {
+    var attempts = 0
+    while true {
+        let client = try connectClient(to: socketURL)
+        attempts += 1
+        do {
+            try writeAll(Data(text.utf8), to: client)
+            return client
+        } catch let UnixSocketError.system(_, code) where attempts < 20 && [EPIPE, ECONNRESET, ENOTCONN].contains(code) {
+            close(client)
+        }
+    }
+}
+
 private func connectClient(to socketURL: URL) throws -> Int32 {
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
@@ -410,7 +449,7 @@ private func connectClient(to socketURL: URL) throws -> Int32 {
 
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     try #require(fd >= 0)
-    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    var timeout = timeval(tv_sec: 30, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     var on: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
@@ -439,7 +478,7 @@ private func writeAll(_ data: Data, to fd: Int32) throws {
 }
 
 /// Polls rather than sleeping a fixed time, so a slow runner only makes the test slower.
-private func waitUntil(timeout: Duration = .seconds(10), _ condition: @Sendable () -> Bool) async throws {
+private func waitUntil(timeout: Duration = .seconds(30), _ condition: @Sendable () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         try #require(ContinuousClock.now < deadline, "condition not met in time")

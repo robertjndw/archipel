@@ -36,7 +36,7 @@ import TestSupport
 
     @Test func aStageWaitsForAnotherGitToFinish() async throws {
         try Data().write(to: lock)
-        let stage = Task { try await git.stage(["a.txt"], in: repo) }
+        let stage = Task { try await GitProcess.$indexLockPatience.withValue(.seconds(120)) { try await git.stage(["a.txt"], in: repo) } }
         try await Task.sleep(for: .milliseconds(300))
         try FileManager.default.removeItem(at: lock)
         try await stage.value
@@ -59,7 +59,11 @@ import TestSupport
         try await sh("branch", "next")
         try await sh("reset", "-q", "--hard", "HEAD~")
         try Data().write(to: lock)
-        let merge = Task { try await GitProcess.run(["merge", "--ff-only", "next"], in: repo, readOnly: false) }
+        let merge = Task {
+            try await GitProcess.$indexLockPatience.withValue(.seconds(120)) {
+                try await GitProcess.run(["merge", "--ff-only", "next"], in: repo, readOnly: false)
+            }
+        }
         try await Task.sleep(for: .milliseconds(300))
         try FileManager.default.removeItem(at: lock)
         #expect(try await merge.value.status == 0)
@@ -69,7 +73,10 @@ import TestSupport
     @Test func onlyALockThatKeptGitFromStartingIsTriedAgain() async throws {
         let locked = "fatal: Unable to create '/r/.git/index.lock': File exists.\n"
         var answers = [128, 128, 0].map { GitProcess.Output(status: $0, stdout: "", stderr: $0 == 0 ? "" : locked) }
-        #expect(try await GitProcess.retryingIndexLock { answers.removeFirst() }.status == 0)
+        let output = try await GitProcess.$indexLockPatience.withValue(.seconds(120)) {
+            try await GitProcess.retryingIndexLock { answers.removeFirst() }
+        }
+        #expect(output.status == 0)
         #expect(answers.isEmpty)
         // A hook whose own git ran into it has already done half of its work.
         var attempts = 0
@@ -109,10 +116,12 @@ import TestSupport
         try write("a.txt", "b\nunstaged\n")
         // As pre-commit does it. Git is long gone by the time the file is back.
         // What it runs says that it is there: an interrupt while a shell still starts something is lost.
+        // The shell copies by itself: a busy machine can take seconds to start `cp`, and after 15 the
+        // hook is ended for good.
         try hook("pre-commit", """
         cp a.txt ../kept
         git show :a.txt > a.txt
-        trap 'sleep 2; cp ../kept a.txt; exit 1' INT
+        trap 'sleep 2; while IFS= read -r line; do echo "$line"; done < ../kept > a.txt; exit 1' INT
         sh -c 'echo $$ > ../child; exec sleep 60'
         """)
         let commit = Task { [git, repo] in try await git.commit(message: "second", in: repo) }
@@ -143,7 +152,7 @@ import TestSupport
         #expect(state.begin(.push))
         let push = Task { [git, repo] in try await state.runTransfer(showingAfter: .zero) { try await git.push(in: repo, progress: $0) } }
         _ = try await pid(in: "child")
-        try await waitUntil("the hook's line shows", timeout: .seconds(30)) { state.transfer?.output == "checking" }
+        try await waitUntil("the hook's line shows", timeout: .seconds(90)) { state.transfer?.output == "checking" }
         #expect(state.transfer?.title == "Pushing")
         state.stopTransfer()
         await #expect(throws: CancellationError.self) { try await push.value }
@@ -172,7 +181,7 @@ import TestSupport
     }
 
     private func eventually(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(30)
+        let deadline = ContinuousClock.now + .seconds(90)
         while !condition() {
             guard ContinuousClock.now < deadline else { throw GitError(message: "nothing happened") }
             try await Task.sleep(for: .milliseconds(10))

@@ -231,7 +231,7 @@ struct PromptSuggestionKeyTests {
 
 /// The suggestions through a real session and a scripted agent.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct PromptSuggestionSessionTests {
     private static let suggestions = #"""
     {"sessionUpdate":"prompt_suggestions_update","suggestions":[

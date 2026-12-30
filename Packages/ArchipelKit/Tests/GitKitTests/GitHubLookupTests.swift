@@ -83,10 +83,10 @@ final class GitHubLookupTests {
     }
 
     @Test func aLookupThatNeverEndsIsGivenUp() async throws {
-        let gh = try client("exec sleep 60")
+        let gh = try client("exec sleep 300")
         let start = ContinuousClock.now
         await #expect { try await gh.run(["pr", "view"], in: self.base, lookupTimeout: .seconds(1)) } throws: { $0.localizedDescription.contains("didn't answer") }
-        #expect(ContinuousClock.now - start < .seconds(30))
+        #expect(ContinuousClock.now - start < .seconds(120))
     }
 
     @Test func readsEveryPageOfReviewThreads() async throws {

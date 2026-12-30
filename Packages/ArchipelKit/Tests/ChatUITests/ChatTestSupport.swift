@@ -277,7 +277,7 @@ final class ChatHarness {
         script: ScriptedAgent.Script = ScriptedAgent.Script(),
         existingSessionID: String? = nil,
         stderr: String = "",
-        timing: ChatSession.Timing = ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5)),
+        timing: ChatSession.Timing = ChatSession.Timing(request: .seconds(40), loadSession: .seconds(40), cancelGrace: .seconds(40)),
         exits: Bool = true,
         features: ClientFeatures = [],
         mcpServers: @escaping @Sendable () async -> [MCPServer] = { [] },

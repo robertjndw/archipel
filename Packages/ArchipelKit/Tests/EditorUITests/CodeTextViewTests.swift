@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import TestSupport
 @testable import EditorUI
 
 @MainActor
@@ -153,13 +154,13 @@ struct CodeTextViewTests {
         defer { view.detach() }
         view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         view.layoutSubtreeIfNeeded()
-        for _ in 0..<500 where colour(at: 0, in: view) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil("the text is coloured", timeout: .seconds(120)) { colour(at: 0, in: view) != nil }
         #expect(colour(at: 0, in: view) == EditorTheme.color(for: .keyword))
         let far = 3_000 * line.utf16.count
         #expect(colour(at: far, in: view) == nil)
 
         view.textView.scrollRangeToVisible(NSRange(location: far, length: 0))
-        for _ in 0..<500 where colour(at: far, in: view) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil("the text further down is coloured", timeout: .seconds(120)) { colour(at: far, in: view) != nil }
         #expect(colour(at: far, in: view) == EditorTheme.color(for: .keyword))
         #expect(colour(at: 0, in: view) != nil)
     }

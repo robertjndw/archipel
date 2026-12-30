@@ -44,7 +44,7 @@ final class BranchConflictTests {
         }
         // The local origin/main is still the old one: only the fetch makes the conflict visible.
         let before = try await shOutput("rev-parse", "HEAD")
-        let conflicts = try await git.conflicts(withBase: "main", in: repo)
+        let conflicts = try await git.conflicts(withBase: "main", in: repo, fetchTimeout: .seconds(600))
         #expect(conflicts == BranchConflicts(remote: "origin", branch: "main", files: ["folder/with space.txt", "shared.txt"]))
         #expect(conflicts.ref == "origin/main")
         // Nothing was merged, staged or left half done.
@@ -56,14 +56,14 @@ final class BranchConflictTests {
         try write("shared.txt", "feature\n")
         try await commit("feature")
         try await pushToMain { [self] in try write("untouched.txt", "main\n") }
-        #expect(try await git.conflicts(withBase: "main", in: repo).files == [])
+        #expect(try await git.conflicts(withBase: "main", in: repo, fetchTimeout: .seconds(600)).files == [])
     }
 
     @Test func aFileDeletedOnOneSideAndEditedOnTheOtherConflicts() async throws {
         try write("shared.txt", "feature\n")
         try await commit("feature")
         try await pushToMain { [self] in try FileManager.default.removeItem(at: repo.appending(path: "shared.txt")) }
-        #expect(try await git.conflicts(withBase: "main", in: repo).files == ["shared.txt"])
+        #expect(try await git.conflicts(withBase: "main", in: repo, fetchTimeout: .seconds(600)).files == ["shared.txt"])
     }
 
     @Test func aBaseTheRemoteDoesNotHaveThrows() async throws {

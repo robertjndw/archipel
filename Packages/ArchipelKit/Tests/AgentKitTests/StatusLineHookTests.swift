@@ -1,4 +1,4 @@
-import AgentKit
+@testable import AgentKit
 import Foundation
 import Testing
 
@@ -18,7 +18,7 @@ struct StatusLineHookTests {
 
     @Test func sendsLimitsAndRunsTheUsersStatusLine() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
         // Reads its input like a real status line, so a broken pipe would show.
@@ -46,7 +46,7 @@ struct StatusLineHookTests {
 
     @Test func sendsTheContextWindowWithoutLimits() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
         let config = try configDirectory(statusLine: nil)

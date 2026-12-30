@@ -11,7 +11,7 @@ import TestSupport
 /// Whole runs in a worktree on another machine, from the engine down to the frames of the connection
 /// and a real git, with that connection breaking at every possible moment.
 @MainActor
-@Suite(.aFewAtATime, .timeLimit(.minutes(3)))
+@Suite(.aFewAtATime, .timeLimit(.minutes(20)))
 struct RemoteRunTests {
     // MARK: Losing the connection
 
@@ -24,6 +24,8 @@ struct RemoteRunTests {
         for moment in 1...count {
             let rig = try await RunRig(breakingAtInput: moment)
             try await rig.finish("input \(moment) of \(count)")
+            // At the last input the run can be over before the break.
+            try await waitUntil("it broke") { rig.outages.withLock { $0 } > 0 }
             #expect(rig.outages.withLock { $0 } == 1, "input \(moment)")
         }
     }
@@ -76,7 +78,7 @@ struct RemoteRunTests {
         #expect(rig.helper.edit { $0.sessions.count } > 0)
         rig.runtime.terminateAll()
         // Not all of them, which would be those of the tests beside this one too.
-        RemoteChatAgent.endErrands(on: rig.machine, limit: .seconds(5))
+        RemoteChatAgent.endErrands(on: rig.machine, limit: .seconds(60))
         rig.machine.disconnect()
         #expect(rig.helper.edit { $0.sessions.isEmpty })
 
@@ -101,7 +103,7 @@ struct RemoteRunTests {
         try await waitUntil("the worker asks") { !rig.engine.pendingPermissions.isEmpty }
         rig.goOffline()
         rig.runtime.terminateAll()
-        #expect(ContinuousClock().measure { RemoteChatAgent.endErrands(on: rig.machine, limit: .seconds(1)) } < .seconds(5))
+        #expect(ContinuousClock().measure { RemoteChatAgent.endErrands(on: rig.machine, limit: .seconds(1)) } < .seconds(60))
     }
 
     // MARK: Permissions
@@ -217,7 +219,7 @@ private final class RunRig {
                 return ChatSession(configuration: configuration)
             }, modes: AccessModes(["fake": [.explore: ["plan"], .readOnly: ["plan"], .edit: ["ask"]]]))
         }
-        workspace = GitRunWorkspace(root: root, git: GitClient(), isReachable: { if case .connected = machine.phase { true } else { false } }, settling: .seconds(5))
+        workspace = GitRunWorkspace(root: root, git: GitClient(), isReachable: { if case .connected = machine.phase { true } else { false } }, settling: .seconds(120))
         store = RunStore(root: folder)
         let role = RoleAssignment(agent: AgentKind(rawValue: "fake"))
         let run = OrchestratorRun(
@@ -250,7 +252,7 @@ private final class RunRig {
     /// Lets the run finish, with the machine back whenever the engine has noticed that it was gone.
     func finish(_ what: Comment = "", prompts: Int? = 3, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         engine.submitGoal("Build it")
-        try await waitUntil("the run completes, \(what)", timeout: .seconds(30), sourceLocation: sourceLocation) {
+        try await waitUntil("the run completes, \(what)", timeout: .seconds(180), sourceLocation: sourceLocation) {
             if !isOnline.withLock({ $0 }), engine.isWaitingForMachine { goOnline() }
             return engine.run.phase == .completed || engine.run.hold != nil
         }

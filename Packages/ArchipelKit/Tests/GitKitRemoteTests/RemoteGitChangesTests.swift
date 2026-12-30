@@ -75,7 +75,7 @@ struct RemoteGitChangesTests {
 
     @Test func aStageWaitsForAnotherGitToFinish() async throws {
         try await sh("echo new > file; : > .git/index.lock")
-        let stage = Task { try await git.stage(["file"], in: repository) }
+        let stage = Task { try await GitProcess.$indexLockPatience.withValue(.seconds(120)) { try await git.stage(["file"], in: repository) } }
         try await Task.sleep(for: .milliseconds(300))
         try await sh("rm .git/index.lock")
         try await stage.value

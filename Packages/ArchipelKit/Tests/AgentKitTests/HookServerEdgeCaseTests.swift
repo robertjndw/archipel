@@ -8,7 +8,7 @@ import Testing
 struct HookServerEdgeCaseTests {
     @Test func everyLineOfAConnectionArrivesEvenWhenSplitAcrossWrites() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -35,21 +35,20 @@ struct HookServerEdgeCaseTests {
         defer { server.stop() }
 
         // A whole line, but the connection stays open past the deadline.
-        let held = try connectClient(to: socket)
+        let held = try connectClient(to: socket, writing: envelope(UUID(), message: "held") + "\n")
         defer { close(held) }
-        let line = Array((envelope(UUID(), message: "held") + "\n").utf8)
-        #expect(write(held, line, line.count) == line.count)
         var byte: UInt8 = 0
         #expect(read(held, &byte, 1) == 0)
 
         let delivered = UUID()
-        try send(envelope(delivered, message: "sent") + "\n", to: socket)
-        #expect(await collect(1, from: server).map(\.sessionID) == [delivered])
+        let line = envelope(delivered, message: "sent") + "\n"
+        let messages = await collectFirst(from: server) { try send(line, to: socket, toleratingHangUp: true) }
+        #expect(messages.map(\.sessionID) == [delivered])
     }
 
     @Test func oversizedConnectionIsDroppedAndTheServerCarriesOn() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -76,11 +75,13 @@ struct HookServerEdgeCaseTests {
         #expect(read(silent, &byte, 1) == 0)
 
         let sessionID = UUID()
-        _ = try await runHook(
-            environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
-            stdin: Fixtures.stop
-        )
-        #expect(await collect(1, from: server).map(\.sessionID) == [sessionID])
+        let messages = await collectFirst(from: server) {
+            _ = try await runHook(
+                environment: ["ARCHIPEL_SESSION_ID": sessionID.uuidString, "ARCHIPEL_SOCKET": socket.path],
+                stdin: Fixtures.stop
+            )
+        }
+        #expect(messages.map(\.sessionID) == [sessionID])
     }
 
     @Test func stopFinishesTheStreamAndIsSafeTwice() async throws {
@@ -89,10 +90,6 @@ struct HookServerEdgeCaseTests {
         try server.start()
         let open = try connectClient(to: socket)
         defer { close(open) }
-        // Whether the server got to accept it before the stop is up to timing; either way a late
-        // write must fail quietly rather than raise SIGPIPE in the test process.
-        var on: Int32 = 1
-        setsockopt(open, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
 
         server.stop()
         server.stop()
@@ -135,7 +132,7 @@ struct HookServerEdgeCaseTests {
         close(dead)
         #expect(FileManager.default.fileExists(atPath: socket.path))
 
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
         let sessionID = UUID()
@@ -244,8 +241,6 @@ struct HookServerEdgeCaseTests {
     private func send(_ text: String, to socket: URL, toleratingHangUp: Bool = false) throws {
         let client = try connectClient(to: socket)
         defer { close(client) }
-        var on: Int32 = 1
-        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         let bytes = Array(text.utf8)
         var offset = 0
         while offset < bytes.count {

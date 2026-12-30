@@ -28,6 +28,8 @@ struct ScriptedProgram: Sendable {
     var refused: [String: JSONRPCError] = [:]
     /// Exits when it hears one of these.
     var exitsAt: Set<String> = []
+    /// What is on its error output from the start.
+    var stderr = ""
 
     private(set) var heard: [JSONRPCMessage] = []
     private var steps: ArraySlice<Step> = []
@@ -279,6 +281,7 @@ final class PretendHelper: Sendable {
                 let request: Create = parse()
                 guard state.sessions[request.id] == nil else { return refuse("SessionExists") }
                 var session = Session(program: state.program)
+                session.stderr = state.program.stderr
                 (session.meta, session.argv, session.folder, session.environment) = (request.meta, request.argv ?? [], request.cwd, request.env)
                 state.sessions[request.id] = session
                 state.mostAtOnce = max(state.mostAtOnce, state.sessions.values.count { $0.exit == nil })
@@ -505,8 +508,8 @@ final class RemoteChatRig {
         var attentions: Int { agentEvents.count { if case .attentionRequested = $0 { true } else { false } } }
 
         /// Waits until it is the user's turn: something is asked or nothing runs.
-        func settled(sourceLocation: SourceLocation = #_sourceLocation) async throws {
-            try await waitUntil("the chat waits for the user", sourceLocation: sourceLocation) {
+        func settled(timeout: Duration = .seconds(30), sourceLocation: SourceLocation = #_sourceLocation) async throws {
+            try await waitUntil("the chat waits for the user", timeout: timeout, sourceLocation: sourceLocation) {
                 session.isAwaitingUser || (!session.isTurnRunning && session.queuedPrompts.isEmpty) || !session.phase.isReady
             }
         }

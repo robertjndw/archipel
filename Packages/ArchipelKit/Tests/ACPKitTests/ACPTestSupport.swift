@@ -91,7 +91,7 @@ extension AsyncStream<JSONRPCMessage>.Iterator {
 
 /// Runs `body` with a time limit, so a hang fails the test instead of the whole run.
 func withTimeout<T: Sendable>(
-    _ timeout: Duration = .seconds(10),
+    _ timeout: Duration = .seconds(30),
     sourceLocation: SourceLocation = #_sourceLocation,
     _ body: @escaping @Sendable () async throws -> T
 ) async throws -> T {

@@ -32,7 +32,7 @@ public final class RemoteTerminalRelay: Sendable {
         var size: TerminalSize?
         var terminal: RemoteTerminal?
         var tasks: [Task<Void, Never>] = []
-        var sorter = AnswerSorter()
+        var sorter: AnswerSorter
         var alarm: ContinuousClock.Instant?
         /// Set while the relay has output it did not write yet.
         var writing: Promise<Void>?
@@ -56,10 +56,16 @@ public final class RemoteTerminalRelay: Sendable {
     /// Blocks while the relay is busy, which it is as long as Ghostty is.
     private let writer = DispatchQueue(label: "archipel.relay.write")
     private let firstSize = Promise<TerminalSize>()
-    private let state = Mutex(State())
+    private let state: Mutex<State>
 
     /// `program` is `archipel-relay`.
-    public init(program: URL) throws {
+    public convenience init(program: URL) throws {
+        try self.init(program: program, patience: AnswerSorter.patience)
+    }
+
+    /// `patience` is how long the terminal has to answer a question.
+    init(program: URL, patience: Duration) throws {
+        state = Mutex(State(sorter: AnswerSorter(patience: patience)))
         token = (0..<4).map { _ in String(UInt64.random(in: .min ... .max), radix: 16) }.joined(separator: "-")
         // mkdtemp makes it 0700, so other users can't reach the socket.
         var template = Array((NSTemporaryDirectory() + "archipel-term-XXXXXXXX").utf8CString)

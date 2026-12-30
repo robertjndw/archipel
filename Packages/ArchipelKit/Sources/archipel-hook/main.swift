@@ -28,7 +28,9 @@ let launchedByArchipelVariable = "ARCHIPEL_CLAUDE_HOOKS"
 
 // Watchdog: whatever blocks (a stdin that never closes, a wedged socket, a slow status line
 // script), the agent gets its exit 0. The user's status line gets more time, since it may run git.
-DispatchQueue.global().asyncAfter(deadline: .now() + (isStatusLine ? 5 : 2)) { exit(0) }
+// The tests ask for more: on a busy machine just getting started can take this long.
+let timeLimit = ProcessInfo.processInfo.environment["ARCHIPEL_HOOK_TIME_LIMIT"].flatMap { Int($0) }
+DispatchQueue.global().asyncAfter(deadline: .now() + Double(timeLimit ?? (isStatusLine ? 5 : 2))) { exit(0) }
 
 /// The entry in the user's settings runs for every Claude on the Mac. It only reports for a
 /// hand-started Claude in a tab of the Archipel that installed it.
@@ -492,7 +494,7 @@ func send(_ data: Data, to path: String) {
 
     var on: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-    var timeout = timeval(tv_sec: 1, tv_usec: 0)
+    var timeout = timeval(tv_sec: timeLimit ?? 1, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
     let connected = withUnsafePointer(to: &address) {

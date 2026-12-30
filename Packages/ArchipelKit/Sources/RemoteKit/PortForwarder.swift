@@ -208,12 +208,16 @@ extension RemoteMachine {
     /// server that no session started has none. Costs the machine a look at all its processes, so
     /// only ask for them while it matters. Never contains a port that was not asked for.
     public func listeningPorts(_ ports: Set<Int>, owners: Bool) async throws -> [Int: Set<String>] {
+        try await listeningPorts(ports, owners: owners, limit: .seconds(5))
+    }
+
+    func listeningPorts(_ ports: Set<Int>, owners: Bool, limit: Duration) async throws -> [Int: Set<String>] {
         guard case let .connected(system) = phase else { throw RemoteError.notConnected }
         guard system.forwardsPorts else { throw RemoteError.helperOutdated }
         let asked = ports.filter { (1...65535).contains($0) }.sorted().prefix(64)
         guard !asked.isEmpty else { return [:] }
         let request = try Wording.encode(PortsRequest(ports: Array(asked), owners: owners))
-        let answer = try await liveLink().ask(.ports, request, expecting: .portsOK, limit: .seconds(5))
+        let answer = try await liveLink().ask(.ports, request, expecting: .portsOK, limit: limit)
         return try Wording.decode(PortsReply.self, from: answer).ports.reduce(into: [:]) { result, item in
             if asked.contains(item.port) { result[item.port] = Set(item.owners.prefix(8).filter(RemoteSession.isValidID)) }
         }

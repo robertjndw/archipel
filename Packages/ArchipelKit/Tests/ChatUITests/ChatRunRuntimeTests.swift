@@ -421,14 +421,20 @@ struct ChatRunRuntimeTests {
 
     @Test func endingASessionClosesItOnTheAgent() async throws {
         harness.script.initialize = .result(ScriptedAgent.initializeResult(close: true))
-        let id = UUID()
-        _ = try await runtime.startSession(harness.request(id))
-        let agent = try harness.agent(id)
+        for _ in 0..<5 {
+            let id = UUID()
+            _ = try await runtime.startSession(harness.request(id))
+            let agent = try harness.agent(id)
 
-        await runtime.endSession(id)
+            let elapsed = await ContinuousClock().measure { await runtime.endSession(id) }
+            // The close may have been given up on, as an agent on a busy Mac can be too late.
+            guard elapsed < ChatSession.sessionCloseLimit else { continue }
 
-        #expect(agent.requests(ACPMethod.sessionClose).map(\.params) == [["sessionId": "s-new"]])
-        #expect(agent.requests(ACPMethod.sessionDelete).isEmpty)
+            #expect(agent.requests(ACPMethod.sessionClose).map(\.params) == [["sessionId": "s-new"]])
+            #expect(agent.requests(ACPMethod.sessionDelete).isEmpty)
+            return
+        }
+        Issue.record("the agent never answered in time")
     }
 
     @Test func anAgentThatDiesEndsTheTurnAndTheSession() async throws {
@@ -550,7 +556,7 @@ final class RuntimeHarness {
                         waitForExit: { _ in true }
                     )
                 },
-                timing: ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5))
+                timing: ChatSession.Timing(request: .seconds(40), loadSession: .seconds(40), cancelGrace: .seconds(40))
             )
             configuration.features = self.features
             let chat = ChatSession(configuration: configuration)

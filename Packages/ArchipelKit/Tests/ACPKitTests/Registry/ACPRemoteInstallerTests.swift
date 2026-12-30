@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 import TestSupport
 
-@Suite("ACP installer, other machines", .timeLimit(.minutes(2)))
+@Suite("ACP installer, other machines", .timeLimit(.minutes(10)))
 struct ACPRemoteInstallerTests {
     /// A machine, and what this Mac needs to install something there.
     private final class Rig: Sendable {
@@ -336,7 +336,7 @@ struct ACPRemoteInstallerTests {
         var installed: [String: ACPRemoteInstaller.Installed] = [:]
         for version in ["1.0.0", "2.0.0", "3.0.0", "4.0.0"] { installed[version] = try await rig.install(try await rig.binary(version), version: version) }
         let running = try #require(installed["2.0.0"]), ended = try #require(installed["1.0.0"]), newest = try #require(installed["4.0.0"])
-        let argv = ACPRemoteInstaller.argv(["/bin/sh", "-c", "echo $$ > pid; exec sleep 100"], usingInstallIn: running.folder)
+        let argv = ACPRemoteInstaller.argv(["/bin/sh", "-c", "echo $$ > pid; exec sleep 1000"], usingInstallIn: running.folder)
         async let program = RemoteCommandRunners.run(RemoteCommand(argv, timeout: nil), on: rig.machine.id)
         let finished = try await RemoteCommandRunners.run(RemoteCommand(ACPRemoteInstaller.argv([ended.programPath, "x"], usingInstallIn: ended.folder), timeout: nil), on: rig.machine.id)
         #expect(finished.stdout == Data("1.0.0\n".utf8))

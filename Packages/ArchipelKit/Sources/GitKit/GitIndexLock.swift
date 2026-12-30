@@ -4,7 +4,8 @@ import Foundation
 /// gives up on that at once, having changed nothing, so asking again a moment later is safe.
 extension GitProcess {
     /// Most commands hold the lock for milliseconds, and nobody minds a click that takes this long.
-    static let indexLockPatience = Duration.seconds(2)
+    /// Tests that wait for a lock to go give themselves more, as a busy machine is slow to remove it.
+    @TaskLocal static var indexLockPatience: Duration = .seconds(2)
 
     static func retryingIndexLock(failsWithoutHooks: Bool = false, _ attempt: () async throws -> Output) async throws -> Output {
         func run() async throws -> Output {

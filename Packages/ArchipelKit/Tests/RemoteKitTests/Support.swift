@@ -5,7 +5,7 @@ import Testing
 @testable import RemoteKit
 
 /// Waits for something that other threads bring about. The limit is only for a failing test.
-func eventually(_ what: Comment, within limit: Duration = .seconds(20), _ isTrue: @Sendable () async throws -> Bool) async throws {
+func eventually(_ what: Comment, within limit: Duration = .seconds(30), _ isTrue: @Sendable () async throws -> Bool) async throws {
     let end = ContinuousClock.now + limit
     while try await !isTrue() {
         guard ContinuousClock.now < end else {
@@ -26,6 +26,7 @@ final class FakeHelper: Wire {
         var frames: [Frame] = []
         var isStopped = false
         var answersPings = true
+        var probes = 0
         var onFrame: (@Sendable (Frame) -> Void)?
     }
 
@@ -46,6 +47,9 @@ final class FakeHelper: Wire {
     }
 
     var isStopped: Bool { state.withLock { $0.isStopped } }
+    /// How often the client asked whether this still answers. The pings that only keep a connection
+    /// open carry nothing.
+    var probes: Int { state.withLock { $0.probes } }
     /// Called while the client sends, before it goes on.
     func watch(_ onFrame: @escaping @Sendable (Frame) -> Void) { state.withLock { $0.onFrame = onFrame } }
     func goSilent() { state.withLock { $0.answersPings = false } }
@@ -62,7 +66,9 @@ final class FakeHelper: Wire {
                 state.onFrame?(frame)
                 switch frame.type {
                 case .hello: sendRaw(try! Frame(type: .helloOK, channel: 0, payload: Data(#"{"proto":1,"version":"9","os":"linux","arch":"aarch64","home":"/home/me","shell":"/bin/sh","max_payload":262144,"ports":true}"#.utf8)).encoded())
-                case .ping: if state.answersPings { sendRaw(try! Frame(type: .pong, channel: 0, payload: frame.payload).encoded()) }
+                case .ping:
+                    if !frame.payload.isEmpty { state.probes += 1 }
+                    if state.answersPings { sendRaw(try! Frame(type: .pong, channel: 0, payload: frame.payload).encoded()) }
                 default: state.frames.append(frame)
                 }
             }

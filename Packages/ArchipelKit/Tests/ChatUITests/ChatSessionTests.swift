@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatSessionTests {
     private static let editCall = #"""
     {"sessionUpdate":"tool_call","toolCallId":"edit-1","title":"Edit a.swift","kind":"edit","status":"pending",
@@ -177,9 +177,9 @@ struct ChatSessionTests {
     }
 
     /// Starts a chat and runs a first turn that leaves `launch` running in the background.
-    private func chatWithWorkLeft(_ launch: [String]) async throws -> (ChatHarness, ScriptedAgent) {
+    private func chatWithWorkLeft(_ launch: [String], pickup: Duration = .seconds(60)) async throws -> (ChatHarness, ScriptedAgent) {
         let timing = ChatSession.Timing(
-            request: .seconds(5), loadSession: .seconds(5), cancelGrace: .seconds(5), followUpQuiet: .seconds(30), followUpPickup: .milliseconds(400), followUpSettle: .milliseconds(50)
+            request: .seconds(40), loadSession: .seconds(40), cancelGrace: .seconds(40), followUpQuiet: .seconds(30), followUpPickup: pickup, followUpSettle: .milliseconds(50)
         )
         let harness = ChatHarness(timing: timing)
         try await harness.start()
@@ -264,7 +264,7 @@ struct ChatSessionTests {
     }
 
     @Test func aReplyWithoutAPromptThatIgnoresStopEndsWithTheAgent() async throws {
-        let timing = ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .milliseconds(100), followUpQuiet: .seconds(30), followUpSettle: .milliseconds(50))
+        let timing = ChatSession.Timing(request: .seconds(40), loadSession: .seconds(40), cancelGrace: .milliseconds(100), followUpQuiet: .seconds(30), followUpSettle: .milliseconds(50))
         let harness = ChatHarness(timing: timing)
         try await harness.start()
         let (session, agent) = (harness.session, try harness.agent())
@@ -364,7 +364,7 @@ struct ChatSessionTests {
 
     /// Claude probably handled it in that turn already, so only a short wait follows.
     @Test func aWorkflowThatEndedDuringATurnIsNotWaitedForLong() async throws {
-        let (harness, agent) = try await chatWithWorkLeft(Self.workflow)
+        let (harness, agent) = try await chatWithWorkLeft(Self.workflow, pickup: .milliseconds(400))
         let promptID = try await harness.send("Status?")
         let ended = Date()
         try agent.agentText("s-new", "It is done.")

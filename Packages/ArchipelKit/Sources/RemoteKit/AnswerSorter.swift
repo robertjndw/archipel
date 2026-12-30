@@ -42,6 +42,7 @@ struct AnswerSorter: Sendable {
         let deadline: Instant
     }
 
+    private let patience: Duration
     private var output = TerminalOutput()
     private var marker: UInt16
     private var open = FIFO<Open>()
@@ -52,8 +53,9 @@ struct AnswerSorter: Sendable {
     private var released = 0
     private var pendingSince: Instant?
 
-    init(firstMarker: UInt16 = .random(in: markers)) {
+    init(firstMarker: UInt16 = .random(in: markers), patience: Duration = AnswerSorter.patience) {
         marker = firstMarker
+        self.patience = patience
     }
 
     var hasOpenQuestions: Bool { !open.isEmpty }
@@ -84,7 +86,7 @@ struct AnswerSorter: Sendable {
                 open.updateLast { $0.questions.append(question) }
             } else {
                 if open.count == Self.openLimit { giveUp(now, &actions) }
-                open.append(Open(questions: [question], deadline: now + Self.patience))
+                open.append(Open(questions: [question], deadline: now + patience))
                 if output.isGround { mark(&result) }
             }
         }

@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatMCPServerTests {
     nonisolated private static let stdio = MCPServer.stdio(name: "Files", command: "/bin/files", args: ["--ro"], env: [.init(name: "K", value: "v")])
     nonisolated private static let http = MCPServer.http(name: "Docs", url: "https://docs.test/mcp", headers: [])

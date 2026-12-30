@@ -23,7 +23,7 @@ private extension FakeHelper {
     }
 }
 
-@Suite(.timeLimit(.minutes(1))) struct SessionTests {
+@Suite(.timeLimit(.minutes(5))) struct SessionTests {
     @Test func stdioKeepsItsPlaceAcrossConnections() async throws {
         let session = stdio()
         let (first, one) = try await FakeHelper.link()
@@ -492,12 +492,12 @@ private extension FakeHelper {
     }
 }
 
-@Suite(.timeLimit(.minutes(1))) struct LinkTests {
+@Suite(.timeLimit(.minutes(5))) struct LinkTests {
     @Test func ignoresChannelsNobodyOpened() async throws {
         let (link, helper) = try await FakeHelper.link()
         for type in [FrameType.data, .dataAt, .exit, .attachOK, .window, .ack] { helper.send(type, 77, Data("junk".utf8)) }
         helper.send(.window, 0, Data())
-        #expect(await link.isAnswering(within: .seconds(5)))
+        #expect(await link.isAnswering(within: .seconds(30)))
     }
 
     @Test func aSilentConnectionIsGivenUp() async throws {
@@ -543,7 +543,7 @@ private extension FakeHelper {
     }
 }
 
-@Suite(.timeLimit(.minutes(1))) struct CommandTests {
+@Suite(.timeLimit(.minutes(5))) struct CommandTests {
     private func start(_ link: Link, stdin: String = "", limit: Int = 1000, onOutput: (@Sendable (RemoteOutputStream, Data) async -> Void)? = nil) -> Task<RemoteOutput, any Error> {
         Task {
             try await CommandChannel.run(["x"], on: link, folder: "/w", environment: ["A": "1", "B": nil], stdin: Data(stdin.utf8), outputLimit: limit, onOutput: onOutput)

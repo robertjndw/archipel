@@ -2,12 +2,13 @@ import ACPKit
 import ArchipelCore
 @testable import ChatUI
 import Foundation
+import Observation
 import Testing
 
 /// Questions from the agent: forms and pages, how they queue with permission requests, and how
 /// they end.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatElicitationTests {
     private static let features: ClientFeatures = [.elicitationForm, .elicitationURL]
     /// Claude's AskUserQuestion with one question.
@@ -156,14 +157,23 @@ struct ChatElicitationTests {
         // A second agreement sends nothing more.
         #expect(await harness.session.acceptURL(of: question) == nil)
 
+        let questions = harness.session.viewState.questions
+        let wasShownAsDone = Locked(false)
+        withObservationTracking {
+            _ = questions.finished
+        } onChange: {
+            wasShownAsDone.withLock { $0 = true }
+        }
         try agent.completeElicitation("unknown")
         try agent.completeElicitation("e1")
         try await waitUntil("the question leaves") { harness.session.elicitations.isEmpty }
         #expect(record(harness.session)?.outcome == .openedLink)
         #expect(agent.responses.count == 1)
         // The card says "Done" for a moment, then leaves.
-        #expect(harness.session.viewState.questions.finished?.id == question.id)
-        try await waitUntil("done is shown no longer") { harness.session.viewState.questions.finished == nil }
+        #expect(wasShownAsDone.withLock { $0 })
+        // On a busy Mac the moment can be over by now.
+        if let finished = questions.finished { #expect(finished.id == question.id) }
+        try await waitUntil("done is shown no longer") { questions.finished == nil }
         await harness.session.shutDown()
     }
 
@@ -188,34 +198,46 @@ struct ChatElicitationTests {
     @Test func aQuestionWhileOpeningTheSessionHoldsTheDeadline() async throws {
         var script = ScriptedAgent.Script()
         script.newSession = [.silent]
-        // This limit also applies to `initialize`. Too short, and a busy CI runner times it out
-        // before `session/new` is ever sent.
-        let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .seconds(1)), features: Self.features)
-        let start = Task { await harness.session.start() }
-        try await waitUntil("the session is asked for") { harness.latestAgent?.requests(ACPMethod.sessionNew).isEmpty == false }
-        let agent = try harness.agent()
-        let newSession = try #require(agent.requests(ACPMethod.sessionNew).first)
-        let scope = switch newSession.id {
-        case let .int(value): String(value)
-        case let .string(value): "\"\(value)\""
+        // This limit also applies to `initialize`, and the question has to be there before it runs out.
+        // On a busy Mac that can take longer.
+        for limit in [1, 5, 20] {
+            let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .seconds(limit)), features: Self.features)
+            let session = harness.session
+            let start = Task { await session.start() }
+            try await waitUntil("the session is asked for") {
+                harness.latestAgent?.requests(ACPMethod.sessionNew).isEmpty == false || session.phase.failure != nil
+            }
+            guard session.phase.failure == nil else { continue }
+            let agent = try harness.agent()
+            let newSession = try #require(agent.requests(ACPMethod.sessionNew).first)
+            let scope = switch newSession.id {
+            case let .int(value): String(value)
+            case let .string(value): "\"\(value)\""
+            }
+            // Fails when the start was given up on just now.
+            try? agent.requestElicitation(id: .string("q"), params: #"{"requestId":\#(scope),"mode":"url","elicitationId":"mcp-1","url":"https://example.com/oauth","message":"Authenticate with MCP server docs"}"#)
+            try await waitUntil("the question shows") { session.elicitations.count == 1 || session.phase.failure != nil }
+            guard session.phase.failure == nil else { continue }
+            #expect(session.elicitations.first?.sessionId == nil)
+            #expect(session.isAwaitingUser)
+
+            try await waitUntil("the deadline came and held", timeout: .seconds(60)) { session.heldDeadlines > 0 }
+            #expect(session.phase == .starting(.connecting))
+
+            // The agent finishes on its own: the question goes with the request it was tied to.
+            try agent.send(.response(id: newSession.id, result: .success(["sessionId": "s-new"])))
+            await start.value
+            // Once the question is gone the limit starts over.
+            if limit < 20, session.phase.failure != nil { continue }
+            #expect(session.phase == .ready)
+            try await waitUntil("the question leaves") { session.elicitations.isEmpty }
+            try await waitUntil("the answer arrives") { agent.response(to: .string("q")) != nil }
+            #expect(agent.response(to: .string("q")) == .success(["action": "cancel"]))
+            #expect(record(session)?.outcome == .cancelled)
+            await session.shutDown()
+            return
         }
-        try agent.requestElicitation(id: .string("q"), params: #"{"requestId":\#(scope),"mode":"url","elicitationId":"mcp-1","url":"https://example.com/oauth","message":"Authenticate with MCP server docs"}"#)
-        try await waitUntil("the question shows") { harness.session.elicitations.count == 1 }
-        #expect(harness.session.elicitations.first?.sessionId == nil)
-        #expect(harness.session.isAwaitingUser)
-
-        try await waitUntil("the deadline came and held") { harness.session.heldDeadlines > 0 }
-        #expect(harness.session.phase == .starting(.connecting))
-
-        // The agent finishes on its own: the question goes with the request it was tied to.
-        try agent.send(.response(id: newSession.id, result: .success(["sessionId": "s-new"])))
-        await start.value
-        #expect(harness.session.phase == .ready)
-        try await waitUntil("the question leaves") { harness.session.elicitations.isEmpty }
-        try await waitUntil("the answer arrives") { agent.response(to: .string("q")) != nil }
-        #expect(agent.response(to: .string("q")) == .success(["action": "cancel"]))
-        #expect(record(harness.session)?.outcome == .cancelled)
-        await harness.session.shutDown()
+        Issue.record("the question never came in time")
     }
 
     /// What a held deadline waits on: it ends once the last question is gone.

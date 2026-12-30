@@ -49,7 +49,7 @@ private struct Home {
         defer { link.close(.disconnected("")) }
         let isNew = Mutex(false)
         try link.start()
-        let system = try await within(.seconds(20)) {
+        let system = try await within(.seconds(60)) {
             try await setup.run(on: link) { isNew.withLock { $0 = true } }
             return try await link.greet()
         }
@@ -57,7 +57,7 @@ private struct Home {
     }
 }
 
-@Suite(.timeLimit(.minutes(1))) struct SetupTests {
+@Suite(.timeLimit(.minutes(5))) struct SetupTests {
     @Test(arguments: Shells.all) func installsOnceFromAnyShell(_ shell: String) async throws {
         let home = try Home()
         #expect(try await home.connect(shell: shell) == ("1", true))

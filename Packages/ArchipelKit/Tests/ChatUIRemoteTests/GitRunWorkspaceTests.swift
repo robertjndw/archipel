@@ -16,7 +16,7 @@ struct GitRunWorkspaceTests {
     private let id = String(repeating: "a", count: 40)
 
     /// Answers with one of `script` after the other. The last one stays.
-    private func workspace(_ script: [Result<RemoteCommandOutput, any Error>], asked: Locked<Int> = Locked(0), settling: Duration = .seconds(5)) -> GitRunWorkspace {
+    private func workspace(_ script: [Result<RemoteCommandOutput, any Error>], asked: Locked<Int> = Locked(0), settling: Duration = .seconds(120)) -> GitRunWorkspace {
         let machine = ScriptedMachine.register { command in
             guard command.argv.contains(where: { $0.contains("command -v git") }) || command.argv.first == "git" else { throw RemoteCommandError.unexpectedAnswer }
             let number = asked.withLock { $0 += 1; return $0 }

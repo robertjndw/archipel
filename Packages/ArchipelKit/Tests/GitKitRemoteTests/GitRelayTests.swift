@@ -336,7 +336,7 @@ import TestSupport
     }
 
     @Test func aRelayThatGrewTooLargeIsMadeAnew() async throws {
-        let world = try await RelayWorld()
+        let world = try await RelayWorld(tidies: false)
         let small = GitRelay(root: world.root, approvals: world.relay.approvals, limits: .init(relay: 1), environment: world.environment)
         await #expect(throws: GitRelayError.tooLarge(limit: 1)) { try await small.fetch(in: world.repository) }
         try await world.commitOnServer("two")
@@ -345,7 +345,7 @@ import TestSupport
     }
 
     @Test func smallPacksArePutTogetherAndLargeOnesLeftAlone() async throws {
-        let world = try await RelayWorld()
+        let world = try await RelayWorld(tidies: false)
         try await world.mac("cd work; for i in $(seq 200); do echo $i > f$i; done; git add .; git commit -q -m many; git push -q origin main")
         // Its own tidying would be in the way.
         let relay = GitRelay(root: world.root, approvals: world.relay.approvals, limits: .init(), environment: world.environment) { _ in }
@@ -372,7 +372,7 @@ import TestSupport
     }
 
     @Test func nobodyWaitsForTheTidying() async throws {
-        let world = try await RelayWorld()
+        let world = try await RelayWorld(tidies: false)
         let started = Mutex(0), stopped = Mutex(0)
         let relay = GitRelay(root: world.root, approvals: world.relay.approvals, limits: .init(), environment: world.environment) { _ in
             started.withLock { $0 += 1 }
@@ -518,7 +518,7 @@ import TestSupport
     }
 
     @Test func removingAMachineWaitsForTheTidying() async throws {
-        let world = try await RelayWorld()
+        let world = try await RelayWorld(tidies: false)
         let started = Mutex(false), stopped = Mutex(false)
         let relay = GitRelay(root: world.root, approvals: world.relay.approvals, limits: .init(), environment: world.environment) { store in
             started.withLock { $0 = true }

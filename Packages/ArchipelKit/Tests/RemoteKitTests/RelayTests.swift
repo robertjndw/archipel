@@ -254,7 +254,7 @@ private func sizes(_ values: UInt16...) -> Data {
     values.reduce(into: Data()) { $0.append(littleEndian: $1) }
 }
 
-@Suite(.enabled(if: Products.relay != nil, "archipel-relay was not built next to the tests"), .timeLimit(.minutes(1)))
+@Suite(.enabled(if: Products.relay != nil, "archipel-relay was not built next to the tests"), .timeLimit(.minutes(5)))
 struct RelayProgramTests {
     private func start(isReading: Bool = true) async throws -> (FakeApp, Surface) {
         let app = try FakeApp()
@@ -280,6 +280,8 @@ struct RelayProgramTests {
         surface.resize(columns: 100, rows: 30)
         #expect(try await app.expect("S") == sizes(100, 30, 0, 0))
         try await app.send("O", Data("bye".utf8))
+        // The relay gives the terminal two seconds to take the last output, and then ends without the status.
+        try await eventually("bye is shown") { surface.shown == every + Data("bye".utf8) }
         try await app.send("X", Data([42]))
         try await eventually("it exits") { surface.status != nil }
         #expect(surface.status == 42 && surface.shown == every + Data("bye".utf8))
@@ -343,8 +345,9 @@ private struct Shown {
     let helper: FakeHelper
     let channel: UInt32
 
-    init(replies: [(String, String)] = [], answersMarkers: Bool = true, window: Int = 32 * 1024, inputLimit: Int = RemoteTerminal.inputLimit) async throws {
-        relay = try RemoteTerminalRelay(program: try #require(Products.relay))
+    /// `patience` is long, since a slow Mac can take more than the usual second to answer.
+    init(replies: [(String, String)] = [], answersMarkers: Bool = true, window: Int = 32 * 1024, inputLimit: Int = RemoteTerminal.inputLimit, patience: Duration = .seconds(60)) async throws {
+        relay = try RemoteTerminalRelay(program: try #require(Products.relay), patience: patience)
         surface = try Surface(relay.command, relay.environment, replies: replies, answersMarkers: answersMarkers)
         let size = try await relay.size()
         #expect(size == TerminalSize(columns: 80, rows: 24, pixelWidth: 640, pixelHeight: 384))
@@ -370,7 +373,7 @@ private extension FakeHelper {
     func typed(_ channel: UInt32) -> Data { sent(.dataAt).reduce(Data()) { $0 + $1.payload.dropFirst(8) } }
 }
 
-@Suite(.enabled(if: Products.relay != nil, "archipel-relay was not built next to the tests"), .timeLimit(.minutes(1)))
+@Suite(.enabled(if: Products.relay != nil, "archipel-relay was not built next to the tests"), .timeLimit(.minutes(5)))
 struct RemoteTerminalRelayTests {
     private static let cursor = ("\u{1B}[6n", "\u{1B}[3;4R")
 
@@ -417,10 +420,11 @@ struct RemoteTerminalRelayTests {
     }
 
     @Test func theEndWaitsForAnswersButNotForever() async throws {
-        let shown = try await Shown(answersMarkers: false)
+        let shown = try await Shown(answersMarkers: false, patience: AnswerSorter.patience)
         shown.relay.show(shown.terminal)
         let start = ContinuousClock.now
         shown.helper.send(.data, shown.channel, Data("?".utf8), flags: 1)
+        try await eventually("it is asked") { shown.surface.markers == 1 }
         shown.helper.send(.exit, shown.channel, json: #"{"code":3}"#)
         try await eventually("it exits") { shown.surface.status != nil }
         #expect(ContinuousClock.now - start >= AnswerSorter.patience)

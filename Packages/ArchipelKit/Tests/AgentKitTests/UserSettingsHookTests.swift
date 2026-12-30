@@ -1,4 +1,4 @@
-import AgentKit
+@testable import AgentKit
 import Foundation
 import Testing
 
@@ -20,7 +20,7 @@ struct UserSettingsHookTests {
 
     @Test func forwardsLikeALaunchHook() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -41,7 +41,7 @@ struct UserSettingsHookTests {
 
     @Test func staysSilentInsideAnArchipelLaunchedClaude() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -57,7 +57,7 @@ struct UserSettingsHookTests {
 
     @Test func staysSilentForAnotherArchipelsSocket() async throws {
         let socket = shortSocketURL()
-        let server = HookServer(socketURL: socket)
+        let server = HookServer(socketURL: socket, limits: .patient)
         try server.start()
         defer { server.stop() }
 
@@ -106,6 +106,10 @@ struct UserSettingsHookTests {
         )
         #expect(run.status == 0)
 
+        // The helper is done, so its connection is waiting already or will never come.
+        var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        let connections = poll(&waiting, 1, 0)
+        try #require(connections == 1, "the helper never connected")
         let client = accept(listener, nil, nil)
         try #require(client >= 0)
         defer { close(client) }

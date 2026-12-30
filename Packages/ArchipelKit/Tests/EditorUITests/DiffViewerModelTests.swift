@@ -139,7 +139,7 @@ struct DiffViewerModelTests {
         #expect(model.phase == .noDifferences)
     }
 
-    @Test func aRefreshCancelledWhileItHighlightsIsHighlightedAnyway() async {
+    @Test func aRefreshCancelledWhileItHighlightsIsHighlightedAnyway() async throws {
         let cancelNextLoad = Mutex(false)
         let source = source
         let model = DiffViewerModel(root: URL(filePath: "/repo"), path: "notes.swift", staged: false) { _, _, _ in
@@ -148,7 +148,7 @@ struct DiffViewerModelTests {
             return try await source.load()
         }
         await show(.success(edit("notes.swift", from: "let a = 1", to: "let a = 2")), in: model)
-        for _ in 0..<500 where model.highlights == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil("the highlights are there", timeout: .seconds(120)) { model.highlights != nil }
         #expect(model.highlights?.documentVersion == 1)
 
         await source.set(.success(edit("notes.swift", from: "let a = 1", to: "let a = 3")))
@@ -156,7 +156,7 @@ struct DiffViewerModelTests {
         await Task { await model.refresh() }.value
         cancelNextLoad.withLock { $0 = false }
         #expect(model.documentVersion == 2)
-        for _ in 0..<500 where model.highlights?.documentVersion != 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil("the new text has its highlights", timeout: .seconds(120)) { model.highlights?.documentVersion == 2 }
         #expect(model.highlights?.documentVersion == 2)
         #expect(model.highlights?.new.isEmpty == false)
 
@@ -165,11 +165,11 @@ struct DiffViewerModelTests {
         #expect(model.highlights?.new.isEmpty == false)
     }
 
-    @Test func aRefreshArrivesWithItsHighlighting() async {
+    @Test func aRefreshArrivesWithItsHighlighting() async throws {
         let model = model(path: "notes.swift")
         await show(.success(edit("notes.swift", from: "let a = 1", to: "let a = 2")), in: model)
         // The first version shows before its colours; wait for them.
-        for _ in 0..<500 where model.highlights == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil("the highlights are there", timeout: .seconds(120)) { model.highlights != nil }
         #expect(model.highlights?.documentVersion == 1)
 
         await show(.success(edit("notes.swift", from: "let a = 1", to: "let a = 3")), in: model)

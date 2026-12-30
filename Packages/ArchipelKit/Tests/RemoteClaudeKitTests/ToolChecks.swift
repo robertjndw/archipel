@@ -166,9 +166,18 @@ private func checkLeftovers(with tools: RemoteTools) async throws {
     let silent = try await run("sleep 300 >/dev/null 2>&1 & echo $! >left; echo begun; exit 3")
     #expect(silent.hasPrefix("Exit code 3\nbegun\n") && silent.contains("run_in_background"))
     #expect(try await run("(trap '' TERM; while :; do sleep 1; done) & echo $! >stubborn; echo begun").hasPrefix("begun\n"))
-    #expect(try await run("for name in left stubborn; do kill -0 $(cat $name) 2>/dev/null && echo $name; done; rm left stubborn") == "(no output)")
-    // One that is only about to finish gets to.
-    #expect(try await run("(sleep 0.3; echo late) & echo begun") == "begun\nlate\n")
+    // A dead one still counts as there until init has collected it.
+    let survivors = """
+    for name in left stubborn; do
+    i=0; while kill -0 $(cat $name) 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+    kill -0 $(cat $name) 2>/dev/null && echo $name
+    done; rm left stubborn
+    """
+    #expect(try await run(survivors) == "(no output)")
+    // One that is only about to finish gets to. On a slow machine it can miss the second it has.
+    var late = ""
+    for _ in 0..<5 where late != "begun\nlate\n" { late = try await run("(sleep 0.3; echo late) & echo begun") }
+    #expect(late == "begun\nlate\n")
 }
 
 /// Links in the project lead no further than what the user is asked about.

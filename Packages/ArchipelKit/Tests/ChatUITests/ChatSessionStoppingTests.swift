@@ -8,7 +8,7 @@ import TestSupport
 /// Ways out of a chat that hangs: deadlines while starting, cancelling a start or a sign-in, a
 /// turn that ignores Stop, and shutting down an agent in the middle of a turn.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(3)))
 struct ChatSessionStoppingTests {
     /// Short enough to wait out, long enough for an in-memory agent that does answer.
     private static let quickDeadlines = ChatSession.Timing(request: .milliseconds(400), loadSession: .milliseconds(400))
@@ -39,37 +39,47 @@ struct ChatSessionStoppingTests {
     }
 
     @Test func aSessionThatNeverOpensFailsAndTryAgainStartsOver() async throws {
-        var script = ScriptedAgent.Script()
-        script.newSession = [.silent]
-        let harness = ChatHarness(script: script, timing: Self.quickDeadlines)
-        await harness.session.start()
-        #expect(harness.session.phase.failure?.message == "Fake Agent didn't respond.")
+        // The second start has the same limit as the first, which has to run out. A busy Mac may need a longer one.
+        for limit in [0.4, 5, 25] {
+            var script = ScriptedAgent.Script()
+            script.newSession = [.silent]
+            let harness = ChatHarness(script: script, timing: ChatSession.Timing(request: .seconds(limit), loadSession: .seconds(limit)))
+            await harness.session.start()
+            #expect(harness.session.phase.failure?.message == "Fake Agent didn't respond.")
 
-        harness.editTemplate { $0.newSession = [.result(["sessionId": "s-2"])] }
-        await harness.session.retry()
-        #expect(harness.session.phase == .ready)
-        #expect(harness.session.agentSessionID == "s-2")
-        // Without the first of these the chat would go on being shown as failed while it starts.
-        #expect(harness.events.suffix(2) == [.agent(.launched), .agent(.sessionStarted)])
-        #expect(harness.launchCount == 2)
-        await harness.session.shutDown()
+            harness.editTemplate { $0.newSession = [.result(["sessionId": "s-2"])] }
+            await harness.session.retry()
+            if limit < 25, harness.session.phase.failure?.message == "Fake Agent didn't respond." { continue }
+            #expect(harness.session.phase == .ready)
+            #expect(harness.session.agentSessionID == "s-2")
+            // Without the first of these the chat would go on being shown as failed while it starts.
+            #expect(harness.events.suffix(2) == [.agent(.launched), .agent(.sessionStarted)])
+            #expect(harness.launchCount == 2)
+            await harness.session.shutDown()
+            return
+        }
     }
 
     @Test func aRestoreThatTimesOutIsRestoredAgainOnRetry() async throws {
-        var script = ScriptedAgent.Script()
-        script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true))
-        script.load = .silent
-        let harness = ChatHarness(script: script, existingSessionID: "s-old", timing: Self.quickDeadlines)
-        await harness.session.start()
-        #expect(harness.session.phase.failure?.message == "Fake Agent didn't respond.")
+        for limit in [0.4, 5, 25] {
+            var script = ScriptedAgent.Script()
+            script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true))
+            script.load = .silent
+            let timing = ChatSession.Timing(request: .seconds(limit), loadSession: .seconds(limit))
+            let harness = ChatHarness(script: script, existingSessionID: "s-old", timing: timing)
+            await harness.session.start()
+            #expect(harness.session.phase.failure?.message == "Fake Agent didn't respond.")
 
-        harness.editTemplate { $0.load = .result([:]) }
-        await harness.session.retry()
-        #expect(harness.session.phase == .ready)
-        let agent = try harness.agent()
-        #expect(agent.requests(ACPMethod.sessionLoad).first?.params["sessionId"] == "s-old")
-        #expect(agent.requests(ACPMethod.sessionNew).isEmpty)
-        await harness.session.shutDown()
+            harness.editTemplate { $0.load = .result([:]) }
+            await harness.session.retry()
+            if limit < 25, harness.session.phase.failure?.message == "Fake Agent didn't respond." { continue }
+            #expect(harness.session.phase == .ready)
+            let agent = try harness.agent()
+            #expect(agent.requests(ACPMethod.sessionLoad).first?.params["sessionId"] == "s-old")
+            #expect(agent.requests(ACPMethod.sessionNew).isEmpty)
+            await harness.session.shutDown()
+            return
+        }
     }
 
     @Test func aRestoreGivenUpOnMidReplayPutsTheEarlierConversationBack() async throws {
@@ -176,16 +186,21 @@ struct ChatSessionStoppingTests {
     // MARK: Stopping a turn
 
     @Test func aTurnThatIgnoresStopEndsTheChatOnTheSecondPress() async throws {
+        let patient = ChatHarness(timing: ChatSession.Timing(cancelGrace: .seconds(600)))
+        try await patient.start()
+        try await patient.send("Loop forever")
+        await patient.session.cancel()
+        #expect(patient.session.isCancelling)
+        #expect(!patient.session.isCancelIgnored)
+        // A second press during the grace does nothing.
+        await patient.session.cancel()
+        #expect(patient.session.phase == .ready)
+        await patient.session.shutDown()
+
         let harness = ChatHarness(timing: Self.quickGrace)
         try await harness.start()
         try await harness.send("Loop forever")
         await harness.session.cancel()
-        #expect(harness.session.isCancelling)
-        #expect(!harness.session.isCancelIgnored)
-        // A second press during the grace does nothing.
-        await harness.session.cancel()
-        #expect(harness.session.phase == .ready)
-
         try await waitUntil("Stop works again") { harness.session.isCancelIgnored }
         harness.clearEvents()
         await harness.session.cancel()

@@ -311,7 +311,7 @@ final class GitClientEdgeCaseTests {
         }
         // Waits for the child to say it is running, so the cancellation hits a live process.
         let clock = ContinuousClock()
-        let giveUp = clock.now + .seconds(10)
+        let giveUp = clock.now + .seconds(90)
         while !FileManager.default.fileExists(atPath: ready.path) {
             guard clock.now < giveUp else {
                 task.cancel()
