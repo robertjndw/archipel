@@ -1,31 +1,55 @@
 import AppKit
+import UISupport
 
-/// Colours and metrics shared by the file and diff viewers. Every colour is dynamic, so drawing
-/// picks the right variant for the current appearance and a theme switch needs no re-highlighting.
+/// The fonts of the file and diff viewers at one `ContentZoom`, and what is measured from them.
 @MainActor
-enum EditorTheme {
-    static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    static let gutterFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-    static let tabWidth = 4
+final class EditorMetrics {
+    static let actualSize = EditorMetrics(zoom: ContentZoom.actualSize)
+    private static var zoomed: [CGFloat: EditorMetrics] = [:]
 
-    static let gutterDigitWidth = ("8" as NSString).size(withAttributes: [.font: gutterFont]).width
-    static let characterWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
+    /// Shared, so views can tell by identity whether the size changed.
+    static func at(_ zoom: CGFloat) -> EditorMetrics {
+        if zoom == actualSize.zoom { return actualSize }
+        if let metrics = zoomed[zoom] { return metrics }
+        let metrics = EditorMetrics(zoom: zoom)
+        zoomed[zoom] = metrics
+        return metrics
+    }
 
+    let zoom: CGFloat
+    let font: NSFont
+    let gutterFont: NSFont
+    let gutterDigitWidth: CGFloat
+    let characterWidth: CGFloat
     /// Fixed so both sides of a diff, and the gutter beside them, always agree on where a line is.
-    static let lineHeight = (font.ascender - font.descender + font.leading).rounded(.up) + 2
+    let lineHeight: CGFloat
+    let paragraphStyle: NSParagraphStyle
 
-    static let paragraphStyle: NSParagraphStyle = {
+    private init(zoom: CGFloat) {
+        self.zoom = zoom
+        font = .monospacedSystemFont(ofSize: 12 * zoom, weight: .regular)
+        gutterFont = .monospacedDigitSystemFont(ofSize: 10 * zoom, weight: .regular)
+        gutterDigitWidth = ("8" as NSString).size(withAttributes: [.font: gutterFont]).width
+        characterWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
+        lineHeight = (font.ascender - font.descender + font.leading).rounded(.up) + 2
         let style = NSMutableParagraphStyle()
-        style.defaultTabInterval = characterWidth * CGFloat(tabWidth)
+        style.defaultTabInterval = characterWidth * CGFloat(EditorTheme.tabWidth)
         style.tabStops = []
         style.minimumLineHeight = lineHeight
         style.maximumLineHeight = lineHeight
-        return style
-    }()
+        paragraphStyle = style
+    }
 
-    static var textAttributes: [NSAttributedString.Key: Any] {
+    var textAttributes: [NSAttributedString.Key: Any] {
         [.font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraphStyle]
     }
+}
+
+/// Colours shared by the file and diff viewers. Every colour is dynamic, so drawing picks the right
+/// variant for the current appearance and a theme switch needs no re-highlighting.
+@MainActor
+enum EditorTheme {
+    static let tabWidth = 4
 
     static func color(for scope: SyntaxScope) -> NSColor {
         palette[Int(scope.rawValue)]
@@ -67,6 +91,8 @@ enum EditorTheme {
     static let addedGutter = tint(.systemGreen, light: 0.16, dark: 0.20)
     static let filler = NSColor(name: nil) { $0.isDark ? NSColor(white: 1, alpha: 0.07) : NSColor(white: 0, alpha: 0.06) }
     static let foldBackground = NSColor(name: nil) { $0.isDark ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.035) }
+
+    static let findMatch = tint(.findHighlightColor, light: 0.5, dark: 0.35)
 
     private static func tint(_ base: NSColor, light: CGFloat, dark: CGFloat) -> NSColor {
         NSColor(name: nil) { base.withAlphaComponent($0.isDark ? dark : light) }

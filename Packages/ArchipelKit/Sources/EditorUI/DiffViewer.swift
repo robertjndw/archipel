@@ -2,6 +2,7 @@ import AppKit
 import GitKit
 import RemoteFolderKit
 import SwiftUI
+import Synchronization
 import UISupport
 
 /// Diff of one changed file in a git checkout, side by side or inline.
@@ -12,6 +13,7 @@ public struct DiffViewer: View {
     private let staged: Bool
     private let review: DiffReview?
     private let onOpenFile: ((URL) -> Void)?
+    private let kept: (store: DiffViewerStore, tab: UUID)?
 
     /// `onOpenFile` adds an Open in Editor button to the header. Leave it nil to hide the button,
     /// e.g. where there is no editor to open.
@@ -21,11 +23,16 @@ public struct DiffViewer: View {
         self.staged = staged
         review = nil
         self.onOpenFile = onOpenFile
+        kept = nil
     }
 
     /// A diff the user can comment on line by line. Comments go to `comments` under `root`, and the
     /// header lists every comment of the worktree with a control that calls `onSend` with the chosen
     /// target. Sending is the app's job: format with `ReviewPrompt`, deliver, then clear the store.
+    /// `onOpenComment` makes the listed comments buttons; see `DiffReveal` for showing the line.
+    ///
+    /// `tab` names the tab the diff is in, and `store` keeps what it shows while another tab is
+    /// selected. Without them it starts at the top every time.
     public init(
         root: URL,
         path: String,
@@ -33,24 +40,29 @@ public struct DiffViewer: View {
         comments: ReviewCommentStore,
         targets: [ReviewTarget],
         onSend: @escaping (ReviewTarget.ID) -> Void,
-        onOpenFile: ((URL) -> Void)? = nil
+        onOpenComment: ((ReviewComment) -> Void)? = nil,
+        onOpenFile: ((URL) -> Void)? = nil,
+        tab: UUID? = nil,
+        store: DiffViewerStore? = nil
     ) {
         self.root = root
         self.path = path
         self.staged = staged
-        review = DiffReview(store: comments, targets: targets, onSend: onSend)
+        review = DiffReview(store: comments, targets: targets, onSend: onSend, onOpen: onOpenComment)
         self.onOpenFile = onOpenFile
+        kept = if let store, let tab { (store, tab) } else { nil }
     }
 
     public var body: some View {
-        DiffViewerHost(root: root, path: path, staged: staged, review: review, onOpenFile: onOpenFile)
-            .id(DiffKey(root: root, path: path, staged: staged))
+        DiffViewerHost(root: root, path: path, staged: staged, review: review, onOpenFile: onOpenFile, kept: kept)
+            .id(DiffKey(root: root, path: path, staged: staged, tab: kept?.tab))
     }
 
     private struct DiffKey: Hashable {
         var root: URL
         var path: String
         var staged: Bool
+        var tab: UUID?
     }
 }
 
@@ -62,14 +74,18 @@ private struct DiffViewerHost: View {
     let staged: Bool
     let review: DiffReview?
     let onOpenFile: ((URL) -> Void)?
+    let kept: (store: DiffViewerStore, tab: UUID)?
     @State private var model: DiffViewerModel?
 
-    init(root: URL, path: String, staged: Bool, review: DiffReview?, onOpenFile: ((URL) -> Void)?) {
+    init(
+        root: URL, path: String, staged: Bool, review: DiffReview?, onOpenFile: ((URL) -> Void)?, kept: (store: DiffViewerStore, tab: UUID)?
+    ) {
         self.root = root
         self.path = path
         self.staged = staged
         self.review = review
         self.onOpenFile = onOpenFile
+        self.kept = kept
     }
 
     var body: some View {
@@ -82,26 +98,41 @@ private struct DiffViewerHost: View {
         }
         .onAppear {
             guard model == nil else { return }
-            model = DiffViewerModel(root: root, path: path, staged: staged)
+            model = kept.map { $0.store.model(for: $0.tab, root: root, path: path, staged: staged) }
+                ?? DiffViewerModel(root: root, path: path, staged: staged)
         }
     }
 }
 
 private struct DiffViewerContent: View {
-    let model: DiffViewerModel
+    @Bindable var model: DiffViewerModel
     let review: DiffReview?
     let onOpenFile: ((URL) -> Void)?
     @AppStorage("EditorUI.diffPresentation") private var presentation: DiffPresentation = .sideBySide
-    @State private var showsAllLines = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
-            DiffHeader(model: model, review: review, openFile: openFile, presentation: $presentation, showsAllLines: $showsAllLines)
+            DiffHeader(model: model, review: review, openFile: openFile, presentation: $presentation, showsAllLines: $model.showsAllLines)
             Divider()
+            if let problem = model.connectionProblem {
+                VStack(spacing: 0) {
+                    InlineBar(systemImage: "network.slash", tint: .orange) {
+                        Text("\(problem) These changes may be out of date.")
+                    } actions: {}
+                    Divider()
+                }
+                .transition(.disclosure)
+            }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .animation(reduceMotion ? nil : Motion.disclosure, value: model.connectionProblem != nil)
         .background(Color(nsColor: .textBackgroundColor))
+        .onChange(of: model.documentVersion, initial: true) {
+            guard let review, let document = model.document else { return }
+            review.store.follow(document, path: model.path, staged: model.staged, in: model.root)
+        }
         .refreshing(every: .seconds(3)) { await model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
             if RemoteFiles.isAbout(change, model.root) { Task { await model.refresh() } }
@@ -112,17 +143,18 @@ private struct DiffViewerContent: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            Color.clear
+            if model.root.isRemote { LateOrbitIndicator() } else { Color.clear }
         case .ready:
             if let document = model.document {
                 DiffTextView(
                     document: document,
                     version: model.documentVersion,
                     presentation: presentation,
-                    showsAllLines: showsAllLines,
+                    showsAllLines: model.showsAllLines,
                     highlights: model.highlights,
                     commenting: commenting,
-                    path: model.path
+                    path: model.path,
+                    viewState: model.viewState
                 )
             }
         case .noDifferences:
@@ -344,6 +376,10 @@ final class DiffViewerModel {
     private(set) var renamedFrom: String?
     /// False for a deleted file, which has nothing to open in the editor.
     private(set) var fileExists = true
+    /// Why the machine can't be asked right now. What it said last stays on screen.
+    private(set) var connectionProblem: String?
+    var showsAllLines = false
+    @ObservationIgnored let viewState = DiffViewState()
     @ObservationIgnored private var diff: GitFileDiff?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var highlightTask: Task<Void, Never>?
@@ -374,6 +410,7 @@ final class DiffViewerModel {
         do {
             let diff = try await loadDiff(path, staged, root)
             guard current == generation else { return }
+            if connectionProblem != nil { connectionProblem = nil }
             // Unchanged output leaves the view alone, so scroll position and expanded folds survive the poll.
             if phase.isSettled, diff == self.diff { return }
             if root.isRemote {
@@ -420,13 +457,31 @@ final class DiffViewerModel {
         } catch let error as DiffTooLargeError {
             guard current == generation else { return }
             // Checked on every poll, so a file that keeps growing costs a size lookup and no diff.
+            connectionProblem = nil
             guard phase != .tooLarge(error.size) else { return }
             settle(on: nil)
             show(.tooLarge(error.size))
         } catch {
             guard current == generation else { return }
+            if phase.isSettled, root.isRemote, Self.isConnectionProblem(error) {
+                let problem = error.localizedDescription
+                if connectionProblem != problem { connectionProblem = problem }
+                return
+            }
+            connectionProblem = nil
             self.diff = nil
             show(.failed(error.localizedDescription))
+        }
+    }
+
+    /// Whether an error only says that the machine didn't answer. Git, or what it needs over there,
+    /// having failed is an answer.
+    private static func isConnectionProblem(_ error: any Error) -> Bool {
+        switch error {
+        case RemoteCommandError.notConnected, RemoteCommandError.timedOut: true
+        case is RemoteCommandError, is GitError, is RemoteFolderError: false
+        // The connection's own errors, whose type lives in RemoteKit.
+        default: true
         }
     }
 
@@ -556,6 +611,34 @@ private func previewViewer(
 
 #Preview("Merge Conflict") {
     previewViewer(.success(PreviewSamples.conflicted), path: PreviewSamples.mixedPath)
+}
+
+/// Loads once and then loses the machine.
+private struct DisconnectedPreview: View {
+    @State private var model: DiffViewerModel = {
+        let loads = Mutex(0)
+        let diff = PreviewSamples.mixed
+        return DiffViewerModel(root: PreviewSamples.remoteRoot, path: PreviewSamples.mixedPath, staged: false) { _, _, _ in
+            let isFirst = loads.withLock { $0 += 1; return $0 == 1 }
+            if isFirst { return diff }
+            throw RemoteCommandError.notConnected
+        }
+    }()
+
+    var body: some View {
+        DiffViewerContent(model: model, review: nil, onOpenFile: { _ in })
+            .onChange(of: model.documentVersion) { Task { await model.refresh() } }
+            .frame(width: 900, height: 520)
+    }
+}
+
+#Preview("Machine Not Connected") {
+    DisconnectedPreview()
+}
+
+#Preview("Zoomed") {
+    previewViewer(.success(PreviewSamples.mixed), path: PreviewSamples.mixedPath, review: PreviewSamples.review(comments: 4))
+        .environment(\.contentZoom, 1.5)
 }
 
 #Preview("No Changes") {

@@ -9,10 +9,12 @@ struct CodeTextView: NSViewRepresentable {
     let buffer: TextBuffer
 
     func makeNSView(context: Context) -> CodeScrollView {
-        CodeScrollView(buffer: buffer)
+        CodeScrollView(buffer: buffer, metrics: .at(context.environment.contentZoom))
     }
 
-    func updateNSView(_ view: CodeScrollView, context: Context) {}
+    func updateNSView(_ view: CodeScrollView, context: Context) {
+        view.use(.at(context.environment.contentZoom))
+    }
 
     static func dismantleNSView(_ view: CodeScrollView, coordinator: ()) {
         view.detach()
@@ -28,26 +30,34 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     private var highlightTask: Task<Void, Never>?
     private var editCount = 0
     private var pendingReveal: Int?
+    private var metrics: EditorMetrics
+    /// What the highlighter found in the text as it is now; empty from an edit until the next pass.
+    private var runs: [HighlightRun] = []
+    /// The characters that have their colours already.
+    private var coloured = IndexSet()
+    private var colouringIsScheduled = false
 
     /// Long enough to skip highlighting between keystrokes, short enough to feel immediate.
     private static let highlightDelay = Duration.milliseconds(250)
 
-    init(buffer: TextBuffer) {
+    init(buffer: TextBuffer, metrics: EditorMetrics = .actualSize) {
         self.buffer = buffer
+        self.metrics = metrics
+        buffer.use(metrics)
         layoutManager.allowsNonContiguousLayout = true
         let container = NSTextContainer(size: NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = false
+        container.widthTracksTextView = buffer.wrapsLines
         container.lineFragmentPadding = 4
         layoutManager.addTextContainer(container)
         buffer.textStorage.addLayoutManager(layoutManager)
 
         textView = CodeNSTextView(frame: .zero, textContainer: container)
-        ruler = LineNumberRuler(textView: textView)
+        ruler = LineNumberRuler(textView: textView, metrics: metrics)
         super.init(frame: .zero)
 
         configureTextView()
         hasVerticalScroller = true
-        hasHorizontalScroller = true
+        hasHorizontalScroller = !buffer.wrapsLines
         autohidesScrollers = true
         borderType = .noBorder
         drawsBackground = true
@@ -98,20 +108,43 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
         textView.smartInsertDeleteEnabled = false
         textView.inlinePredictionType = .no
         textView.writingToolsBehavior = .none
-        textView.isHorizontallyResizable = true
+        textView.isHorizontallyResizable = !buffer.wrapsLines
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainerInset = NSSize(width: 4, height: 4)
-        textView.font = EditorTheme.font
-        textView.defaultParagraphStyle = EditorTheme.paragraphStyle
-        textView.typingAttributes = EditorTheme.textAttributes
+        useFonts()
         textView.backgroundColor = .textBackgroundColor
         textView.drawsBackground = true
         textView.insertionPointColor = .textColor
         // The terminal is a text area to accessibility as well, so UI tests need this to tell them apart.
         textView.setAccessibilityIdentifier("editor.text")
+    }
+
+    private func useFonts() {
+        textView.font = metrics.font
+        textView.defaultParagraphStyle = metrics.paragraphStyle
+        textView.typingAttributes = metrics.textAttributes
+    }
+
+    /// Draws at another size, with the line at the top staying there.
+    func use(_ metrics: EditorMetrics) {
+        guard metrics !== self.metrics else { return }
+        let visible = contentView.documentVisibleRect
+        let origin = textView.textContainerOrigin
+        let top = layoutManager.characterIndex(
+            for: NSPoint(x: 0, y: visible.minY - origin.y), in: textView.textContainer!, fractionOfDistanceBetweenInsertionPoints: nil
+        )
+        self.metrics = metrics
+        buffer.use(metrics)
+        useFonts()
+        ruler.metrics = metrics
+        guard visible.minY > 0, top < buffer.textStorage.length else { return }
+        // As for a reveal: the lines above would only have estimated heights.
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: top + 1))
+        let line = layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: top), effectiveRange: nil)
+        textView.scroll(NSPoint(x: contentView.bounds.minX, y: line.minY + origin.y))
     }
 
     /// Called when SwiftUI removes the view: remembers where the user was and lets go of the
@@ -196,20 +229,30 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     override func tile() {
         super.tile()
         let visible = contentView.bounds.size
-        if textView.minSize != visible {
+        if buffer.wrapsLines {
+            // The ruler floats over the clip view's leading edge, so the lines have less room than that.
+            let width = max(0, visible.width - contentView.contentInsets.left)
+            textView.minSize = NSSize(width: 0, height: visible.height)
+            if textView.frame.width != width { textView.setFrameSize(NSSize(width: width, height: textView.frame.height)) }
+            textView.sizeToFit()
+        } else if textView.minSize != visible {
             textView.minSize = visible
             textView.sizeToFit()
         }
+        scheduleColouring()
         if pendingReveal != nil { DispatchQueue.main.async { [weak self] in self?.scrollToPendingReveal() } }
     }
 
     @objc private func boundsChanged() {
         ruler.needsDisplay = true
+        scheduleColouring()
     }
 
     @objc private func storageChanged(_ notification: Notification) {
         guard buffer.textStorage.editedMask.contains(.editedCharacters) else { return }
         editCount += 1
+        // They count in the text before the edit. The colours already set move with the text.
+        runs = []
         ruler.lineIndex = LineIndex(buffer.text)
         highlight(after: Self.highlightDelay)
     }
@@ -236,9 +279,44 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     private func apply(_ runs: [HighlightRun], length: Int) {
         guard length == buffer.textStorage.length else { return }
         layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
-        for run in runs where run.location + run.length <= length {
-            layoutManager.addTemporaryAttribute(.foregroundColor, value: EditorTheme.color(for: run.scope), forCharacterRange: run.range)
+        self.runs = runs
+        coloured = []
+        colourVisibleText()
+    }
+
+    /// Not right away: the clip view also moves in the middle of an edit, when asking the layout
+    /// manager for anything raises an exception.
+    private func scheduleColouring() {
+        guard !runs.isEmpty, !colouringIsScheduled else { return }
+        colouringIsScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            colouringIsScheduled = false
+            colourVisibleText()
         }
+    }
+
+    /// Colours what is on screen and a screenful around it. A file of thousands of lines has tens of
+    /// thousands of runs, and setting them all at once drops frames after every pause in typing.
+    private func colourVisibleText() {
+        let visible = contentView.documentVisibleRect
+        guard !runs.isEmpty, visible.height > 0, let container = textView.textContainer else { return }
+        let origin = textView.textContainerOrigin
+        let area = NSRect(x: 0, y: visible.minY - visible.height - origin.y, width: textView.bounds.width, height: visible.height * 3)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: area, in: container)
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        guard let shown = Range(characters), !shown.isEmpty else { return }
+        let length = buffer.textStorage.length
+        for range in IndexSet(integersIn: shown).subtracting(coloured).rangeView {
+            var index = DiffLineRenderer.firstRun(endingAfter: range.lowerBound, in: runs)
+            while index < runs.count, runs[index].location < range.upperBound {
+                let run = runs[index]
+                index += 1
+                guard run.location + run.length <= length else { continue }
+                layoutManager.addTemporaryAttribute(.foregroundColor, value: EditorTheme.color(for: run.scope), forCharacterRange: run.range)
+            }
+        }
+        coloured.insert(integersIn: shown)
     }
 
     /// The smallest UTF-16 range of `old` to replace, and what to put there, to turn it into `new`.
@@ -333,7 +411,7 @@ final class CodeNSTextView: NSTextView {
         guard replacement != text.substring(with: range) else { return }
         breakUndoCoalescing()
         guard shouldChangeText(in: range, replacementString: replacement) else { return }
-        textStorage?.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: EditorTheme.textAttributes))
+        textStorage?.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: typingAttributes))
         didChangeText()
         breakUndoCoalescing()
         if touched.length == 0 {
@@ -391,8 +469,16 @@ final class LineNumberRuler: NSRulerView {
         }
     }
 
-    init(textView: NSTextView) {
+    var metrics: EditorMetrics {
+        didSet {
+            updateThickness()
+            needsDisplay = true
+        }
+    }
+
+    init(textView: NSTextView, metrics: EditorMetrics) {
         self.textView = textView
+        self.metrics = metrics
         super.init(scrollView: nil, orientation: .verticalRuler)
         clientView = textView
         // AppKit no longer clips views by default, and a ruler's dirty rect can reach into the text beside it.
@@ -407,7 +493,7 @@ final class LineNumberRuler: NSRulerView {
 
     private func updateThickness() {
         let digits = max(3, String(lineIndex.lineCount).count)
-        let width = (CGFloat(digits) * EditorTheme.gutterDigitWidth + 20).rounded(.up)
+        let width = (CGFloat(digits) * metrics.gutterDigitWidth + 20).rounded(.up)
         setThickness(width)
     }
 
@@ -424,7 +510,7 @@ final class LineNumberRuler: NSRulerView {
         let glyphRange = layoutManager.glyphRange(forBoundingRect: visible, in: container)
         let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         let origin = textView.textContainerOrigin
-        let attributes: [NSAttributedString.Key: Any] = [.font: EditorTheme.gutterFont, .foregroundColor: NSColor.tertiaryLabelColor]
+        let attributes: [NSAttributedString.Key: Any] = [.font: metrics.gutterFont, .foregroundColor: NSColor.tertiaryLabelColor]
 
         var line = lineIndex.line(containing: characterRange.location)
         let starts = lineIndex.starts
@@ -442,12 +528,12 @@ final class LineNumberRuler: NSRulerView {
             // Every fragment has the same fixed height with the extra space above the text, so the
             // baseline sits a descent above the bottom. Glyph locations are no use here: TextKit
             // reports a different one for the newline glyph of an empty line.
-            let baseline = fragment.height - EditorTheme.font.descender.magnitude
+            let baseline = fragment.height - metrics.font.descender.magnitude
             let y = convert(NSPoint(x: 0, y: fragment.minY + origin.y + baseline), from: textView).y
-            if y - EditorTheme.lineHeight > rect.maxY { break }
+            if y - metrics.lineHeight > rect.maxY { break }
             let label = String(line + 1) as NSString
             let size = label.size(withAttributes: attributes)
-            label.draw(at: NSPoint(x: ruleThickness - 10 - size.width, y: y - EditorTheme.gutterFont.ascender - 1), withAttributes: attributes)
+            label.draw(at: NSPoint(x: ruleThickness - 10 - size.width, y: y - metrics.gutterFont.ascender - 1), withAttributes: attributes)
             line += 1
         }
     }

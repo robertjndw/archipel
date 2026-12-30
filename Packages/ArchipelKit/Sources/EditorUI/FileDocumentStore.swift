@@ -191,7 +191,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     }
 
     nonisolated static let maximumTextSize: Int64 = 5_000_000
-    /// The editor does not wrap, so TextKit lays out a whole line at once, on the main thread, each
+    /// TextKit lays out a whole line at once, even where the editor wraps it, on the main thread, each
     /// time a view shows it. A minified bundle on one line would hang every tab switch. Well above
     /// the few thousand characters of a long line in ordinary source or a lock file. Counted in
     /// UTF-16 units, the characters TextKit lays out, so CJK text is not refused at a third of it.
@@ -217,25 +217,38 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     /// The last save failed because the text no longer fits the file's legacy encoding, which only
     /// saving in another encoding gets out of.
     private(set) var saveFailedOnEncoding = false
+    /// The last save failed because the file on this Mac is read-only. Only the user can say that it
+    /// may be replaced all the same.
+    private(set) var saveFailedOnReadOnly = false
     /// The machine never said how the last save went, so `saveError` is not about a failure. The next
     /// look at the file tells.
     private(set) var isSaveUnconfirmed = false
     /// Bumped by every save the conflict refuses, so the conflict bar can draw the eye to itself.
     private(set) var refusedSaveCount = 0
-    /// Bumped on every change on disk, for views that reload themselves (Quick Look).
+    /// Bumped whenever the text or the file changed other than by typing, for views that reload
+    /// themselves (Quick Look, the Markdown preview).
     private(set) var revision = 0
     /// Markdown shown rendered instead of as source. Kept on the buffer so it survives tab switches.
     var showsPreview = false
 
     @ObservationIgnored let textStorage = NSTextStorage()
     @ObservationIgnored let undoManager = UndoManager()
+    /// The size the text is drawn at. Kept here because the views of a buffer share its text storage,
+    /// which carries the font.
+    @ObservationIgnored private(set) var metrics = EditorMetrics.actualSize
     @ObservationIgnored private(set) var format = TextFileFormat()
     @ObservationIgnored private(set) var indentation = IndentationStyle.tab
     /// Where views left off, so switching tabs away and back lands in the same place.
     @ObservationIgnored var savedScrollOrigin: NSPoint?
     @ObservationIgnored var savedSelection: [NSValue]?
+    @ObservationIgnored var savedPreviewOffset: CGFloat?
 
     @ObservationIgnored private var savedText = ""
+    /// The user kept their edits over something on disk that has no text to compare with: a deleted
+    /// file, or one that became binary or too large. The buffer then stays dirty whatever it holds.
+    @ObservationIgnored private var differsFromUnknownDisk = false
+    /// The user has said once that this read-only file may be overwritten.
+    @ObservationIgnored private var overwritesReadOnly = false
     @ObservationIgnored private var fingerprint: FileFingerprint?
     @ObservationIgnored private var pendingDiskText: (text: String, format: TextFileFormat)?
     @ObservationIgnored private var generation = 0
@@ -276,11 +289,21 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     var name: String { url.lastPathComponent }
     var text: String { textStorage.string }
     var isMarkdown: Bool { grammar == "markdown" }
+    /// Prose often has a paragraph on one line. Code keeps its lines, where a wrapped one would read
+    /// like two.
+    var wrapsLines: Bool { isMarkdown || ["txt", "text"].contains(url.pathExtension.lowercased()) }
     var isRemote: Bool { fileURL.isRemote }
     /// The file for Quick Look, on this Mac in any case. Nil for a remote one that isn't there yet.
     var previewURL: URL? { isRemote ? download?.file : fileURL }
     /// What `State.tooLarge` is over.
     var sizeLimit: Int64 { isRemote ? Int64(Self.remoteLimit(for: fileURL)) : Self.maximumTextSize }
+
+    func use(_ metrics: EditorMetrics) {
+        guard metrics !== self.metrics else { return }
+        savedScrollOrigin?.y *= metrics.lineHeight / self.metrics.lineHeight
+        self.metrics = metrics
+        textStorage.setAttributes(metrics.textAttributes, range: NSRange(location: 0, length: textStorage.length))
+    }
 
     // MARK: Watching
 
@@ -345,7 +368,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         switch content {
         case .text(let text, let format):
             if state == .text {
-                if isRemote, unconfirmedTexts.contains(text) || text == textStorage.string {
+                // The same edit made on both sides leaves nothing to decide.
+                if unconfirmedTexts.contains(text) || text == textStorage.string {
                     confirm(text, format: format)
                     return
                 }
@@ -355,6 +379,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
                     self.format = format
                     conflict = nil
                     pendingDiskText = nil
+                    differsFromUnknownDisk = false
+                    updateDirty()
                     return
                 }
                 if isDirty {
@@ -386,7 +412,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             replaceFromDisk("", format: format)
             state = .missing
         } else {
-            if conflict == .changed {
+            if conflict == .changed || differsFromUnknownDisk {
                 // The disk version could not be read as text (too large, binary), so there is nothing
                 // to show yet. Forgetting the fingerprint makes the reload below look at the file
                 // again instead of trusting that the buffer already matches it.
@@ -395,20 +421,34 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             }
             replaceFromDisk(savedText, format: format)
         }
+        // A failed save was about edits that are gone now.
+        saveError = nil
+        saveFailedOnEncoding = false
+        saveFailedOnReadOnly = false
         if pendingSaves > 0 { discardedTo = textStorage.string }
         Task { await reload() }
     }
 
     /// Dismisses a conflict; the next save overwrites the version on disk that raised it. A later
     /// change on disk no longer matches `fingerprint` and raises a new conflict.
+    ///
+    /// From here on the buffer is compared with that version. Compared with the one the edits were
+    /// made to, undoing them would show an outdated text as saved.
     func keepChanges() {
+        if let pending = pendingDiskText {
+            savedText = pending.text
+        } else if conflict != nil {
+            differsFromUnknownDisk = true
+        }
         conflict = nil
         pendingDiskText = nil
+        updateDirty()
     }
 
     private func replaceFromDisk(_ text: String, format: TextFileFormat) {
         pendingDiskText = nil
         conflict = nil
+        differsFromUnknownDisk = false
         self.format = format
         savedText = text
         indentation = IndentationStyle.detect(in: text)
@@ -416,8 +456,9 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             // Only the changed middle is replaced, so views keep their scroll position.
             let (range, replacement) = CodeScrollView.changedRange(from: textStorage.string, to: text)
             textStorage.beginEditing()
-            textStorage.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: EditorTheme.textAttributes))
+            textStorage.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: metrics.textAttributes))
             textStorage.endEditing()
+            revision += 1
         }
         // Undo steps recorded against the old text would corrupt the new one.
         undoManager.removeAllActions()
@@ -427,7 +468,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     // MARK: Saving
 
     /// `encoding` overrides the file's own for this save and every later one, once it succeeds.
-    func save(encoding: (encoding: String.Encoding, hasBOM: Bool)? = nil) throws {
+    /// A read-only file is only replaced after a save that asked for it.
+    func save(encoding: (encoding: String.Encoding, hasBOM: Bool)? = nil, overwritingReadOnly: Bool = false) throws {
         if isRemote {
             Task { try? await saveRemotely(encoding: encoding) }
             return
@@ -439,6 +481,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             refusedSaveCount += 1
             throw error
         }
+        if overwritingReadOnly { overwritesReadOnly = true }
         do {
             let text = textStorage.string
             // Applied only after the external-change check, which can adopt the format a rewrite
@@ -452,8 +495,17 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             // Write through a symlink to its target rather than replacing the link with a file. The
             // file can have become a link since it was opened.
             let target = fileURL.resolvingSymlinksInPath()
+            // Writing atomically only needs a folder that can be written to, and would replace a
+            // locked file without a word.
+            if !overwritesReadOnly, Darwin.access(target.path, F_OK) == 0, Darwin.access(target.path, W_OK) != 0 {
+                throw ReadOnlyFileError(fileName: name)
+            }
             let permissions = try? FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions]
+            // Held open, so the replaced file's tags and access list can still be read afterwards.
+            let replaced = Darwin.open(target.path, O_RDONLY | O_CLOEXEC)
+            defer { if replaced >= 0 { Darwin.close(replaced) } }
             try data.write(to: target, options: .atomic)
+            if replaced >= 0 { Self.copyMetadata(from: replaced, to: target, dropsEncoding: written.encoding != format.encoding) }
             if let permissions {
                 try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: target.path)
             }
@@ -465,14 +517,30 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             generation += 1
             conflict = nil
             pendingDiskText = nil
+            differsFromUnknownDisk = false
             saveError = nil
             saveFailedOnEncoding = false
+            saveFailedOnReadOnly = false
             updateDirty()
         } catch {
-            saveError = error.localizedDescription
+            let isReadOnly = error is ReadOnlyFileError
+            // The bar has a button for it. The error itself also turns up where there is none.
+            saveError = isReadOnly ? String(localized: "\(name) is read-only.") : error.localizedDescription
             saveFailedOnEncoding = error is TextFileFormat.EncodingError
+            saveFailedOnReadOnly = isReadOnly
             throw error
         }
+    }
+
+    /// Finder tags, other extended attributes and the access list stay with the path, not with the
+    /// file that was replaced. Whatever can't be copied is no reason to call the save failed.
+    private static func copyMetadata(from replaced: Int32, to target: URL, dropsEncoding: Bool) {
+        let written = Darwin.open(target.path, O_RDONLY | O_CLOEXEC)
+        guard written >= 0 else { return }
+        defer { Darwin.close(written) }
+        fcopyfile(replaced, written, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL))
+        // It names the encoding the text no longer has.
+        if dropsEncoding { fremovexattr(written, "com.apple.TextEncoding", 0) }
     }
 
     /// For text that no longer fits a legacy encoding. Line endings stay as they are, and no BOM is
@@ -503,9 +571,9 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             if !current.exists {
                 pendingDiskText = nil
                 conflict = .deleted
-            } else if let disk, disk.text == savedText {
-                // Touched or rewritten with the same contents: nothing would be lost, as long as the
-                // save keeps whatever line endings or encoding the rewrite chose.
+            } else if let disk, disk.text == savedText || disk.text == textStorage.string {
+                // Touched, or rewritten with the same contents or the same edit: nothing would be lost,
+                // as long as the save keeps whatever line endings or encoding the rewrite chose.
                 format = disk.format
                 pendingDiskText = nil
                 conflict = nil
@@ -629,8 +697,10 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         generation += 1
         conflict = nil
         pendingDiskText = nil
+        differsFromUnknownDisk = false
         saveError = nil
         saveFailedOnEncoding = false
+        saveFailedOnReadOnly = false
         isSaveUnconfirmed = false
         unconfirmedTexts = []
         // Discarded while it was on its way, which could not be stopped any more. What is over there
@@ -737,6 +807,18 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     // MARK: Editing
 
+    /// An undo step recorded at another zoom brings its text back in that size.
+    nonisolated func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters), range.length > 0 else { return }
+        MainActor.assumeIsolated {
+            var isUniform = true
+            self.textStorage.enumerateAttribute(.font, in: range) { font, _, stop in
+                if font as? NSFont != metrics.font { isUniform = false; stop.pointee = true }
+            }
+            if !isUniform { self.textStorage.setAttributes(metrics.textAttributes, range: range) }
+        }
+    }
+
     nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
         MainActor.assumeIsolated { updateDirty() }
@@ -753,7 +835,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     private var hasEdits: Bool {
         state == .text || state == .loading
-            ? textStorage.length != savedText.utf16.count || textStorage.string != savedText
+            ? differsFromUnknownDisk || textStorage.length != savedText.utf16.count || textStorage.string != savedText
             : false
     }
 
@@ -824,6 +906,14 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     }
 }
 
+struct ReadOnlyFileError: LocalizedError, Equatable {
+    var fileName: String
+
+    var errorDescription: String? {
+        String(localized: "\(fileName) is read-only. Open it and choose Save, then Overwrite.")
+    }
+}
+
 struct SaveConflictError: LocalizedError, Equatable {
     var fileName: String
     var conflict: TextBuffer.Conflict
@@ -850,6 +940,7 @@ extension TextBuffer {
         conflict: Conflict? = nil,
         saveError: String? = nil,
         saveFailedOnEncoding: Bool = false,
+        saveFailedOnReadOnly: Bool = false,
         isSaveUnconfirmed: Bool = false
     ) -> TextBuffer {
         let buffer = TextBuffer(url: url) { _ in }
@@ -857,11 +948,12 @@ extension TextBuffer {
         buffer.replaceFromDisk(text, format: TextFileFormat())
         buffer.state = state
         if let edit {
-            buffer.textStorage.append(NSAttributedString(string: edit, attributes: EditorTheme.textAttributes))
+            buffer.textStorage.append(NSAttributedString(string: edit, attributes: buffer.metrics.textAttributes))
         }
         buffer.conflict = conflict
         buffer.saveError = saveError
         buffer.saveFailedOnEncoding = saveFailedOnEncoding
+        buffer.saveFailedOnReadOnly = saveFailedOnReadOnly
         buffer.isSaveUnconfirmed = isSaveUnconfirmed
         return buffer
     }

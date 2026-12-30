@@ -29,7 +29,8 @@ enum MarkdownHTML {
     /// Nil for a document nested too deeply to go through, which is shown as it is written.
     private static func parse(_ markdown: String) -> Document? {
         let text = strippingFrontMatter(markdown)
-        return MarkdownLimits.allow(text, nodes: .max) ? Document(parsing: text) : nil
+        // As in the chat: `--force` in prose must not come out as an en dash.
+        return MarkdownLimits.allow(text, nodes: .max) ? Document(parsing: text, options: [.disableSmartOpts]) : nil
     }
 
     /// YAML front matter is metadata for site generators, not prose. GitHub and VS Code both leave

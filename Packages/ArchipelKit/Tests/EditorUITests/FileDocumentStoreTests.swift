@@ -708,4 +708,127 @@ final class FileDocumentStoreTests {
         let buffer = await open(try file("cjk.txt", Data((line + "\n").utf8)))
         #expect(buffer.state == .text)
     }
+
+    @Test func reloadingAfterAConflictTellsThePreviewToRenderAgain() async throws {
+        let url = try file("README.md", Data("one\n".utf8))
+        let buffer = await open(url)
+        type("mine ", at: 0, in: buffer)
+        try Data("disk\n".utf8).write(to: url, options: .atomic)
+        await buffer.reload()
+        #expect(buffer.conflict == .changed)
+        let revision = buffer.revision
+
+        buffer.discardChanges()
+        #expect(buffer.text == "disk\n")
+        #expect(buffer.revision > revision)
+    }
+
+    @Test func undoingKeptEditsDoesNotPassAnOutdatedTextOffAsSaved() async throws {
+        let url = try file("kept.txt", Data("one\n".utf8))
+        let buffer = await open(url)
+        type("Y", at: 0, in: buffer)
+        try Data("agent\n".utf8).write(to: url, options: .atomic)
+        await buffer.reload()
+        buffer.keepChanges()
+        #expect(store.isDirty(url))
+
+        buffer.textStorage.replaceCharacters(in: NSRange(location: 0, length: 1), with: "")
+        #expect(buffer.text == "one\n")
+        #expect(store.isDirty(url))
+        await buffer.reload()
+        #expect(store.isDirty(url) && buffer.conflict == nil)
+
+        // Going back means going to what is on disk now.
+        buffer.discardChanges()
+        #expect(buffer.text == "agent\n")
+        #expect(!store.isDirty(url))
+    }
+
+    @Test func keepingEditsOverADeletedFileStaysDirtyUntilItIsSaved() async throws {
+        let url = try file("deleted.txt", Data("one\n".utf8))
+        let buffer = await open(url)
+        type("Y", at: 0, in: buffer)
+        try FileManager.default.removeItem(at: url)
+        await buffer.reload()
+        #expect(buffer.conflict == .deleted)
+        buffer.keepChanges()
+
+        buffer.textStorage.replaceCharacters(in: NSRange(location: 0, length: 1), with: "")
+        #expect(store.isDirty(url))
+        try store.save(url)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "one\n")
+        #expect(!store.isDirty(url))
+    }
+
+    @Test func discardingEditsKeptOverSomethingUnreadableLooksAtTheDiskAgain() async throws {
+        let url = try file("became-binary.txt", Data("one\n".utf8))
+        let buffer = await open(url)
+        type("Y", at: 0, in: buffer)
+        try Data([0, 1, 2, 0, 3]).write(to: url, options: .atomic)
+        await buffer.reload()
+        buffer.keepChanges()
+        buffer.discardChanges()
+        for _ in 0..<500 where buffer.state != .binary { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(buffer.state == .binary)
+        #expect(!store.isDirty(url))
+    }
+
+    @Test func theSameEditOnBothSidesIsNoConflict() async throws {
+        let url = try file("same.txt", Data("one\n".utf8))
+        let buffer = await open(url)
+        type("Y", at: 0, in: buffer)
+        try Data("Yone\n".utf8).write(to: url, options: .atomic)
+        await buffer.reload()
+        #expect(buffer.conflict == nil)
+        #expect(!store.isDirty(url))
+
+        // Nor when a save is the first to notice.
+        type("Z", at: 0, in: buffer)
+        try Data("ZYone\n".utf8).write(to: url, options: .atomic)
+        try store.save(url)
+        #expect(buffer.conflict == nil && !store.isDirty(url))
+    }
+
+    @Test func discardingTheEditsTakesTheirFailedSaveAlong() async throws {
+        let url = try file("legacy.txt", Data([0x63, 0x61, 0x66, 0xE9]))
+        let buffer = await open(url)
+        type("\u{1F600}", at: 0, in: buffer)
+        #expect(throws: (any Error).self) { try self.store.save(url) }
+        #expect(buffer.saveError != nil && buffer.saveFailedOnEncoding)
+        buffer.discardChanges()
+        #expect(buffer.saveError == nil && !buffer.saveFailedOnEncoding)
+    }
+
+    @Test func aReadOnlyFileIsOnlyOverwrittenOnRequest() async throws {
+        let url = try file("generated.txt", Data("one\n".utf8), permissions: 0o444)
+        let buffer = await open(url)
+        type("Y", at: 0, in: buffer)
+        #expect(throws: ReadOnlyFileError(fileName: "generated.txt")) { try self.store.save(url) }
+        #expect(buffer.saveFailedOnReadOnly && buffer.saveError != nil && store.isDirty(url))
+        #expect(try String(contentsOf: url, encoding: .utf8) == "one\n")
+
+        try buffer.save(overwritingReadOnly: true)
+        #expect(!buffer.saveFailedOnReadOnly && buffer.saveError == nil && !store.isDirty(url))
+        #expect(try String(contentsOf: url, encoding: .utf8) == "Yone\n")
+        let permissions = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(permissions == 0o444)
+
+        // Asked once is enough.
+        type("Z", at: 0, in: buffer)
+        try store.save(url)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "ZYone\n")
+    }
+
+    @Test(arguments: [0o644, 0o444])
+    func aSaveKeepsExtendedAttributes(permissions: Int) async throws {
+        let url = try file("tagged.txt", Data("one\n".utf8))
+        #expect(setxattr(url.path, "dev.archipel.test", "tag", 3, 0, 0) == 0)
+        try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+        let buffer = await open(url)
+        type("Y", at: 0, in: buffer)
+        try buffer.save(overwritingReadOnly: true)
+        var value = [UInt8](repeating: 0, count: 8)
+        #expect(getxattr(url.path, "dev.archipel.test", &value, value.count, 0, 0) == 3)
+        #expect(value.prefix(3) == ArraySlice("tag".utf8))
+    }
 }

@@ -306,6 +306,7 @@ private struct PaneView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(LayoutDefaults.editorZoom) private var editorZoom = Double(ChatZoom.actualSize)
 
     var body: some View {
         let surface = surface
@@ -375,6 +376,7 @@ private struct PaneView: View {
                     break
                 }
             }
+            .environment(\.contentZoom, ChatZoom.clamped(editorZoom))
         case .diff(let path, let staged):
             if model.isGitAvailable {
                 DiffViewer(
@@ -384,8 +386,12 @@ private struct PaneView: View {
                     comments: model.reviewComments,
                     targets: model.reviewTargets(in: worktree),
                     onSend: { model.sendReviewComments(in: worktree.id, to: $0) },
-                    onOpenFile: { model.openFile($0, in: worktree.id, window: window.id, preview: false) }
+                    onOpenComment: { model.openReviewComment($0, in: worktree.id, window: window.id) },
+                    onOpenFile: { model.openFile($0, in: worktree.id, window: window.id, preview: false) },
+                    tab: pane.selectedTab?.id,
+                    store: model.diffViewers
                 )
+                .environment(\.contentZoom, ChatZoom.clamped(editorZoom))
             } else {
                 // The viewer runs git of its own as soon as it is on screen, and a diff tab can be
                 // restored from the last launch. Without the developer tools every such call

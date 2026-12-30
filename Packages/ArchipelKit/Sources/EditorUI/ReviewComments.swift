@@ -14,6 +14,9 @@ public struct ReviewComment: Identifiable, Equatable, Codable, Sendable {
     /// Snapshot of the commented line, so the prompt stays meaningful after the file moves on.
     public var lineText: String
     public var body: String
+    /// Whether no other line on that side read the same in the last diff that showed the comment.
+    /// Only then can it follow its line. Nil in comments saved by older versions.
+    var lineIsUnique: Bool?
 
     public enum Side: String, Codable, Sendable {
         case old, new
@@ -32,8 +35,9 @@ public struct ReviewComment: Identifiable, Equatable, Codable, Sendable {
 
 /// Comments of every worktree, kept by the app because a diff view only exists while its tab is selected.
 ///
-/// Comments are anchored to (side, line) and never re-anchored: when the agent rewrites the file the
-/// number may point elsewhere, which is why each comment carries a snapshot of the line it was made on.
+/// Comments are anchored to (side, line) and carry a snapshot of the line they were made on. When the
+/// agent adds or removes lines above it, the diff that shows the comment moves it along, as long as
+/// no other line reads the same. A line that was rewritten leaves its comment on the old number.
 ///
 /// With a file the comments survive a relaunch: a review is often written over a while, and losing
 /// it to a quit or a crash costs more than the few bytes it takes to keep.
@@ -91,6 +95,22 @@ public final class ReviewCommentStore {
         let key = Self.key(root)
         guard let index = commentsByRoot[key]?.firstIndex(where: { $0.id == id }) else { return }
         commentsByRoot[key]?[index].body = body
+    }
+
+    /// Moves the comments on a file to where their lines are in `document`.
+    func follow(_ document: DiffDocument, path: String, staged: Bool, in root: URL) {
+        let key = Self.key(root)
+        guard var comments = commentsByRoot[key] else { return }
+        for index in comments.indices where comments[index].path == path && comments[index].staged == staged {
+            if let line = DiffCommentAnchoring.movedLine(of: comments[index], in: document) { comments[index].line = line }
+            let comment = comments[index]
+            comments[index].lineIsUnique = DiffCommentAnchoring.onlyLine(reading: comment.lineText, on: comment.side, in: document) == comment.line
+        }
+        guard comments != commentsByRoot[key] else { return }
+        // Comments on the same line keep their order, which `sort` does not promise.
+        commentsByRoot[key] = comments.enumerated().sorted {
+            Self.sortsBefore($0.element, $1.element) || (!Self.sortsBefore($1.element, $0.element) && $0.offset < $1.offset)
+        }.map(\.element)
     }
 
     public func remove(_ id: ReviewComment.ID, in root: URL) {

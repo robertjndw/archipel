@@ -40,6 +40,30 @@ enum DiffCommentAnchoring {
         return nil
     }
 
+    /// The number of the only line on that side that reads `text`, or nil if there is none or several.
+    static func onlyLine(reading text: String, on side: ReviewComment.Side, in document: DiffDocument) -> Int? {
+        let side = side == .old ? document.old : document.new
+        guard !text.allSatisfy(\.isWhitespace), let first = side.lines.firstIndex(of: text), side.lines.lastIndex(of: text) == first else { return nil }
+        return side.numbers[first]
+    }
+
+    /// Where the line a comment was made on is now, or nil to leave the comment where it is.
+    ///
+    /// The text has to be the only one of its kind before the change as well: of two `return nil`
+    /// lines, the one that is left after an edit may be the other one.
+    static func movedLine(of comment: ReviewComment, in document: DiffDocument) -> Int? {
+        guard comment.lineIsUnique == true, let line = onlyLine(reading: comment.lineText, on: comment.side, in: document), line != comment.line else { return nil }
+        return line
+    }
+
+    /// The rows either pane shows one of `anchors` in.
+    static func rows(showing anchors: Set<DiffLineAnchor>, in rows: [DiffRow], unified: Bool, document: DiffDocument) -> Set<Int> {
+        let roles: [DiffPaneRole] = unified ? [.unified] : [.old, .new]
+        return Set(rows.indices.filter { index in
+            roles.contains { role in anchor(for: rows[index], role: role, in: document).map { anchors.contains($0.anchor) } ?? false }
+        })
+    }
+
     /// Display items of a pane that show a commented line. Computed once per change of layout, folds
     /// or comments, so drawing only does a set lookup per visible row. A comment whose line sits in a
     /// collapsed fold, or no longer exists, has no item.
@@ -61,8 +85,9 @@ enum DiffCommentAnchoring {
         return marked
     }
 
-    /// Display items whose comment was made on a line that read differently. The comment stays on
-    /// its line number, so this is the only hint that the agent has moved the code under it.
+    /// Display items whose comment was made on a line that read differently. A comment whose line
+    /// can't be found again stays on its number, and this is the only hint that the code under it
+    /// is another.
     static func staleItems(
         _ items: [DiffDisplayItem],
         rows: [DiffRow],

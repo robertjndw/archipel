@@ -238,36 +238,47 @@ struct AppActions {
         case zoomIn, zoomOut, actualSize
     }
 
-    /// What Zoom In and Zoom Out change: the focused tab's chat or terminal. Nil for the other
-    /// kinds of tab, where the menu's items are off and their keys go on to the tab.
+    /// What Zoom In and Zoom Out change: the focused tab's chat, terminal, file or diff. Nil for a
+    /// web tab, where the menu's items are off and their keys go on to the tab.
     enum ZoomTarget {
         case chat
+        case editor
         case terminal(TerminalSession)
     }
 
     var zoomTarget: ZoomTarget? {
         // A run's tab shows chats too, at the size every chat is shown at.
-        guard let id = window.focusedSessionID else { return window.focusedRunID == nil ? nil : .chat }
+        guard let id = window.focusedSessionID else {
+            if window.focusedRunID != nil { return .chat }
+            switch window.focusedTab?.content {
+            case .file, .diff: return .editor
+            default: return nil
+            }
+        }
         if model.chats[id] != nil { return .chat }
         return model.terminals[id].map(ZoomTarget.terminal)
     }
 
-    var chatZoom: CGFloat {
-        ChatZoom.clamped(UserDefaults.standard.object(forKey: LayoutDefaults.chatZoom) as? Double ?? ChatZoom.actualSize)
+    private func storedZoom(_ key: String) -> CGFloat {
+        ChatZoom.clamped(UserDefaults.standard.object(forKey: key) as? Double ?? ChatZoom.actualSize)
     }
 
-    /// Whether `step` would change anything. A chat stops at the ends of `ChatZoom`'s stops. A
+    private func zoom(after step: ZoomStep, from zoom: CGFloat) -> CGFloat? {
+        switch step {
+        case .zoomIn: ChatZoom.step(above: zoom)
+        case .zoomOut: ChatZoom.step(below: zoom)
+        case .actualSize: zoom == ChatZoom.actualSize ? nil : ChatZoom.actualSize
+        }
+    }
+
+    /// Whether `step` would change anything. Chats and files stop at the ends of `ChatZoom`'s stops. A
     /// terminal does not say what size it is at, so its items stay on.
     func canZoom(_ step: ZoomStep) -> Bool {
         switch zoomTarget {
         case nil: false
         case .terminal: true
-        case .chat:
-            switch step {
-            case .zoomIn: ChatZoom.step(above: chatZoom) != nil
-            case .zoomOut: ChatZoom.step(below: chatZoom) != nil
-            case .actualSize: chatZoom != ChatZoom.actualSize
-            }
+        case .chat: zoom(after: step, from: storedZoom(LayoutDefaults.chatZoom)) != nil
+        case .editor: zoom(after: step, from: storedZoom(LayoutDefaults.editorZoom)) != nil
         }
     }
 
@@ -278,14 +289,8 @@ struct AppActions {
             return
         }
         switch target {
-        case .chat:
-            let zoom: CGFloat? = switch step {
-            case .zoomIn: ChatZoom.step(above: chatZoom)
-            case .zoomOut: ChatZoom.step(below: chatZoom)
-            case .actualSize: ChatZoom.actualSize
-            }
-            // Every chat reads this through its AppStorage and redraws.
-            if let zoom { UserDefaults.standard.set(Double(zoom), forKey: LayoutDefaults.chatZoom) }
+        case .chat: changeStoredZoom(LayoutDefaults.chatZoom, step)
+        case .editor: changeStoredZoom(LayoutDefaults.editorZoom, step)
         case .terminal(let terminal):
             switch step {
             case .zoomIn: terminal.changeFontSize(.increase)
@@ -293,6 +298,11 @@ struct AppActions {
             case .actualSize: terminal.changeFontSize(.reset)
             }
         }
+    }
+
+    /// Every view drawn at this zoom reads it through its AppStorage and redraws.
+    private func changeStoredZoom(_ key: String, _ step: ZoomStep) {
+        if let zoom = zoom(after: step, from: storedZoom(key)) { UserDefaults.standard.set(Double(zoom), forKey: key) }
     }
 
     // MARK: Worktrees
@@ -571,8 +581,8 @@ private struct SaveMenuItems: View {
 
 /// Edit > Find. A focused chat searches its conversation and a focused terminal its scrollback,
 /// whatever has the keyboard. Everything else gets the standard text finder actions up the
-/// responder chain, which the file editor's text view answers with its find bar. The editor takes
-/// the shortcuts itself before the menu sees them; a terminal hands them to the menu first.
+/// responder chain, which the file editor's text view and a diff answer with their find bar. Those
+/// two take the shortcuts themselves before the menu sees them; a terminal hands them to the menu first.
 private struct FindMenu: View {
     let model: AppModel
     let actions: AppActions
@@ -588,7 +598,7 @@ private struct FindMenu: View {
                 .keyboardShortcut("g")
             Button("Find Previous", systemImage: "chevron.up") { step(.previousMatch) }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
-            Button("Use Selection for Find") { Self.send(.setSearchString) }
+            Button("Use Selection for Find") { sendOrBeep(.setSearchString) }
                 .keyboardShortcut("e")
         }
     }
@@ -599,11 +609,11 @@ private struct FindMenu: View {
     }
 
     private func find() {
-        if chatHasFocus {
-            actions.findInChat()
-        } else if !actions.window.startTerminalSearch() {
-            Self.send(.showFindInterface)
-        }
+        if chatHasFocus { return actions.findInChat() }
+        if actions.window.startTerminalSearch() { return }
+        // A diff opened from the inspector is in front, but the list still has the keyboard.
+        if Self.send(.showFindInterface) || actions.window.focusDiffForFind() && Self.send(.showFindInterface) { return }
+        NSSound.beep()
     }
 
     /// While a terminal's search is open, the keyboard is usually in its field, and the field's
@@ -614,15 +624,20 @@ private struct FindMenu: View {
         if chatHasFocus {
             actions.stepFindInChat(forward: forward)
         } else if !actions.window.stepTerminalSearch(forward: forward) {
-            Self.send(action)
+            sendOrBeep(action)
         }
     }
 
-    private static func send(_ action: NSTextFinder.Action) {
+    private func sendOrBeep(_ action: NSTextFinder.Action) {
+        if !Self.send(action) { NSSound.beep() }
+    }
+
+    /// Whether anything took it.
+    private static func send(_ action: NSTextFinder.Action) -> Bool {
         // The tag is how performTextFinderAction(_:) tells the actions apart.
         let sender = NSMenuItem()
         sender.tag = action.rawValue
-        if !NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: sender) { NSSound.beep() }
+        return NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: sender)
     }
 }
 
@@ -668,7 +683,7 @@ private struct InspectorMenuItems: View {
     }
 }
 
-/// View > Actual Size, Zoom In and Zoom Out, for the focused chat or terminal.
+/// View > Actual Size, Zoom In and Zoom Out, for the focused chat, terminal, file or diff.
 ///
 /// Ghostty binds the same three keys to its font size and lets the menu have them first, so for a
 /// terminal the items hand the change back to it.
@@ -677,6 +692,7 @@ private struct ZoomMenuItems: View {
     let actions: AppActions
     /// Read so the items at the ends of the stops turn off as the zoom gets there.
     @AppStorage(LayoutDefaults.chatZoom) private var chatZoom = Double(ChatZoom.actualSize)
+    @AppStorage(LayoutDefaults.editorZoom) private var editorZoom = Double(ChatZoom.actualSize)
 
     var body: some View {
         Button("Actual Size", systemImage: "1.magnifyingglass") { actions.zoom(.actualSize) }

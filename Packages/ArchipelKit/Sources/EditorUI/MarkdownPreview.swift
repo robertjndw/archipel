@@ -2,6 +2,7 @@ import AppKit
 import RemoteFolderKit
 import SwiftUI
 import Synchronization
+import UISupport
 import UniformTypeIdentifiers
 import WebKit
 
@@ -13,12 +14,17 @@ struct MarkdownPreview: View {
     var root: URL?
     let onOpenLink: (URL) -> Void
     @State private var model: MarkdownPreviewModel?
+    @Environment(\.contentZoom) private var zoom
 
     var body: some View {
         Group {
             if let model {
                 WebView(model.page)
                     .webViewContentBackground(.hidden)
+                    .webViewOnScrollGeometryChange(for: CGFloat.self, of: \.contentOffset.y) { _, offset in
+                        // A page that is still empty is at the top, which is not where the reader was.
+                        if model.isShowing { buffer.savedPreviewOffset = offset }
+                    }
             } else {
                 Color.clear
             }
@@ -28,8 +34,9 @@ struct MarkdownPreview: View {
             self.model = model
             let html = await Self.render(buffer.text)
             guard !Task.isCancelled else { return }
-            await model.show(html)
+            await model.show(html, at: buffer.savedPreviewOffset, zoom: zoom)
         }
+        .onChange(of: zoom) { Task { await model?.setZoom(zoom) } }
     }
 
     private static func render(_ text: String) async -> String {
@@ -70,6 +77,10 @@ private final class MarkdownPreviewModel {
     private var isLoading = false
     private var shown: String?
     private var latest: String?
+    /// Where the first render starts, for a preview that was scrolled when its tab was left.
+    private var startOffset: CGFloat?
+    private var zoom = ContentZoom.actualSize
+    var isShowing: Bool { shown != nil }
 
     init(fileURL: URL, root: URL?, onOpenLink: @escaping (URL) -> Void) {
         let baseURL = PreviewScheme.url(for: fileURL)
@@ -81,9 +92,17 @@ private final class MarkdownPreviewModel {
         Task { [weak self] in await self?.flush() }
     }
 
-    func show(_ html: String) async {
+    func show(_ html: String, at offset: CGFloat?, zoom: CGFloat) async {
         latest = html
+        startOffset = offset
+        self.zoom = zoom
         await flush()
+    }
+
+    func setZoom(_ zoom: CGFloat) async {
+        self.zoom = zoom
+        guard isReady else { return }
+        _ = try? await page.callJavaScript("document.documentElement.style.zoom = zoom", arguments: ["zoom": zoom])
     }
 
     private func flush() async {
@@ -121,7 +140,16 @@ private final class MarkdownPreviewModel {
 
     private func inject(_ html: String) async -> Bool {
         do {
-            _ = try await page.callJavaScript("document.getElementById('content').innerHTML = html", arguments: ["html": html])
+            // Only the first render scrolls. Later ones leave the page where the reader has it.
+            let offset = shown == nil ? startOffset ?? 0 : -1
+            _ = try await page.callJavaScript(
+                """
+                document.documentElement.style.zoom = zoom
+                document.getElementById('content').innerHTML = html
+                if (offset > 0) window.scrollTo(0, offset)
+                """,
+                arguments: ["html": html, "zoom": zoom, "offset": offset]
+            )
             return true
         } catch {
             return false

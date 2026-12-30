@@ -241,6 +241,24 @@ enum DiffFolding {
         return items
     }
 
+    /// The items with `shown` out of their folds, or nil when none of them is in one. What is visible
+    /// already stays so.
+    static func unfolding(_ shown: Set<Int>, in items: [DiffDisplayItem], rows: [DiffRow]) -> [DiffDisplayItem]? {
+        let visible = Set(items.compactMap(\.row))
+        guard !shown.isSubset(of: visible) else { return nil }
+        return Self.items(for: rows, keeping: visible.union(shown))
+    }
+
+    /// The display item for a row, or the fold it is in.
+    static func item(holding row: Int, in items: [DiffDisplayItem]) -> Int? {
+        items.firstIndex { item in
+            switch item {
+            case .row(let index): index == row
+            case .fold(let range): range.contains(row)
+            }
+        }
+    }
+
     // MARK: Across refreshes
 
     /// The unchanged lines the user has unfolded, by their place on the old side. The old side is the

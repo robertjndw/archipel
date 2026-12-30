@@ -106,6 +106,7 @@ final class AppModel {
     /// Open file buffers. They live here and not in the editor views because
     /// a view only exists while its tab is selected.
     let documents = FileDocumentStore()
+    let diffViewers = DiffViewerStore()
     /// Pages of web tabs, for the same reason as `documents`.
     let webPages = WebPageStore()
     /// Orchestrator runs, for the same reason as `documents`: a run goes on while its tab is not shown.
@@ -1824,8 +1825,8 @@ final class AppModel {
         open(.file(url), in: worktreeID, window: window, preview: preview)
     }
 
-    func openDiff(path: String, staged: Bool, window: WindowPlace.ID? = nil, preview: Bool) {
-        open(.diff(path: path, staged: staged), window: window, preview: preview)
+    func openDiff(path: String, staged: Bool, in worktreeID: Worktree.ID? = nil, window: WindowPlace.ID? = nil, preview: Bool) {
+        open(.diff(path: path, staged: staged), in: worktreeID, window: window, preview: preview)
     }
 
     /// Opens a web page as a tab, or in the browser when that is the user's choice for web links.
@@ -2825,6 +2826,7 @@ final class AppModel {
         // A dirty one is kept: the quit prompt is then the last chance to save those edits.
         for url in filesBefore.subtracting(openFileURLs) where !documents.isDirty(url) { documents.close(url) }
         webPages.retain(only: webTabIDs)
+        diffViewers.retain(only: diffTabIDs)
         closeUnusedPorts(webTabs: webTabIDs)
         for run in orchestrator.retain(only: workspace.allOrchestratorRunIDs) {
             activities[run.id] = nil
@@ -2871,6 +2873,14 @@ final class AppModel {
         var ids = Set<Tab.ID>()
         for tab in workspace.allWorktrees.lazy.flatMap(\.panes).flatMap(\.tabs) {
             if case .web = tab.content { ids.insert(tab.id) }
+        }
+        return ids
+    }
+
+    private var diffTabIDs: Set<Tab.ID> {
+        var ids = Set<Tab.ID>()
+        for tab in workspace.allWorktrees.lazy.flatMap(\.panes).flatMap(\.tabs) {
+            if case .diff = tab.content { ids.insert(tab.id) }
         }
         return ids
     }
