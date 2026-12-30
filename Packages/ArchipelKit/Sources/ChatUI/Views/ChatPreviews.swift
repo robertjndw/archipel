@@ -8,11 +8,13 @@ import SwiftUI
 private let previewSize = CGSize(width: 900, height: 700)
 
 @MainActor
-private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.width, terminal: Bool = true) -> some View {
+private func chatPreview(
+    _ session: ChatSession, width: CGFloat = previewSize.width, height: CGFloat = previewSize.height, terminal: Bool = true
+) -> some View {
     var actions = ChatViewActions(restart: {}, close: {})
     if terminal { actions.signInInTerminal = { _ in } }
     return ChatView(session: session, actions: actions)
-        .frame(width: width, height: previewSize.height)
+        .frame(width: width, height: height)
 }
 
 #Preview("Empty") {
@@ -105,6 +107,20 @@ private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.wi
 
 #Preview("Command Permission, Narrow") {
     chatPreview(ChatPreviewScenes.commandPermission, width: 480)
+}
+
+#Preview("Patch Permission, Several Files") {
+    chatPreview(ChatPreviewScenes.patchPermission, width: 700)
+}
+
+#Preview("Patch Permission, Several Files, Dark") {
+    chatPreview(ChatPreviewScenes.patchPermission, width: 700)
+        .preferredColorScheme(.dark)
+}
+
+// About what is left of the smallest window under its toolbar and tab bar.
+#Preview("Patch Permission, Short") {
+    chatPreview(ChatPreviewScenes.patchPermission, width: 600, height: 320)
 }
 
 #Preview("Background Work") {
@@ -211,6 +227,14 @@ private func chatPreview(_ session: ChatSession, width: CGFloat = previewSize.wi
 #Preview("Asking Several Questions, Dark") {
     chatPreview(.preview(.askingSeveralQuestions))
         .preferredColorScheme(.dark)
+}
+
+#Preview("Asking Several Questions, Short") {
+    chatPreview(.preview(.askingSeveralQuestions), width: 600, height: 320)
+}
+
+#Preview("Asking a Form, Short") {
+    chatPreview(.preview(.askingForm), width: 600, height: 320)
 }
 
 #Preview("Asking a Form") {
@@ -500,6 +524,32 @@ private enum ChatPreviewScenes {
                 PermissionOption(optionId: "allow_for_session", name: "Yes, and don't ask again for this command", kind: .allowAlways),
                 PermissionOption(optionId: "cancel", name: "No, and tell Codex what to do differently", kind: .rejectOnce),
             ],
+            toolCall: call, requestedToolCall: ToolCallUpdate(toolCallId: call.toolCallId)
+        )
+        return ChatSession(
+            previewAgentName: "Codex", phase: .ready, transcript: ChatPreviewSamples.pendingEditConversation,
+            permissionRequests: [request], isTurnRunning: true
+        )
+    }
+
+    /// Codex asking to apply a patch: three hunks in one file, then two more files.
+    static var patchPermission: ChatSession {
+        func hunk(_ name: String, _ old: String, _ new: String) -> ToolCallContent {
+            let body = (1...8).map { "    step(\($0))" }.joined(separator: "\n")
+            return .diff(path: "/Users/me/Projects/Acme/Sources/Login/\(name).swift", oldText: "\(old)\n\(body)", newText: "\(new)\n\(body)")
+        }
+        let call = ToolCall(
+            toolCallId: "sample-patch", title: "Edit files", kind: .edit, status: .pending,
+            content: [
+                hunk("LoginViewModel", "func validate() {", "func validate() throws {"),
+                hunk("LoginViewModel", "func signIn() {", "func signIn() async throws {"),
+                hunk("LoginViewModel", "func signOut() {", "func signOut() async {"),
+                hunk("LoginView", "func submit() {", "func submit() async {"),
+                hunk("PasswordField", "func clear() {", "func clear(animated: Bool) {"),
+            ]
+        )
+        let request = ChatPermissionRequest(
+            id: .int(1), options: ChatPreviewSamples.permissionOptions,
             toolCall: call, requestedToolCall: ToolCallUpdate(toolCallId: call.toolCallId)
         )
         return ChatSession(

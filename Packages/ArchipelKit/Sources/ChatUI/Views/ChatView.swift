@@ -7,11 +7,13 @@ import UISupport
 /// agent finished with a page the user opened, that question once more, as done.
 @MainActor
 private struct DockAsk {
+    private let session: ChatSession
     var permission: ChatPermissionRequest?
     var question: ChatElicitation?
     var isDone = false
 
     init(session: ChatSession) {
+        self.session = session
         switch session.pendingRequest {
         case let .permission(request)?:
             permission = request
@@ -26,7 +28,23 @@ private struct DockAsk {
     }
 
     /// Changes when another request takes the slot, which is what animates.
-    var id: JSONRPCID? { permission?.id ?? question?.id }
+    var id: AskSettling.Ask? {
+        (permission?.id ?? question?.id).map { AskSettling.Ask(session: ObjectIdentifier(session), request: $0) }
+    }
+
+    /// The composer keeps VoiceOver's cursor, so a card that opens says so itself.
+    func announce() {
+        let subagent = session.transcript.attributionTitle(ofSubagent: permission?.subagentID ?? question?.subagentID)
+        if let permission {
+            ChatAnnouncement.post(permission.announcement(
+                agentName: session.agentName, subagentTitle: subagent, workingDirectory: session.configuration?.workingDirectory
+            ))
+        } else if let question, !isDone {
+            ChatAnnouncement.post(question.announcement(
+                agentName: session.agentName, subagentTitle: subagent, draft: session.viewState.questions.draft(for: question)
+            ))
+        }
+    }
 }
 
 /// Which of its three views the chat shows, which is what fades from one to the next.
@@ -167,6 +185,9 @@ public struct ChatView: View {
                 dock
                     .chatColumn(maxWidth: isEmpty ? ChatMetrics.welcomeComposerWidth : ChatMetrics.columnWidth)
                     .padding(.bottom, 12)
+                    // Offered the whole pane rather than half of it: a card takes what it needs,
+                    // and only gives way where the transcript has nothing left to give.
+                    .layoutPriority(1)
             }
             if isEmpty, let history = actions.history, history.model.isSupported, session.offersHistory {
                 RecentConversations(history: history, current: session.agentSessionID, showAll: { session.showHistory() })
@@ -253,10 +274,12 @@ public struct ChatView: View {
                 allowPermission: answer(permission, with: choices?.primary),
                 rejectPermission: answer(permission, with: choices?.reject),
                 question: ask.isDone ? nil : question,
+                ask: ask.id,
                 isDropTargeted: isDropTargeted
             )
         }
         .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
+        .onChange(of: ask.id, initial: true) { ask.announce() }
         .animation(reduceMotion ? nil : Motion.selection, value: notice?.id)
         .animation(reduceMotion ? nil : Motion.disclosure, value: session.transcript.plans.isEmpty)
         .onChange(of: session.elicitations.map(\.id)) { _, ids in session.viewState.questions.keep(only: Set(ids)) }
@@ -287,6 +310,7 @@ public struct ChatView: View {
                 .padding(.bottom, 12)
             }
         }
+        .onChange(of: ask.id, initial: true) { ask.announce() }
         .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
     }
 

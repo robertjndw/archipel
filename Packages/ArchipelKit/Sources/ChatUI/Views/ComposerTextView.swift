@@ -23,7 +23,7 @@ struct ComposerTextView: NSViewRepresentable {
     let onSelectionChange: @MainActor (NSRange) -> Void
     /// Decides what a key does and carries it out, except for the two things only the text view
     /// can do: `.insertNewline` and `.passThrough`.
-    let onCommand: @MainActor (ComposerCommand, _ hasMarkedText: Bool) -> ComposerAction
+    let onCommand: @MainActor (ComposerCommand, _ hasMarkedText: Bool, _ isRepeat: Bool) -> ComposerAction
     /// Files that were pasted or dropped.
     let onFiles: @MainActor ([URL]) -> Void
     /// Where the text ends, as a caret-sized rect in this view's own coordinates, after every
@@ -49,7 +49,7 @@ struct ComposerTextView: NSViewRepresentable {
         let textView = ComposerNSTextView(usingTextLayoutManager: false)
         textView.delegate = context.coordinator
         textView.onTypedCommand = { [coordinator = context.coordinator] command in
-            coordinator.parent.onCommand(command, false) != .passThrough
+            coordinator.parent.onCommand(command, false, false) != .passThrough
         }
         textView.onFiles = { [coordinator = context.coordinator] urls in coordinator.parent.onFiles(urls) }
         textView.font = Self.font(zoom: zoom)
@@ -253,7 +253,8 @@ struct ComposerTextView: NSViewRepresentable {
             case #selector(NSResponder.moveRight(_:)): command = .right
             default: return false
             }
-            switch parent.onCommand(command, textView.hasMarkedText()) {
+            let isRepeat = (textView as? ComposerNSTextView)?.keyEvent?.isARepeat ?? false
+            switch parent.onCommand(command, textView.hasMarkedText(), isRepeat) {
             case .passThrough:
                 return false
             case .insertNewline:
@@ -300,11 +301,13 @@ final class ComposerNSTextView: NSTextView {
     /// offered as a command, never pasted text or an input method's commit, which come here too
     /// but outside `keyDown`.
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        if keyEvent != nil, !hasMarkedText(), self.string.isEmpty,
+        if let keyEvent, !hasMarkedText(), self.string.isEmpty,
            let text = (string as? String) ?? (string as? NSAttributedString)?.string,
-           let command = Self.typedCommand(for: text), onTypedCommand?(command) == true
+           let command = Self.typedCommand(for: text)
         {
-            return
+            // Held down with still nothing typed: the first press was taken as a command. The
+            // rest neither answer the next card nor fill the draft.
+            if keyEvent.isARepeat || onTypedCommand?(command) == true { return }
         }
         super.insertText(string, replacementRange: replacementRange)
     }

@@ -63,11 +63,13 @@ extension ToolCallStatus {
 
 /// A proposed or applied edit of one file.
 struct ToolCallDiff: Equatable, Identifiable {
+    /// The edit's place in its call. The path is no identity: agents send a diff per hunk, all
+    /// with the path of the one file.
+    var id: Int
     var path: String
     var oldText: String?
     var newText: String
 
-    var id: String { path }
     var fileName: String { (path as NSString).lastPathComponent }
 }
 
@@ -101,10 +103,17 @@ extension ToolCall {
         return firstLine.isEmpty || kind != .other ? kind.fallbackTitle : firstLine
     }
 
+    /// The diffs that go on to another file than the one before them. Not the first, whose file
+    /// is the one the call is named after.
+    var diffsStartingAnotherFile: Set<Int> {
+        let diffs = diffs
+        return Set(zip(diffs, diffs.dropFirst()).filter { $0.path != $1.path }.map(\.1.id))
+    }
+
     var diffs: [ToolCallDiff] {
-        content.compactMap { item in
+        content.enumerated().compactMap { index, item in
             if case let .diff(path, oldText, newText) = item {
-                ToolCallDiff(path: path, oldText: oldText, newText: newText)
+                ToolCallDiff(id: index, path: path, oldText: oldText, newText: newText)
             } else {
                 nil
             }

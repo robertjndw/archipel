@@ -91,7 +91,7 @@ struct QuestionController {
     /// did nothing would otherwise say nothing.
     private func reveal(_ problems: [String: ElicitationProblem]) {
         guard let field = update({ $0.revealProblems(problems) }), let problem = problems[field.name] else { return }
-        if field.isTypedInto { store.requestFocus(field.name) }
+        store.requestFocus(field.name)
         ChatAnnouncement.post("\(field.label): \(QuestionWording.text(for: problem, in: field))")
     }
 
@@ -147,24 +147,24 @@ struct QuestionCard: View {
     var subagentTitle: String?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.contentZoom) private var zoom
     @FocusState private var focus: String?
     @FocusState private var isCardFocused: Bool
     @State private var pointer = PointerLocation()
+    /// The row the pointer selected last, which is under it and needs no scrolling to.
+    @State private var hoveredRow: Int?
     @Namespace private var highlightSpace
 
     private var elicitation: ChatElicitation { controller.elicitation }
     private var draft: QuestionDraft { controller.draft }
 
-    private var message: String {
-        let text = elicitation.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? String(localized: "\(agentName) has a question") : text
-    }
+    private var message: String { elicitation.shownMessage(agentName: agentName) }
 
     var body: some View {
         let draft = draft
         VStack(alignment: .leading, spacing: 10) {
             header(draft)
-            content(draft)
+            scroller(draft)
             buttons(draft)
         }
         .padding(14)
@@ -194,7 +194,8 @@ struct QuestionCard: View {
     private func applyFocusRequest() {
         guard let request = controller.store.focusRequest else { return }
         // Only fields of this card; a request left over from an earlier one names none of these.
-        guard draft.schema?.field(named: request.field) != nil else { return }
+        // One the cursor cannot go into is only scrolled to.
+        guard let field = draft.schema?.field(named: request.field), field.isTypedInto else { return }
         focus = request.field
     }
 
@@ -263,6 +264,50 @@ struct QuestionCard: View {
 
     // MARK: Content
 
+    /// How far the scroller reaches past the content, to the card's edges: the rows' fills and a
+    /// page sliding in would be cut off at the content's own.
+    private static let scrollerInset: CGFloat = 14
+
+    /// The content between the header and the buttons, which scrolls when there is more of it
+    /// than the pane has room for.
+    private func scroller(_ draft: QuestionDraft) -> some View {
+        CappedHeight(maximum: 360 * zoom, yields: true) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    content(draft)
+                        .padding(.horizontal, Self.scrollerInset)
+                        .id(QuestionScrollID.top)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // The keyboard stays in the composer, so nothing else brings its row into sight.
+                .onChange(of: draft.highlight) { _, row in
+                    defer { hoveredRow = nil }
+                    if row != hoveredRow { reveal(row: row, on: draft.page, with: proxy) }
+                }
+                .onChange(of: draft.page) { _, page in
+                    proxy.scrollTo(QuestionScrollID.top, anchor: .top)
+                    if draft.highlight > 0 { reveal(row: draft.highlight, on: page, with: proxy) }
+                }
+                .onChange(of: focus) { _, field in
+                    if let field { reveal(.field(field), with: proxy) }
+                }
+                .onChange(of: controller.store.focusRequest) { _, request in
+                    if let request { reveal(.field(request.field), with: proxy) }
+                }
+            }
+        }
+        .padding(.horizontal, -Self.scrollerInset)
+    }
+
+    private func reveal(row: Int, on page: Int, with proxy: ScrollViewProxy) {
+        // With the first row comes what stands over it, which is the question.
+        reveal(row == 0 ? .top : .row(row, page: page), with: proxy)
+    }
+
+    private func reveal(_ id: QuestionScrollID, with proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(id, anchor: id == .top ? .top : nil) }
+    }
+
     @ViewBuilder private func content(_ draft: QuestionDraft) -> some View {
         switch draft.layout {
         case .choices:
@@ -312,24 +357,28 @@ struct QuestionCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(page.options.enumerated()), id: \.element.id) { index, option in
                     optionRow(option, at: index, of: page, draft: draft)
+                        .id(QuestionScrollID.row(index, page: draft.page))
                 }
                 if let custom = page.custom {
                     otherRow(custom, of: page, draft: draft)
+                        .id(QuestionScrollID.row(page.options.count, page: draft.page))
                 }
             }
             // The fills reach past the text, which stays on the card's column.
             .padding(.horizontal, -QuestionRowMetrics.inset)
             .animation(reduceMotion ? nil : Motion.selection, value: draft.highlight)
-            if let problem = problem(on: page, draft: draft) {
+            if let (field, problem) = problem(on: page, draft: draft) {
                 ProblemCaption(text: problem)
                     .chatDetailIndent()
+                    // Under the last row, so out of sight on a long page when Submit finds it.
+                    .id(QuestionScrollID.field(field.name))
             }
         }
     }
 
-    private func problem(on page: QuestionPage, draft: QuestionDraft) -> String? {
+    private func problem(on page: QuestionPage, draft: QuestionDraft) -> (field: ElicitationField, text: String)? {
         for field in [page.field, page.custom].compactMap(\.self) {
-            if let problem = draft.shownProblem(for: field) { return QuestionWording.text(for: problem, in: field) }
+            if let problem = draft.shownProblem(for: field) { return (field, QuestionWording.text(for: problem, in: field)) }
         }
         return nil
     }
@@ -409,6 +458,7 @@ struct QuestionCard: View {
         // a page changes, must not take it from the keyboard.
         guard case .active = phase, pointer.moved(to: NSEvent.mouseLocation) else { return }
         guard controller.draft.highlight != row else { return }
+        hoveredRow = row
         controller.update { $0.setHighlight(row) }
     }
 
@@ -564,6 +614,29 @@ struct QuestionCard: View {
     }
 }
 
+/// What the card's content scrolls to.
+enum QuestionScrollID: Hashable {
+    case top
+    case row(Int, page: Int)
+    case field(String)
+}
+
+extension ChatElicitation {
+    func shownMessage(agentName: String) -> String {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? String(localized: "\(agentName) has a question") : text
+    }
+
+    /// What VoiceOver hears as the card opens. With several questions the message is only an
+    /// introduction, so the one on the page showing is read as well.
+    func announcement(agentName: String, subagentTitle: String?, draft: QuestionDraft) -> String {
+        let subagent = subagentTitle.map { String(localized: "From subagent \($0)") }
+        let page = draft.hasReview ? QuestionWording.pageAnnouncement(in: draft) : nil
+        return [String(localized: "\(agentName) asks: \(shownMessage(agentName: agentName))"), subagent, page]
+            .compactMap(\.self).joined(separator: ", ")
+    }
+}
+
 private extension ChatElicitation {
     var urlText: String {
         if case let .url(url, _) = content { url.absoluteString } else { "" }
@@ -641,6 +714,8 @@ struct QuestionRowChrome: ViewModifier {
             .padding(.horizontal, QuestionRowMetrics.inset)
             .padding(.vertical, 5)
             .frame(minHeight: QuestionRowMetrics.minimumHeight)
+            // A minimum alone lets a stack short of room press the row down to it, text and all.
+            .fixedSize(horizontal: false, vertical: true)
             .background {
                 if isHighlighted {
                     let fill = RoundedRectangle(cornerRadius: QuestionRowMetrics.radius, style: .continuous).fill(.quaternary)
@@ -748,6 +823,9 @@ private struct StartingKeys: ViewModifier {
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         // A field of the card has the cursor, and the key is its own.
         guard !isFieldFocused, press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        // Held down, an answer would go on to answer the next card. The arrows may repeat.
+        let isArrow = [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(press.key)
+        guard isArrow || press.phase != .repeat else { return .handled }
         if press.key == .escape {
             controller.escape()
             return .handled
@@ -781,6 +859,8 @@ private func questionCardPreview(
     prepare(controller)
     return QuestionCard(controller: controller, agentName: "Claude Code", queued: queued, isDone: isDone, subagentTitle: subagentTitle)
         .zoomedFont(.body)
+        // The card gives way to a small window, which on its own a preview's would be.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(gutter)
         .frame(width: width)
         .background(Color(nsColor: .textBackgroundColor))

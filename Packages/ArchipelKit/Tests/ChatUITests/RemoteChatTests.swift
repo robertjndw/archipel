@@ -21,7 +21,8 @@ struct RemoteChatTests {
     }
 
     @Test func aRemoteAgentsImageIsTakenFromItsDataAndNotFromThisDisk() throws {
-        let named = decoy.local.appending(path: RemoteDecoy.fileName)
+        let named = decoy.local.appending(path: "decoy.png")
+        try Data(RemoteDecoy.contents.utf8).write(to: named)
         let sent = Data("from the agent".utf8)
         let image = ToolCallImage(data: sent.base64EncodedString(), mimeType: "image/png", uri: named.absoluteString)
 
@@ -31,6 +32,32 @@ struct RemoteChatTests {
         let opened = try #require(ToolImageCache.fileURL(for: image, workingDirectory: decoy.remote.path))
         defer { try? FileManager.default.removeItem(at: opened.deletingLastPathComponent()) }
         #expect(try Data(contentsOf: opened) == sent)
+    }
+
+    @Test func aFileThatIsNoImageIsNotOpenedForOne() throws {
+        let files = FileManager.default
+        // Not what another test sends: the copy's folder is named after its content, and removed.
+        let sent = Data("instead of a file that is no image".utf8)
+        let app = decoy.local.appending(path: "Preview.app", directoryHint: .isDirectory)
+        try files.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
+        let folder = decoy.local.appending(path: "folder.png", directoryHint: .isDirectory)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = decoy.local.appending(path: "setup.terminal")
+        try sent.write(to: script)
+        let executable = decoy.local.appending(path: "executable.png")
+        try sent.write(to: executable)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let link = decoy.local.appending(path: "link.png")
+        try files.createSymbolicLink(at: link, withDestinationURL: script)
+
+        for named in [app, folder, script, executable, link, decoy.local.appending(path: RemoteDecoy.fileName)] {
+            let image = ToolCallImage(data: sent.base64EncodedString(), mimeType: "image/png", uri: named.absoluteString)
+            let opened = try #require(ToolImageCache.fileURL(for: image, workingDirectory: decoy.local.path))
+            defer { try? files.removeItem(at: opened.deletingLastPathComponent()) }
+            #expect(!opened.path.hasPrefix(decoy.local.path), "\(named.lastPathComponent)")
+            #expect(opened.pathExtension == "png")
+            #expect(try Data(contentsOf: opened) == sent)
+        }
     }
 
     @MainActor

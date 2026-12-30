@@ -627,7 +627,26 @@ import Testing
         #expect(action(.space, typed) == .passThrough)
         #expect(action(.left, typed) == .passThrough)
         #expect(action(.newline(modified: false), typed) == .send)
-        #expect(action(.escape, typed) == .cancelTurn)
+        // Not stopping the turn: that would answer the question with a no and lose the turn too.
+        #expect(action(.escape, typed) == .swallow)
+    }
+
+    @Test func aCardThatJustOpenedTakesNoAnswerYet() {
+        let fresh: (inout ComposerKeyContext) -> Void = { $0.isAskSettled = false; $0.isTurnRunning = true }
+        #expect(action(.newline(modified: false), fresh) == .swallow)
+        #expect(action(.space, fresh) == .swallow)
+        #expect(action(.escape, fresh) == .swallow)
+        // The first character of a message, such as "2 things first".
+        #expect(action(.digit(2), fresh) == .passThrough)
+        #expect(action(.down, fresh) == .answerQuestion(.down))
+        #expect(action(.newline(modified: true), fresh) == .insertNewline)
+    }
+
+    @Test func aHeldKeyMovesButDoesNotAnswer() {
+        let held: (inout ComposerKeyContext) -> Void = { $0.isRepeat = true; $0.isTurnRunning = true }
+        #expect(action(.newline(modified: false), held) == .swallow)
+        #expect(action(.escape, held) == .swallow)
+        #expect(action(.down, held) == .answerQuestion(.down))
     }
 
     @Test func escClosesFindAndHistoryBeforeSkipping() {
@@ -667,10 +686,10 @@ import Testing
         return (window, textView)
     }
 
-    private func press(_ character: String, in textView: NSTextView, window: NSWindow) throws {
+    private func press(_ character: String, isRepeat: Bool = false, in textView: NSTextView, window: NSWindow) throws {
         let event = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: 0
+            context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: isRepeat, keyCode: 0
         ))
         textView.keyDown(with: event)
     }
@@ -683,6 +702,20 @@ import Testing
             return true
         }
         try press("2", in: textView, window: window)
+        #expect(offered == [.digit(2)])
+        #expect(textView.string.isEmpty)
+    }
+
+    @Test func aHeldDigitAnswersOnceAndTypesNothing() throws {
+        let (window, textView) = makeTextView()
+        var offered: [ComposerCommand] = []
+        textView.onTypedCommand = { command in
+            offered.append(command)
+            return offered.count == 1
+        }
+        try press("2", in: textView, window: window)
+        try press("2", isRepeat: true, in: textView, window: window)
+        try press("2", isRepeat: true, in: textView, window: window)
         #expect(offered == [.digit(2)])
         #expect(textView.string.isEmpty)
     }

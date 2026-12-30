@@ -14,6 +14,8 @@ struct ChatComposer: View {
     let rejectPermission: (@MainActor () -> Void)?
     /// The question showing above the composer, which the keys answer while the draft is empty.
     var question: QuestionController?
+    /// The request the card above the composer shows.
+    var ask: AskSettling.Ask?
     /// Files are being dragged over the chat, which would attach them here.
     var isDropTargeted = false
 
@@ -39,6 +41,7 @@ struct ChatComposer: View {
     @State private var editor = ComposerEditor()
     @State private var recall = PromptRecall(history: [])
     @State private var suggestionCycle = SuggestionCycle()
+    @State private var askSettling = AskSettling()
     @State private var isAttaching = false
     /// Where the draft ends in the text view, for text drawn after it.
     @State private var endOfText: CGRect?
@@ -47,13 +50,14 @@ struct ChatComposer: View {
     init(
         session: ChatSession, actions: ChatViewActions,
         allowPermission: (@MainActor () -> Void)?, rejectPermission: (@MainActor () -> Void)?,
-        question: QuestionController? = nil, isDropTargeted: Bool = false
+        question: QuestionController? = nil, ask: AskSettling.Ask? = nil, isDropTargeted: Bool = false
     ) {
         self.session = session
         self.actions = actions
         self.allowPermission = allowPermission
         self.rejectPermission = rejectPermission
         self.question = question
+        self.ask = ask
         self.isDropTargeted = isDropTargeted
         _recentModels = AppStorage(wrappedValue: "", RecentModels.key(agentName: session.agentName))
         // Same key the model list stars under, so a narrow pane's shortlist shows the stars.
@@ -198,6 +202,7 @@ struct ChatComposer: View {
         .onChange(of: CaretState(draft: session.draft, selection: selection)) { old, new in
             if old.draft == new.draft { dismissedCompletionDraft = new.draft }
         }
+        .onChange(of: ask, initial: true) { askSettling.show(ask) }
         // VoiceOver's cursor stays in the text, so the list announces itself.
         .onChange(of: announcement) { old, new in
             if let new { ChatAnnouncement.post(new.text(isOpening: old == nil)) }
@@ -285,7 +290,7 @@ struct ChatComposer: View {
 
     // MARK: Actions
 
-    private func handle(_ command: ComposerCommand, hasMarkedText: Bool) -> ComposerAction {
+    private func handle(_ command: ComposerCommand, hasMarkedText: Bool, isRepeat: Bool) -> ComposerAction {
         let completion = completion
         recall.history = PromptRecall.history(of: session.transcript.items)
         var context = ComposerKeyContext(
@@ -298,6 +303,8 @@ struct ChatComposer: View {
             canAllowPermission: allowPermission != nil,
             canRejectPermission: rejectPermission != nil,
             isQuestionOpen: question != nil,
+            isAskSettled: askSettling.isSettled(ask),
+            isRepeat: isRepeat,
             isHistoryVisible: session.isShowingHistory,
             hasQueuedPrompts: !session.queuedPrompts.isEmpty,
             canRecallOlder: session.attachments.isEmpty && recall.canRecallOlder(draft: session.draft),

@@ -127,11 +127,16 @@ struct TrailingShare: Layout {
 /// would always be as tall as the maximum, with two lines of content as with two hundred.
 struct CappedHeight: Layout {
     var maximum: CGFloat
+    /// Takes less than its content wants when it is offered less. For the cards above the
+    /// composer, whose buttons have to stay in the pane. Not for a stack that shares its room
+    /// evenly, where the first offer is less than what there is.
+    var yields = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let subview = subviews.first else { return .zero }
         let ideal = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maximum))
+        let offered = yields ? max(proposal.height ?? .infinity, 0) : .infinity
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maximum, offered))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
