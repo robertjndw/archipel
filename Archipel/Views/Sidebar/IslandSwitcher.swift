@@ -180,6 +180,10 @@ struct IslandSwitcher: View {
             // Dragging an island along the strip reorders it, which is also what ⌃1 to ⌃9 follow.
             .reorderable()
         }
+        // As in the tab row: without an element to hold it, SwiftUI folds the strip into the first island, which
+        // then reports the whole strip's frame, and a click on its center lands on another island.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Islands")
         // The stand-in rows only measure and place the highlight; they never take a drag.
         .reorderContainer(for: Island.self, isEnabled: !isTemplate && islands.count > 1) { difference in
             for id in difference.sources {
