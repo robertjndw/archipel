@@ -56,7 +56,7 @@ extension AppModel {
             guard let conversation = session.agentSessionID,
                   let holder = workspace.session(agent: session.agent, agentSessionID: conversation)?.id else { continue }
             unsentPrompts.move(from: session.id, to: holder)
-            if let chat = chats[holder] { unsentPrompts.give(to: chat, of: holder) }
+            if let chat = chat(of: holder) { unsentPrompts.give(to: chat, of: holder) }
         }
     }
 

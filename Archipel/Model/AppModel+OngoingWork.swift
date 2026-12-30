@@ -11,7 +11,7 @@ extension AppModel {
                 activity: activity(for: session.id),
                 foregroundCommand: {
                     // "Its script" needs a tab to refer to, and here the name stands among others.
-                    foregroundCommand(of: session.id).map { scriptSessions[session.id] == nil ? $0 : String(localized: "a project script") }
+                    foregroundCommand(of: session.id).map { script(of: session.id) == nil ? $0 : String(localized: "a project script") }
                 },
                 isUnseenAtWork: { unseenWork(of: session) != nil }
             )

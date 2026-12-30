@@ -13,9 +13,9 @@ extension AppModel {
     /// Ghostty's own check comes first, so `confirm-close-surface = false` in the user's config
     /// turns this off, and an exited process never asks. The rest is `UnreportedWork`.
     func foregroundCommand(of id: Session.ID) -> String? {
-        guard let session = workspace.session(id: id), let terminal = terminals[id] else { return nil }
+        guard let session = workspace.session(id: id), let terminal = terminal(of: id) else { return nil }
         let agent = effectiveAgent(for: session)
-        let occupant: UnreportedWork.Occupant = if scriptSessions[id] != nil {
+        let occupant: UnreportedWork.Occupant = if script(of: id) != nil {
             .script
         } else if isPlainShell(session) {
             .shell
@@ -73,7 +73,7 @@ extension AppModel {
     /// How many sessions quitting would cut short: the ones closing a tab asks about.
     var sessionsWithWorkInFlight: Int {
         // What runs on another machine goes on without the app, except for the agents of a run.
-        let elsewhere = Set(remoteSessions.lazy.filter { $0.value.relay != nil || $0.value.isChat }.map(\.key))
+        let elsewhere = Set(sessions(with: \.remote).lazy.filter { $0.part.relay != nil || $0.part.isChat }.map(\.id))
         let sessions = workspace.allSessionIDs.subtracting(elsewhere).filter { activities[$0]?.hasWorkInFlight == true || foregroundCommand(of: $0) != nil }.count
         // A run counts once, however many agents it has going.
         return sessions + workspace.allOrchestratorRunIDs.filter { activities[$0]?.hasWorkInFlight == true }.count

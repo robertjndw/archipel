@@ -163,7 +163,7 @@ extension AppModel {
             of: subject,
             git: git,
             options: options,
-            agentOverrides: agentOverrides,
+            agentOverrides: agentOverrides(in: worktree),
             attentionLine: line
         )
     }

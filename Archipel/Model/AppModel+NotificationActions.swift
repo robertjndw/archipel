@@ -67,7 +67,7 @@ extension AppModel {
         if activity.needsUser, !activity.canAnswerUnseen { return nil }
         switch activity.status {
         case .needsAttention(.permission):
-            if let chat = chats[session.id] {
+            if let chat = chat(of: session.id) {
                 guard case .permission(let request)? = chat.openRequest(activity.pendingRequest?.id) else { return nil }
                 return Self.allowAndDeny(request) == nil ? nil : .permission
             }
@@ -76,7 +76,7 @@ extension AppModel {
         case .needsAttention(.question):
             // A chat takes no prompt while it asks something, so a reply has to be an answer. Signing in
             // and pages to open are questions as well, and have none.
-            if let chat = chats[session.id] {
+            if let chat = chat(of: session.id) {
                 guard case .elicitation(let question)? = chat.openRequest(activity.pendingRequest?.id) else { return nil }
                 return question.replyField == nil ? nil : .reply
             }
@@ -111,8 +111,8 @@ extension AppModel {
               request.map({ current.pendingRequest?.isSame(as: $0) == true }) ?? (current.pendingRequest == nil),
               !current.needsUser || current.canAnswerUnseen
         else { return bringForward(insteadOf: response) }
-        if let chat = chats[id] { return answer(response, in: chat, about: request) }
-        guard let terminal = terminals[id],
+        if let chat = chat(of: id) { return answer(response, in: chat, about: request) }
+        guard let terminal = terminal(of: id),
               // A hand-started Claude may have exited since, and the shell would run the answer as a command.
               detectedAgentHoldsTerminal(id)
         else { return bringForward(id) }
@@ -141,7 +141,7 @@ extension AppModel {
                 return bringForward(id)
             }
             // Return would send what the user was typing along with the reply.
-            if processStates[id]?.isPromptHalfTyped == true, !PromptLine.isEmpty(screen: screen) {
+            if live(id)?.process.isPromptHalfTyped == true, !PromptLine.isEmpty(screen: screen) {
                 terminal.sendText(" " + message)
                 return bringForward(id)
             }
@@ -150,7 +150,7 @@ extension AppModel {
                 try? await Task.sleep(for: Self.replySubmitDelay)
                 // A restart in the meantime would send Return to a fresh process, and if a hand-started
                 // Claude exited, the shell would run the reply as a command.
-                guard let self, self.terminals[id] === terminal, self.detectedAgentHoldsTerminal(id) else { return }
+                guard let self, self.terminal(of: id) === terminal, self.detectedAgentHoldsTerminal(id) else { return }
                 terminal.sendKey(.enter)
             }
             resolveAttention(of: id, to: .working)
@@ -202,7 +202,7 @@ extension AppModel {
 
     /// For an answer that can't be given. A reply is kept in the chat's composer.
     private func bringForward(insteadOf response: AttentionNotifier.Response) {
-        if case .reply(let text) = response.choice, let chat = chats[response.sessionID] {
+        if case .reply(let text) = response.choice, let chat = chat(of: response.sessionID) {
             let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !message.isEmpty { chat.addToDraft(message) }
         }
@@ -212,13 +212,13 @@ extension AppModel {
     /// Keeps track of whether a terminal's prompt holds something the user has not sent.
     func noteInput(_ input: TerminalInput, in id: Session.ID) {
         let holdsText = input == .text
-        guard holdsText != (processStates[id]?.isPromptHalfTyped ?? false) else { return }
+        guard holdsText != (live(id)?.process.isPromptHalfTyped ?? false) else { return }
         // A key that answers the agent's menu leaves the prompt as it is. The status alone can't tell:
         // without hooks, the same key press has already marked the request as seen.
         guard activity(for: id).status != .needsAttention(.permission),
-              terminals[id]?.readActiveScreenText().flatMap(ApprovalPrompt.trailingMenu) == nil
+              terminal(of: id)?.readActiveScreenText().flatMap(ApprovalPrompt.trailingMenu) == nil
         else { return }
-        processStates[id, default: SessionProcessState()].isPromptHalfTyped = holdsText
+        ensureLive(id).process.isPromptHalfTyped = holdsText
     }
 
     // MARK: Holding back while sharing

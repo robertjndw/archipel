@@ -10,7 +10,7 @@ import WebKit
 extension AppModel {
     /// Where the session's program can be asked about, while its machine is connected.
     func remotePlace(of id: Session.ID) -> DevServerMonitor.Remote? {
-        guard let state = remoteSessions[id], state.stage == .shown, let session = workspace.session(id: id)?.remoteID,
+        guard let state = remote(of: id), state.stage == .shown, let session = workspace.session(id: id)?.remoteID,
               let connection = remoteMachines.connections[state.machine], connection.system != nil, let machine = connection.remote
         else { return nil }
         return .init(machine: machine, session: session)

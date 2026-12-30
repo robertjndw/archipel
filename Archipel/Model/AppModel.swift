@@ -39,23 +39,18 @@ final class AppModel {
     /// invalidated by every write of the workspace.
     /// Set from the loaded workspace in `init`.
     private(set) var activeWindowID = WindowPlace.ID()
-    var terminals: [Session.ID: TerminalSession] = [:]
-    /// Sessions shown as a chat, from the moment their launch starts. A chat that failed or ended
-    /// stays here, since its view is where the user reads why and tries again. See AppModel+Chat.
-    var chats: [Session.ID: ChatSession] = [:]
+    /// What is kept of each session besides its activity. Written only when a session gets its object
+    /// or is closed: every view that shows something of a session reads this to get there, so what
+    /// changes about one session is written to its object. See `ensureLive(_:)`.
+    private(set) var liveSessions: [Session.ID: LiveSession] = [:]
     /// Chats replaced by a restart or a switch, or of a closed tab, until their agent has stopped.
+    /// Not in their LiveSession, which goes with the tab while undoing the close still waits for this.
     /// See AppModel+Chat.
     @ObservationIgnored var stoppingChats: [Session.ID: Task<Void, Never>] = [:]
     /// The agents' earlier conversations, per agent and worktree. See AppModel+History.
     @ObservationIgnored let chatHistories: ChatHistories
     /// The agents' chat adapters as Settings shows them; see `chatAdapterStatus(for:on:)`.
     @ObservationIgnored var chatAdapterStatuses: [ChatAdapterPlace: ChatAdapterStatus] = [:]
-    /// A chat's terminal sign-in, shown in the chat's place until it ends. See AppModel+SignIn.
-    var signIns: [Session.ID: SignInRun] = [:]
-    var launchFailures: [Session.ID: String] = [:]
-    /// What no view reads about each session: of its process, and across restarts. See SessionState.swift.
-    @ObservationIgnored var processStates: [Session.ID: SessionProcessState] = [:]
-    @ObservationIgnored var sessionStates: [Session.ID: SessionState] = [:]
     /// The glow each worktree row last played. Not persisted, so nothing glows after a launch.
     private(set) var statusPulses: [Worktree.ID: StatusPulseCount] = [:]
     /// Glows of worktrees whose row is not in the sidebar. A collapsed project plays them on its
@@ -119,8 +114,6 @@ final class AppModel {
     var remoteMachines: RemoteMachineStore
     /// Pushes and pulls for projects on machines, with this Mac's login.
     let gitRelay: GitRelay
-    /// The sessions on other machines that have a terminal here.
-    var remoteSessions: [Session.ID: RemoteSessionState] = [:]
     /// What is known here of chats whose agents run on machines, for going on with them.
     let remoteChatsDirectory: URL
     /// The machines looked through for agents of closed tabs since the app started.
@@ -182,18 +175,6 @@ final class AppModel {
     let stayAwake = StayAwake()
     /// The latest subscription limits per provider, for the status bar. See AppModel+Usage.
     var usage: [UsageProvider: ProviderUsage] = UsageArchive.load()
-    /// How full each Claude session's context window is, and when its prompt cache goes cold. Only
-    /// in memory: Claude sends the context again as soon as a resumed session draws its status line.
-    /// See AppModel+Context.
-    var sessionContexts: [Session.ID: SessionContext] = [:]
-    /// The model each Claude session reports. Kept apart from the context because the status line
-    /// names it before the first reply and keeps naming it after /clear.
-    var sessionModels: [Session.ID: String] = [:]
-    /// The model the arguments of a terminal launch picked, for the time before the agent reports one
-    /// and for agents that never do. Recorded at launch so a later change of the default preset does
-    /// not rename a tab that is still running on the old one.
-    var launchedModels: [Session.ID: String] = [:]
-    var promptCaches: [Session.ID: PromptCacheState] = [:]
     /// Images for projects whose icon is a file or was found in the repository. See `loadIcon(of:)`.
     var projectIcons: [Project.ID: NSImage] = [:]
     /// The known editors found on this Mac, in `ExternalEditor.known` order. Looked up at launch and
@@ -223,13 +204,6 @@ final class AppModel {
     /// bar shares with the palette and what they need from the scene.
     @ObservationIgnored var paletteCommands: ((WindowModel) -> [PaletteCommand])?
 
-    /// The script a session runs instead of its agent. Not persisted, unlike `Session.script`: after
-    /// a relaunch a script tab is a plain shell until the user runs the script again, so a setup
-    /// script or dev server never starts by itself.
-    var scriptSessions: [Session.ID: ScriptRun] = [:]
-    /// Review comments and prompts waiting for their target session to be ready for input, by session.
-    /// Observed for `isSendingPullRequestFeedback(in:)`.
-    var pendingReviews: [Session.ID: PendingReview] = [:]
     /// Worktrees whose pull request feedback is being fetched for an agent. Observed, so the menu
     /// item that started it stays disabled until the logs are in and a second click can't send twice.
     var feedbackInFlight: Set<Worktree.ID> = []
@@ -240,8 +214,6 @@ final class AppModel {
     /// The last issue list of each project. Add Worktree shows it right away, so the rows don't
     /// jump when the fresh list arrives.
     @ObservationIgnored var lastIssues: [Project.ID: [Issue]] = [:]
-    /// Agents the user started by hand in shell tabs. See AppModel+DetectedAgents.
-    var runtimeAgents: [Session.ID: RuntimeAgentState] = [:]
     /// See AppModel+BackgroundTasks.
     @ObservationIgnored var taskWatchLoop: Task<Void, Never>?
 
@@ -498,7 +470,7 @@ final class AppModel {
         devServers.start(sources: { [weak self] in self?.devServerSources() ?? [:] },
                            remote: { [weak self] in self?.remotePlace(of: $0) },
                            processIDs: { [weak self] in self?.resources.processIDs ?? [:] },
-                           agentProcesses: { [weak self] in self?.chats.compactMapValues(\.agentProcessID) ?? [:] },
+                           agentProcesses: { [weak self] in self?.chatAgentProcesses ?? [:] },
                            forwardedPorts: { [weak self] in self?.forwardedPorts ?? [] })
         resources.onScan = { [weak self] in self?.reconcileDetectedAgents() }
         resources.start { [weak self] in self?.resourceSources() ?? [:] }
@@ -565,8 +537,8 @@ final class AppModel {
         self.workspace = workspace
         activeWindowID = workspace.activeWindowID
         self.activities = activities
-        self.launchFailures = launchFailures
         windowModels = workspace.windows.map { WindowModel(id: $0.id, app: self) }
+        for (id, failure) in launchFailures { ensureLive(id).process.launchFailure = failure }
         refreshAttention()
     }
     #endif
@@ -1001,11 +973,11 @@ final class AppModel {
     /// Try Again on a session that could not start: the missing tool may have been installed into a
     /// folder only a new shell has on its PATH. The pane shows progress meanwhile, as for any start.
     func startAgain(_ id: Session.ID) async {
-        launchFailures[id] = nil
-        let launch = sessionStates[id]?.launchGeneration
+        live(id)?.process.launchFailure = nil
+        let launch = live(id)?.launchGeneration
         await refreshLoginEnvironment(force: true)
         // Closed, or started by other means in the meantime.
-        guard workspace.session(id: id) != nil, sessionStates[id]?.launchGeneration == launch else { return }
+        guard workspace.session(id: id) != nil, live(id)?.launchGeneration == launch else { return }
         restartSessionNow(id)
     }
 
@@ -1067,13 +1039,13 @@ final class AppModel {
         if !moved.isEmpty { refreshGitStatus(lookingUpPullRequests: true) }
         let current = sessionIDsOnScreen
         for id in previous.subtracting(current) {
-            terminals[id]?.setOccluded(true)
-            signIns[id]?.terminal.setOccluded(true)
+            terminal(of: id)?.setOccluded(true)
+            signIn(of: id)?.terminal.setOccluded(true)
         }
         for id in current {
             ensureRunning(id)
-            terminals[id]?.setOccluded(false)
-            signIns[id]?.terminal.setOccluded(false)
+            terminal(of: id)?.setOccluded(false)
+            signIn(of: id)?.terminal.setOccluded(false)
         }
         openVisibleWebPages()
         // Only what came on screen. A session that merely stayed visible while the selection moved
@@ -1880,7 +1852,7 @@ final class AppModel {
             boundary: SessionBoundaryFloor.current
         )
         // Before the session exists in the workspace, since adding or selecting it starts it.
-        if let initialPrompt { sessionStates[session.id, default: SessionState()].initialPrompt = initialPrompt }
+        if let initialPrompt { ensureLive(session.id).initialPrompt = initialPrompt }
         guard select else {
             addSessionInBackground(session, to: worktreeID, pane: pane)
             return session.id
@@ -2133,7 +2105,7 @@ final class AppModel {
         }
         // A script or a shell has no conversation to lose or to come back to.
         let agent = effectiveAgent(for: session)
-        let isAgent = scriptSessions[id] == nil && agent.acceptsPrompts
+        let isAgent = script(of: id) == nil && agent.acceptsPrompts
         let title: String
         let message: String
         switch action {
@@ -2225,9 +2197,16 @@ final class AppModel {
     // MARK: Running sessions
 
     private func devServerSources() -> [Session.ID: any DevServerSource] {
-        var sources: [Session.ID: any DevServerSource] = chats
-        for (id, terminal) in terminals { sources[id] = terminal }
+        var sources: [Session.ID: any DevServerSource] = [:]
+        for (id, chat) in sessions(with: \.chat) { sources[id] = chat }
+        for (id, terminal) in sessions(with: \.terminal) { sources[id] = terminal }
         return sources
+    }
+
+    private var chatAgentProcesses: [Session.ID: Int32] {
+        var processes: [Session.ID: Int32] = [:]
+        for (id, chat) in sessions(with: \.chat) { processes[id] = chat.agentProcessID }
+        return processes
     }
 
     /// One walk over the workspace rather than two lookups per tab, since this runs on every scan.
@@ -2238,9 +2217,9 @@ final class AppModel {
                 let program: ResourceMonitor.Source.Program
                 let launch: AnyHashable
                 // Of a remote one there is only the relay here, which says nothing about the program.
-                if let terminal = terminals[session.id], !terminal.isRemote {
+                if let terminal = terminal(of: session.id), !terminal.isRemote {
                     (program, launch) = (.terminal(terminal), terminal.id)
-                } else if let chat = chats[session.id], !worktree.path.isRemote {
+                } else if let chat = chat(of: session.id), !worktree.path.isRemote {
                     (program, launch) = (.chat(agent: chat.agentProcessID), ObjectIdentifier(chat))
                 } else {
                     continue
@@ -2272,18 +2251,18 @@ final class AppModel {
     /// stays on screen with its message until the user asks to try again; `restartSessionNow` clears
     /// that state before it calls this. Without the check every selection change would relaunch it.
     func ensureRunning(_ id: Session.ID) {
-        if launchFailures[id] != nil { return }
+        if launchFailure(of: id) != nil { return }
         if case .exited? = activities[id]?.status { return }
-        guard terminals[id] == nil, chats[id] == nil, let session = workspace.session(id: id),
+        guard terminal(of: id) == nil, chat(of: id) == nil, let session = workspace.session(id: id),
               let worktree = workspace.worktree(containing: id)
         else { return }
         // Before anything is asked or started for it on this Mac, and for chats and scripts as well.
         if worktree.path.isRemote {
             // Waiting for its machine, maybe without a terminal so far.
-            guard remoteSessions[id] == nil else { return }
-            if session.agentSessionID != nil { sessionStates[id]?.initialPrompt = nil }
-            if scriptSessions[id] == nil, session.agent.adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
-            launchFailures[id] = nil
+            guard remote(of: id) == nil else { return }
+            if session.agentSessionID != nil { live(id)?.initialPrompt = nil }
+            if script(of: id) == nil, session.agent.adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
+            live(id)?.process.launchFailure = nil
             forgetHooks(of: id)
             launchRemotely(id, in: worktree, launch: nextLaunch(of: id))
             return
@@ -2293,19 +2272,19 @@ final class AppModel {
         guard isChat ? chatAgents != nil : terminalApp != nil else {
             // Returning silently would leave the pane on its spinner for good.
             if !isChat {
-                launchFailures[id] = String(localized: "The terminal engine failed to start, so this session can't run.")
+                ensureLive(id).process.launchFailure = String(localized: "The terminal engine failed to start, so this session can't run.")
                 apply(.processExited(code: 1), to: id)
             }
             return
         }
         let adapter = session.agent.adapter
-        let script = scriptSessions[id]
+        let script = script(of: id)
         // A resumed conversation has had its first message, and sending it again would repeat it.
-        if session.agentSessionID != nil { sessionStates[id]?.initialPrompt = nil }
+        if session.agentSessionID != nil { live(id)?.initialPrompt = nil }
 
         // Here and not at launch: starting an agent is what gives the question its context.
         if script == nil, adapter.capabilities.acceptsPrompts { notifier.requestAuthorizationIfNeeded() }
-        launchFailures[id] = nil
+        live(id)?.process.launchFailure = nil
         forgetHooks(of: id)
         apply(.launched, to: id)
         let launch = nextLaunch(of: id)
@@ -2327,9 +2306,9 @@ final class AppModel {
             let exported = await LoginEnvironment.exported.value ?? [:]
             // The session may have been closed, started by another path or asked to start
             // something else while we waited.
-            guard launch == sessionStates[id]?.launchGeneration, terminals[id] == nil, workspace.session(id: id) != nil else { return }
+            guard launch == live(id)?.launchGeneration, terminal(of: id) == nil, workspace.session(id: id) != nil else { return }
             guard FileManager.default.fileExists(atPath: worktree.path.path) else {
-                launchFailures[id] = String(localized: "The folder \(worktree.path.path) no longer exists.")
+                ensureLive(id).process.launchFailure = String(localized: "The folder \(worktree.path.path) no longer exists.")
                 apply(.processExited(code: 1), to: id)
                 return
             }
@@ -2356,12 +2335,12 @@ final class AppModel {
                 nil
             }
             if let chosen = chosenLocation?.unusableChosenPath {
-                launchFailures[id] = String(localized: "The \(adapter.displayName) executable chosen in Settings, \(chosen), is missing or can't be run.")
+                ensureLive(id).process.launchFailure = String(localized: "The \(adapter.displayName) executable chosen in Settings, \(chosen), is missing or can't be run.")
                 apply(.processExited(code: 127), to: id)
                 return
             }
             guard let executable = chosenLocation?.path ?? LoginEnvironment.locate(command.executable, inPATH: path) else {
-                launchFailures[id] = String(localized: "\(adapter.displayName) isn't installed, or \"\(command.executable)\" isn't on your PATH.")
+                ensureLive(id).process.launchFailure = String(localized: "\(adapter.displayName) isn't installed, or \"\(command.executable)\" isn't on your PATH.")
                 apply(.processExited(code: 127), to: id)
                 return
             }
@@ -2388,7 +2367,7 @@ final class AppModel {
             } catch {
                 profile = .failure(error)
             }
-            guard launch == sessionStates[id]?.launchGeneration, terminals[id] == nil, workspace.session(id: id) != nil else {
+            guard launch == live(id)?.launchGeneration, terminal(of: id) == nil, workspace.session(id: id) != nil else {
                 // Closed while git answered, after its profile was already cleaned up.
                 if workspace.session(id: id) == nil { removeBoundaryProfile(of: id) }
                 return
@@ -2418,15 +2397,15 @@ final class AppModel {
                     apply(.sessionStarted, to: id)
                 }
             } catch {
-                launchFailures[id] = error.localizedDescription
+                ensureLive(id).process.launchFailure = error.localizedDescription
                 apply(.processExited(code: 1), to: id)
             }
         }
     }
 
     private func nextLaunch(of id: Session.ID) -> Int {
-        let launch = (sessionStates[id]?.launchGeneration ?? 0) + 1
-        sessionStates[id, default: SessionState()].launchGeneration = launch
+        let launch = (live(id)?.launchGeneration ?? 0) + 1
+        ensureLive(id).launchGeneration = launch
         return launch
     }
 
@@ -2434,8 +2413,8 @@ final class AppModel {
     /// agent got, nil for a script.
     func show(_ terminal: TerminalSession, for session: Session, launchedWith arguments: [String]?) {
         let id = session.id
-        terminals[id] = terminal
-        processStates[id, default: SessionProcessState()].startedAt = .now
+        ensureLive(id).process.terminal = terminal
+        ensureLive(id).process.startedAt = .now
         noteLaunch(of: session, with: arguments)
         terminal.setOccluded(!sessionIDsOnScreen.contains(id))
         observe(terminal, for: id)
@@ -2443,9 +2422,9 @@ final class AppModel {
 
     /// Only once the program has started: a launch that failed keeps its first message for Restart.
     func noteLaunch(of session: Session, with arguments: [String]?) {
-        sessionStates[session.id]?.initialPrompt = nil
+        live(session.id)?.initialPrompt = nil
         let model = arguments.flatMap { session.agent.adapter.launchedModel(in: $0) }
-        if launchedModels[session.id] != model { launchedModels[session.id] = model }
+        if live(session.id)?.process.launchedModel != model { ensureLive(session.id).process.launchedModel = model }
     }
 
     /// `environment` is the login shell's laid over the app's own; see `LaunchContext.environment`.
@@ -2482,7 +2461,7 @@ final class AppModel {
         if adapter.capabilities.acceptsPrompts {
             command.arguments += session.arguments.map(ArgumentSplitter.split) ?? settings.extraArguments(for: adapter.id)
             // Last, since the prompt ends the options. A resume never gets it.
-            if savedID == nil, let prompt = sessionStates[session.id]?.initialPrompt {
+            if savedID == nil, let prompt = live(session.id)?.initialPrompt {
                 command.arguments += adapter.initialPromptArguments(prompt)
             }
         }
@@ -2491,7 +2470,7 @@ final class AppModel {
 
     func observe(_ terminal: TerminalSession, for id: Session.ID) {
         terminal.onInput = { [weak self] in self?.noteInput($0, in: id) }
-        processStates[id, default: SessionProcessState()].jobs[.terminalEvents] = Task { [weak self] in
+        ensureLive(id).process.jobs[.terminalEvents] = Task { [weak self] in
             for await event in terminal.events {
                 guard let self else { return }
                 switch event {
@@ -2501,7 +2480,7 @@ final class AppModel {
                     self.apply(.bell, to: id)
                 case .childExited(let exitCode):
                     if self.remoteSurfaceEnded(id, exitCode: exitCode) { break }
-                    let isShell = self.effectiveAgent(for: id)?.kind == .shell && self.scriptSessions[id] == nil
+                    let isShell = self.effectiveAgent(for: id)?.kind == .shell && self.script(of: id) == nil
                     // After `exec claude` the tab ends with the agent. That is an exit, not the shell returning.
                     self.forgetRuntimeAgent(id)
                     self.apply(.processExited(code: Int32(truncatingIfNeeded: exitCode), isShell: isShell), to: id)
@@ -2558,41 +2537,40 @@ final class AppModel {
         mutate { $0.updateSession(id: id) { $0.agentTitle = title } }
     }
 
-    /// A restart keeps what belongs to the session rather than its process: the script it reruns and
-    /// review comments still waiting to be delivered.
+    /// The session's object, made now if it has none. Not for view bodies, which would write what
+    /// they are reading; they use `live(_:)` and what builds on it.
+    @discardableResult
+    func ensureLive(_ id: Session.ID) -> LiveSession {
+        if let live = live(id) { return live }
+        let live = LiveSession()
+        liveSessions[id] = live
+        return live
+    }
+
+    /// A restart keeps what belongs to the session rather than to its process. See LiveSession.
     func tearDown(_ id: Session.ID, restarting: Bool = false) {
-        processStates.removeValue(forKey: id)?.cancelAll()
-        if !restarting { sessionStates.removeValue(forKey: id)?.cancelAll() }
-        forgetRuntimeAgent(id)
-        terminals.removeValue(forKey: id)?.close()
+        let ended = live(id)?.endProcess()
+        ended?.terminal?.close()
         // Its chat is going away either way, and a restarted chat asks for a sign-in afresh.
-        endSignIn(of: id)
-        dropRemote(id)
-        let closedChat = chats.removeValue(forKey: id)
-        if let closedChat {
+        ended?.signIn.map(end)
+        ended?.remote.map(end)
+        if let chat = ended?.chat {
             // Also of a closed one: undoing the close or restoring the archive brings the session back.
-            unsentPrompts.take(from: closedChat, of: id)
+            unsentPrompts.take(from: chat, of: id)
             if restarting {
-                stopReplacedChat(closedChat, of: id)
+                stopReplacedChat(chat, of: id)
             } else {
-                stopClosedChat(closedChat, of: id)
+                stopClosedChat(chat, of: id)
             }
         }
         statusRouter.seen(id)
         activities[id] = nil
         forgetAttentionLine(of: id)
-        launchFailures[id] = nil
-        // Whatever Claude reported belongs to the process that is gone, and a restart as a chat or
-        // another interface must not show it. The status line names the model again within moments.
-        if sessionModels[id] != nil { sessionModels[id] = nil }
-        if launchedModels[id] != nil { launchedModels[id] = nil }
         if !restarting {
             // A closed chat's own stop stays: undoing the close has to wait for it.
-            if closedChat == nil { stoppingChats[id] = nil }
-            scriptSessions[id] = nil
+            if ended?.chat == nil { stoppingChats[id] = nil }
+            liveSessions.removeValue(forKey: id)?.cancelAll()
             removeBoundaryProfile(of: id)
-            pendingReviews[id] = nil
-            forgetContext(of: id)
             hookIntake.sessionClosed(id)
             syncHookedSessions()
         }
@@ -2607,14 +2585,14 @@ final class AppModel {
                 interface: $0.effectiveInterface,
                 isPlainShell: isPlainShell($0),
                 agentSessionID: $0.agentSessionID,
-                launchedAt: processStates[$0.id]?.startedAt
+                launchedAt: live($0.id)?.process.startedAt
             )
         }
         let effects = hookIntake.receive(message, session: facts)
         syncHookedSessions()
         let id = message.sessionID
         // What this one does happens on the machine all the same.
-        if message.decoded.event != nil, remoteSessions[id]?.claude != nil { lookSoon(afterReportOf: id) }
+        if message.decoded.event != nil, remote(of: id)?.claude != nil { lookSoon(afterReportOf: id) }
         for effect in effects {
             switch effect {
             case .recordUsage(let reading):
@@ -2627,20 +2605,20 @@ final class AppModel {
                 let token = verdict == .trusted ? hookTrustToken(for: agent.adapter) : nil
                 if settings.trustedHookToken(for: agent.rawValue) != token { settings.setTrustedHookToken(token, for: agent.rawValue) }
             case .model(let model):
-                if sessionModels[id] != model { sessionModels[id] = model }
+                if live(id)?.process.reportedModel != model { ensureLive(id).process.reportedModel = model }
             case .context(let context):
                 recordContext(context, for: id)
             case .contextCleared:
                 forgetContext(of: id)
             case .transcriptPath(let path):
-                processStates[id, default: SessionProcessState()].interruptions.transcriptPath = path
+                ensureLive(id).process.interruptions.transcriptPath = path
                 noteTranscript(path, for: id)
             case .checkConversation:
                 checkForInterruptionSoon(id)
             case .saveAgentSessionID(let agentSessionID):
                 mutate { $0.updateSession(id: id) { $0.agentSessionID = agentSessionID } }
             case .conversationEvent:
-                processStates[id, default: SessionProcessState()].interruptions.lastEventAt = .now
+                ensureLive(id).process.interruptions.lastEventAt = .now
             case .event(let event):
                 apply(event, to: id)
                 // The turn's last request has made it into the transcript by now.
@@ -2682,7 +2660,7 @@ final class AppModel {
         var activity = activities[id] ?? SessionActivity()
         let before = activity
         let viewed = isBeingViewed(id)
-        let event = addingUnhandledEnds(to: event, of: id).listing(remoteSessions[id]?.claudeTasks ?? [])
+        let event = addingUnhandledEnds(to: event, of: id).listing(remote(of: id)?.claudeTasks ?? [])
         activity.apply(event, isBeingViewed: viewed)
         noteTasks(event, for: id, before: before)
         let isOver = if case .backgroundTasksEnded = event { true } else { false }
@@ -2913,7 +2891,7 @@ final class AppModel {
             let interrupts = effect == .dismisses
             if let self, submits || interrupts || self.activities.values.contains(where: { $0.unread || $0.needsUser }),
                let responder = event.window?.firstResponder as? NSView,
-               let id = self.terminals.first(where: { responder.isDescendant(of: $0.value.view) })?.key {
+               let id = self.sessions(with: \.terminal).first(where: { responder.isDescendant(of: $0.part.view) })?.id {
                 self.acknowledge(id)
                 if submits { self.noteSubmittedInput(to: id) }
                 if interrupts { self.checkForInterruptionSoon(id) }
@@ -2950,8 +2928,8 @@ final class AppModel {
     /// it is the only sign of one, and what closing its tab goes by; see `UnreportedWork`.
     private func noteSubmittedInput(to id: Session.ID) {
         // Once, since every write renders the panes of remote sessions.
-        if remoteSessions[id]?.shell.hasInput == false { remoteSessions[id]?.shell.hasInput = true }
-        guard let session = workspace.session(id: id), session.agent != .shell, scriptSessions[id] == nil,
+        if remote(of: id)?.shell.hasInput == false { live(id)?.process.remote?.shell.hasInput = true }
+        guard let session = workspace.session(id: id), session.agent != .shell, script(of: id) == nil,
               !effectiveAgent(for: session).reportsLifecycleThroughHooks,
               // Written once per turn, since every write re-renders what reads `activities`.
               activities[id]?.awaitsTurnEnd == false
@@ -3078,11 +3056,11 @@ final class AppModel {
         controlServer?.stop()
         boundedControlServer?.stop()
         stopGitWatching()
-        for terminal in terminals.values { terminal.close() }
+        for (_, terminal) in sessions(with: \.terminal) { terminal.close() }
         endClaudesHere()
         // Quitting cannot wait the seconds `shutDown()` gives each agent, and unlike a
         // terminal's process, nothing else would end a chat's agent when the app goes.
-        for chat in chats.values { chat.terminateNow() }
+        for (_, chat) in sessions(with: \.chat) { chat.terminateNow() }
         orchestrator.terminateAll()
         modelCatalogs.terminateAll()
         agentSuggestions.oneShots.terminateAll()

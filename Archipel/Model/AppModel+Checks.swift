@@ -14,7 +14,7 @@ extension AppModel {
     func isSendingPullRequestFeedback(in worktreeID: Worktree.ID) -> Bool {
         if feedbackInFlight.contains(worktreeID) { return true }
         return workspace.worktree(id: worktreeID)?.sessions.contains { session in
-            if case .prompt = pendingReviews[session.id]?.payload { true } else { false }
+            if case .prompt = pendingReview(of: session.id)?.payload { true } else { false }
         } ?? false
     }
 

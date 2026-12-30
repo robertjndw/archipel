@@ -73,7 +73,7 @@ extension AppModel {
             for: worktree,
             activities: activities,
             focusedID: worktree.focusedPane?.selectedTab?.content.statusID,
-            agentOverrides: agentOverrides,
+            agentOverrides: agentOverrides(in: worktree),
             runTitle: runTitle
         )
     }

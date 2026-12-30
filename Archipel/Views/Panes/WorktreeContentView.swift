@@ -307,7 +307,7 @@ private struct PaneView: View {
     private var shownInterface: SessionInterface? {
         guard case .session(let id) = pane.selectedTab?.content else { return nil }
         // A chat's sign-in shows a terminal in its place.
-        if model.signIns[id] != nil { return .terminal }
+        if model.signIn(of: id) != nil { return .terminal }
         // A session that cannot be found is drawn as what sessions are by default, a terminal.
         return worktree.sessions.first { $0.id == id }?.effectiveInterface ?? .terminal
     }
@@ -516,15 +516,15 @@ private struct SessionContent: View {
     var body: some View {
         let activity = model.activity(for: sessionID)
         // A chat shows its own end, with its own way to restart.
-        let exitCode: Int32? = if case .exited(let code) = activity.status, model.terminals[sessionID] != nil { code } else { nil }
-        let signIn = model.signIns[sessionID]
+        let exitCode: Int32? = if case .exited(let code) = activity.status, model.terminal(of: sessionID) != nil { code } else { nil }
+        let signIn = model.signIn(of: sessionID)
         Group {
             if let signIn {
                 // In the chat's place, which stays as it was underneath and comes back when the
                 // sign-in ends.
                 TerminalView(session: signIn.terminal, focusOnMount: isFocused)
                     .id(signIn.terminal.id)
-            } else if let terminal = model.terminals[sessionID] {
+            } else if let terminal = model.terminal(of: sessionID) {
                 // Every pane's terminal or chat mounts when a worktree comes on screen. Only the
                 // focused pane's may take the keyboard, or the last one to mount would end up with
                 // it while the tab commands act on the other.
@@ -533,7 +533,7 @@ private struct SessionContent: View {
                     // terminal view instead of reusing one representable.
                     .id(sessionID)
                     .overlay {
-                        if let remote = model.remoteSessions[sessionID] {
+                        if let remote = model.remote(of: sessionID) {
                             RemoteSessionLayer(sessionID: sessionID, state: remote)
                         }
                     }
@@ -546,7 +546,7 @@ private struct SessionContent: View {
                     .onChange(of: terminal.id, initial: true) { [weak window] in
                         terminal.onReturnAfterExit = { window?.restartSession(sessionID) }
                     }
-            } else if let chat = model.chats[sessionID] {
+            } else if let chat = model.chat(of: sessionID) {
                 ChatSessionContent(
                     chat: chat, sessionID: sessionID, tabID: tabID,
                     hasTerminalEngine: model.hasTerminalEngine,
@@ -559,11 +559,11 @@ private struct SessionContent: View {
                 // open rows or half-made choices are the other's.
                 .id(ObjectIdentifier(chat))
                 .overlay {
-                    if let remote = model.remoteSessions[sessionID] {
+                    if let remote = model.remote(of: sessionID) {
                         RemoteSessionLayer(sessionID: sessionID, state: remote, chat: chat)
                     }
                 }
-            } else if let failure = model.launchFailures[sessionID] {
+            } else if let failure = model.launchFailure(of: sessionID) {
                 ContentUnavailableView {
                     Label("Can't Start", systemImage: "exclamationmark.triangle")
                 } description: {
@@ -594,7 +594,7 @@ private struct SessionContent: View {
                         .controlSize(.large)
                     }
                 }
-            } else if let remote = model.remoteSessions[sessionID] {
+            } else if let remote = model.remote(of: sessionID) {
                 RemoteSessionLayer(sessionID: sessionID, state: remote)
             } else {
                 OrbitIndicator()
@@ -609,7 +609,7 @@ private struct SessionContent: View {
             ZStack {
                 if let signIn {
                     SignInTerminalBar(
-                        agentName: model.chats[sessionID]?.agentName ?? String(localized: "the agent"),
+                        agentName: model.chat(of: sessionID)?.agentName ?? String(localized: "the agent"),
                         exitCode: signIn.exitCode,
                         command: signIn.summary.caption
                     ) {

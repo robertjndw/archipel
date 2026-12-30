@@ -18,26 +18,26 @@ extension AppTests {
 
         @Test func aRestartKeepsWhatWasTyped() throws {
             let file = URL(filePath: "/repo/a.swift")
-            let old = try #require(model.chats[id])
+            let old = try #require(model.chat(of: id))
             old.draft = "Half typed"
             old.attachments = [file]
 
             model.restartSessionNow(id)
 
-            #expect(model.chats[id] == nil)
+            #expect(model.chat(of: id) == nil)
             let next = nextChat()
             #expect(next.draft == "Half typed")
             #expect(next.attachments == [file])
         }
 
         @Test func startingOverKeepsItToo() throws {
-            try #require(model.chats[id]).draft = "Half typed"
+            try #require(model.chat(of: id)).draft = "Half typed"
             model.restartSessionNow(id, fresh: true)
             #expect(nextChat().draft == "Half typed")
         }
 
         @Test func aClosedTabKeepsItForWhenItComesBack() throws {
-            try #require(model.chats[id]).draft = "Half typed"
+            try #require(model.chat(of: id)).draft = "Half typed"
             model.closeNow(try #require(model.workspace.allWorktrees.flatMap(\.panes).flatMap(\.tabs).first { $0.content.statusID == id }))
             #expect(model.workspace.session(id: id) == nil)
             #expect(nextChat().draft == "Half typed")

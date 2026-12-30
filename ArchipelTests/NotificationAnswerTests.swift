@@ -94,7 +94,7 @@ extension AppTests {
                 let call = "call-\($0)"
                 return ChatPermissionRequest(id: .int($0), options: options, toolCall: ToolCall(toolCallId: call, title: call), requestedToolCall: ToolCallUpdate(toolCallId: call))
             }, isTurnRunning: !requests.isEmpty)
-            model.chats[id] = chat
+            model.ensureLive(id).process.chat = chat
             model.receive(.agent(.sessionStarted), for: id)
             return chat
         }

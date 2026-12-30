@@ -62,11 +62,11 @@ extension AppModel {
             await waitForStoppingChat(of: id)
             // The same checks as a terminal launch. Nothing is awaited between them and storing the
             // chat, so a launch that went stale meanwhile never gets as far as starting a process.
-            guard launch == sessionStates[id]?.launchGeneration, chats[id] == nil, terminals[id] == nil,
+            guard launch == live(id)?.launchGeneration, chat(of: id) == nil, terminal(of: id) == nil,
                   let session = workspace.session(id: id)
             else { return }
             guard FileManager.default.fileExists(atPath: worktree.path.path) else {
-                launchFailures[id] = String(localized: "The folder \(worktree.path.path) no longer exists.")
+                ensureLive(id).process.launchFailure = String(localized: "The folder \(worktree.path.path) no longer exists.")
                 apply(.processExited(code: 1), to: id)
                 return
             }
@@ -74,7 +74,7 @@ extension AppModel {
             // A chosen CLI that is gone is only a problem when the chat runs it. Codex's adapter
             // brings its own, and an agent missing from the PATH is for the launcher to explain.
             if let file = chosen?.unusableChosenPath, ChatOpener.runsUsersCLI(support) {
-                launchFailures[id] = String(localized: "The \(adapter.displayName) executable chosen in Settings, \(file), is missing or can't be run.")
+                ensureLive(id).process.launchFailure = String(localized: "The \(adapter.displayName) executable chosen in Settings, \(file), is missing or can't be run.")
                 apply(.processExited(code: 127), to: id)
                 return
             }
@@ -107,7 +107,7 @@ extension AppModel {
             let chat = ChatSession(configuration: configuration)
             chat.onEvent = { [weak self, weak chat] event in
                 // A chat replaced by a restart or a switch may still be finishing a step.
-                guard let self, let chat, self.chats[id] === chat else { return }
+                guard let self, let chat, self.chat(of: id) === chat else { return }
                 self.receive(event, for: id)
             }
             // Stored before it starts, so the tab shows it installing or connecting.
@@ -121,7 +121,7 @@ extension AppModel {
 
     /// Puts a new chat into the session's tab, with what was typed there before and never sent.
     func show(_ chat: ChatSession, for id: Session.ID) {
-        chats[id] = chat
+        ensureLive(id).process.chat = chat
         unsentPrompts.give(to: chat, of: id)
     }
 
@@ -206,10 +206,10 @@ extension AppModel {
     func receive(_ event: ChatSession.Event, for id: Session.ID) {
         guard let session = workspace.session(id: id) else { return }
         // What an agent offers and has used up there says nothing about the one here.
-        let isRemote = remoteSessions[id] != nil
+        let isRemote = remote(of: id) != nil
         switch event {
         case .agent(let event):
-            if !isRemote, event == .sessionStarted, let chat = chats[id] {
+            if !isRemote, event == .sessionStarted, let chat = chat(of: id) {
                 modelCatalogs.remember(chat.controls, for: session.agent.rawValue)
                 chatFacts.remember(chat.agentCapabilities, for: session.agent.rawValue)
             }
@@ -226,13 +226,13 @@ extension AppModel {
             }
             // An answer proves the agent is signed in.
             if !isRemote, case .turnFinished = event { agentSuggestions.needSignIn.remove(session.agent.rawValue) }
-            if event == .sessionStarted, let chat = chats[id], let prompt = sessionStates[id]?.initialPrompt {
-                sessionStates[id]?.initialPrompt = nil
+            if event == .sessionStarted, let chat = chat(of: id), let prompt = live(id)?.initialPrompt {
+                live(id)?.initialPrompt = nil
                 // Taken first, so no later start can send it again. A chat that cannot take it now,
                 // such as one a review comment just began a turn in, gets it as its draft instead.
                 if !chat.send(text: prompt) { chat.addToDraft(prompt) }
             }
-            if event == .promptSubmitted, let chat = chats[id] { suggestTitle(for: id, from: chat) }
+            if event == .promptSubmitted, let chat = chat(of: id) { suggestTitle(for: id, from: chat) }
 
         case .agentSessionIDConfirmed(let agentSessionID):
             guard session.agentSessionID != agentSessionID else { return }
@@ -341,7 +341,7 @@ extension AppModel {
     /// The other side also needs its engine: without Ghostty there is no terminal to switch to.
     func canSwitchInterface(_ id: Session.ID) -> Bool {
         guard let session = workspace.session(id: id), let support = session.agent.adapter.acp,
-              session.script == nil, scriptSessions[id] == nil, session.arguments == nil,
+              session.script == nil, script(of: id) == nil, session.arguments == nil,
               session.effectiveInterface == .acp ? hasTerminalEngine : chatAgents != nil
         else { return false }
         if session.effectiveInterface == .terminal, let machine = workspace.worktree(containing: id)?.path.machineID.flatMap(remoteMachines.machine),

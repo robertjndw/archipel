@@ -411,19 +411,19 @@ extension AppModel {
     }
 
     private func isStillStarting(_ id: Session.ID) -> Bool {
-        if launchFailures[id] != nil || isWaitingForMachine(id) { return false }
+        if launchFailure(of: id) != nil || isWaitingForMachine(id) { return false }
         // A remote session has its terminal here before anything runs on the machine.
-        if let remote = remoteSessions[id], !remote.isChat { return remote.stage == .connecting }
-        if terminals[id] != nil { return false }
-        guard let chat = chats[id] else { return true }
+        if let remote = remote(of: id), !remote.isChat { return remote.stage == .connecting }
+        if terminal(of: id) != nil { return false }
+        guard let chat = chat(of: id) else { return true }
         if case .starting = chat.phase { return true }
         return false
     }
 
     /// Why a session is not running, nil while it runs or when it simply ended.
     private func problem(of id: Session.ID) -> String? {
-        if let failure = launchFailures[id] { return failure }
-        switch chats[id]?.phase {
+        if let failure = launchFailure(of: id) { return failure }
+        switch chat(of: id)?.phase {
         case .failed(let failure): return failure.message
         case .ended(let ending) where !ending.isClean: return ending.message
         case .starting, .ready, .ended, nil: break

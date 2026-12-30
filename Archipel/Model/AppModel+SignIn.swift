@@ -23,21 +23,21 @@ extension AppModel {
     /// Runs `method` in a terminal in place of the chat, which carries on once the command exits
     /// with 0. Only while the chat asks for a sign-in; a failed run is replaced.
     func startTerminalSignIn(_ method: AuthMethod, for id: Session.ID) {
-        guard hasTerminalEngine, let chat = chats[id], Self.isAskingForSignIn(chat),
-              signIns[id]?.exitCode != nil || signIns[id] == nil
+        guard hasTerminalEngine, let chat = chat(of: id), Self.isAskingForSignIn(chat),
+              signIn(of: id)?.exitCode != nil || signIn(of: id) == nil
         else { return }
         Task { [self] in
             let launch: ChatLaunch
             do {
                 launch = try await chat.terminalSignInLaunch(for: method)
             } catch {
-                guard chats[id] === chat else { return }
+                guard self.chat(of: id) === chat else { return }
                 chat.showHostNotice(String(localized: "Couldn't start the sign-in. \(error.localizedDescription)"))
                 return
             }
             // Checked again: the tab may have closed, or a second click started a sign-in, while
             // the launch was resolved. Nothing is awaited from here on.
-            guard chats[id] === chat, Self.isAskingForSignIn(chat), signIns[id]?.exitCode != nil || signIns[id] == nil,
+            guard self.chat(of: id) === chat, Self.isAskingForSignIn(chat), signIn(of: id)?.exitCode != nil || signIn(of: id) == nil,
                   let terminalApp, let worktree = workspace.worktree(containing: id)
             else { return }
             let terminal: TerminalSession
@@ -62,7 +62,7 @@ extension AppModel {
             }
             endSignIn(of: id)
             chat.dismissNotice()
-            signIns[id] = SignInRun(terminal: terminal, method: method, summary: TerminalSignInSummary(method: method), remote: remote)
+            ensureLive(id).process.signIn = SignInRun(terminal: terminal, method: method, summary: TerminalSignInSummary(method: method), remote: remote)
             terminal.setOccluded(!sessionIDsOnScreen.contains(id))
             watchSignIn(terminal, of: chat, for: id)
         }
@@ -75,36 +75,41 @@ extension AppModel {
 
     /// Runs the same method again after a sign-in that failed.
     func retrySignIn(_ id: Session.ID) {
-        guard let run = signIns[id], run.exitCode != nil else { return }
+        guard let run = signIn(of: id), run.exitCode != nil else { return }
         startTerminalSignIn(run.method, for: id)
     }
 
     /// Closes the sign-in terminal of `id`, if it has one, whatever state it is in.
     func endSignIn(of id: Session.ID) {
-        processStates[id]?.cancel(.signIn)
+        live(id)?.process.cancel(.signIn)
         closeSignIn(of: id)
     }
 
     private func closeSignIn(of id: Session.ID) {
-        guard let run = signIns.removeValue(forKey: id) else { return }
+        guard let run = signIn(of: id) else { return }
+        live(id)?.process.signIn = nil
+        end(run)
+    }
+
+    func end(_ run: SignInRun) {
         run.remote.map(endRemoteSignIn)
         run.terminal.close()
     }
 
     private func watchSignIn(_ terminal: TerminalSession, of chat: ChatSession, for id: Session.ID) {
-        processStates[id, default: SessionProcessState()].jobs[.signIn] = Task { [weak self] in
+        ensureLive(id).process.jobs[.signIn] = Task { [weak self] in
             for await event in terminal.events {
-                guard let self, self.signIns[id]?.terminal === terminal else { return }
+                guard let self, self.signIn(of: id)?.terminal === terminal else { return }
                 switch event {
                 case .childExited(let code):
                     guard code == 0 else {
-                        self.signIns[id]?.exitCode = Int32(truncatingIfNeeded: code)
+                        self.live(id)?.process.signIn?.exitCode = Int32(truncatingIfNeeded: code)
                         return
                     }
                     // Not through `endSignIn`, which would cancel this task and with it the retry.
-                    self.processStates[id]?.jobs[.signIn] = nil
+                    self.live(id)?.process.jobs[.signIn] = nil
                     self.closeSignIn(of: id)
-                    guard self.chats[id] === chat else { return }
+                    guard self.chat(of: id) === chat else { return }
                     await chat.retry(afterSignIn: true)
                     return
                 case .openLink(let link, let alternate):

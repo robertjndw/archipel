@@ -50,31 +50,31 @@ extension AppModel {
 
     func checkForInterruptionSoon(_ id: Session.ID) {
         guard mayBeInterrupted(id) else { return }
-        guard processStates[id]?.interruptions.check == nil else {
+        guard live(id)?.process.interruptions.check == nil else {
             // The line this cue announces may land after the running check's last look.
-            processStates[id]?.interruptions.cueDuringCheck = true
+            live(id)?.process.interruptions.cueDuringCheck = true
             return
         }
-        processStates[id, default: SessionProcessState()].interruptions.check = Task { [weak self] in
+        ensureLive(id).process.interruptions.check = Task { [weak self] in
             var delays = Self.interruptionCheckDelays
             while !delays.isEmpty {
                 for delay in delays {
                     try? await Task.sleep(for: delay)
                     guard !Task.isCancelled, let self else { return }
                     if await self.settleInterruption(of: id) {
-                        self.processStates[id]?.interruptions.cueDuringCheck = false
-                        self.processStates[id]?.interruptions.check = nil
+                        self.live(id)?.process.interruptions.cueDuringCheck = false
+                        self.live(id)?.process.interruptions.check = nil
                         return
                     }
                 }
                 guard !Task.isCancelled, let self else { return }
                 // Titles and progress keep coming during a turn, so a working session settles
                 // into one look per follow-up delay, and most of those find the file unchanged.
-                let cued = self.processStates[id]?.interruptions.cueDuringCheck == true
-                self.processStates[id]?.interruptions.cueDuringCheck = false
+                let cued = self.live(id)?.process.interruptions.cueDuringCheck == true
+                self.live(id)?.process.interruptions.cueDuringCheck = false
                 delays = cued ? [Self.interruptionFollowUpDelay] : []
             }
-            self?.processStates[id]?.interruptions.check = nil
+            self?.live(id)?.process.interruptions.check = nil
         }
     }
 
@@ -89,10 +89,10 @@ extension AppModel {
     /// before the first and after the last of a row of keys, to see whether the prompt is gone. One
     /// that could not be made out before the key says nothing by not being there after it.
     func checkForAnswerSoon(_ id: Session.ID, after key: PromptKeyEffect) {
-        let running = processStates[id]?.interruptions.promptCheck
+        let running = live(id)?.process.interruptions.promptCheck
         running?.task.cancel()
-        processStates[id]?.interruptions.promptCheck = nil
-        guard key != .none, isAskingInTerminal(id), let terminal = terminals[id],
+        live(id)?.process.interruptions.promptCheck = nil
+        guard key != .none, isAskingInTerminal(id), let terminal = terminal(of: id),
               let menu = running?.menu ?? terminal.readActiveScreenText().flatMap(ApprovalPrompt.trailingMenu)
         else { return }
         // Esc drops the turn, and the text typed right after it doesn't bring it back.
@@ -101,53 +101,53 @@ extension AppModel {
         let task = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
-            self.processStates[id]?.interruptions.promptCheck = nil
-            guard self.isAskingInTerminal(id), self.terminals[id] === terminal, let screen = terminal.readActiveScreenText(),
+            self.live(id)?.process.interruptions.promptCheck = nil
+            guard self.isAskingInTerminal(id), self.terminal(of: id) === terminal, let screen = terminal.readActiveScreenText(),
                   ApprovalPrompt.hasLeft(menu, screen: screen)
             else { return }
             self.promptLeftScreen(of: id, isDismissal: isDismissal)
             // A denial can end the turn, which only the transcript says.
             self.checkForInterruptionSoon(id)
         }
-        processStates[id, default: SessionProcessState()].interruptions.promptCheck = PromptCheck(menu: menu, isDismissal: isDismissal, task: task)
+        ensureLive(id).process.interruptions.promptCheck = PromptCheck(menu: menu, isDismissal: isDismissal, task: task)
     }
 
     /// Only for an agent that draws its approvals as a menu the app can read. Without hooks, looking
     /// at the request already counts as dealing with it.
     private func isAskingInTerminal(_ id: Session.ID) -> Bool {
-        guard activity(for: id).status == .needsAttention(.permission), chats[id] == nil, let agent = effectiveAgent(for: id) else { return false }
+        guard activity(for: id).status == .needsAttention(.permission), chat(of: id) == nil, let agent = effectiveAgent(for: id) else { return false }
         return agent.reportsLifecycleThroughHooks && agent.adapter.capabilities.answersApprovalsInTerminal
     }
 
     /// Only an agent with a transcript the app can read: its hooks and status line are what tell the
     /// app where the transcript is.
     private func mayBeInterrupted(_ id: Session.ID) -> Bool {
-        guard transcriptReader(for: id) != nil, processStates[id]?.interruptions.transcriptPath != nil else { return false }
+        guard transcriptReader(for: id) != nil, live(id)?.process.interruptions.transcriptPath != nil else { return false }
         return activity(for: id).status.isMidTurn
     }
 
     /// True when there is nothing left to look for.
     private func settleInterruption(of id: Session.ID) async -> Bool {
-        guard mayBeInterrupted(id), let path = processStates[id]?.interruptions.transcriptPath, let reader = transcriptReader(for: id)
+        guard mayBeInterrupted(id), let path = live(id)?.process.interruptions.transcriptPath, let reader = transcriptReader(for: id)
         else { return true }
-        let lastStamp = processStates[id]?.interruptions.lastLook.flatMap { $0.path == path ? $0.stamp : nil }
+        let lastStamp = live(id)?.process.interruptions.lastLook.flatMap { $0.path == path ? $0.stamp : nil }
         let look = await Task.detached(priority: .utility) {
             reader.lookForInterruption(at: URL(fileURLWithPath: path), since: lastStamp)
         }.value
         // The turn may have ended or the conversation changed while the file was read.
-        guard !Task.isCancelled, mayBeInterrupted(id), processStates[id]?.interruptions.transcriptPath == path else { return true }
+        guard !Task.isCancelled, mayBeInterrupted(id), live(id)?.process.interruptions.transcriptPath == path else { return true }
         // An unchanged file ends on what the last look already weighed: nothing, an interruption
         // that was acted on, or one older than the turn, which only gets older.
         guard case .read(let found, let stamp) = look else { return false }
-        processStates[id]?.interruptions.lastLook = stamp.map { (path: path, stamp: $0) }
-        guard let found, found.id != processStates[id]?.interruptions.handledID else { return false }
+        live(id)?.process.interruptions.lastLook = stamp.map { (path: path, stamp: $0) }
+        guard let found, found.id != live(id)?.process.interruptions.handledID else { return false }
         // Only an interruption of the turn the hooks reported counts. A resumed conversation can
         // end on an old one, and a prompt typed right after one reaches the hooks before it
         // reaches the transcript.
-        guard let lastEvent = processStates[id]?.interruptions.lastEventAt,
+        guard let lastEvent = live(id)?.process.interruptions.lastEventAt,
               found.date >= lastEvent.addingTimeInterval(-Self.interruptionTolerance)
         else { return false }
-        processStates[id, default: SessionProcessState()].interruptions.handledID = found.id
+        ensureLive(id).process.interruptions.handledID = found.id
         apply(found.event, to: id)
         return true
     }

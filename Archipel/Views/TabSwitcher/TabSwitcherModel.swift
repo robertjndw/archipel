@@ -70,7 +70,7 @@ final class TabSwitcherModel {
         // Of the tabs never visited, only running sessions are listed. Old file and diff tabs
         // would just be clutter.
         let recent = app.recentTabs.candidates(in: app.workspace, includesUnvisited: { (tab: ArchipelCore.Tab) in
-            if case .session(let id) = tab.content { return app.terminals[id] != nil || app.chats[id] != nil }
+            if case .session(let id) = tab.content { return app.terminal(of: id) != nil || app.chat(of: id) != nil }
             // A run that is still going is as worth switching to as a running session.
             if case .orchestrator(let id) = tab.content { return app.orchestrator.engine(for: id)?.run.isActive == true }
             return false
@@ -157,9 +157,9 @@ final class TabSwitcherModel {
             }
             guard case .session(let sessionID)? = app.workspace.tab(id: id)?.content else { continue }
             let preview: TabPreview
-            if let terminal = app.terminals[sessionID] {
+            if let terminal = app.terminal(of: sessionID) {
                 preview = .terminal(SessionPeek.tail(of: terminal.readVisibleText(), lines: Self.previewLines))
-            } else if let text = app.chats[sessionID]?.previewText {
+            } else if let text = app.chat(of: sessionID)?.previewText {
                 preview = .chat(SessionPeek.tail(of: text, lines: Self.previewLines).joined(separator: "\n"))
             } else {
                 continue
