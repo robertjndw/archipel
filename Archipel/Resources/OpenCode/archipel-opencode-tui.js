@@ -99,8 +99,11 @@ function start(ctx) {
           if (isRoot) report("busy");
           break;
         case "session.execution.succeeded":
-        case "session.execution.interrupted":
           if (isRoot) report("idle");
+          break;
+        case "session.execution.interrupted":
+          // A superseded one makes way for the next, which reports itself.
+          if (isRoot && d.reason !== "superseded") report("interrupted");
           break;
         case "session.execution.failed":
           if (isRoot) report("error", { message: d.error?.message ?? d.error?.type });
@@ -112,7 +115,11 @@ function start(ctx) {
           report("permission-replied");
           break;
         case "form.created":
-          report("question");
+          report("question", { message: d.form?.title });
+          break;
+        case "form.replied":
+        case "form.cancelled":
+          report("question-closed");
           break;
       }
     } catch {}

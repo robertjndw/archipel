@@ -51,12 +51,20 @@ public struct TaskEnd: Hashable, Sendable {
 /// ends and must not hold a result back.
 public enum BackgroundServer {
     /// Whether a command with an open port looks like a server. The port alone isn't enough: test
-    /// runs, training jobs and notebooks open ports too. When in doubt the answer is no, which only
-    /// keeps the session showing progress.
-    public static func isServer(command: String) -> Bool {
+    /// runs, training jobs and notebooks open ports too. A command that doesn't look like one or the
+    /// other is a server once it has kept a port open for a while, as `go run .` does.
+    public static func isServer(command: String, openFor duration: TimeInterval = 0) -> Bool {
         let words = Set(words(of: command))
-        return !words.isDisjoint(with: servingWords) && words.isDisjoint(with: finiteWords)
+        return words.isDisjoint(with: finiteWords) && (!words.isDisjoint(with: servingWords) || duration >= servingTime)
     }
+
+    /// Whether to look at the ports of a command at all.
+    public static func canServe(command: String) -> Bool {
+        isServer(command: command, openFor: .infinity)
+    }
+
+    /// Longer than most builds and scripts use a port for.
+    static let servingTime: TimeInterval = 60
 
     /// The same without knowing of a port, as for a command on another machine. Words that finite
     /// commands use as well, as in `gh run watch` or `deploy.sh dev`, only count after a program that
@@ -100,6 +108,7 @@ public enum BackgroundServer {
     private static let finiteWords: Set<String> = [
         "test", "tests", "testing", "e2e", "spec", "specs", "playwright", "cypress", "vitest", "jest", "pytest", "mocha",
         "check", "checks", "verify", "ci", "lint", "bench", "benchmark", "xcodebuild",
+        "train", "training", "torchrun", "nbconvert",
     ]
 
     /// The shell the agent started for `command` and everything below it. Empty when not found.

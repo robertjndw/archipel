@@ -368,9 +368,9 @@ struct SessionActivityTests {
     }
 
     @Test func aRealAnswerClearsARequestWhoeverAsked() {
-        for event in [AgentEvent.promptSubmitted, .turnFinished(message: nil)] {
+        for (event, asker) in [(AgentEvent.promptSubmitted, "a"), (.turnFinished(message: nil), nil), (.turnFinished(message: nil, subagents: []), "a")] {
             var activity = turnWithSubagents("a")
-            activity.apply(.attentionRequested(.permission, message: nil, subagent: "a"), isBeingViewed: false)
+            activity.apply(.attentionRequested(.permission, message: nil, subagent: asker), isBeingViewed: false)
             activity.apply(event, isBeingViewed: false)
             #expect(!activity.needsUser, "\(event)")
             #expect(activity.pendingRequests.isEmpty, "\(event)")
@@ -552,8 +552,11 @@ struct SessionActivityTests {
         let first = activity
         activity.apply(request("Bash: rm -rf build"), isBeingViewed: false)
         #expect(activity.asksSomethingNew(since: first))
-        // One agent shows one prompt, so its newer request is the only one.
-        #expect(activity.pendingRequests.count == 1)
+        // Calls made side by side wait in line, and either could be the one on screen.
+        #expect(activity.pendingRequests.count == 2)
+        #expect(!activity.canAnswerUnseen)
+        activity.apply(request("Bash: rm -rf build"), isBeingViewed: false)
+        #expect(activity.pendingRequests.count == 2)
     }
 
     @Test func onlyASingleCompleteRequestCanBeAnsweredUnseen() {
@@ -611,6 +614,163 @@ struct SessionActivityTests {
         // With the asker forgotten, the main agent's next request is not mistaken for a second one.
         activity.apply(request("Bash: pwd"), isBeingViewed: false)
         #expect(activity.canAnswerUnseen)
+    }
+
+    // MARK: Calls side by side
+
+    @Test func aCallThatEndsAnswersOnlyItsOwnRequest() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(request("WebFetch: https://b.example"), isBeingViewed: false)
+        let asking = activity
+        activity.apply(.toolFinished(call: "Read: a.swift"), isBeingViewed: false)
+        activity.apply(.backgroundTaskStarted(BackgroundTask(id: "t"), call: "Bash: make"), isBeingViewed: false)
+        #expect(activity.pendingRequests == asking.pendingRequests)
+        #expect(activity.status == .needsAttention(.permission))
+        // The notice that follows is about the same prompt.
+        activity.apply(reminder, isBeingViewed: false)
+        #expect(!activity.asksSomethingNew(since: asking))
+
+        activity.apply(.toolFinished(call: "WebFetch: https://b.example"), isBeingViewed: false)
+        #expect(activity.status == .working)
+    }
+
+    @Test func aSubagentsCallAnswersOnlyItsOwnRequest() {
+        var activity = turnWithSubagents("a")
+        activity.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        activity.apply(.subagentActivity(id: "a", finishedCall: "Read: a.swift"), isBeingViewed: false)
+        #expect(activity.needsUser)
+        activity.apply(.subagentActivity(id: "a", finishedCall: "Bash: make"), isBeingViewed: false)
+        #expect(activity.status == .working)
+    }
+
+    @Test func answeringOneOfTwoCallsLeavesTheOther() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(request("WebFetch: https://a.example"), isBeingViewed: false)
+        activity.apply(request("WebFetch: https://b.example"), isBeingViewed: false)
+        activity.apply(.toolFinished(call: "WebFetch: https://a.example"), isBeingViewed: false)
+        #expect(activity.pendingRequest?.summary == "WebFetch: https://b.example")
+        #expect(activity.canAnswerUnseen)
+        // The next call shows that everything before it was dealt with.
+        activity.apply(.activity, isBeingViewed: false)
+        #expect(activity.status == .working)
+    }
+
+    @Test func aQuestionThatNamesNoCallIsAnsweredByAny() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.attentionRequested(.question, message: "docs asks for input", namesCall: false), isBeingViewed: false)
+        // A call that asks twice asks one after the other.
+        activity.apply(.attentionRequested(.question, message: "Region?", namesCall: false), isBeingViewed: false)
+        #expect(activity.pendingRequests.map(\.summary) == ["Region?"])
+        activity.apply(.toolFinished(call: "mcp__docs__search"), isBeingViewed: false)
+        #expect(activity.status == .working)
+    }
+
+    @Test func aCallThatEndsLeavesAnotherPreparedRequest() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.attentionPrepared(.permission, message: "Bash: git push"), isBeingViewed: false)
+        activity.apply(.toolFinished(call: "Bash: ls"), isBeingViewed: false)
+        activity.apply(.attentionConfirmed(.permission, message: "Approval requested"), isBeingViewed: false)
+        #expect(activity.pendingRequest?.summary == "Bash: git push")
+    }
+
+    // MARK: Where an answer leads
+
+    @Test func aBackgroundSubagentsRequestOutlivesTheTurn() {
+        let ends: [(AgentEvent, String?)] = [
+            (.turnFinished(message: "Started it", subagents: ["a"]), "Started it"), (.turnFinished(message: nil), nil), (.turnFailed(message: "Rate limit"), "Rate limit"),
+        ]
+        for (end, message) in ends {
+            var activity = turnWithSubagents("a")
+            activity.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+            activity.apply(end, isBeingViewed: false)
+            #expect(activity.status == .needsAttention(.permission), "\(end)")
+            #expect(activity.pendingRequest?.summary == "Bash: make")
+            #expect(activity.lastMessage == "Bash: make")
+
+            activity.apply(.subagentActivity(id: "a", finishedCall: "Bash: make"), isBeingViewed: false)
+            #expect(activity.status == .finished)
+            activity.apply(.subagentFinished(id: "a"), isBeingViewed: false)
+            #expect(activity.unread && !activity.showsProgress)
+            #expect(activity.lastMessage == message)
+        }
+    }
+
+    @Test func aRequestAfterTheTurnGivesItsResultBack() {
+        var asking = turnWithSubagents("a")
+        asking.apply(.turnFinished(message: "Started it", subagents: ["a"]), isBeingViewed: false)
+        asking.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        #expect(asking.lastMessage == "Bash: make")
+
+        var answers = [asking, asking, asking]
+        answers[0].promptLeftScreen(isDismissal: false)
+        answers[1].resolveRequest(to: .working)
+        answers[2].apply(.attentionSettled, isBeingViewed: false)
+        for activity in answers { #expect(activity.lastMessage == "Started it") }
+    }
+
+    @Test func anAnswerAfterAnInterruptedTurnStartsNoNewOne() {
+        var activity = turnWithSubagents("a")
+        activity.apply(.turnInterrupted, isBeingViewed: false)
+        activity.apply(.subagentActivity(id: "a"), isBeingViewed: false)
+        activity.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        var allowed = activity
+        activity.apply(.subagentActivity(id: "a", finishedCall: "Bash: make"), isBeingViewed: false)
+        activity.apply(.subagentFinished(id: "a"), isBeingViewed: false)
+        #expect(activity.status == .finished && !activity.showsProgress)
+
+        // The same from a notification's Allow.
+        allowed.resolveRequest(to: .working)
+        #expect(allowed.status == .finished)
+    }
+
+    @Test func allowingFromTheAppAfterTheTurnKeepsItsResult() {
+        var activity = turnWithSubagents("a")
+        activity.apply(.turnFinished(message: "Done"), isBeingViewed: false)
+        activity.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        activity.resolveRequest(to: .working)
+        #expect(activity.status == .finished && activity.completedTurn)
+        // Without a request, what the user sent is a new prompt.
+        activity.resolveRequest(to: .working)
+        #expect(activity.status == .working)
+    }
+
+    @Test func aPromptThatLeftTheScreenWasAnswered() {
+        var activity = turnWithSubagents("a")
+        activity.apply(request("WebFetch: https://a.example"), isBeingViewed: false)
+        activity.apply(request("WebFetch: https://b.example"), isBeingViewed: false)
+        var dismissed = activity
+        activity.promptLeftScreen(isDismissal: false)
+        #expect(activity.status == .working && !activity.unread && activity.pendingRequests.isEmpty)
+        // Esc makes the agent drop the turn with the request.
+        dismissed.promptLeftScreen(isDismissal: true)
+        #expect(dismissed.status == .finished && !dismissed.completedTurn)
+
+        // The main agent goes on when a subagent is told no.
+        activity.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        activity.promptLeftScreen(isDismissal: true)
+        #expect(activity.status == .working)
+        activity.apply(.turnFinished(message: nil), isBeingViewed: false)
+        activity.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        activity.promptLeftScreen(isDismissal: false)
+        #expect(activity.status == .finished)
+
+        let idle = activity
+        activity.promptLeftScreen(isDismissal: true)
+        #expect(activity == idle)
+    }
+
+    @Test func whatARequestIsForIsNoSecondRequest() {
+        // Without hooks the cleared progress shows that Claude asks, and its notification what.
+        var activity = SessionActivity(status: .working)
+        activity.apply(.attentionRequested(.permission, message: nil), isBeingViewed: false)
+        activity.markViewed()
+        let bare = activity
+        activity.apply(reminder, isBeingViewed: false)
+        #expect(activity.pendingRequest?.summary == "Claude needs your permission to use Bash")
+        #expect(activity.lastMessage == "Claude needs your permission to use Bash")
+        #expect(activity.pendingRequests.count == 1)
+        #expect(!activity.asksSomethingNew(since: bare))
+        #expect(!activity.unread)
     }
 
     // MARK: Messages

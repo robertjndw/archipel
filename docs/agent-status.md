@@ -14,7 +14,8 @@ Codex only runs hooks you have trusted. The first time it starts with Archipel's
 it shows a "Hooks need review" prompt: choose "Trust all and continue" (or trust them
 in `/hooks`). Codex remembers that in its own `config.toml`, keyed by the hook's command
 line, so Archipel points the hooks at a stable link in its support directory and asks
-again only if that path changes. Until the hooks are trusted, status comes from
+again only if that path changes. On another machine there is one more hook, `Interrupt`,
+which Codex asks about there once. Until the hooks are trusted, status comes from
 `notify` and Codex's approval notifications: finished turns and approvals work, but
 start of a turn and subagents are not reported. Once hooks report a session, `notify`
 is ignored for it so a turn is not finished twice. Settings > Agents > Codex shows
@@ -26,13 +27,29 @@ so Archipel passes the plugins from your own `cli.json` along with its own; if t
 cannot be read, the plugin is left out and the session is followed through its terminal
 title only. OpenCode keeps using your background service and providers. The plugin
 reports the conversation shown in its own tab (turns, permission requests, questions and
-errors) and ignores the other sessions the shared service knows about. Permission
+errors) and ignores the other sessions the shared service knows about. When you switch to
+another conversation in the tab, the session takes on the state of that one. Permission
 requests in OpenCode are answered in the terminal, so their notifications only bring the
 session forward. Sessions start with `opencode --session=<id>`, which makes resuming work after a
 relaunch.
 
 Chat sessions don't use hooks. Archipel talks to the agent over ACP, and turns,
 questions and permission requests come in through that connection.
+
+## When a request counts as answered
+
+No agent reports that you approved something. Its next report comes when the command has
+ended, which can take minutes. So when you press a key that can answer the prompt while
+Claude or Codex asks for approval, Archipel looks at the terminal once more half a second
+later (a second on another machine), and takes the request as answered if the prompt is
+gone. Keys that only cover the prompt, such as Control-O in Claude, don't count.
+
+Otherwise a request is answered when the tool call it was for ends, whether it worked or
+not, or when the agent calls its next tool. Calls run side by side, and the end of another
+one leaves the request waiting. A subagent's request also stays when the main turn ends.
+
+Claude's multiple choice questions and plans come in as permission requests. Questions are
+shown as questions, and neither can be answered from a notification.
 
 ## When a turn counts as finished
 
@@ -43,12 +60,20 @@ the work yourself, the turn counts as finished shortly after.
 
 Servers are an exception, since they never end. A background command counts as a server
 when it listens on a port and looks like one, for example `npm run dev`. A file watcher
-does not, so a session with one running keeps showing progress.
+does not, so a session with one running keeps showing progress. Any other command, such as
+`go run .`, counts once its port has stayed open for a minute, unless its name says that it
+is a test, a check or a training job.
 
-A turn you stop yourself has no result, so it is not announced.
+A turn you stop yourself has no result, so it is not announced. Codex and Claude write to
+their transcript when that happens, and Archipel reads it when you press Esc or Control-C
+and when the terminal's title or progress changes. The transcript of a session on another
+machine can't be read, so there the `Interrupt` hook reports it. Claude has that hook since
+2.1.335. Older versions warn about a hook they don't know, so they are not given it, and a
+turn you stop there keeps showing as working until the next one ends.
 
 If a turn ends in an error such as a rate limit, the session shows a red warning and the
 notification says "Stopped by an error".
 
-Codex doesn't report either of these to Archipel, and neither does a Claude you start in a
-shell tab without "Full status in shell tabs". OpenCode only reports errors.
+Codex has no hook for errors, so they are read from its session log, once its hooks are
+trusted and only on this Mac. It doesn't report background tasks. A Claude you start in a
+shell tab without "Full status in shell tabs" reports neither. OpenCode only reports errors.

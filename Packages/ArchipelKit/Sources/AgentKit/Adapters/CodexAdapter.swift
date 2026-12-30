@@ -126,6 +126,8 @@ public struct CodexAdapter: AgentAdapter {
         )
     }
 
+    public var transcriptReader: (any TranscriptReader)? { CodexTranscript() }
+
     /// Codex keeps its config, credentials, logs and conversations in one folder.
     public func sandboxRules(for context: SandboxContext) -> SandboxRules {
         SandboxRules(writable: [.subpath(resolving: context.directory("CODEX_HOME", orHome: ".codex"))])
@@ -166,6 +168,7 @@ public struct CodexAdapter: AgentAdapter {
             return DecodedHook(
                 event: event,
                 agentSessionID: sessionID(payload["session_id"]),
+                transcriptPath: HookDecoder.nonEmptyString(payload["agent_id"]) == nil ? HookDecoder.nonEmptyString(payload["transcript_path"]) : nil,
                 prompt: event == .promptSubmitted ? TitlePrompt.excerpt(payload["prompt"]) : nil
             )
         }
@@ -183,11 +186,16 @@ public struct CodexAdapter: AgentAdapter {
         let agentID = HookDecoder.nonEmptyString(payload["agent_id"])
         switch payload["hook_event_name"] as? String {
         case "SessionStart":
-            return .sessionStarted
+            return agentID.map { .subagentActivity(id: $0) } ?? .sessionStarted
         case "UserPromptSubmit":
-            return .promptSubmitted
-        case "PreToolUse", "PostToolUse":
+            // What Codex hands a subagent to do goes through this hook too.
+            return agentID.map { .subagentActivity(id: $0) } ?? .promptSubmitted
+        case "PreToolUse":
             return agentID.map { .subagentActivity(id: $0) } ?? .activity
+        case "PostToolUse":
+            let call = ToolRequestSummary(toolName: payload["tool_name"], toolInput: payload["tool_input"])?.text
+            if let agentID { return .subagentActivity(id: agentID, finishedCall: call) }
+            return call.map { .toolFinished(call: $0) } ?? .activity
         case "PermissionRequest":
             let summary = ToolRequestSummary(toolName: payload["tool_name"], toolInput: payload["tool_input"])
             // Not a request for the user yet: see `announcesPromptsInTerminal`.
@@ -198,7 +206,10 @@ public struct CodexAdapter: AgentAdapter {
                 isPartial: summary?.isComplete != true
             )
         case "Stop":
+            if let agentID { return .subagentFinished(id: agentID) }
             return .turnFinished(message: HookDecoder.nonEmptyString(payload["last_assistant_message"]))
+        case "Interrupt":
+            return agentID == nil ? .turnInterrupted : nil
         case "SubagentStart":
             return agentID.map { .subagentStarted(id: $0) }
         case "SubagentStop":
@@ -211,7 +222,7 @@ public struct CodexAdapter: AgentAdapter {
 
     static func overrides(_ context: LaunchContext) -> [String] {
         notifyOverrides(hook: context.hookExecutableURL)
-            + (context.stableHookURL.map(hookOverrides(link:)) ?? [])
+            + (context.stableHookURL.map { hookOverrides(link: $0, events: context.isOnMachine ? hookEvents + ["Interrupt"] : hookEvents) } ?? [])
     }
 
     static func notifyOverrides(hook: URL) -> [String] {
@@ -227,7 +238,9 @@ public struct CodexAdapter: AgentAdapter {
     }
 
     /// Codex keys its trust of a hook by event, position and a hash of the handler, command
-    /// included. Reordering these or changing the command makes the user trust them again.
+    /// included. Changing the command makes the user trust them again, and every event added is one
+    /// more to trust. So Interrupt is only asked for on another machine: here the session log says the
+    /// same, see `CodexTranscript`. A version without that event ignores it.
     static let hookEvents = [
         "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
         "Stop", "SubagentStart", "SubagentStop", "SessionEnd",
@@ -238,9 +251,9 @@ public struct CodexAdapter: AgentAdapter {
         "\(ShellQuoting.quote(LaunchContext.path(link))) event \(hooksSource)"
     }
 
-    static func hookOverrides(link: URL) -> [String] {
+    static func hookOverrides(link: URL, events: [String]) -> [String] {
         let command = tomlString(hookCommand(link: link))
-        return hookEvents.flatMap { event in
+        return events.flatMap { event in
             ["-c", "hooks.\(event)=[{hooks=[{type=\"command\",command=\(command)}]}]"]
         }
     }

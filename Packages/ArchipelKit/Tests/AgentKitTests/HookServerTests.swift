@@ -295,6 +295,27 @@ struct HookServerTests {
         )])
     }
 
+    /// The previews next to the choices can be long. The question still has to arrive.
+    @Test func oversizedQuestionKeepsWhatItAsks() async throws {
+        let socket = shortSocketURL()
+        let server = HookServer(socketURL: socket)
+        try server.start()
+        defer { server.stop() }
+
+        let payload: [String: Any] = [
+            "session_id": Fixtures.claudeSessionID, "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion",
+            "tool_input": ["questions": [[
+                "question": "Which layout?", "options": [["label": "A", "preview": String(repeating: "x", count: 600 << 10)]],
+            ]]],
+        ]
+        let run = try await runHook(
+            environment: ["ARCHIPEL_SESSION_ID": UUID().uuidString, "ARCHIPEL_SOCKET": socket.path],
+            stdin: String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        )
+        #expect(run.status == 0)
+        #expect(await collect(1, from: server).first?.event == .attentionRequested(.question, message: "Which layout?", isPartial: true))
+    }
+
     @Test func oversizedOpenCodePermissionKeepsItsEventAndSession() async throws {
         let socket = shortSocketURL()
         let server = HookServer(socketURL: socket)
@@ -318,7 +339,7 @@ struct HookServerTests {
         #expect(run.status == 0)
         let message = try #require(await collect(1, from: server).first)
         #expect(message.agentSessionID == "ses_big")
-        guard case .attentionRequested(.permission, let text, _, _, _)? = message.event else {
+        guard case .attentionRequested(.permission, let text, _, _, _, _)? = message.event else {
             Issue.record("Expected a permission request, got \(String(describing: message.event))")
             return
         }

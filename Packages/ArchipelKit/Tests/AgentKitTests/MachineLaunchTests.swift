@@ -51,6 +51,26 @@ struct MachineLaunchTests {
         #expect(OpenCodeAdapter().launchCommand(for: context(nil)).environment["ARCHIPEL_HOOK_BIN"] == Self.hook.absolutePath)
     }
 
+    /// A Claude that does not know a hook opens with a warning about its settings, or ignores them all.
+    @Test(arguments: [(String?.none, false), ("2.1.334", false), ("2.1.335", true), ("2.2.0", true), ("2.1.99", false)])
+    func claudeIsAskedForInterruptionsOnlyWhereItKnowsThem(version: String?, asks: Bool) throws {
+        var context = context(id(for: ClaudeAdapter()))
+        context.agentVersion = version
+        for command in [ClaudeAdapter().launchCommand(for: context), try #require(ClaudeAdapter().resumeCommand(for: context))] {
+            let hooks = try LaunchFixture.settings(after: "--settings", in: command.arguments)["hooks"] as? [String: Any]
+            #expect((hooks?["Interrupt"] != nil) == asks)
+            #expect(hooks?["PostToolUseFailure"] != nil)
+        }
+    }
+
+    @Test func aMachinesClaudeIsAskedForItsVersion() async throws {
+        let found = "\u{1}archipel\u{1}/bin\0\0/bin/claude\0\0\0\u{1}end\u{1}"
+        for (answer, version) in [("2.1.358 (Claude Code)\n", String?.some("2.1.358")), ("command not found", nil)] {
+            let machine = ScriptedMachine.register { command in .printed(command.argv.contains("--version") ? answer : found) }
+            #expect(try await AgentRegistry.builtIn.programs(on: machine).claudeVersion == version)
+        }
+    }
+
     /// Neither an installed plugin nor the user's list of them, both of which are on this Mac.
     @Test func openCodeGetsNoPluginOfThisMac() throws {
         let decoy = try RemoteDecoy()

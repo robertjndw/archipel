@@ -124,7 +124,7 @@ public struct ClaudeAdapter: AgentAdapter {
         let idArguments = context.agentSessionID.flatMap { acceptsSessionID($0) ? ["--session-id=\($0)"] : nil } ?? []
         return LaunchCommand(
             executable: executableName,
-            arguments: idArguments + ["--settings", Self.hookSettings(hook: context.hookExecutableURL)],
+            arguments: idArguments + ["--settings", Self.hookSettings(hook: context.hookExecutableURL, version: context.agentVersion)],
             environment: Self.environment(context)
         )
     }
@@ -139,7 +139,7 @@ public struct ClaudeAdapter: AgentAdapter {
             executable: executableName,
             arguments: [
                 "--resume=\(agentSessionID)",
-                "--settings", Self.hookSettings(hook: context.hookExecutableURL),
+                "--settings", Self.hookSettings(hook: context.hookExecutableURL, version: context.agentVersion),
             ],
             environment: Self.environment(context)
         )
@@ -246,7 +246,7 @@ public struct ClaudeAdapter: AgentAdapter {
                 // A status line without a context is one drawn before the first reply, as after /clear.
                 clearsContext: context == nil,
                 // Claude redraws its status line when the conversation changes, an interruption
-                // included, and runs no hook for an interruption.
+                // included, and only newer versions have a hook for that.
                 conversationMayHaveChanged: true
             )
         }
@@ -295,7 +295,13 @@ public struct ClaudeAdapter: AgentAdapter {
                 // Set for a command that was sent to the background, or moved there when it ran
                 // into its timeout.
                 let response = payload["tool_response"] as? [String: Any]
-                return .subagentActivity(id: agentID, startedTask: HookDecoder.nonEmptyString(response?["backgroundTaskId"]))
+                return .subagentActivity(
+                    id: agentID,
+                    startedTask: HookDecoder.nonEmptyString(response?["backgroundTaskId"]),
+                    finishedCall: toolRequest(payload).message
+                )
+            case "PostToolUseFailure":
+                return failureOfAStoppedCall(payload) ? nil : .subagentActivity(id: agentID, finishedCall: toolRequest(payload).message)
             default: break
             }
         }
@@ -306,17 +312,17 @@ public struct ClaudeAdapter: AgentAdapter {
         case "UserPromptSubmit":
             return .promptSubmitted
         case "PostToolUse":
-            return startedTask(payload).map { .backgroundTaskStarted($0) } ?? .activity
+            let call = toolRequest(payload).message
+            if let task = startedTask(payload) { return .backgroundTaskStarted(task, call: call) }
+            return call.map { .toolFinished(call: $0) } ?? .activity
+        case "PostToolUseFailure":
+            if failureOfAStoppedCall(payload) { return nil }
+            return toolRequest(payload).message.map { .toolFinished(call: $0) } ?? .activity
         case "PreToolUse":
             return .activity
         case "PermissionRequest":
-            let summary = ToolRequestSummary(toolName: Self.shownName(ofTool: payload["tool_name"]), toolInput: payload["tool_input"])
-            return .attentionRequested(
-                .permission,
-                message: summary?.text,
-                subagent: agentID,
-                isPartial: summary?.isComplete != true
-            )
+            let request = toolRequest(payload)
+            return .attentionRequested(request.reason, message: request.message, subagent: agentID, isPartial: request.isPartial)
         case "Notification":
             let message = HookDecoder.nonEmptyString(payload["message"])
             switch payload["notification_type"] as? String {
@@ -331,10 +337,12 @@ public struct ClaudeAdapter: AgentAdapter {
                 // finished turn into "waiting for you".
                 return nil
             case "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
-                return .attentionRequested(.question, message: message, subagent: agentID)
+                return .attentionRequested(.question, message: message, subagent: agentID, namesCall: false)
             default:
                 return nil
             }
+        case "Interrupt":
+            return .turnInterrupted
         case "StopFailure":
             // Sent instead of Stop when an API error ends the turn. The message is the error text.
             return .turnFailed(message: HookDecoder.nonEmptyString(payload["last_assistant_message"]))
@@ -351,6 +359,28 @@ public struct ClaudeAdapter: AgentAdapter {
             // SessionEnd included: the terminal reports the process exit with its real code.
             return nil
         }
+    }
+
+    /// What a tool call asks the user when it needs them. Claude puts its own questions and plans
+    /// through the permission hook as well. Neither can be answered by the Yes and No of a
+    /// notification, which doesn't show the choices or the plan.
+    private static func toolRequest(_ payload: [String: Any]) -> (reason: AttentionReason, message: String?, isPartial: Bool) {
+        switch payload["tool_name"] as? String {
+        case "AskUserQuestion":
+            let questions = (payload["tool_input"] as? [String: Any])?["questions"] as? [[String: Any]]
+            return (.question, HookDecoder.nonEmptyString(questions?.first?["question"]), true)
+        case "ExitPlanMode":
+            return (.permission, String(localized: "Plan ready to review"), true)
+        default:
+            let summary = ToolRequestSummary(toolName: shownName(ofTool: payload["tool_name"]), toolInput: payload["tool_input"])
+            return (.permission, summary?.text, summary?.isComplete != true)
+        }
+    }
+
+    /// A call that failed because the turn was stopped. The turn's own end is reported apart, and
+    /// this must not set the session to work again after it.
+    private static func failureOfAStoppedCall(_ payload: [String: Any]) -> Bool {
+        payload["is_interrupt"] as? Bool == true
     }
 
     /// Subagents are kept apart from shells and monitors in `background_tasks`. Their `id` is the
@@ -409,23 +439,32 @@ public struct ClaudeAdapter: AgentAdapter {
         )
     }
 
-    /// Claude hook events we subscribe to. PostToolUse and StopFailure are there so a session
-    /// leaves the attention state once a permission is granted, and leaves the working state
-    /// when a turn dies on an API error (Stop does not fire then).
+    /// Claude hook events we subscribe to. PostToolUse and PostToolUseFailure, which Claude sends
+    /// for a call that failed, are there so a session leaves the attention state once a permission is
+    /// granted. StopFailure is there so it leaves the working state when a turn dies on an API error
+    /// (Stop does not fire then).
     static let hookEvents = [
-        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
+        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
         "Notification", "Stop", "StopFailure", "SessionEnd", "SubagentStart", "SubagentStop",
     ]
+
+    /// Interrupt only goes to a Claude known to have it. One that doesn't opens with a warning about
+    /// the settings, and before 2.1.101 it ignored all of them. On this Mac the transcript says the
+    /// same, so there the version is not looked up, and the user's own settings never name it.
+    static func hookEvents(version: String?) -> [String] {
+        guard let version, version.compare("2.1.335", options: .numeric) != .orderedAscending else { return hookEvents }
+        return hookEvents + ["Interrupt"]
+    }
 
     static func hookHandler(command: String) -> [String: Any] {
         ["type": "command", "command": command, "timeout": 5]
     }
 
-    static func hookSettings(hook: URL) -> String {
+    static func hookSettings(hook: URL, version: String? = nil) -> String {
         // Claude runs hook commands through a shell, so the path must be quoted.
         let handler = hookHandler(command: ShellQuoting.quote(LaunchContext.path(hook)))
         var hooks: [String: Any] = [:]
-        for event in hookEvents {
+        for event in hookEvents(version: version) {
             hooks[event] = [["hooks": [handler]]]
         }
         // Claude hands the status line its rate limits, which nothing else exposes. archipel-hook passes

@@ -12,6 +12,8 @@ enum Fixtures {
     static let userPromptSubmit = #"{\#(common), "hook_event_name": "UserPromptSubmit", "prompt": "Write a factorial function"}"#
     static let preToolUse = #"{\#(common), "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_use_id": "toolu_01ABC"}"#
     static let postToolUse = #"{\#(common), "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_response": {}, "tool_use_id": "toolu_01ABC"}"#
+    static let postToolUseFailure = #"{\#(common), "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_use_id": "toolu_01ABC", "error": "Exit code 1", "is_interrupt": false}"#
+    static let interrupt = #"{\#(common), "hook_event_name": "Interrupt", "source": "user", "reason": "stop", "via": "terminal"}"#
     static let longCommand = "ls " + String(repeating: "a", count: 71)
     static let permissionRequest = #"{\#(common), "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "rm -rf node_modules"}, "permission_suggestions": []}"#
     static func notification(_ type: String) -> String {
@@ -38,12 +40,14 @@ struct ClaudeHookDecodingTests {
         (Fixtures.sessionStart, AgentEvent.sessionStarted),
         (Fixtures.userPromptSubmit, .promptSubmitted),
         (Fixtures.preToolUse, .activity),
-        (Fixtures.postToolUse, .activity),
+        (Fixtures.postToolUse, .toolFinished(call: "Bash: npm test")),
+        (Fixtures.postToolUseFailure, .toolFinished(call: "Bash: npm test")),
+        (Fixtures.interrupt, .turnInterrupted),
         (Fixtures.permissionRequest, .attentionRequested(.permission, message: "Bash: rm -rf node_modules")),
         (Fixtures.notification("permission_prompt"), .attentionReminder(.permission, message: "Claude needs your permission")),
-        (Fixtures.notification("elicitation_dialog"), .attentionRequested(.question, message: "Claude needs your permission")),
-        (Fixtures.notification("elicitation_url_dialog"), .attentionRequested(.question, message: "Claude needs your permission")),
-        (Fixtures.notification("agent_needs_input"), .attentionRequested(.question, message: "Claude needs your permission")),
+        (Fixtures.notification("elicitation_dialog"), .attentionRequested(.question, message: "Claude needs your permission", namesCall: false)),
+        (Fixtures.notification("elicitation_url_dialog"), .attentionRequested(.question, message: "Claude needs your permission", namesCall: false)),
+        (Fixtures.notification("agent_needs_input"), .attentionRequested(.question, message: "Claude needs your permission", namesCall: false)),
         (Fixtures.stop, .turnFinished(message: "I've completed the refactoring.", subagents: [], tasks: [])),
         (Fixtures.stopFailure, .turnFailed(message: "API Error: Rate limit reached")),
     ])
@@ -104,13 +108,14 @@ struct ClaudeHookDecodingTests {
     /// A failed turn doesn't list its running tasks, so they are read from the tool calls.
     @Test(arguments: [
         (#""tool_name": "Bash", "tool_input": {"command": "make"}, "tool_response": {"backgroundTaskId": "t"}"#,
-         AgentEvent.backgroundTaskStarted(BackgroundTask(id: "t", command: "make"))),
+         AgentEvent.backgroundTaskStarted(BackgroundTask(id: "t", command: "make"), call: "Bash: make")),
         (#""tool_name": "Monitor", "tool_input": {"command": "tail -f x"}, "tool_response": {"taskId": "t", "persistent": false}"#,
-         .backgroundTaskStarted(BackgroundTask(id: "t", command: "tail -f x"))),
+         .backgroundTaskStarted(BackgroundTask(id: "t", command: "tail -f x"), call: "Monitor: tail -f x")),
         (#""tool_name": "Workflow", "tool_response": {"status": "async_launched", "taskId": "t"}"#,
-         .backgroundTaskStarted(BackgroundTask(id: "t", kind: .job))),
-        (#""tool_name": "TaskUpdate", "tool_response": {"taskId": "1"}"#, .activity),
-        (#""tool_name": "Bash", "tool_response": {"stdout": "ok"}"#, .activity),
+         .backgroundTaskStarted(BackgroundTask(id: "t", kind: .job), call: "Workflow")),
+        (#""tool_name": "TaskUpdate", "tool_response": {"taskId": "1"}"#, .toolFinished(call: "TaskUpdate")),
+        (#""tool_name": "Bash", "tool_response": {"stdout": "ok"}"#, .toolFinished(call: "Bash")),
+        (#""tool_response": {}"#, .activity),
     ])
     func aToolCallSaysWhatItLeftRunning(fields: String, event: AgentEvent) throws {
         #expect(try claude(#"{"session_id": "abc", "hook_event_name": "PostToolUse", \#(fields)}"#).event == event)
@@ -132,12 +137,12 @@ struct ClaudeHookDecodingTests {
          "tool_input": {"command": "make test", "run_in_background": true},
          "tool_response": {"stdout": "", "stderr": "", "interrupted": false, "backgroundTaskId": "b1"}}
         """#)
-        #expect(started.event == .subagentActivity(id: "a1", startedTask: "b1"))
+        #expect(started.event == .subagentActivity(id: "a1", startedTask: "b1", finishedCall: "Bash: make test"))
         let plain = try claude(#"""
         {"session_id": "abc", "hook_event_name": "PostToolUse", "agent_id": "a1", "tool_name": "Bash",
          "tool_response": {"stdout": "ok", "stderr": "", "interrupted": false}}
         """#)
-        #expect(plain.event == .subagentActivity(id: "a1"))
+        #expect(plain.event == .subagentActivity(id: "a1", finishedCall: "Bash"))
     }
 
     @Test func aSubagentStopSaysWhatTheSessionStillRuns() throws {
@@ -165,6 +170,27 @@ struct ClaudeHookDecodingTests {
     ])
     func subagentEvents(json: String, expected: AgentEvent) throws {
         #expect(try claude(json).event == expected)
+    }
+
+    /// Claude puts both through its permission hook. The end of the call says the same words, which is
+    /// how the request is known to be answered.
+    @Test(arguments: [
+        (#""tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which database?", "header": "DB"}, {"question": "And why?"}]}"#,
+         AttentionReason.question, "Which database?"),
+        (#""tool_name": "ExitPlanMode", "tool_input": {"plan": "Do it", "planFilePath": "/p.md"}"#, .permission, "Plan ready to review"),
+    ])
+    func questionsAndPlansSayWhatTheyWant(fields: String, reason: AttentionReason, message: String) throws {
+        // Partial, so that no notification offers to answer either.
+        #expect(try claude(#"{"session_id": "abc", "hook_event_name": "PermissionRequest", \#(fields)}"#).event
+            == .attentionRequested(reason, message: message, isPartial: true))
+        #expect(try claude(#"{"session_id": "abc", "hook_event_name": "PostToolUse", \#(fields)}"#).event == .toolFinished(call: message))
+    }
+
+    @Test func aFailedCallAnswersItsRequestUnlessTheTurnWasStopped() throws {
+        let failed = #""hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "make"}"#
+        #expect(try claude(#"{"session_id": "abc", "agent_id": "a1", \#(failed)}"#).event == .subagentActivity(id: "a1", finishedCall: "Bash: make"))
+        #expect(try claude(#"{"session_id": "abc", "is_interrupt": true, \#(failed)}"#).event == nil)
+        #expect(try claude(#"{"session_id": "abc", "agent_id": "a1", "is_interrupt": true, \#(failed)}"#).event == nil)
     }
 
     @Test(arguments: [

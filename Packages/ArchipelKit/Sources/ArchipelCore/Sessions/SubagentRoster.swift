@@ -78,7 +78,7 @@ public struct SubagentRoster: Equatable, Sendable {
             guard lastSeen[id] != nil || count < Self.countLimit else { break }
             lastSeen[id] = now
             reporting.remove(id)
-        case .subagentActivity(let id, let startedTask):
+        case .subagentActivity(let id, let startedTask, _):
             guard lastSeen[id] != nil || count < Self.countLimit else { break }
             lastSeen[id] = now
             reporting.remove(id)
@@ -128,7 +128,7 @@ public struct SubagentRoster: Equatable, Sendable {
             lastSeen = Dictionary(running.map { ($0, now) }) { first, _ in first }.merging(waiting) { listed, _ in listed }
             listed = Set(running)
             forgetGone()
-        case .turnFailed, .activity, .backgroundTaskStarted, .attentionRequested, .attentionSettled, .attentionReminder, .attentionPrepared, .attentionConfirmed, .backgroundTasksChanged, .backgroundTasksAreServers, .terminalNotification, .bell:
+        case .turnFailed, .activity, .toolFinished, .backgroundTaskStarted, .attentionRequested, .attentionSettled, .attentionReminder, .attentionPrepared, .attentionConfirmed, .backgroundTasksChanged, .backgroundTasksAreServers, .terminalNotification, .bell:
             break
         }
     }

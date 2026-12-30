@@ -254,8 +254,11 @@ struct OpenCodeAdapterTests {
             decode(["event": name, "opencodeSessionID": "ses_1"].merging(extra) { $1 })?.event
         }
         #expect(event("started") == .sessionStarted)
+        #expect(event("started", ["running": false]) == .sessionStarted)
+        #expect(event("started", ["running": true]) == .activity)
         #expect(event("switched", ["running": true]) == .activity)
-        #expect(event("switched", ["running": false]) == .sessionStarted)
+        #expect(event("switched", ["running": false]) == .turnInterrupted)
+        #expect(event("interrupted") == .turnInterrupted)
         #expect(event("prompt") == .promptSubmitted)
         #expect(event("busy") == .activity)
         #expect(event("permission-replied") == .activity)
@@ -264,6 +267,8 @@ struct OpenCodeAdapterTests {
         #expect(event("permission", ["action": "bash", "resources": ["ls", "pwd"]]) == .attentionRequested(.permission, message: "ls, pwd"))
         #expect(event("permission", ["action": "edit"]) == .attentionRequested(.permission, message: "edit"))
         #expect(event("question") == .attentionRequested(.question, message: nil))
+        #expect(event("question", ["message": "Which one?"]) == .attentionRequested(.question, message: "Which one?"))
+        #expect(event("question-closed") == .activity)
         #expect(event("nonsense") == nil)
         #expect(decode(["event": "busy", "opencodeSessionID": "ses_1"])?.agentSessionID == "ses_1")
     }

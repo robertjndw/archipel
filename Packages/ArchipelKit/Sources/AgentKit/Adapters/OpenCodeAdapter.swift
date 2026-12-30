@@ -199,16 +199,20 @@ public struct OpenCodeAdapter: AgentAdapter {
     static func event(_ payload: [String: Any]) -> AgentEvent? {
         switch payload["event"] as? String {
         case "started":
-            return .sessionStarted
-        case "switched":
-            // The tab now shows another conversation, which may be mid-turn.
+            // The background service may still be at the turn of an earlier run of the app.
             return (payload["running"] as? Bool) == true ? .activity : .sessionStarted
+        case "switched":
+            // The tab now shows another conversation, which may be mid-turn. Nothing more is heard of
+            // the one before, so a turn or a request of it is over as far as this tab goes.
+            return (payload["running"] as? Bool) == true ? .activity : .turnInterrupted
         case "prompt":
             return .promptSubmitted
-        case "busy", "permission-replied":
+        case "busy", "permission-replied", "question-closed":
             return .activity
         case "idle":
             return .turnFinished(message: nil)
+        case "interrupted":
+            return .turnInterrupted
         case "error":
             return .turnFailed(message: HookDecoder.nonEmptyString(payload["message"]))
         case "permission":
@@ -216,7 +220,7 @@ public struct OpenCodeAdapter: AgentAdapter {
             let message = HookDecoder.nonEmptyString(resources) ?? HookDecoder.nonEmptyString(payload["action"])
             return .attentionRequested(.permission, message: message)
         case "question":
-            return .attentionRequested(.question, message: nil)
+            return .attentionRequested(.question, message: HookDecoder.nonEmptyString(payload["message"]))
         default:
             return nil
         }

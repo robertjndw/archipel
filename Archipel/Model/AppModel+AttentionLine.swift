@@ -146,14 +146,18 @@ extension AppModel {
     private func postIfStillCurrent(_ banner: WaitingBanner) {
         let id = banner.subject.id
         let asked = banner.activity
+        // The agent may have said by now what a request is for, which makes it no other request.
+        func describesTheSame(_ current: SessionActivity) -> Bool {
+            guard let request = asked.pendingRequest else { return current.pendingRequest == nil && current.lastMessage == asked.lastMessage }
+            return current.pendingRequest?.isSame(as: request) == true
+        }
         // A post, clear or invalidation in between: a newer banner exists, the user looked at the
         // session, or its state moved on.
         guard notifier.revision(of: id) == banner.revision,
               attentionSubject(id) != nil,
               let current = activities[id], current.unread,
               current.status == asked.status,
-              current.pendingRequest == asked.pendingRequest,
-              current.lastMessage == asked.lastMessage,
+              describesTheSame(current),
               !isBeingViewed(id)
         else { return }
         if settings.suppressesNotificationsWhileActive, NSApp.isActive { return }

@@ -104,7 +104,7 @@ func run() {
 let decodedKeys = [
     "hook_event_name", "session_id", "agent_id", "tool_name", "notification_type", "message",
     "last_assistant_message", "type", "thread-id", "last-assistant-message", "source", "reason",
-    "event", "opencodeSessionID", "action",
+    "event", "opencodeSessionID", "action", "transcript_path",
 ]
 
 /// The parts of `tool_input` the app reads, as `ToolRequestSummary.detailKeys` in AgentKit lists them.
@@ -142,9 +142,15 @@ func slimmed(_ payload: Any, rawSize: Int) -> Any {
                 slimInput[key] = words.prefix(32).map { String($0.prefix(512)) }
             }
         }
+        // Claude's own questions, of which the app shows the first.
+        if let question = ((input["questions"] as? [[String: Any]])?.first?["question"] as? String) {
+            slimInput["questions"] = [["question": String(question.prefix(2048))]]
+        }
         if !slimInput.isEmpty { slim["tool_input"] = slimInput }
     }
-    if let running = object["running"] as? Bool { slim["running"] = running }
+    for key in ["running", "is_interrupt"] {
+        if let flag = object[key] as? Bool { slim[key] = flag }
+    }
     // The app only titles a session from its start, so this keeps no more than it reads
     // (`TitlePrompt.maxLength` in ArchipelCore). A prompt with a large paste is what makes a
     // UserPromptSubmit big enough to get here.

@@ -62,9 +62,36 @@ final class AgentTests: ArchipelUITestCase {
         }
 
         try sendHook(["hook_event_name": "Stop", "session_id": conversation, "last_assistant_message": "Done."], hook: hook, launch: launch)
-        waitUntil("the window shows the turn has ended") {
-            !self.agentsStatus.contains("working") && !self.agentsStatus.contains("waiting")
-        }
+        waitUntil("the finished turn is unread") { self.agentsStatus == "1 unread" }
+        // Drawn as a dot, which is no image to the accessibility tree.
+        assertExists(mainWindow.descendants(matching: .any)["Finished, unread"].firstMatch, "The sidebar row should show that a result is there.")
+
+        try sendHook(["hook_event_name": "UserPromptSubmit", "session_id": conversation], hook: hook, launch: launch)
+        waitUntil("the next turn has started") { self.agentsStatus.contains("1 agent working") }
+        try sendHook(["hook_event_name": "StopFailure", "session_id": conversation, "last_assistant_message": "API Error"], hook: hook, launch: launch)
+        assertExists(mainWindow.images["Stopped by an error"].firstMatch, "The sidebar row should say that the turn failed.")
+        XCTAssertFalse(agentsStatus.contains("working"), "A failed turn is over.")
+    }
+
+    func testAQuestionAndAnInterruptionReachTheWindow() throws {
+        let repository = try sandbox.makeRepository(named: "fixture")
+        let record = try sandbox.installAgentStub(named: "claude")
+        try launch(with: repository.workspace())
+
+        mainWindow.buttons["Claude Code"].click()
+        waitUntil("the agent was started") { try !AgentLaunch(contentsOf: record).socket.isEmpty }
+        let launch = try AgentLaunch(contentsOf: record)
+        let hook = hookHelper.path
+        try sendHook(["hook_event_name": "UserPromptSubmit", "session_id": "known"], hook: hook, launch: launch)
+        try sendHook([
+            "hook_event_name": "PermissionRequest", "session_id": "known", "tool_name": "AskUserQuestion",
+            "tool_input": ["questions": [["question": "Which database?"]]],
+        ], hook: hook, launch: launch)
+        assertExists(mainWindow.images["Waiting for you"], "A question should not look like a request for approval.")
+        assertExists(mainWindow.staticTexts["Which database?"], "The sidebar row should show the question.")
+
+        try sendHook(["hook_event_name": "Interrupt", "session_id": "known", "source": "user", "reason": "stop"], hook: hook, launch: launch)
+        waitUntil("the stopped turn is over and left no result") { self.agentsStatus == "None working" }
     }
 
     func testAHookForAnUnknownSessionIsIgnored() throws {
