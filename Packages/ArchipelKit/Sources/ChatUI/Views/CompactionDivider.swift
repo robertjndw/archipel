@@ -66,7 +66,7 @@ struct CompactionDivider: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
             .padding(.bottom, 10)
-            .transition(.disclosure)
+            .motionTransition(.disclosure, reduced: .fadeIn)
     }
 
     private var line: some View {

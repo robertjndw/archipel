@@ -11,7 +11,6 @@ struct SymbolPicker: View {
     var includesFillVariants = true
     @State private var query = ""
     @State private var category = SymbolPicker.suggested.id
-    @State private var hovered: String?
 
     private static let suggested = SymbolCatalog.Category(id: "suggested", title: String(localized: "Suggested"), icon: "star")
     private let catalog = SymbolCatalog.shared
@@ -30,7 +29,7 @@ struct SymbolPicker: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 6) {
                         ForEach(results, id: \.self) { candidate in
-                            cell(candidate)
+                            SymbolCell(symbol: candidate, isChosen: candidate == selection, tint: tint) { selection = candidate }
                         }
                     }
                     .padding(.vertical, 2)
@@ -120,33 +119,11 @@ struct SymbolPicker: View {
         .help("Symbol Category")
     }
 
-    private func cell(_ candidate: String) -> some View {
-        let isChosen = candidate == selection
-        return Button {
-            selection = candidate
-        } label: {
-            Image(systemName: candidate)
-                .font(.system(size: 15))
-                .frame(width: 34, height: 34)
-                .foregroundStyle(isChosen ? AnyShapeStyle(.legible(on: tint)) : AnyShapeStyle(.secondary))
-                .background(
-                    isChosen ? AnyShapeStyle(tint.gradient) : hovered == candidate ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
-                    in: .rect(cornerRadius: Chrome.controlRadius, style: .continuous)
-                )
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            if hovering { hovered = candidate } else if hovered == candidate { hovered = nil }
-        }
-        .help(candidate)
-        .accessibilityLabel(candidate.replacingOccurrences(of: ".", with: " "))
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
-    }
-
-    /// Fits the rows there are, up to a little over five, so a short list of suggestions leaves no
-    /// empty space and a long one shows that it scrolls. An empty result keeps room for its message.
+    /// Fits the suggestions, up to a little over five rows, so a short list of them leaves no empty
+    /// space and a long one shows that it scrolls. Anything else gets one height whatever it finds,
+    /// or the sheet around it would change size with every letter typed.
     private func gridHeight(for count: Int) -> CGFloat {
+        guard category == Self.suggested.id, query.isEmpty else { return 220 }
         let rowHeight: CGFloat = 34
         let rows = (count + columns.count - 1) / columns.count
         let content = CGFloat(rows) * rowHeight + CGFloat(max(rows - 1, 0)) * 6 + 4
@@ -155,6 +132,38 @@ struct SymbolPicker: View {
 
     private func scrollToTop(_ proxy: ScrollViewProxy, results: [String]) {
         if let first = results.first { proxy.scrollTo(first, anchor: .top) }
+    }
+}
+
+/// A view of its own for its hover: as state of the picker, each cell the pointer crosses would run
+/// the search again.
+private struct SymbolCell: View {
+    let symbol: String
+    let isChosen: Bool
+    let tint: Color
+    let choose: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
+        Button(action: choose) {
+            Image(systemName: symbol)
+                .font(.system(size: 15))
+                .frame(width: 34, height: 34)
+                .foregroundStyle(isChosen ? AnyShapeStyle(.legible(on: tint)) : AnyShapeStyle(.secondary))
+                .background {
+                    shape.fill(.quaternary).opacity(isHovered && !isChosen ? 1 : 0)
+                    shape.fill(tint.gradient).opacity(isChosen ? 1 : 0)
+                }
+                .motion(Motion.hover, value: isHovered)
+                .motion(Motion.hover, value: isChosen)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(symbol)
+        .accessibilityLabel(symbol.replacingOccurrences(of: ".", with: " "))
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 }
 

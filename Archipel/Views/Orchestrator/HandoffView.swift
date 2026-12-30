@@ -166,7 +166,7 @@ struct CheckResultRow: View {
                     .padding(.leading, 24)
                     .padding(.top, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
                 }
             }
         } else {

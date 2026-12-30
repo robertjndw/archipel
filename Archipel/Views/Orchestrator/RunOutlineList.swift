@@ -65,7 +65,7 @@ struct RunOutlineList: View, Equatable {
                 Section {
                     RunPlanPlaceholder(isDrafting: placeholder == .drafting)
                         .selectionDisabled()
-                        .transition(.opacity)
+                        .transition(reduceMotion ? .fadeIn : .opacity)
                 } header: {
                     Text("Plan")
                 }
@@ -76,6 +76,9 @@ struct RunOutlineList: View, Equatable {
         .scrollContentBackground(.hidden)
         .animation(reduceMotion ? nil : Motion.disclosure, value: outline.allRows.map(\.id))
         .animation(reduceMotion ? nil : Motion.page, value: placeholder)
+        // Neither the problems nor the Add Task rows are part of the ids above, and both push the tasks.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: isEditing)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: planProblems)
         .contextMenu(forSelectionType: RunItemID.self) { items in
             contextMenu(for: items)
         } primaryAction: { items in
@@ -109,7 +112,7 @@ struct RunOutlineList: View, Equatable {
         ForEach(tasks) { row in
             taskRow(row)
                 .tag(row.id)
-                .transition(.opacity)
+                .transition(reduceMotion ? .fadeIn : .opacity)
         }
         .onMove(perform: mover(for: section.id, visible: tasks, enabled: isEditing && isMilestone))
         ForEach(others) { row in

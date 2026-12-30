@@ -23,6 +23,7 @@ struct ChatStartingView: View {
 
     var body: some View {
         content
+            .motion(Motion.crossfade, value: isInstalling)
             // Once for the whole start: the view stays while the steps change.
             .task {
                 do {
@@ -49,16 +50,27 @@ struct ChatStartingView: View {
                 InstallProgress(fraction: fraction, cancel: cancel)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .preparing, .connecting:
-            progress("Starting…")
-        case .restoringHistory:
-            progress("Restoring conversation…")
-        case .signingIn:
-            progress("Signing in…")
+            .motionTransition(.opacity, reduced: .crossfade)
+        // One branch for all of them, so the words change in place and Cancel fades in.
+        case .preparing, .connecting, .restoringHistory, .signingIn:
+            progress
+                .motionTransition(.opacity, reduced: .crossfade)
         }
     }
 
-    private func progress(_ label: LocalizedStringKey) -> some View {
+    private var isInstalling: Bool {
+        if case .installing = step { true } else { false }
+    }
+
+    private var label: LocalizedStringKey {
+        switch step {
+        case .preparing, .connecting, .installing: "Starting…"
+        case .restoringHistory: "Restoring conversation…"
+        case .signingIn: "Signing in…"
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 16) {
             VStack(spacing: 10) {
                 OrbitIndicator()
@@ -66,10 +78,12 @@ struct ChatStartingView: View {
                 Text(label)
                     .zoomedFont(.callout)
                     .foregroundStyle(.secondary)
+                    .contentTransition(reduceMotion ? .identity : .interpolate)
             }
             .accessibilityElement(children: .combine)
             cancelButton
         }
+        .motion(Motion.change, value: step)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -118,6 +132,7 @@ private struct InstallProgress: View {
     @ViewBuilder private var bar: some View {
         if let fraction {
             ProgressView(value: min(max(fraction, 0), 1))
+                .motion(Motion.change, value: fraction)
         } else {
             ProgressView()
                 .progressViewStyle(.linear)

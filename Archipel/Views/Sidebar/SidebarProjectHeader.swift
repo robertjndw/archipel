@@ -89,7 +89,7 @@ struct SidebarProjectHeader: View {
         .onDisappear { watchForPress(false) }
         // Gone at once on a press: a fade would still be in the picture a drag takes.
         .animation(reduceMotion || isPressed ? nil : Motion.hover, value: showsHoverControls)
-        .animation(reduceMotion ? nil : .smooth, value: summary)
+        .animation(reduceMotion ? nil : Motion.status, value: summary)
         .contextMenu { menu }
         // The menu is built before it opens, so the remote has to be known by then. Projects
         // already read are skipped, so calling this from every header is cheap.
@@ -228,7 +228,7 @@ struct SidebarProjectHeader: View {
                     .font(.caption)
                     .monospacedDigit()
                     .contentTransition(.numericText(value: Double(project.worktrees.count)))
-                    .animation(reduceMotion ? nil : Motion.disclosure, value: project.worktrees.count)
+                    .animation(reduceMotion ? nil : Motion.change, value: project.worktrees.count)
                     .foregroundStyle(.tertiary)
                     .accessibilityLabel("\(project.worktrees.count) worktrees")
             }

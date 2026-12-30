@@ -105,11 +105,7 @@ struct RunSummaryView: View {
         .onAppear {
             guard !isShown else { return }
             Self.arrived.insert(run.id)
-            if reduceMotion {
-                isShown = true
-            } else {
-                withAnimation(Motion.page.delay(0.05)) { isShown = true }
-            }
+            withAnimation(reduceMotion ? Motion.crossfade : Motion.page.delay(0.05)) { isShown = true }
         }
     }
 

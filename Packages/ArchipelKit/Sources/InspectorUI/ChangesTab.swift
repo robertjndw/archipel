@@ -8,10 +8,10 @@ struct ChangeID: Hashable {
     var staged: Bool
 }
 
-/// Whether the Changes list should animate from one set of rows to the next. Staging or unstaging
-/// a file or two should fold the row out of one section and into the other, but a branch switch
-/// or an agent rewriting half the tree can change thousands of rows at once, and animating those
-/// in a List costs far more than it shows.
+/// Whether a list, the Changes list to begin with, should animate from one set of rows to the next.
+/// Staging or unstaging a file or two should fold the row out of one section and into the other, but
+/// a branch switch or an agent rewriting half the tree can change thousands of rows at once, and
+/// animating those in a List costs far more than it shows.
 enum ChangeListMotion {
     /// Above this many rows, before or after, the list changes without animation.
     static let maxRows = 200
@@ -19,9 +19,9 @@ enum ChangeListMotion {
     static let maxChangedRows = 10
 
     /// `old` is nil before the list has shown anything, which never animates.
-    static func animates(from old: [ChangeID]?, to new: [ChangeID]) -> Bool {
+    static func animates<ID: Hashable>(from old: [ID]?, to new: [ID], maxChanged: Int = maxChangedRows) -> Bool {
         guard let old, old.count <= maxRows, new.count <= maxRows else { return false }
-        return Set(old).symmetricDifference(new).count <= maxChangedRows
+        return Set(old).symmetricDifference(new).count <= maxChanged
     }
 
     static func listing(of status: GitStatus) -> [ChangeID] {
@@ -889,11 +889,11 @@ struct ChangesTab: View {
             }
             if model.phase == .ready, let operation = model.status.unfinishedOperation {
                 UnfinishedOperationLine(operation: operation)
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
             }
             if let message = bannerMessage {
                 ErrorBanner(message: message, dismiss: model.actionError == nil ? nil : { model.actionError = nil })
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
             }
             content
                 .frame(maxHeight: .infinity)
@@ -905,9 +905,12 @@ struct ChangesTab: View {
                 )
             }
         }
-        // The banner pushes the list down, so its arrival only animates without Reduce Motion.
+        // The banner pushes the list down, so with Reduce Motion the list jumps and only the banner fades.
         .animation(reduceMotion ? nil : Motion.disclosure, value: bannerMessage != nil)
         .animation(reduceMotion ? nil : Motion.disclosure, value: model.status.unfinishedOperation)
+        // Lines of the commit area, animated here so that the list above it moves along.
+        .motion(Motion.disclosure, value: model.state.missingPullRequestProblem != nil)
+        .motion(Motion.disclosure, value: CommitArea.transferLine(of: model) != nil)
         .refreshing(every: .seconds(3)) { await model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
             if RemoteFiles.isAbout(change, model.root) { refresh() }
@@ -1007,7 +1010,7 @@ struct ChangesTab: View {
                 description: Text("Archipel tries again every few seconds while this tab is open.")
             )
         case .loading:
-            OrbitIndicator()
+            LateOrbitIndicator()
         case .notRepository where model.state.isBare:
             ContentUnavailableView(
                 "No Files Checked Out",
@@ -1027,13 +1030,23 @@ struct ChangesTab: View {
                         .accessibilityIdentifier("changes.createRepository")
                 }
             }
-        case .ready where model.status.staged.isEmpty && model.status.unstaged.isEmpty:
+        case .ready:
+            // The stack arrives with the first status, so that one shows at once. Only a list that
+            // empties or fills while it is on screen fades.
+            ZStack { changes }
+        }
+    }
+
+    @ViewBuilder
+    private var changes: some View {
+        if model.status.staged.isEmpty && model.status.unstaged.isEmpty {
             ContentUnavailableView(
                 "No Changes",
                 systemImage: "checkmark.circle",
                 description: Text(model.status.unfinishedOperation?.cleanTreeNote ?? "The working tree is clean.")
             )
-        case .ready:
+            .transition(.crossfade)
+        } else {
             let listing = ChangeListMotion.listing(of: model.status)
             List(selection: $model.selection) {
                 if !model.status.staged.isEmpty {
@@ -1072,6 +1085,7 @@ struct ChangesTab: View {
                 guard selection.count == 1, let only = selection.first else { return }
                 actions.openDiff(only.path, only.staged, true)
             }
+            .transition(.crossfade)
         }
     }
 

@@ -2,6 +2,7 @@ import AgentKit
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The agents in a list on the left, grouped into on and off, and the selected one's settings on
 /// the right. Wider than the other panes, since it is two columns.
@@ -79,6 +80,7 @@ private struct AgentList: View {
                         Spacer()
                         Text(group.agents.count, format: .number)
                             .monospacedDigit()
+                            .contentTransition(.numericText(value: Double(group.agents.count)))
                     }
                     // A sidebar list lays its headers out wider than its rows, by the selection's
                     // inset. Taking that back ends the count where the rows' dots end.
@@ -87,6 +89,7 @@ private struct AgentList: View {
                 }
             }
         }
+        .motion(Motion.disclosure, value: enabledIDs)
         .listStyle(.sidebar)
         // One surface for the whole window: the list sits on the pane's background, not its own.
         .scrollContentBackground(.hidden)
@@ -98,6 +101,10 @@ private struct AgentList: View {
         .onMoveCommand(perform: move)
         // A click selects through the table, which can't take focus, so the keys follow it here.
         .onChange(of: selection) { isFocused = true }
+    }
+
+    private var enabledIDs: [String] {
+        model.agentRegistry.adapters.map(\.id).filter { model.settings.isEnabled($0) }
     }
 
     /// Only the groups that have agents, in the order the list shows them.

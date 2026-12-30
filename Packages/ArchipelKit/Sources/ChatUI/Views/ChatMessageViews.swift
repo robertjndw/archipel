@@ -96,6 +96,8 @@ struct AgentMessageView: View {
         Button(action: copy) {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                // The fade below has nothing to animate while the pointer stays on the button.
+                .motion(Motion.status, value: copied)
                 .zoomedFrame(width: Self.copyButtonSize, height: Self.copyButtonSize)
                 .contentShape(.rect)
         }
@@ -180,7 +182,7 @@ struct ThoughtRow: View {
                     .chatDetailIndent()
                     .padding(.top, 2)
                     .padding(.bottom, 10)
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
             }
         }
     }

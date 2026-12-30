@@ -4,6 +4,7 @@ import ArchipelCore
 import ChatUI
 import RemoteKit
 import SwiftUI
+import UISupport
 
 /// Whether a new session of the agent opens in a terminal or as a chat, and the program the chat
 /// runs on. Only for agents that can run as a chat.
@@ -161,7 +162,12 @@ private struct ChatAdapterRow: View {
                 Text("Chat support")
             }
             if let line = line(status) {
+                let percent = downloadPercent(status)
                 Text(line)
+                    .contentTransition(.numericText(value: Double(percent ?? 0)))
+                    // Only the number rolls. The lines before and after a download are other words.
+                    .transaction(value: percent == nil) { $0.animation = nil }
+                    .motion(Motion.change, value: percent)
             }
             if status.installed?.isUnverifiedDownload == true {
                 Text("Not verified: the download came without a checksum.")
@@ -189,6 +195,12 @@ private struct ChatAdapterRow: View {
     /// Settings connects to no machine by itself.
     private var isReachable: Bool {
         machine.map { model.remoteMachines.connections[$0.id]?.system != nil } ?? true
+    }
+
+    /// Whole percent, as the line shows it: the fraction itself changes many times a second.
+    private func downloadPercent(_ status: ChatAdapterStatus) -> Int? {
+        guard case .downloading(let fraction) = status.progress else { return nil }
+        return Int((fraction * 100).rounded())
     }
 
     private func line(_ status: ChatAdapterStatus) -> String? {

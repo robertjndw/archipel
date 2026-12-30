@@ -130,6 +130,8 @@ struct RunGoalView: View {
                     .background {
                         Circle()
                             .fill(isEmpty || !canStart ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.tint))
+                            // On the fill only, as the chat's button.
+                            .motion(Motion.hover, value: isEmpty || !canStart)
                     }
                     .contentShape(.circle)
             }
@@ -205,6 +207,9 @@ struct RunGoalView: View {
     private func submit() {
         let text = viewState.goalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, model.canStartOrchestrator(on: engine.run.workspaceRoot?.machineID) else { return }
+        // The field stays for a moment while it fades out, and the planner's composer only takes the
+        // keyboard when nobody has it.
+        fieldFocused = false
         engine.submitGoal(text)
     }
 }

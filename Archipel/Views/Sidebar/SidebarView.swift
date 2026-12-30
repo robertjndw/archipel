@@ -33,7 +33,7 @@ struct SidebarView: View {
             }
         }
         .environment(\.sidebarDensity, model.settings.sidebarDensity)
-        .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: model.settings.sidebarDensity)
         .background { SidebarPeekKeyMonitor(peek: peek, model: window, revealer: revealer) }
         .background { MachinePresenceTracker(presence: window.machinePresence, store: model.remoteMachines) }
         .environment(peek)
@@ -120,7 +120,7 @@ struct SidebarView: View {
         .sidebarDropTarget()
         // Here as well as on the sidebar: each page of the pager is a hosting view of its own,
         // which animations from outside do not reach.
-        .animation(reduceMotion ? nil : .snappy, value: model.settings.sidebarDensity)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: model.settings.sidebarDensity)
         // For Collapse and Expand All Projects, whose withAnimation stays in the header's hosting
         // view. The collapsed set rather than every flag in order, so a reorder or a new project,
         // which comes in expanded, is not animated by it.
@@ -129,7 +129,16 @@ struct SidebarView: View {
         // archive, and the modifier below on the worktrees, so that a project that comes, goes or
         // moves is not animated by either.
         .animation(reduceMotion ? nil : Motion.archive, value: archivedWorktrees(of: island))
-        .modifier(WorktreeListMotion(listing: WorktreeListing(island?.projects ?? []), isHeld: reorder.lifted != nil))
+        // Rows make room for a new worktree and close up behind a removed one.
+        .modifier(ListMotion(animation: Motion.archive, value: WorktreeListing(island?.projects ?? []), isHeld: reorder.lifted != nil) {
+            $1.isSameProjectsWithOtherWorktrees(than: $0)
+        })
+        .modifier(ListMotion(animation: Motion.archive, value: suggestingProjects(of: island), isHeld: reorder.lifted != nil) {
+            $1.isChange(from: $0)
+        })
+        .modifier(ListMotion(animation: Motion.disclosure, value: SessionLines(island?.projects ?? []), isHeld: reorder.lifted != nil) {
+            $1.isChange(from: $0)
+        })
         .accessibilityIdentifier("sidebar")
         .onDeleteCommand(perform: removeSelection)
         .overlay {
@@ -194,6 +203,11 @@ struct SidebarView: View {
                     Text("Sessions that wait for an answer or have a result you have not read show up here, from every island.")
                 }
                 .accessibilityIdentifier("sidebar.needsMe.empty")
+                // Waits for the last row to be nearly gone, or it is drawn over it. With Reduce Motion
+                // the row goes at once.
+                .transition(reduceMotion ? .crossfade : .asymmetric(
+                    insertion: .opacity.animation(Motion.crossfade.delay(0.2)), removal: .opacity.animation(Motion.hover)
+                ))
             }
         }
         .listContextMenu(window: window, islandEditor: $islandEditor)
@@ -285,6 +299,13 @@ struct SidebarView: View {
         Set((island?.projects ?? []).lazy.flatMap(\.archivedWorktrees).map(\.id))
     }
 
+    private func suggestingProjects(of island: Island?) -> SuggestingProjects {
+        // Left out until git has been asked, which is shortly after launch: the list should not move by
+        // itself then.
+        let known = (island?.projects ?? []).filter { model.gitWorktrees[$0.id] != nil }
+        return SuggestingProjects(hasSuggestions: Dictionary(known.map { ($0.id, !model.suggestedWorktrees(for: $0).isEmpty) }) { first, _ in first })
+    }
+
     private func expansion(of project: Project) -> Binding<Bool> {
         Binding(
             // A project folds to its header for as long as it is dragged, so that what moves and
@@ -295,26 +316,60 @@ struct SidebarView: View {
     }
 }
 
-/// Rows make room for a new worktree and close up behind a removed one.
-private struct WorktreeListMotion: ViewModifier {
-    let listing: WorktreeListing
+/// Which projects have the row about more worktrees on disk.
+private struct SuggestingProjects: Equatable {
+    let hasSuggestions: [Project.ID: Bool]
+
+    func isChange(from old: Self) -> Bool {
+        old.hasSuggestions.keys == hasSuggestions.keys && old != self
+    }
+}
+
+/// The session lines inside each worktree's row. Sets, so that moving a tab does not animate the list.
+private struct SessionLines: Equatable {
+    private let lines: [Worktree.ID: Set<UUID>]
+
+    init(_ projects: [Project]) {
+        // One session has no line of its own, see `SessionRowContent.rows`.
+        lines = Dictionary(projects.flatMap(\.worktrees).map { worktree -> (Worktree.ID, Set<UUID>) in
+            let ids = worktree.attentionIDs
+            return (worktree.id, ids.count > 1 ? Set(ids) : [])
+        }) { first, _ in first }
+    }
+
+    /// False when the worktrees changed too: those bring their lines along.
+    func isChange(from old: Self) -> Bool {
+        old.lines.keys == lines.keys && old != self
+    }
+}
+
+/// Animates the list for one kind of change to its rows. On the list, because the rows below the one
+/// that changes belong to its table, which an animation inside a row does not reach.
+private struct ListMotion<Value: Equatable>: ViewModifier {
+    let animation: Animation
+    let value: Value
     /// While a project is dragged the list belongs to the drag, which measures its rows.
     let isHeld: Bool
+    /// Whether going from the first value to the second is such a change. Not asked before the list
+    /// has shown anything.
+    let animates: (Value, Value) -> Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = Shown()
 
     /// A reference, so that noting what is on screen does not draw the list a second time.
     private final class Shown {
-        var listing: WorktreeListing?
+        var value: Value?
     }
 
     func body(content: Content) -> some View {
         content
-            .animation(
-                !reduceMotion && !isHeld && listing.isSameProjectsWithOtherWorktrees(than: shown.listing) ? Motion.archive : nil,
-                value: listing
-            )
-            .onChange(of: listing, initial: true) { _, listing in shown.listing = listing }
+            .animation(moves ? animation : nil, value: value)
+            .onChange(of: value, initial: true) { _, value in shown.value = value }
+    }
+
+    private var moves: Bool {
+        guard !reduceMotion, !isHeld, let old = shown.value else { return false }
+        return animates(old, value)
     }
 }
 

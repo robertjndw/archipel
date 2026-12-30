@@ -512,6 +512,7 @@ struct ContextUsageRing: View {
 
     private var ring: some View {
         ProgressRing(fraction: fraction)
+            .motion(Motion.change, value: fraction)
             .zoomedFrame(width: 14, height: 14)
             .zoomedFrame(width: 20, height: 20)
             .contentShape(.rect)
@@ -547,12 +548,16 @@ private struct UsageDetails: View {
                     .foregroundStyle(.secondary)
                 Text(verbatim: context)
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .motion(Motion.change, value: context)
             }
             GridRow {
                 Text("Cost")
                     .foregroundStyle(.secondary)
                 Text(verbatim: cost)
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .motion(Motion.change, value: cost)
                     .accessibilityIdentifier("chat.usage.cost")
             }
         }

@@ -119,6 +119,26 @@ struct RemoveWorktreesSheet: View {
         return warnings
     }
 
+    private var shownWarnings: [String] { confirmed?.warnings ?? warnings }
+
+    /// As in the single sheet, which lines the form has.
+    private struct Lines: Equatable {
+        var deletesFolders: Bool
+        var losesChanges: Bool
+        /// By worktree, whether its row has a second line.
+        var detailed: [Bool]
+        var hasUnfinished: Bool
+        var warnings: [String]
+        var notes: [String]?
+    }
+
+    private var lines: Lines {
+        Lines(
+            deletesFolders: deleteFolders, losesChanges: withLostChanges > 0, detailed: worktrees.map { !details(of: $0).isEmpty },
+            hasUnfinished: unfinishedFooter != nil, warnings: shownWarnings, notes: notes
+        )
+    }
+
     var body: some View {
         Form {
             if let notes {
@@ -130,10 +150,9 @@ struct RemoveWorktreesSheet: View {
             } else {
                 list
                 options
-                let warnings = confirmed?.warnings ?? warnings
-                if !warnings.isEmpty {
+                if !shownWarnings.isEmpty {
                     Section {
-                        ForEach(warnings, id: \.self) { warning in
+                        ForEach(shownWarnings, id: \.self) { warning in
                             Label(warning, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                         }
@@ -141,6 +160,9 @@ struct RemoveWorktreesSheet: View {
                 }
             }
         }
+        // As in the single sheet, looked up as it opens.
+        .transaction(value: work.isEmpty) { $0.animation = nil }
+        .motion(Motion.disclosure, value: lines)
         .formStyle(.grouped)
         .sheetTitle(Text(title))
         .frame(width: SheetLayout.width)
@@ -222,6 +244,7 @@ struct RemoveWorktreesSheet: View {
         }
         // Dimmed rather than hidden, so a row unchecked by mistake is easy to find again.
         .opacity(included.contains(worktree.id) ? 1 : 0.5)
+        .motion(Motion.hover, value: included.contains(worktree.id))
     }
 
     /// The project, when the worktrees come from several, and what removing the worktree would lose.

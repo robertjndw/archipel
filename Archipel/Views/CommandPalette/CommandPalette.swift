@@ -43,7 +43,7 @@ struct CommandPalette: View {
     private var transition: AnyTransition {
         .asymmetric(
             insertion: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
-            removal: .opacity
+            removal: .opacity.animation(Motion.panelExit)
         )
     }
 }
@@ -120,7 +120,7 @@ private struct PalettePanel: View {
                         .padding(.vertical, 12)
                 }
                 .padding(.horizontal, rowInset)
-                .transition(.opacity)
+                .transition(reduceMotion ? .fadeIn : .opacity)
             }
             footer
         }
@@ -202,6 +202,9 @@ private struct PalettePanel: View {
                         ForEach(Array(palette.rows.enumerated()), id: \.element.id) { index, row in
                             PaletteRowView(row: row, isSelected: index == palette.selection, cornerRadius: Chrome.panelRadius - rowInset)
                                 .frame(height: rowHeight)
+                                // Text on glass: a row that only faded would show through the one
+                                // that moves up over it.
+                                .transition(.disclosure)
                                 .opacity(opacity(of: row))
                                 .help(row.help ?? "")
                                 .contentShape(.rect)
@@ -222,7 +225,9 @@ private struct PalettePanel: View {
                     .padding(.horizontal, rowInset)
                     // Only the panel height animates when the result count changes. Every keystroke
                     // brings different rows, so animating them makes rows cross each other, and the
-                    // removed ones fade out below the panel as it shrinks.
+                    // removed ones fade out below the panel as it shrinks. A deletion in History, or
+                    // its undo, changes a single row and is the exception.
+                    .motion(Motion.disclosure, value: palette.historyRowMoves)
                     .transaction { $0.animation = nil }
                 }
                 // No scroll bar, like Spotlight: the system's knob is near black in light mode and
@@ -409,6 +414,17 @@ private struct HistoryFooterLine: View {
     @Environment(CommandPaletteModel.self) private var palette
     let footer: CommandPaletteModel.HistoryFooter
 
+    /// Which kind of line it is. The keys change with the selected row, and that should not fade.
+    private var kind: Int {
+        switch footer {
+        case .hint: 0
+        case .deleted: 1
+        case .deletionFailed: 2
+        case .loadFailed: 3
+        case .needsAdapter: 4
+        }
+    }
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             switch footer {
@@ -455,6 +471,8 @@ private struct HistoryFooterLine: View {
                 }
             }
         }
+        // The rows follow the deletion a moment after this line, so it can't count on their animation.
+        .motion(Motion.crossfade, value: kind)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("palette.history.footer")
         .onChange(of: footer) { _, footer in

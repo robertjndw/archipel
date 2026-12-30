@@ -27,7 +27,7 @@ struct TabDropTarget: ViewModifier {
                         .fill(.tint.opacity(0.12))
                         .strokeBorder(.tint, lineWidth: 1.5)
                         .allowsHitTesting(false)
-                        .transition(.opacity)
+                        .transition(reduceMotion ? .crossfade : .opacity)
                 }
             }
             .animation(reduceMotion ? nil : Motion.hover, value: isTargeted)

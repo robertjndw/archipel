@@ -154,6 +154,11 @@ final class WindowModel {
     /// Pane frames in window coordinates with a top-left origin, reported by the pane views. Not
     /// observed: it changes on every layout pass.
     @ObservationIgnored var paneFrames: [Pane.ID: CGRect] = [:]
+    /// The width each pane's content keeps while a column beside the panes slides; see `holdPanes`.
+    private(set) var heldPaneWidths: [Pane.ID: CGFloat] = [:]
+    /// The columns that are sliding, each with the number of its latest slide.
+    @ObservationIgnored private var columnSlides: [LayoutColumn: Int] = [:]
+    @ObservationIgnored private var slideCount = 0
     /// The frame of the `WorktreeTraceView` shown in place of the panes, in the same coordinates as
     /// `paneFrames`. `WorktreeFlight` uses it as its destination.
     @ObservationIgnored var contentCardFrame: CGRect?
@@ -401,6 +406,39 @@ final class WindowModel {
             // A closed window is gone, and only the scene can make a new one for this place.
             app.openWindowScene?(id)
         }
+    }
+
+    // MARK: Columns
+
+    enum LayoutColumn { case sidebar, inspector }
+
+    /// Keeps the content of every pane at one width while `column` slides. Returns the slide's number,
+    /// for `releasePanes`. Laying a chat and a terminal out again on every frame dropped more than half
+    /// of the frames, and programs in the terminal got a resize for each.
+    ///
+    /// `change` is the width all panes gain or lose together. Growing panes keep the width they have,
+    /// shrinking ones take their final width right away, so content is never cut off.
+    func holdPanes(for column: LayoutColumn, changingBy change: CGFloat) -> Int {
+        slideCount += 1
+        // Reversed mid-slide: the content already has the smaller width.
+        if columnSlides.updateValue(slideCount, forKey: column) == nil {
+            let total = paneFrames.values.map(\.width).reduce(0, +)
+            if total > 0 {
+                heldPaneWidths = paneFrames.reduce(into: [:]) { held, pane in
+                    let width = heldPaneWidths[pane.key] ?? pane.value.width
+                    let share = pane.value.width / total
+                    held[pane.key] = max(1, (width + min(0, change) * share).rounded(.down))
+                }
+            }
+        }
+        return slideCount
+    }
+
+    /// Lets the content fill its pane again, unless a later slide of `column` is still running.
+    func releasePanes(for column: LayoutColumn, slide: Int) {
+        guard columnSlides[column] == slide else { return }
+        columnSlides[column] = nil
+        if columnSlides.isEmpty { heldPaneWidths = [:] }
     }
 
     // MARK: Open elsewhere

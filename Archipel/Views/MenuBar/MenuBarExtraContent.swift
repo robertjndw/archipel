@@ -153,34 +153,20 @@ struct MenuBarExtraLabel: View {
 /// so it is looked up in the app's status bar window.
 @MainActor
 enum StatusItemBreathing {
-    private static let key = "archipel.breathing"
-
     static func update(isWorking: Bool) async {
         // The button may not exist yet when the label first appears.
         for _ in 0..<10 {
             if let layer = button()?.layer {
-                apply(isWorking, to: layer)
+                if isWorking {
+                    BreathingFade.start(on: layer)
+                } else {
+                    BreathingFade.stop(on: layer, settles: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+                }
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
             if Task.isCancelled { return }
         }
-    }
-
-    private static func apply(_ isWorking: Bool, to layer: CALayer) {
-        guard isWorking else {
-            layer.removeAnimation(forKey: key)
-            return
-        }
-        guard layer.animation(forKey: key) == nil else { return }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1.0
-        fade.toValue = 0.45
-        fade.duration = 1.4
-        fade.autoreverses = true
-        fade.repeatCount = .infinity
-        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        layer.add(fade, forKey: key)
     }
 
     private static func button() -> NSView? {

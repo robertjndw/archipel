@@ -20,6 +20,9 @@ struct PullRequestTab: View {
     @State private var showsSettled = false
     /// Threads showing their checkmark before they are removed.
     @State private var resolving: Set<String> = []
+    /// Threads showing their replies.
+    @State private var expandedThreads: Set<String> = []
+    @State private var shownRows = ShownRows()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -78,6 +81,10 @@ struct PullRequestTab: View {
             state: pullRequest.state, step: step, menu: sendMenu, canArchive: pullRequestActions?.archive != nil,
             canRemove: pullRequestActions?.remove != nil
         )
+        let rowIDs = listedRows(overview)
+        // The previous rows are still in `shownRows` while this body runs.
+        let rowMotion = !reduceMotion && ChangeListMotion.animates(from: shownRows.ids, to: rowIDs, maxChanged: Self.maxAnimatedRows)
+            ? Motion.disclosure : nil
         VStack(spacing: 0) {
             InspectorHeader(refresh: refresh) {
                 PullRequestReference(pullRequest: pullRequest)
@@ -102,7 +109,7 @@ struct PullRequestTab: View {
                         Task { await refreshPullRequest(.zero) }
                     }
                     .accessibilityIdentifier("pullRequest.problem")
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
                 }
             }
             .padding(.horizontal, 14)
@@ -116,11 +123,15 @@ struct PullRequestTab: View {
             .listStyle(.sidebar)
             .compactRows()
             .scrollEdgeFade()
-            .animation(reduceMotion ? nil : Motion.disclosure, value: threads.threads?.map(\.id))
-            .animation(reduceMotion ? nil : Motion.disclosure, value: rows(overview).map(\.rowID))
-            .animation(reduceMotion ? nil : Motion.disclosure, value: conflicts.files)
-            .animation(reduceMotion ? nil : Motion.disclosure, value: pullRequest.hasConflicts)
-            .animation(reduceMotion ? nil : Motion.disclosure, value: threads.outdatedCount)
+            .animation(rowMotion, value: threads.threads?.map(\.id))
+            .animation(rowMotion, value: rows(overview).map(\.rowID))
+            .animation(rowMotion, value: conflicts.files)
+            .animation(rowMotion, value: pullRequest.hasConflicts)
+            .animation(rowMotion, value: threads.outdatedCount)
+            // On the list, not in the row: the rows below only follow when the list itself animates.
+            // A mouse click can skip the button's withAnimation.
+            .motion(Motion.disclosure, value: expandedThreads)
+            .onChange(of: rowIDs, initial: true) { _, ids in shownRows.ids = ids }
             switch bottomBar {
             case .nextStep(let step, let sendMenu):
                 PullRequestActionBar(
@@ -180,6 +191,17 @@ struct PullRequestTab: View {
 
     private func rows(_ overview: PullRequestOverview) -> [CICheck] {
         overview.needingAttention + (showsSettled ? overview.settled : [])
+    }
+
+    /// More than in the Changes tab, so that a usual set of finished checks still unfolds.
+    private static let maxAnimatedRows = 30
+
+    /// Every row whose number can grow large, for `ChangeListMotion`.
+    private func listedRows(_ overview: PullRequestOverview) -> [RowID] {
+        var ids = rows(overview).map { RowID.check($0.rowID) }
+        if pullRequest.hasConflicts { ids += (conflicts.files ?? []).map(RowID.conflict) }
+        ids += (threads.threads ?? []).map { RowID.thread($0.id) }
+        return ids
     }
 
     @ViewBuilder
@@ -273,7 +295,8 @@ struct PullRequestTab: View {
                 ForEach(ListedThread.list(listed)) { row in
                     HStack {
                         ThreadRow(
-                            thread: row.thread, isResolving: resolving.contains(row.id), sendMenu: sendMenu, isSending: isSending,
+                            thread: row.thread, isResolving: resolving.contains(row.id), isExpanded: showsReplies(of: row.id),
+                            sendMenu: sendMenu, isSending: isSending,
                             jump: { jump(to: row.thread) }, resolve: { resolve(row.thread) },
                             send: { target in pullRequestActions?.send([], [row.thread], target) }
                         )
@@ -312,6 +335,12 @@ struct PullRequestTab: View {
                 // As in the Changes tab, so the header button ends where an overlay scroller can't cover it.
                 .padding(.trailing, 18)
             }
+        }
+    }
+
+    private func showsReplies(of id: String) -> Binding<Bool> {
+        Binding { expandedThreads.contains(id) } set: { isExpanded in
+            if isExpanded { expandedThreads.insert(id) } else { expandedThreads.remove(id) }
         }
     }
 
@@ -381,6 +410,15 @@ struct PullRequestTab: View {
             if let problem { actions.reportProblem(problem) }
         }
     }
+}
+
+private enum RowID: Hashable {
+    case check(String), conflict(String), thread(String)
+}
+
+/// The rows the list last showed; a reference for the same reason as in the Changes tab.
+private final class ShownRows {
+    var ids: [RowID]?
 }
 
 /// Same place and size as `PullRequestActionBar`, but not prominent, since archiving is optional.

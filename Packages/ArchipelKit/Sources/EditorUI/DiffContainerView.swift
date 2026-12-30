@@ -245,6 +245,7 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
         let height = layoutState.metrics.lineHeight
         scroll(toY: max(0, CGFloat(item) * height - (clip.bounds.height / 3).rounded()))
         select(row: row, isOld: isOld, columns: nil)
+        pane(showingOld: isOld)?.markLanding(on: row)
     }
 
     /// The item showing the row, after opening the fold it may be in.

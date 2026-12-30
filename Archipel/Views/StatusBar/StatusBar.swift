@@ -57,10 +57,10 @@ private struct StatusBarItemMotion: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
+        // The whole summary, since reading a finished session changes nothing but its unread count.
         let agents = model.workspaceAttention
         content
-            .animation(reduceMotion ? nil : Motion.disclosure, value: agents.working)
-            .animation(reduceMotion ? nil : Motion.disclosure, value: agents.needsAttention)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: agents)
             .animation(reduceMotion ? nil : Motion.disclosure, value: model.resources.alerts.count)
     }
 }
@@ -85,7 +85,7 @@ struct StatusBarStrip<Item: View>: View {
         HStack(spacing: 12) {
             HStack(spacing: 14) {
                 ForEach(slots.filter(\.isLeading)) { entry in
-                    item(entry).transition(Self.transition)
+                    item(entry).motionTransition(Self.transition, reduced: .fadeIn)
                 }
             }
             // The first to give way, cut off at its end.
@@ -97,7 +97,7 @@ struct StatusBarStrip<Item: View>: View {
                 item(entry)
                     // Room rather than a hairline between the agents and the machine's items.
                     .padding(.trailing, entry == .agents ? 6 : 0)
-                    .transition(Self.transition)
+                    .motionTransition(Self.transition, reduced: .fadeIn)
             }
         }
         .font(StatusBarMetrics.font)
@@ -173,7 +173,7 @@ struct UsageItem: View {
                         Text("\(Int(percent.rounded()))%")
                             .foregroundStyle(UsageColor.style(for: percent, calm: .secondary))
                             .contentTransition(.numericText(value: percent.rounded()))
-                            .animation(reduceMotion ? nil : Motion.disclosure, value: Int(percent.rounded()))
+                            .animation(reduceMotion ? nil : Motion.change, value: Int(percent.rounded()))
                     }
                 }
             case .bars:
@@ -246,7 +246,8 @@ struct UsageBar: View {
                 }
             }
             .frame(height: height)
-            .animation(reduceMotion ? nil : .smooth, value: filled)
+            // The curve of the percentage beside it, so both parts of the reading arrive together.
+            .animation(reduceMotion ? nil : Motion.change, value: filled)
     }
 }
 
@@ -312,6 +313,7 @@ private struct ProviderDetails: View {
     let now: Date
     let fill: AppSettings.UsageBarFill
     @State private var refreshes = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let subscription = UsageSubscription(reading.provider, in: model.agentRegistry)
@@ -326,7 +328,7 @@ private struct ProviderDetails: View {
                     .foregroundStyle(.secondary)
                 if let adapter = subscription.adapter, let refresh = subscription.refresh {
                     Button("Refresh", systemImage: "arrow.clockwise") {
-                        refreshes += 1
+                        if !reduceMotion { refreshes += 1 }
                         model.refreshUsage(of: adapter)
                     }
                     .labelStyle(.iconOnly)
@@ -352,16 +354,18 @@ private struct WindowDetails: View {
 
     var body: some View {
         let percent = window.usedPercent(at: now)
+        // The digits roll toward the number on screen, which falls as usage rises when it says what is left.
+        let shown = fill == .used ? percent : 100 - percent
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
                 Text("\(window.longLabel) limit")
                 Spacer()
                 // Says the same thing the bar below shows.
-                Text(fill == .used ? "\(Int(percent.rounded()))% used" : "\(Int((100 - percent).rounded()))% left")
+                Text(fill == .used ? "\(Int(shown.rounded()))% used" : "\(Int(shown.rounded()))% left")
                     .monospacedDigit()
                     .foregroundStyle(UsageColor.style(for: percent, calm: .primary))
-                    .contentTransition(.numericText(value: percent.rounded()))
-                    .animation(reduceMotion ? nil : Motion.disclosure, value: Int(percent.rounded()))
+                    .contentTransition(.numericText(value: shown.rounded()))
+                    .animation(reduceMotion ? nil : Motion.change, value: Int(shown.rounded()))
             }
             .font(.callout)
             UsageBar(usedPercent: percent, fill: fill, height: 6)
@@ -461,7 +465,8 @@ struct AgentsLabel: View {
                     Image(systemName: "circle.fill")
                         .font(.system(size: 6))
                         .foregroundStyle(.tint)
-                        .symbolEffect(.pulse, options: .repeating, isActive: appearsActive && !reduceMotion)
+                        .breathing(isActive: appearsActive)
+                        .accessibilityHidden(true)
                     Text("\(summary.working) working")
                         .contentTransition(.numericText(value: Double(summary.working)))
                         .animation(reduceMotion ? nil : Motion.disclosure, value: summary.working)

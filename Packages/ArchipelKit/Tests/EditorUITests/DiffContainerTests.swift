@@ -87,7 +87,9 @@ struct DiffContainerTests {
         lay(view)
         // Two lines came in above it since the comment was made.
         #expect(view.visibleRows.contains(39))
-        #expect(view.pane(showingOld: false)?.selectedRange?.start == DiffTextPosition(row: 39, column: 0))
+        let pane = try #require(view.pane(showingOld: false))
+        #expect(pane.selectedRange?.start == DiffTextPosition(row: 39, column: 0))
+        #expect(pane.landingCue?.frame.minY == pane.rect(row: 39, columns: 0..<1)?.minY)
     }
 
     /// The second text is not in the file, so that comment stays on its number while lines move past.

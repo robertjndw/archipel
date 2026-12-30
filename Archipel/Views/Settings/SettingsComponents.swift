@@ -147,7 +147,10 @@ struct SettingsShelf<Content: View>: View {
     @ViewBuilder let content: Content
 
     @State private var position = ScrollPosition()
-    @State private var scroll = Scroll()
+    @State private var lastScroll = LastScroll()
+    /// Whether more is cut off at each edge. Nothing else about the scrolling is drawn.
+    @State private var showsLeading = false
+    @State private var showsTrailing = false
     @State private var isHovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -161,6 +164,12 @@ struct SettingsShelf<Content: View>: View {
         // Half a point of slack so rubber-banding and rounding do not flicker the fades.
         var leading: Bool { offset > 0.5 }
         var trailing: Bool { offset < maxOffset - 0.5 }
+    }
+
+    /// Where the shelf is, for the chevrons to page from. A reference, so that recording it does
+    /// not draw the shelf again on every scroll frame.
+    private final class LastScroll {
+        var value = Scroll()
     }
 
     var body: some View {
@@ -177,12 +186,11 @@ struct SettingsShelf<Content: View>: View {
                 width: geometry.containerSize.width
             )
         } action: { _, new in
-            // Only the fades and arrows animate, and they follow the two edge flags. Wrapping every
-            // scroll frame in an animation would only queue up transactions that change nothing.
-            if new.leading != scroll.leading || new.trailing != scroll.trailing {
-                withAnimation(reduceMotion ? nil : Motion.hover) { scroll = new }
-            } else {
-                scroll = new
+            lastScroll.value = new
+            guard new.leading != showsLeading || new.trailing != showsTrailing else { return }
+            withAnimation(reduceMotion ? nil : Motion.hover) {
+                showsLeading = new.leading
+                showsTrailing = new.trailing
             }
         }
         // Masked instead of painted over: the form's row color changes with light, dark and
@@ -190,10 +198,10 @@ struct SettingsShelf<Content: View>: View {
         .mask {
             HStack(spacing: 0) {
                 LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: scroll.leading ? Self.fadeWidth : 0)
+                    .frame(width: showsLeading ? Self.fadeWidth : 0)
                 Rectangle()
                 LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: scroll.trailing ? Self.fadeWidth : 0)
+                    .frame(width: showsTrailing ? Self.fadeWidth : 0)
             }
         }
         .overlay(alignment: .topLeading) { arrow(.leading) }
@@ -204,7 +212,7 @@ struct SettingsShelf<Content: View>: View {
     }
 
     private func arrow(_ edge: HorizontalEdge) -> some View {
-        let isShown = isHovering && (edge == .leading ? scroll.leading : scroll.trailing)
+        let isShown = isHovering && (edge == .leading ? showsLeading : showsTrailing)
         return Button {
             page(edge)
         } label: {
@@ -224,6 +232,7 @@ struct SettingsShelf<Content: View>: View {
 
     /// Pages by almost the full width, so a sliver of the last icons stays in view.
     private func page(_ edge: HorizontalEdge) {
+        let scroll = lastScroll.value
         let step = max(scroll.width - Self.fadeWidth * 2, 1)
         let target = edge == .leading ? scroll.offset - step : scroll.offset + step
         withAnimation(reduceMotion ? nil : Motion.selection) {

@@ -89,7 +89,7 @@ struct QuestionRecordRow: View {
         .chatDetailIndent()
         .padding(.top, 2)
         .padding(.bottom, 10)
-        .transition(.disclosure)
+        .motionTransition(.disclosure, reduced: .fadeIn)
     }
 
     /// A question of several lines is named by its first; the rest is in the help.

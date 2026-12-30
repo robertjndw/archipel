@@ -51,7 +51,7 @@ struct BackgroundWorkButton: View {
                 cancel: cancel
             )
         }
-        .animation(reduceMotion ? nil : Motion.status, value: label)
+        .animation(reduceMotion ? nil : Motion.change, value: label)
     }
 
     /// "1 command and 2 subagents running in the background", and how many of them wait on the
@@ -87,8 +87,10 @@ private struct BackgroundWorkList: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(work) { entry in
                     BackgroundWorkRow(entry: entry, reveal: reveal, cancel: cancel)
+                        .motionTransition(.disclosure, reduced: .fadeIn)
                 }
             }
+            .motion(Motion.disclosure, value: work.map(\.id))
             // The hover fills reach past the rows by as much as a transcript row's do.
             .padding(.horizontal, -6)
         }
@@ -185,6 +187,7 @@ private struct BackgroundWorkRow: View {
                         .contentTransition(reduceMotion ? .identity : .interpolate)
                 }
             }
+            .motion(Motion.change, value: note)
             Spacer(minLength: 0)
         }
         .zoomedFont(.callout)

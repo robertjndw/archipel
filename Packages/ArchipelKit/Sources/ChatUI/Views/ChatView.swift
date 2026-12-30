@@ -60,6 +60,12 @@ private enum PhaseKind: Equatable {
     }
 }
 
+private extension ChatSession.Phase {
+    var ending: ChatEnding? {
+        if case let .ended(ending) = self { ending } else { nil }
+    }
+}
+
 extension Transaction {
     /// Set for the update that moves the chat from one `PhaseKind` to another.
     @Entry var isChatPhaseChange: Bool = false
@@ -116,7 +122,8 @@ public struct ChatView: View {
             // Keyed on which view the phase shows, not on the step or failure it carries: the
             // starting view moves through its steps on its own.
             .transaction(value: PhaseKind(session.phase)) { transaction in
-                transaction.animation = reduceMotion ? nil : Motion.disclosure
+                // Nothing but a fade, so Reduce Motion keeps it.
+                transaction.animation = reduceMotion ? Motion.crossfade : Motion.disclosure
                 transaction.isChatPhaseChange = true
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,12 +163,10 @@ public struct ChatView: View {
         case let .failed(failure):
             ChatFailureView(failure: failure, session: session, actions: actions)
                 .transition(.opacity)
-        case .ready:
-            conversation(ending: nil)
-                .modifier(OutOfPhaseChange())
-                .transition(.opacity)
-        case let .ended(ending):
-            conversation(ending: ending)
+        // One branch for both, or the transcript would be built anew and scrolled back to its place
+        // the moment the agent ends.
+        case .ready, .ended:
+            conversation(ending: session.phase.ending)
                 .modifier(OutOfPhaseChange())
                 .transition(.opacity)
         }
@@ -188,8 +193,10 @@ public struct ChatView: View {
                     .transition(.opacity)
             }
             if let ending {
+                // The bar and the composer bring their own fade. An animation on the stack would
+                // also resize the transcript frame by frame, and it follows its end on every one.
                 ChatEndedBar(ending: ending, actions: actions)
-                    .transition(.opacity)
+                    .transition(.crossfade)
             } else {
                 dock
                     .chatColumn(maxWidth: isEmpty ? ChatMetrics.welcomeComposerWidth : ChatMetrics.columnWidth)
@@ -197,6 +204,7 @@ public struct ChatView: View {
                     // Offered the whole pane rather than half of it: a card takes what it needs,
                     // and only gives way where the transcript has nothing left to give.
                     .layoutPriority(1)
+                    .transition(.crossfade)
             }
             if isEmpty, let history = actions.history, history.model.isSupported, session.offersHistory {
                 RecentConversations(history: history, current: session.agentSessionID, showAll: { session.showHistory() })

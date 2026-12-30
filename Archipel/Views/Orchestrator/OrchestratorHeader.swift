@@ -99,14 +99,14 @@ struct OrchestratorHeader: View, Equatable {
             if summary.total > 0 {
                 progress
                     .layoutPriority(Priority.progress)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .fadeIn : .opacity)
             }
             if let picker = summary.picker {
                 itemPicker(picker)
                     // Enough of the name to say what is shown, and that this is where to change it.
                     .frame(minWidth: 104, alignment: .trailing)
                     .layoutPriority(Priority.picker)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .fadeIn : .opacity)
             }
             if showsStart {
                 Button("Start Run", systemImage: "play.fill") {
@@ -127,7 +127,7 @@ struct OrchestratorHeader: View, Equatable {
                     .help(startHelp)
                     .accessibilityIdentifier("orchestrator.approve")
                     .layoutPriority(Priority.fixed)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .fadeIn : .opacity)
             }
             // Nothing steers a run that has ended.
             if summary.isActive {
@@ -233,8 +233,8 @@ struct OrchestratorHeader: View, Equatable {
             }
             bar
         }
-        .animation(reduceMotion ? nil : Motion.page, value: summary.done)
-        .animation(reduceMotion ? nil : Motion.page, value: summary.total)
+        .animation(reduceMotion ? nil : Motion.change, value: summary.done)
+        .animation(reduceMotion ? nil : Motion.change, value: summary.total)
         .help("\(summary.done) of \(summary.total) tasks done")
         .accessibilityElement(children: .ignore)
         // Static text so it keeps its value, as with the status glyph.

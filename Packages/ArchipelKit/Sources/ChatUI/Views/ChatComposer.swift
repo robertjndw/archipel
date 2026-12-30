@@ -105,16 +105,21 @@ struct ChatComposer: View {
                     session.removeQueuedPrompt(id)
                     actions.userInteracted()
                 }
-                .transition(.opacity)
+                .transition(reduceMotion ? .fadeIn : .opacity)
             }
             if !session.attachments.isEmpty {
                 FlowLayout(spacing: 6) {
                     ForEach(session.attachments, id: \.self) { url in
                         AttachmentChip(item: .init(url: url, among: session.attachments)) { session.removeAttachment(url) }
                             .help(ChatFolder(url.path(percentEncoded: false)).agentPath)
+                            // Gone before the next chip slides over its place.
+                            .transition(reduceMotion ? .fadeIn : .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.8)),
+                                removal: .opacity.animation(.easeOut(duration: 0.08))
+                            ))
                     }
                 }
-                .transition(.opacity)
+                .transition(reduceMotion ? .fadeIn : .opacity)
             }
             textView
             HStack(spacing: 8) {
@@ -195,7 +200,7 @@ struct ChatComposer: View {
                     CompletionList(kind: completion.kind, rows: rows, selection: selectedRow, choose: { choose($0, from: completion) })
                     // Sits above the composer without taking room, so nothing moves when it opens.
                     .offset(y: -(CompletionList.height(for: completion.count, zoom: zoom) + 8))
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .crossfade : .opacity)
                 }
             }
             // On the list alone: the "/" that opens it also hides the placeholder, which must
@@ -556,6 +561,8 @@ private struct SendButton: View {
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .symbolEffect(.pulse, options: .repeat(.continuous), isActive: showsStop && isCancelling && !isCancelIgnored && !reduceMotion)
                 .foregroundStyle(glyphStyle)
+                // On the glyph alone, for the reason given at the fill.
+                .motion(Motion.status, value: showsStop)
                 .zoomedFrame(width: 28, height: 28)
                 .background {
                     // Only the fill is animated here. An animation on the whole button would
@@ -621,6 +628,9 @@ private struct QueuedPromptList: View {
                 .zoomedFont(.callout)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Queued: \(Self.summary(of: prompt))")
+                // The composer is pinned at its bottom, so what is above a prompt that goes out
+                // comes down over it.
+                .motionTransition(.asymmetric(insertion: .opacity, removal: .risingDisclosure), reduced: .fadeIn)
             }
         }
         .padding(.trailing, 6)

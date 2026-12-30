@@ -38,6 +38,7 @@ struct ReviewDetail: View {
             Divider()
             if viewState.reviewShowsTranscript {
                 RunChatSlot(
+                    item: .review(milestoneID: review.milestoneID, round: review.round),
                     runtime: runtime,
                     sessionID: review.sessionID,
                     session: run.agentSession(review.sessionID),

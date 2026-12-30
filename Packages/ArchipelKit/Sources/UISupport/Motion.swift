@@ -27,6 +27,8 @@ public enum Motion {
     public static func panel(reduceMotion: Bool) -> Animation {
         reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22)
     }
+    /// The same panel closing. Faster, because it covers what was just picked.
+    public static let panelExit = Animation.easeOut(duration: 0.12)
     /// A worktree leaving for the archive or coming back, and the notice about it. Slower than a
     /// disclosure, or the row is gone before you notice which one it was.
     public static let archive = Animation.smooth(duration: 0.35)
@@ -122,5 +124,39 @@ public extension AnyTransition {
     /// `RisingDisclosureReveal`. Where the content below moves down instead, use `disclosure`.
     static var risingDisclosure: AnyTransition {
         .modifier(active: RisingDisclosureReveal(share: 0), identity: RisingDisclosureReveal(share: 1))
+    }
+}
+
+public extension View {
+    /// `.animation(_:value:)`, off under Reduce Motion.
+    func motion(_ animation: Animation, value: some Equatable) -> some View {
+        modifier(StillUnderReduceMotion(animation: animation, value: value))
+    }
+
+    /// `.transition(_:)` that takes `reduced` in its place under Reduce Motion: `.fadeIn` for
+    /// something in a row or a stack, `.crossfade` for something laid over the rest. Both bring
+    /// their own animation, so they play although `motion(_:value:)` around them does not.
+    func motionTransition(_ transition: AnyTransition, reduced: AnyTransition) -> some View {
+        modifier(ReducedTransition(standard: transition, reduced: reduced))
+    }
+}
+
+private struct StillUnderReduceMotion<Value: Equatable>: ViewModifier {
+    let animation: Animation
+    let value: Value
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+private struct ReducedTransition: ViewModifier {
+    let standard: AnyTransition
+    let reduced: AnyTransition
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.transition(reduceMotion ? reduced : standard)
     }
 }

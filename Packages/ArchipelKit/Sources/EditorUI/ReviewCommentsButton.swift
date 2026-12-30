@@ -56,8 +56,7 @@ struct ReviewCommentsButton: View {
                     } icon: {
                         Image(systemName: "text.bubble")
                             .foregroundStyle(.tint)
-                            // Keyed to a constant under Reduce Motion, so the bubble stays still.
-                            .symbolEffect(.bounce, value: reduceMotion ? 0 : count)
+                            .bounceOnArrival(of: count)
                     }
                     .labelStyle(.titleAndIcon)
                     .animation(reduceMotion ? nil : Motion.change, value: count)
@@ -71,10 +70,10 @@ struct ReviewCommentsButton: View {
                 .popover(isPresented: $isPresented, arrowEdge: .bottom) {
                     ReviewCommentsList(root: root, review: review) { isPresented = false }
                 }
-                .transition(.opacity)
+                .motionTransition(.opacity, reduced: .fadeIn)
             } else if !review.store.sentComments(in: root).isEmpty {
                 restoreSent
-                    .transition(.opacity)
+                    .motionTransition(.opacity, reduced: .fadeIn)
             }
         }
         .animation(reduceMotion ? nil : Motion.crossfade, value: count > 0)
@@ -119,8 +118,10 @@ private struct ReviewCommentsList: View {
                                 .help(group.path)
                             ForEach(group.comments) { comment in
                                 row(comment)
+                                    .motionTransition(.disclosure, reduced: .fadeIn)
                             }
                         }
+                        .motionTransition(.disclosure, reduced: .fadeIn)
                     }
                 }
                 .padding(12)
@@ -134,6 +135,8 @@ private struct ReviewCommentsList: View {
                 .padding(.vertical, 10)
         }
         .frame(width: 360)
+        // Around the footer too, which moves up when a comment is deleted.
+        .motion(Motion.disclosure, value: comments.map(\.id))
     }
 
     private func row(_ comment: ReviewComment) -> some View {

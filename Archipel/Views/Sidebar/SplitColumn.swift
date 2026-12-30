@@ -28,6 +28,15 @@ final class SplitColumn {
     /// Whether the column's item was found, and with it whether `onCollapse` is ever called.
     var isAttached: Bool { item != nil }
 
+    /// How much width the columns beside this one gain or lose when it goes to `isCollapsed`. Nil when
+    /// it is there already or the split view is not in the window yet.
+    func widthChange(collapsing isCollapsed: Bool) -> CGFloat? {
+        guard let item = splitItem(), item.isCollapsed != isCollapsed else { return nil }
+        // A collapsed column's view keeps the width it comes back with.
+        let width = item.viewController.view.frame.width
+        return isCollapsed ? width : -width
+    }
+
     /// The column's view. Nil until the split view is in the window.
     var columnView: NSView? { splitItem()?.viewController.view }
 

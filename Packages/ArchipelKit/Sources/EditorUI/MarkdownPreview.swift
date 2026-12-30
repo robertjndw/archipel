@@ -12,6 +12,9 @@ struct MarkdownPreview: View {
     let buffer: TextBuffer
     /// The repository or worktree the file belongs to, when the caller knows it.
     var root: URL?
+    /// Whether the first render fades in, since the page is empty until then. Off for a tab that comes
+    /// back, so switching tabs stays instant.
+    var fadesIn = false
     let onOpenLink: (URL) -> Void
     @State private var model: MarkdownPreviewModel?
     @Environment(\.contentZoom) private var zoom
@@ -25,6 +28,8 @@ struct MarkdownPreview: View {
                         // A page that is still empty is at the top, which is not where the reader was.
                         if model.isShowing { buffer.savedPreviewOffset = offset }
                     }
+                    .opacity(fadesIn && !model.hasRendered ? 0 : 1)
+                    .animation(Motion.hover, value: model.hasRendered)
             } else {
                 Color.clear
             }
@@ -66,7 +71,7 @@ struct MarkdownPreview: View {
 
 /// The page loads once with an empty article. Later renders only swap the article's contents, so
 /// a change on disk doesn't throw the reader back to the top.
-@MainActor
+@MainActor @Observable
 private final class MarkdownPreviewModel {
     let page: WebPage
     private let baseURL: URL
@@ -81,6 +86,9 @@ private final class MarkdownPreviewModel {
     private var startOffset: CGFloat?
     private var zoom = ContentZoom.actualSize
     var isShowing: Bool { shown != nil }
+    /// Set once by the first render, also by one that failed, or a preview that waits to fade in
+    /// would stay invisible.
+    private(set) var hasRendered = false
 
     init(fileURL: URL, root: URL?, onOpenLink: @escaping (URL) -> Void) {
         let baseURL = PreviewScheme.url(for: fileURL)
@@ -106,6 +114,12 @@ private final class MarkdownPreviewModel {
     }
 
     private func flush() async {
+        await showLatest()
+        // While another call still loads the document nothing is on the page; that call gets here too.
+        if latest != nil, !isLoading, !hasRendered { hasRendered = true }
+    }
+
+    private func showLatest() async {
         if !isReady {
             // A load that is under way pushes `latest` itself once it is done.
             guard !isLoading, await loadDocument() else { return }

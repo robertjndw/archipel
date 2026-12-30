@@ -50,7 +50,7 @@ struct SubagentRow: View, Equatable {
                     .chatDetailIndent()
                     .padding(.top, 4)
                     .padding(.bottom, 10)
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
             }
         }
     }
@@ -140,9 +140,22 @@ struct SubagentLine: View {
     var isExpanded = false
     var chevronVisible = false
 
+    /// How long a note has to hold before it is shown: quick steps would flicker through the line.
+    private static let settleTime: Duration = .milliseconds(350)
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The last note of a running subagent that held. Nil until there is one, and while the
+    /// subagent does not run.
+    @State private var settledNote: String? = nil
+
+    /// Only steps wait: an outcome or a question shows at once.
+    private var shownNote: String? {
+        guard phase == .running, note != nil else { return note }
+        return settledNote ?? note
+    }
 
     var body: some View {
+        let shownNote = shownNote
         HStack(spacing: ChatMetrics.symbolSpacing) {
             Image(systemName: "arrow.triangle.branch")
                 .zoomedFont(size: 12)
@@ -153,14 +166,14 @@ struct SubagentLine: View {
                 // Every phase keeps the modifier, so the shimmer stopping never rebuilds the
                 // title in the middle of a change.
                 .shimmer(isActive: phase == .running)
-            if let note {
-                Text(verbatim: note)
+            if let shownNote {
+                Text(verbatim: shownNote)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     // The one thing on the line that asks something of the reader.
                     .foregroundStyle(phase == .needsAnswer ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
                     .contentTransition(reduceMotion ? .identity : .interpolate)
-                    .help(note)
+                    .help(shownNote)
             }
             if showsChevron {
                 DisclosureChevron(isExpanded: isExpanded)
@@ -168,8 +181,24 @@ struct SubagentLine: View {
             }
             Spacer(minLength: 8)
         }
-        .animation(reduceMotion ? nil : Motion.selection, value: note)
+        .motion(Motion.change, value: shownNote)
         .contentShape(.rect)
+        .task(id: RunningNote(isRunning: phase == .running, text: note)) {
+            guard phase == .running else {
+                settledNote = nil
+                return
+            }
+            if settledNote != nil {
+                try? await Task.sleep(for: Self.settleTime)
+                guard !Task.isCancelled else { return }
+            }
+            settledNote = note
+        }
+    }
+
+    private struct RunningNote: Equatable {
+        var isRunning: Bool
+        var text: String?
     }
 }
 
@@ -254,12 +283,16 @@ private struct SubagentDetail: View {
                         }
                         .scrollBounceBehavior(.basedOnSize)
                     }
+                    // Takes the window's place, and the reply comes with it, as the subagent
+                    // finishes. Only fades: the row must not grow with an animation, see above.
+                    .transition(.fadeIn)
                 }
             }
             if let reply {
                 MarkdownText(reply)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.fadeIn)
             }
         }
     }

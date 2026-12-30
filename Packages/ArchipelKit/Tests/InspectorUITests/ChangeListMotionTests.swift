@@ -11,6 +11,12 @@ struct ChangeListMotionTests {
         #expect(!ChangeListMotion.animates(from: nil, to: ids(3)))
     }
 
+    @Test func aListCanAllowMoreChangedRows() {
+        #expect(!ChangeListMotion.animates(from: [], to: ids(20)))
+        #expect(ChangeListMotion.animates(from: [], to: ids(20), maxChanged: 30))
+        #expect(!ChangeListMotion.animates(from: [], to: ids(31), maxChanged: 30))
+    }
+
     @Test func stagingAFileAnimates() {
         let before = ids(5)
         var after = before

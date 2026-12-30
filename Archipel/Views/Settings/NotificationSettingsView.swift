@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 import UserNotifications
 
 struct NotificationSettingsView: View {
@@ -90,6 +91,9 @@ struct NotificationSettingsView: View {
                 }
             }
         }
+        // The first answer comes just after the pane opens and is no change to show.
+        .transaction(value: authorization == nil) { $0.animation = nil }
+        .motion(Motion.disclosure, value: authorizationNote != nil)
         .formStyle(.grouped)
         .task { await refreshAuthorization() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

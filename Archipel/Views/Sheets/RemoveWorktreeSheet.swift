@@ -57,6 +57,7 @@ struct RemoveWorktreeSheet: View {
     }
 
     private var isLocked: Bool { deletesFromDisk && survey?.isLocked == true }
+    private var losesSubmodules: Bool { deletesFromDisk && survey?.hasSubmodules == true }
     private var ignoredFiles: String? {
         guard deletesFromDisk, let survey else { return nil }
         return AppModel.describe([worktree.id: survey.ignoredFiles], of: [worktree])
@@ -99,16 +100,36 @@ struct RemoveWorktreeSheet: View {
         return warnings
     }
 
+    private var shownWarnings: [String] { confirmed?.warnings ?? warnings }
+
+    /// Which lines the form has. They unfold when the box is ticked or git's answer arrives.
+    private struct Lines: Equatable {
+        var deletesFolder: Bool
+        var losesChanges: Bool
+        var losesIgnoredFiles: Bool
+        var losesSubmodules: Bool
+        var isLocked: Bool
+        var warnings: [String]
+        var hasFailure: Bool
+        var note: String?
+    }
+
+    private var lines: Lines {
+        Lines(
+            deletesFolder: deleteFolder, losesChanges: lostChanges > 0, losesIgnoredFiles: ignoredFiles != nil,
+            losesSubmodules: losesSubmodules, isLocked: isLocked, warnings: shownWarnings, hasFailure: failure != nil, note: note
+        )
+    }
+
     var body: some View {
         Form {
             if let note {
                 Label(note, systemImage: "info.circle")
             } else {
                 options
-                let warnings = confirmed?.warnings ?? warnings
-                if !warnings.isEmpty {
+                if !shownWarnings.isEmpty {
                     Section {
-                        ForEach(warnings, id: \.self) { warning in
+                        ForEach(shownWarnings, id: \.self) { warning in
                             Label(warning, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                         }
@@ -116,6 +137,9 @@ struct RemoveWorktreeSheet: View {
                 }
             }
         }
+        // What is at work is looked up as the sheet opens, which is no change to show.
+        .transaction(value: work == nil) { $0.animation = nil }
+        .motion(Motion.disclosure, value: lines)
         .formStyle(.grouped)
         .sheetTitle(note == nil ? "Remove the worktree “\(worktree.displayName)”?" : "Removed “\(worktree.displayName)”")
         .frame(width: SheetLayout.width)
@@ -193,7 +217,7 @@ struct RemoveWorktreeSheet: View {
                     Label("Ignored files will be lost: \(ignoredFiles)", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red)
                 }
-                if deletesFromDisk, survey?.hasSubmodules == true {
+                if losesSubmodules {
                     Label("Submodules are deleted too, with any commits in them that aren't pushed", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red)
                 }

@@ -153,6 +153,44 @@ enum DiffLineRenderer {
     }
 }
 
+/// A flash over one row that fades by itself, in the color of the find indicator the code editor shows
+/// for the same kind of jump. A view of its own, so the pane is not drawn again for every frame. It
+/// scrolls with the rows and is invisible once the fade is over.
+@MainActor
+final class DiffLandingCue: NSView {
+    private static let key = "landing"
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        alphaValue = 0
+        autoresizingMask = .width
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Clicks are for the text under it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func play() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.findHighlightColor.cgColor
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        // Not opaque, as the text is drawn under it.
+        fade.fromValue = 0.5
+        fade.toValue = 0
+        fade.duration = 0.6
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer?.add(fade, forKey: Self.key)
+    }
+
+    func stop() {
+        layer?.removeAnimation(forKey: Self.key)
+    }
+}
+
 /// One column of diff text. Virtualized by drawing only the rows inside the dirty rect: every row has
 /// the same height, so finding them is a division rather than a layout pass.
 @MainActor
@@ -162,6 +200,7 @@ final class DiffPaneView: NSView {
         didSet {
             needsDisplay = true
             if oldValue !== layoutState {
+                landingCue?.stop()
                 // The rows a selection points at belong to the layout it was made in. While an agent
                 // writes to the file a new layout arrives every few seconds, so a selection whose
                 // lines are still there is carried over rather than lost each time.
@@ -193,6 +232,7 @@ final class DiffPaneView: NSView {
     var findMatches: [FindLine: [Range<Int>]] = [:] {
         didSet { if findMatches != oldValue { needsDisplay = true } }
     }
+    private(set) var landingCue: DiffLandingCue?
     /// Built when VoiceOver first asks, for the layout and folds of that moment.
     private var accessibleText: (text: DiffAccessibleText, items: Int)?
 
@@ -318,6 +358,19 @@ final class DiffPaneView: NSView {
         guard let layoutState, layoutState.rows.indices.contains(row) else { return }
         guard let columns else { return selectLine(row, in: layoutState) }
         selection = (DiffTextPosition(row: row, column: columns.lowerBound), DiffTextPosition(row: row, column: columns.upperBound))
+    }
+
+    /// Points out the row a review comment led to. The selection there is grey until the pane has the
+    /// keyboard, which is easy to miss between added and removed lines.
+    func markLanding(on row: Int) {
+        guard let layoutState, let item = layoutState.items.firstIndex(of: .row(row)) else { return }
+        let cue = landingCue ?? DiffLandingCue()
+        if landingCue == nil {
+            landingCue = cue
+            addSubview(cue)
+        }
+        cue.frame = NSRect(x: 0, y: CGFloat(item) * metrics.lineHeight, width: bounds.width, height: metrics.lineHeight)
+        cue.play()
     }
 
     func clearSelection() {

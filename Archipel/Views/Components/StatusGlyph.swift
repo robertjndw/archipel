@@ -13,23 +13,51 @@ struct StatusGlyph: View {
     /// What the glyph showed last, which tells a session that starts to wait from one that was
     /// already waiting when it came on screen.
     @State private var drawn: Shown
+    /// What it showed before that. Kept so that a symbol's transition stays the same while it plays,
+    /// after `drawn` has caught up.
+    @State private var previous: Shown
 
     init(activity: SessionActivity, of subject: UUID? = nil, isBesideBadges: Bool = false) {
         self.activity = activity
         self.subject = subject
         self.isBesideBadges = isBesideBadges
-        _drawn = State(initialValue: Shown(subject: subject, status: activity.status))
+        let shown = Shown(subject: subject, status: activity.status, isUnread: activity.unread)
+        _drawn = State(initialValue: shown)
+        _previous = State(initialValue: shown)
     }
 
     fileprivate struct Shown: Equatable {
         var subject: UUID?
         var status: SessionStatus
+        var isUnread: Bool
 
         /// The same session, now in another state.
         func isChange(from old: Shown) -> Bool { subject == old.subject && status != old.status }
+
+        /// Whether the same session changed its status or was read.
+        func isArrival(from old: Shown) -> Bool { subject == old.subject && self != old }
     }
 
-    private var shown: Shown { Shown(subject: subject, status: activity.status) }
+    private var shown: Shown { Shown(subject: subject, status: activity.status, isUnread: activity.unread) }
+
+    /// False when the glyph only comes back after a hover or switches to another session, since the
+    /// status did not change then.
+    private var arrives: Bool {
+        shown == drawn ? drawn.isArrival(from: previous) : shown.isArrival(from: drawn)
+    }
+
+    private var fade: AnyTransition { reduceMotion ? .crossfade : .opacity }
+
+    /// Small, as the row's glow and its pop are about the same moment.
+    private var arrival: AnyTransition {
+        guard arrives, !reduceMotion else { return fade }
+        return .asymmetric(insertion: .scale(scale: 0.5).combined(with: .opacity), removal: .opacity)
+    }
+
+    private var checkArrival: AnyTransition {
+        guard arrives, !reduceMotion else { return fade }
+        return .asymmetric(insertion: AnyTransition(.symbolEffect(.drawOn)), removal: .opacity)
+    }
 
     static let failedSymbol = "exclamationmark.triangle.fill"
 
@@ -47,6 +75,7 @@ struct StatusGlyph: View {
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(activity.label)
                     .help(activity.label)
+                    .transition(fade)
             } else if Self.showsSpinner(activity) {
                 // Past `.starting` and `.working` this is a main turn that ended with background
                 // subagents or tasks still running. The result isn't final until they stop, and a
@@ -62,16 +91,21 @@ struct StatusGlyph: View {
                     .controlSize(.small)
                     .accessibilityLabel(isBesideBadges ? SessionStatus.working.label : label)
                     .help(label)
+                    .transition(fade)
             } else {
                 settled
             }
         }
         .frame(width: 18)
-        // Opacity only: scaling a spinner by a fractional amount crashes AppKit's layout, see `statusGlowLanding`.
-        .transition(reduceMotion ? .crossfade : .opacity)
         // Both: another branch above is a new view, and the same one can go on with another session.
-        .onAppear { drawn = shown }
-        .onChange(of: shown) { drawn = shown }
+        .onAppear(perform: noteShown)
+        .onChange(of: shown) { noteShown() }
+    }
+
+    private func noteShown() {
+        guard drawn != shown else { return }
+        previous = drawn
+        drawn = shown
     }
 
     private var description: String { activity.statusDescription ?? "" }
@@ -90,11 +124,13 @@ struct StatusGlyph: View {
             AttentionGlyph(reason: reason, shown: shown, isNew: shown.isChange(from: drawn))
                 .accessibilityLabel(activity.status.label)
                 .help(activity.status.label)
+                .transition(fade)
         case .finished where activity.failedTurn:
             Image(systemName: Self.failedSymbol)
                 .foregroundStyle(.red)
                 .accessibilityLabel(activity.label)
                 .help(activity.lastMessage ?? activity.label)
+                .transition(arrival)
         case .finished:
             // The dot is for a result you have not seen yet. Once seen, a quiet check stays until
             // the next prompt, so a done session does not look like one that never ran.
@@ -104,18 +140,21 @@ struct StatusGlyph: View {
                     .frame(width: 8, height: 8)
                     .accessibilityLabel(description)
                     .help(description)
+                    .transition(arrival)
             } else if activity.completedTurn {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.tertiary)
                     .accessibilityLabel(description)
                     .help(description)
+                    .transition(checkArrival)
             }
         case .exited(let code):
             Image(systemName: code == 0 ? "stop.circle" : Self.failedSymbol)
                 .foregroundStyle(code == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.red))
                 .accessibilityLabel(description)
                 .help(description)
+                .transition(code == 0 ? fade : arrival)
         case .notStarted, .starting, .working:
             // Nothing for a session that has not started yet: that is the normal state of most
             // of them, and a glyph on every one of them says nothing. Selecting it starts it.

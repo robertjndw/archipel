@@ -38,7 +38,7 @@ struct SheetSearchField<Accessory: View>: View {
                 .foregroundStyle(recognizedSymbol == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
                 // Fixed, so a wider symbol does not push the text while someone types.
                 .frame(width: 18)
-                .animation(Motion.crossfade, value: recognizedSymbol)
+                .motion(Motion.crossfade, value: recognizedSymbol)
                 .accessibilityHidden(true)
             TextField(title, text: $text, prompt: Text(prompt))
                 .labelsHidden()

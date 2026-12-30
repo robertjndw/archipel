@@ -179,7 +179,7 @@ struct ActivityFoldRow: View {
             }
             // On the line rather than the text, so the chevron moves with a summary that changed
             // width instead of jumping ahead of it.
-            .animation(reduceMotion ? nil : Motion.selection, value: fold.summary)
+            .animation(reduceMotion ? nil : Motion.change, value: fold.summary)
             .zoomedFont(.callout)
             .foregroundStyle(.secondary)
             .zoomedFrame(height: ChatMetrics.activityRowHeight)

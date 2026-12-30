@@ -122,7 +122,7 @@ private struct DiffViewerContent: View {
                     } actions: {}
                     Divider()
                 }
-                .transition(.disclosure)
+                .motionTransition(.disclosure, reduced: .fadeIn)
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

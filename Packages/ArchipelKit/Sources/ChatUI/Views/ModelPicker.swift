@@ -25,6 +25,7 @@ struct ModelPicker: View {
     @State private var pointer = PointerLocation()
     @FocusState private var isSearching: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let width: CGFloat = 300
     private static let rowHeight: CGFloat = 26
@@ -129,6 +130,7 @@ struct ModelPicker: View {
                             )
                             .frame(height: Self.rowHeight)
                             .id(row.id)
+                            .transition(rowTransition)
                         }
                     }
                 }
@@ -144,6 +146,9 @@ struct ModelPicker: View {
                         .padding(.horizontal, 16)
                 }
             }
+            // Outside the height, so the rows and the list grow together. Typing and the arrow keys
+            // change no favorite, and stay instant.
+            .motion(Motion.disclosure, value: favorites)
             .onChange(of: keyboardMoves) {
                 guard rows.indices.contains(selection) else { return }
                 // The first row takes its section's title along.
@@ -155,6 +160,13 @@ struct ModelPicker: View {
                 if selection > 0 { proxy.scrollTo(rows[selection].id, anchor: .center) }
             }
         }
+    }
+
+    /// `.fadeIn` brings its own animation, so with Reduce Motion the matches would fade in with
+    /// every letter typed.
+    private var rowTransition: AnyTransition {
+        guard reduceMotion else { return .disclosure }
+        return query.isEmpty ? .fadeIn : .identity
     }
 
     private static func height(of sections: [ModelSearch.Section]) -> CGFloat {
@@ -246,6 +258,7 @@ private struct ModelRow: View {
             // list stays a list of names.
             Button(isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: isFavorite ? "star.fill" : "star", action: toggleFavorite)
                 .labelStyle(.iconOnly)
+                .contentTransition(.symbolEffect(.replace))
                 .buttonStyle(.plain)
                 .zoomedFont(.caption)
                 .foregroundStyle(isFavorite ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))

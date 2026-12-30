@@ -42,6 +42,9 @@ struct PaneTabBar: View {
     @State private var isDragSource = false
     @State private var scrollPosition = ScrollPosition()
     @State private var scroll = HorizontalScroll()
+    /// Where the mouse wheel is scrolling the row to. Further notches add to this and not to the
+    /// offset, which is still on its way there.
+    @State private var wheelTarget: CGFloat?
 
     static let height: CGFloat = 36
     /// Below this a tab stops shrinking and the row scrolls instead. It leaves the icon, the
@@ -225,12 +228,16 @@ struct PaneTabBar: View {
                             offset: geometry.contentOffset.x,
                             maxOffset: max(0, geometry.contentSize.width - geometry.containerSize.width)
                         )
-                    } action: { _, new in scroll = new }
+                    } action: { _, new in
+                        scroll = new
+                        if let target = wheelTarget, abs(new.offset - target) < 0.5 || target > new.maxOffset { wheelTarget = nil }
+                    }
                     .tabRowEdgeFade(background)
                     // Selecting a tab from elsewhere (Ctrl-Tab, the palette, a notification) can pick one
                     // scrolled out of view; without this the bar shows no selection at all.
                     .onChange(of: pane.selectedTab?.id) { _, id in
                         guard let id else { return }
+                        wheelTarget = nil
                         withAnimation(reduceMotion ? nil : Motion.selection) { proxy.scrollTo(id) }
                     }
                     .onAppear {
@@ -267,6 +274,7 @@ struct PaneTabBar: View {
         .background(background)
         .onHover { inside in
             isPointerInRow = inside
+            wheelTarget = nil
             if inside {
                 frozenTabCount = pane.tabs.count
             } else if frozenTabCount != nil {
@@ -312,11 +320,13 @@ struct PaneTabBar: View {
     /// while the pointer is over the bar. Trackpads and the Magic Mouse send precise deltas and
     /// can already scroll sideways, so they're skipped.
     private func scrollSideways(_ event: NSEvent) -> Bool {
+        if event.hasPreciseScrollingDeltas, wheelTarget != nil { wheelTarget = nil }
         guard !event.hasPreciseScrollingDeltas, event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
               scroll.maxOffset > 0 else { return false }
         // Non-precise deltas are in lines. 24pt per line is roughly what a list scrolls.
-        let x = min(max(scroll.offset - event.scrollingDeltaY * 24, 0), scroll.maxOffset)
-        scrollPosition.scrollTo(x: x)
+        let x = min(max((wheelTarget ?? scroll.offset) - event.scrollingDeltaY * 24, 0), scroll.maxOffset)
+        wheelTarget = x
+        withAnimation(reduceMotion ? nil : Motion.scroll) { scrollPosition.scrollTo(x: x) }
         return true
     }
 

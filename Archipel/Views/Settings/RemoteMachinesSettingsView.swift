@@ -50,6 +50,7 @@ struct RemoteMachinesSettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .motion(Motion.disclosure, value: store.machines.map(\.id))
         .formStyle(.grouped)
         .sheet(item: $sheet) { target in
             switch target {
@@ -135,8 +136,14 @@ private struct MachineRow: View {
                             .truncationMode(.middle)
                     }
                     HStack(spacing: 5) {
-                        if isBusy { OrbitIndicator().controlSize(.mini).accessibilityHidden(true) }
+                        if isBusy {
+                            OrbitIndicator()
+                                .controlSize(.mini)
+                                .accessibilityHidden(true)
+                                .motionTransition(.opacity, reduced: .fadeIn)
+                        }
                         Text(status)
+                            .contentTransition(.opacity)
                             .foregroundStyle(isFailed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
@@ -161,6 +168,7 @@ private struct MachineRow: View {
             .accessibilityLabel("More for \(machine.name)")
             .accessibilityIdentifier("settings.remoteMachines.machine.\(machine.name).more")
         }
+        .motion(Motion.status, value: phase)
         .contextMenu {
             connectButton
             menuItems

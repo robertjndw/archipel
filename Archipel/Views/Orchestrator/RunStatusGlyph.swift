@@ -22,7 +22,7 @@ struct RunStatusGlyph: View {
             if status == .working {
                 OrbitIndicator()
                     .controlSize(.small)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .crossfade : .opacity)
             } else {
                 Image(systemName: symbol)
                     .symbolRenderingMode(looksLikeSession ? .monochrome : .hierarchical)
@@ -31,14 +31,14 @@ struct RunStatusGlyph: View {
                     .symbolEffect(.bounce, options: .nonRepeating, value: finishBounce)
                     // Opacity only: scaling a spinner by a fractional amount crashes AppKit's
                     // layout, see `statusGlowLanding`.
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .crossfade : .opacity)
             }
         }
         .frame(width: 18)
-        .animation(reduceMotion ? nil : Motion.selection, value: status)
+        .animation(reduceMotion ? nil : Motion.status, value: status)
         // The header moves between resting symbols with no state, such as Your turn to Stopped.
         // That swap needs an animation of its own to get the replace effect.
-        .animation(reduceMotion ? nil : Motion.selection, value: restingSymbol)
+        .animation(reduceMotion ? nil : Motion.status, value: restingSymbol)
         .onChange(of: status) { old, new in
             if new == .done, old != .done, !reduceMotion { finishBounce += 1 }
         }

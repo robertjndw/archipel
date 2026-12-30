@@ -17,6 +17,7 @@ struct PermissionCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatWorkingDirectory) private var workingDirectory
     @Environment(\.contentZoom) private var zoom
+    @Environment(\.chatDiffCache) private var diffCache
     @State private var showsPreview = true
 
     private var call: ToolCall { request.toolCall }
@@ -45,6 +46,8 @@ struct PermissionCard: View {
         // Besides the `withAnimation` in the toggle: in some views here a real mouse click skips
         // that transaction, and the preview would snap.
         .animation(reduceMotion ? nil : Motion.disclosure, value: showsPreview)
+        // A diff is worked out after the card is up, and takes more room than its placeholder.
+        .motion(Motion.disclosure, value: readyDiffCount)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(agentName) \(call.kind.permissionPhrase)")
         .accessibilityIdentifier("chat.permission")
@@ -127,6 +130,13 @@ struct PermissionCard: View {
         .help(summary)
         .accessibilityLabel(summary)
         .accessibilityValue(hasPreview ? (showsPreview ? "Preview shown" : "Preview hidden") : "")
+    }
+
+    /// How many of the diffs that can be in view are worked out. The first few fill the preview's
+    /// capped height, and asking for a whole patch would push them out of the cache again.
+    private var readyDiffCount: Int {
+        let cache = diffCache ?? .fallback
+        return call.diffs.prefix(8).count { cache.entry(for: $0.texts).analysis != nil }
     }
 
     private var hasPreview: Bool {

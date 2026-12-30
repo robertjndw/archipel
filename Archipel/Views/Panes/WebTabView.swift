@@ -40,21 +40,32 @@ private struct WebTabContent: View {
 
     var body: some View {
         let awaited = model.webPages.machineAwaited(by: tabID)
-        if let awaited, !isConnected(awaited), !leadsElsewhere {
-            RemoteSessionPlaceholder(obstacle: model.obstacle(on: awaited), machineName: name(of: awaited)) {
-                guard let machine = model.remoteMachines.machine(awaited) else { return }
-                // The tab says by itself how it went.
-                window.connect(to: machine, reportsFailure: false)
+        let machineAway = awaited.flatMap { isConnected($0) || leadsElsewhere ? nil : $0 }
+        let obstacle = machineAway == nil ? obstacle(awaited: awaited) : nil
+        ZStack {
+            if machineAway == nil, obstacle == nil {
+                WebPageHost(page: page, tabID: tabID)
             }
-            .background(.background)
-        } else if let obstacle = obstacle(awaited: awaited) {
-            WebTabNotice(obstacle: obstacle) { model.webPages.reload(tabID) }
-                // Also when it comes on screen: the server may have started while another tab was in front.
-                .onChange(of: isServerAnnounced, initial: true) { _, isAnnounced in
-                    if isAnnounced { model.webPages.reload(tabID) }
+            // Above the page, and a sibling of it, so that they can fade out over it once it is there.
+            ZStack {
+                if let machineAway {
+                    RemoteSessionPlaceholder(obstacle: model.obstacle(on: machineAway), machineName: name(of: machineAway)) {
+                        guard let machine = model.remoteMachines.machine(machineAway) else { return }
+                        // The tab says by itself how it went.
+                        window.connect(to: machine, reportsFailure: false)
+                    }
+                    .background(.background)
+                    .transition(.handOver)
+                } else if let obstacle {
+                    WebTabNotice(obstacle: obstacle) { model.webPages.reload(tabID) }
+                        // Also when it comes on screen: the server may have started while another tab was in front.
+                        .onChange(of: isServerAnnounced, initial: true) { _, isAnnounced in
+                            if isAnnounced { model.webPages.reload(tabID) }
+                        }
+                        .transition(.handOver)
                 }
-        } else {
-            WebPageHost(page: page, tabID: tabID)
+            }
+            .allowsHitTesting(machineAway != nil || obstacle != nil)
         }
     }
 
@@ -273,13 +284,34 @@ private struct WebToolbar: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .overlay(alignment: .bottom) {
-            if page.isLoading {
+            WebLoadingBar(page: page)
+        }
+    }
+}
+
+/// How far the page has loaded. It waits a moment before it shows, so a server on this Mac that
+/// answers at once brings no flash, and stays a moment at the end, so the last step can be seen.
+private struct WebLoadingBar: View {
+    let page: WebPage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isShown = false
+
+    private static let hold = Duration.milliseconds(150)
+
+    var body: some View {
+        ZStack {
+            if isShown {
                 ProgressView(value: page.estimatedProgress)
                     .progressViewStyle(.linear)
                     .controlSize(.mini)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .crossfade : .opacity)
             }
         }
-        .animation(reduceMotion ? nil : Motion.hover, value: page.isLoading)
+        .animation(reduceMotion ? nil : Motion.hover, value: isShown)
+        .task(id: page.isLoading) {
+            let isLoading = page.isLoading
+            guard isLoading != isShown, (try? await Task.sleep(for: Self.hold)) != nil else { return }
+            isShown = isLoading
+        }
     }
 }

@@ -78,12 +78,12 @@ struct RunBars: View, Equatable {
                     systemImage: "exclamationmark.triangle",
                     actions: [RunBarAction(String(localized: "Try Again"), id: "orchestrator.action.saveAgain", isProminent: true) { engine.retryPersistence() }]
                 )
-                .transition(.opacity)
+                .transition(reduceMotion ? .fadeIn : .opacity)
             }
             if phase == .awaitingPlanApproval {
                 if let problem = planProblems.first {
                     RunActionBar(message: startRefusal(problem), systemImage: "exclamationmark.triangle", actions: [])
-                        .transition(.opacity)
+                        .transition(reduceMotion ? .fadeIn : .opacity)
                 }
                 if newerProposalAvailable {
                     RunActionBar(
@@ -94,14 +94,14 @@ struct RunBars: View, Equatable {
                             RunBarAction(String(localized: "Use the New Plan"), id: "orchestrator.action.useNewPlan", isProminent: true) { engine.revertDraft() },
                         ]
                     )
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .fadeIn : .opacity)
                 } else if draftEdited {
                     RunActionBar(
                         message: String(localized: "You changed the planner's plan."),
                         systemImage: "pencil",
                         actions: [RunBarAction(String(localized: "Revert to Proposed Plan"), id: "orchestrator.action.revert") { engine.revertDraft() }]
                     )
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .fadeIn : .opacity)
                 }
             }
             if let first = waitingForPermission.first {
@@ -113,12 +113,12 @@ struct RunBars: View, Equatable {
                     systemImage: "hand.raised",
                     actions: [RunBarAction(String(localized: "Show"), id: "orchestrator.action.showPermission", isProminent: true) { follow(first) }]
                 )
-                .transition(.opacity)
+                .transition(reduceMotion ? .fadeIn : .opacity)
             }
             if let hold {
                 RunActionBar(message: message(for: hold), systemImage: symbol(for: hold), actions: actions(for: hold))
                     .id(HoldKind(hold))
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .fadeIn : .opacity)
             }
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: persistenceError != nil)
