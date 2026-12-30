@@ -98,8 +98,8 @@ struct WorktreeSheet: View {
             }
         }
         .formStyle(.grouped)
+        .sheetTitle("Add Worktree")
         .frame(width: SheetLayout.wideWidth)
-        .navigationTitle("Add Worktree")
         .toolbar {
             if note != nil {
                 ToolbarItem(placement: .confirmationAction) {

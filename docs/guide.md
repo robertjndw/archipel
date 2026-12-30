@@ -44,10 +44,12 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   avatar. Archipel's own icon can be swapped under Settings > Appearance.
 - Archive a worktree when you're done with it. Its folder is deleted, but the branch,
   sessions, tabs and uncommitted files are kept, and Undo or Show Archive… brings it back.
-  Ignored files such as `.env` are lost, so the setup script runs again on restore.
+  Ignored files such as `.env` are lost, and Archipel names them before it archives, unless the
+  project's own folder has the same copy. The setup script runs again on restore.
   Archiving an island only hides it.
 - Removing a worktree still offers to delete its folder and branch, ticked when its
-  pull request was merged.
+  pull request was merged. A worktree locked with `git worktree lock` has to be unlocked first,
+  which the sheet offers.
 - Each project can have a setup script that runs in new worktrees (installing
   dependencies, copying `.env`) and a run script for <kbd>⌘</kbd><kbd>R</kbd>.
 

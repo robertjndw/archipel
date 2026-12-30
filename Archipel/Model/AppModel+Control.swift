@@ -300,16 +300,17 @@ extension AppModel {
         // Resolved, since a file can be open under another spelling of the worktree's path.
         let root = Self.resolvedKey(worktree.path) + "/"
         check.unsavedFiles = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(root) }.map(\.pathOnItsMachine).sorted()
-        for session in worktree.sessions {
-            let activity = activity(for: session.id)
-            // A session still starting may be about to take its first prompt.
-            if activity.hasWorkInFlight || activity.status == .starting {
-                check.busySessions.append(session.displayTitle)
-            } else if let command = foregroundCommand(of: session.id) {
-                check.runningCommands.append((session: session.displayTitle, command: command))
+        let work = ongoingWork(in: worktree)
+        for session in work.sessions {
+            if case .command(let command) = session.kind {
+                check.runningCommands.append((session: session.title, command: command))
+            } else {
+                check.busySessions.append(session.title)
             }
         }
-        check.activeRuns = worktree.orchestratorRunIDs.count { orchestrator.engine(for: $0)?.run.isActive == true }
+        // A session still starting may be about to take its first prompt.
+        check.busySessions += worktree.sessions.filter { activity(for: $0.id).status == .starting && !activity(for: $0.id).hasWorkInFlight }.map(\.displayTitle)
+        check.activeRuns = work.runs
         return check
     }
 

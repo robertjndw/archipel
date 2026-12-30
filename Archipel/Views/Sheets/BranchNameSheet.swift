@@ -56,9 +56,9 @@ struct BranchNameSheet: View {
         .animation(reduceMotion ? nil : Motion.disclosure, value: suggestion)
         .formStyle(.grouped)
         .scrollDisabled(true)
+        .sheetTitle(purpose == .publish ? "Publish Branch" : "Rename Branch")
         .frame(width: SheetLayout.width)
         .fixedSize(horizontal: false, vertical: true)
-        .navigationTitle(purpose == .publish ? "Publish Branch" : "Rename Branch")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }

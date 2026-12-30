@@ -181,6 +181,32 @@ struct SheetFailureLabel: View {
 }
 
 extension View {
+    /// The sheet's title above its content. macOS only draws a navigation title in a window, so a
+    /// sheet has to show its own. Apply it before the sheet's width, or the title widens it. Leave
+    /// it out where a step names itself, as `MachineStep` does.
+    func sheetTitle(_ title: LocalizedStringKey) -> some View {
+        sheetTitle(Text(title))
+    }
+
+    func sheetTitle(_ title: Text) -> some View {
+        VStack(spacing: 0) {
+            title
+                .font(.headline)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The text of a grouped form's section headers starts here too.
+                .padding(.horizontal, 30)
+                .padding(.top, 20)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("sheet.title")
+            self
+        }
+        // VoiceOver reads this one when the sheet opens.
+        .navigationTitle(title)
+    }
+
     /// Capsule buttons, like the app's other action buttons. Apply it after the sheet's `toolbar`,
     /// or it does not reach Cancel and the confirming button. Bordered buttons in the form follow.
     func sheetButtons() -> some View {

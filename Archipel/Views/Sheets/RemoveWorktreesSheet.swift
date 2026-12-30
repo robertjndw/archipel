@@ -17,6 +17,12 @@ struct RemoveWorktreesSheet: View {
     /// Nil until the user ticks or unticks the box themselves, as in `RemoveWorktreeSheet`.
     @State private var foldersChoice: Bool?
     @State private var branchesChoice: Bool?
+    /// What git said of each, for the ones it was asked about so far.
+    @State private var surveys: [Worktree.ID: GitRemovalSurvey] = [:]
+    /// As in the single sheet, what would be stopped, taken when the sheet opens.
+    @State private var work: [Worktree.ID: OngoingWork] = [:]
+    /// As in the single sheet, what it said when the removals began.
+    @State private var confirmed: (warnings: [String], changeCounts: [Worktree.ID: Int])?
     @State private var progress: Int?
     /// What is left to tell once the removals ran: branches git kept, worktrees it refused to remove.
     @State private var notes: [String]?
@@ -31,7 +37,7 @@ struct RemoveWorktreesSheet: View {
     /// The boxes apply to every checked row, so they start ticked only when that is the default
     /// for each of them. Unchecking the one row that is not merged yet is enough to get there.
     private var defaults: WorktreeRemovalDefaults {
-        let each = chosen.filter { !isMissing($0) }.map(model.removalDefaults(for:))
+        let each = chosen.filter { !isMissing($0) }.map { model.removalDefaults(for: $0, isBusy: work[$0.id]?.isEmpty != true) }
         guard !each.isEmpty else { return .keepEverything }
         return WorktreeRemovalDefaults(
             deleteFolder: each.allSatisfy(\.deleteFolder),
@@ -50,6 +56,7 @@ struct RemoveWorktreesSheet: View {
     /// The count the sidebar row shows, from the same state; `loadStatus()` brings it up to date.
     private func changeCount(of worktree: Worktree) -> Int? {
         guard !isMissing(worktree) else { return nil }
+        if let confirmed { return confirmed.changeCounts[worktree.id] }
         return model.gitState(for: worktree.id)?.summary?.changedFiles
     }
 
@@ -63,24 +70,24 @@ struct RemoveWorktreesSheet: View {
 
     private var title: String {
         switch chosen.count {
+        case _ where notes != nil: String(localized: "Removed Worktrees")
         case 0: String(localized: "Remove Worktrees")
-        case 1: String(localized: "Remove 1 Worktree")
-        default: String(localized: "Remove \(chosen.count) Worktrees")
+        case 1: String(localized: "Remove 1 worktree?")
+        default: String(localized: "Remove \(chosen.count) worktrees?")
         }
     }
 
     private var warnings: [String] {
         var warnings: [String] = []
-        let busy = chosen.reduce(0) { $0 + model.busySessionCount(in: $1.id) }
-        if busy > 0 {
-            warnings.append(busy == 1
-                ? String(localized: "An agent is working in one of these worktrees. Removing it stops that agent.")
-                : String(localized: "\(busy) agents are working in these worktrees. Removing them stops the agents."))
-        }
-        let idle = chosen.reduce(0) { $0 + $1.sessions.count } - busy
+        let work = chosen.compactMap { work[$0.id] }.reduce(into: OngoingWork()) { $0.add($1) }
+        if let stops = work.stopWarning { warnings.append(stops) }
+        let idle = chosen.reduce(0) { $0 + $1.sessions.count } - work.sessions.count
         if idle > 0 {
-            let other = busy > 0 ? String(localized: "other ") : ""
+            let other = work.sessions.isEmpty ? "" : String(localized: "other ")
             warnings.append(idle == 1 ? String(localized: "One \(other)session is closed too.") : String(localized: "\(idle) \(other)sessions are closed too."))
+        }
+        if chosen.contains(where: { deletesFromDisk($0) && surveys[$0.id]?.hasSubmodules == true }) {
+            warnings.append(String(localized: "Submodules are deleted with their folders, along with any commits in them that aren't pushed."))
         }
         let detached = chosen.filter { $0.branch == nil && deletesFromDisk($0) }
         if !detached.isEmpty {
@@ -116,6 +123,7 @@ struct RemoveWorktreesSheet: View {
             } else {
                 list
                 options
+                let warnings = confirmed?.warnings ?? warnings
                 if !warnings.isEmpty {
                     Section {
                         ForEach(warnings, id: \.self) { warning in
@@ -127,9 +135,9 @@ struct RemoveWorktreesSheet: View {
             }
         }
         .formStyle(.grouped)
+        .sheetTitle(Text(title))
         .frame(width: SheetLayout.width)
         .frame(maxHeight: 600)
-        .navigationTitle(title)
         .toolbar {
             if notes != nil {
                 ToolbarItem(placement: .confirmationAction) {
@@ -163,6 +171,9 @@ struct RemoveWorktreesSheet: View {
         }
         .sheetButtons()
         .interactiveDismissDisabled(isWorking)
+        .onChange(of: model.idsAtWork(in: worktrees), initial: true) {
+            work = Dictionary(uniqueKeysWithValues: worktrees.map { ($0.id, model.ongoingWork(in: $0)) })
+        }
         .task { await loadStatus() }
     }
 
@@ -193,7 +204,7 @@ struct RemoveWorktreesSheet: View {
                 if !details.isEmpty {
                     Text(details.joined(separator: " · "))
                         .font(.caption)
-                        .foregroundStyle(lostChanges(in: worktree) > 0 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(lostChanges(in: worktree) > 0 || lostIgnoredFiles(in: worktree) != nil ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                         .lineLimit(1)
                 }
             }
@@ -216,7 +227,14 @@ struct RemoveWorktreesSheet: View {
             let changes = count == 1 ? String(localized: "1 uncommitted change") : String(localized: "\(count) uncommitted changes")
             details.append(lostChanges(in: worktree) > 0 ? String(localized: "\(changes) will be lost") : changes)
         }
+        if deletesFromDisk(worktree), surveys[worktree.id]?.isLocked == true { details.append(String(localized: "Locked, can't be deleted")) }
+        if let ignored = lostIgnoredFiles(in: worktree) { details.append(String(localized: "\(ignored) will be lost")) }
         return details
+    }
+
+    private func lostIgnoredFiles(in worktree: Worktree) -> String? {
+        guard deletesFromDisk(worktree), let survey = surveys[worktree.id] else { return nil }
+        return AppModel.describe([worktree.id: survey.ignoredFiles], of: [worktree])
     }
 
     /// A batch is usually cleanup after merging, so an open pull request is likely picked by mistake.
@@ -272,11 +290,13 @@ struct RemoveWorktreesSheet: View {
     // As in the single sheet, Return only ever takes the safe path.
     @ViewBuilder
     private var confirmButton: some View {
+        let (deleteFolders, deleteBranches) = (deleteFolders, deleteBranches)
         if deletesAnything {
-            Button("Delete", role: .destructive) { Task { await remove() } }
+            Button("Delete", role: .destructive) { Task { await remove(deletingFolders: deleteFolders, deletingBranches: deleteBranches) } }
+                .keyboardShortcut(nil)
                 .disabled(isWorking || chosen.isEmpty)
         } else {
-            Button("Remove") { Task { await remove() } }
+            Button("Remove") { Task { await remove(deletingFolders: deleteFolders, deletingBranches: deleteBranches) } }
                 .keyboardShortcut(.defaultAction)
                 .disabled(isWorking || chosen.isEmpty)
         }
@@ -284,6 +304,9 @@ struct RemoveWorktreesSheet: View {
 
     private func loadStatus() async {
         guard model.isGitAvailable else { return }
+        for worktree in worktrees where !isMissing(worktree) && surveys[worktree.id] == nil {
+            surveys[worktree.id] = await model.removalSurvey(of: worktree)
+        }
         for worktree in worktrees where !isMissing(worktree) {
             await model.gitState(for: worktree.id)?.refresh(GitRefreshRequest(pullRequestAge: RemoveWorktreeSheet.pullRequestAge))
         }
@@ -291,11 +314,25 @@ struct RemoveWorktreesSheet: View {
 
     /// One after the other: they usually share a repository, and git takes a lock on it for each
     /// removal. A worktree git refuses to remove does not stop the others.
-    private func remove() async {
+    private func remove(deletingFolders: Bool, deletingBranches: Bool) async {
         let chosen = chosen
         // Pinned: the defaults are read from state that the removals take away one by one.
-        foldersChoice = deleteFolders
-        branchesChoice = deleteBranches
+        foldersChoice = deletingFolders
+        branchesChoice = deletingBranches
+        confirmed = (warnings, chosen.reduce(into: [:]) { $0[$1.id] = changeCount(of: $1) })
+        // Delete was pressed before git answered for all of them. Only what the user has read may be lost.
+        progress = 0
+        var isNews = false
+        for worktree in chosen where deletesFromDisk(worktree) && surveys[worktree.id] == nil {
+            guard let survey = await model.removalSurvey(of: worktree) else { continue }
+            surveys[worktree.id] = survey
+            if survey != GitRemovalSurvey() { isNews = true }
+        }
+        guard !isNews else {
+            progress = nil
+            confirmed = nil
+            return
+        }
         var notes: [String] = []
         for (index, worktree) in chosen.enumerated() {
             progress = index
@@ -305,7 +342,8 @@ struct RemoveWorktreesSheet: View {
                     worktree.id,
                     deleteFolder: fromDisk,
                     deleteBranch: fromDisk && deleteBranches ? worktree.branch : nil,
-                    force: lostChanges(in: worktree) > 0
+                    force: lostChanges(in: worktree) > 0,
+                    includingSubmodules: surveys[worktree.id]?.hasSubmodules == true
                 )
                 switch result {
                 case .keptUnmerged(let branch):
@@ -357,7 +395,32 @@ extension PullRequestBadge.State {
 }
 
 #if DEBUG
+extension RemoveWorktreesSheet {
+    fileprivate init(previewing worktrees: [Worktree], surveys: [Worktree.ID: GitRemovalSurvey]) {
+        self.init(worktrees: worktrees)
+        _foldersChoice = State(initialValue: true)
+        _surveys = State(initialValue: surveys)
+    }
+}
+
 #Preview("Merged and open") {
+    let (model, merged) = previewModelWithMergedWorktree()
+    RemoveWorktreesSheet(worktrees: [merged, PreviewFixtures.featureWorktree, PreviewFixtures.fixWorktree])
+        .environment(model)
+}
+
+#Preview("Delete folders, ignored files and a lock") {
+    let (model, merged) = previewModelWithMergedWorktree()
+    RemoveWorktreesSheet(previewing: [merged, PreviewFixtures.featureWorktree, PreviewFixtures.fixWorktree], surveys: [
+        merged.id: GitRemovalSurvey(ignoredFiles: [".env.local"]),
+        PreviewFixtures.featureWorktree.id: GitRemovalSurvey(isLocked: true),
+        PreviewFixtures.fixWorktree.id: GitRemovalSurvey(),
+    ])
+    .environment(model)
+}
+
+@MainActor
+private func previewModelWithMergedWorktree() -> (AppModel, Worktree) {
     let model = AppModel.preview()
     let merged = Worktree(
         path: PreviewFixtures.root.appending(path: "orbit-worktrees/bump-deps", directoryHint: .isDirectory),
@@ -376,7 +439,6 @@ extension PullRequestBadge.State {
             checkedAt: .now
         )
     )
-    return RemoveWorktreesSheet(worktrees: [merged, PreviewFixtures.featureWorktree, PreviewFixtures.fixWorktree])
-        .environment(model)
+    return (model, merged)
 }
 #endif

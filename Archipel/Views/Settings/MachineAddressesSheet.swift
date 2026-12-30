@@ -41,10 +41,10 @@ struct MachineAddressesSheet: View {
             }
         }
         .formStyle(.grouped)
+        .sheetTitle("Approved Addresses")
         .frame(width: SheetLayout.wideWidth)
-        .frame(minHeight: 160, maxHeight: 420)
+        .frame(minHeight: 160, maxHeight: 460)
         .fixedSize(horizontal: false, vertical: true)
-        .navigationTitle("Approved Addresses")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") { dismiss() }

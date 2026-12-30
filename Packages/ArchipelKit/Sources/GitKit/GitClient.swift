@@ -5,7 +5,7 @@ import Synchronization
 public struct GitClient: Sendable {
     /// Where a discarded file goes that no commit holds. The system Trash unless a caller says
     /// otherwise, which is what lets tests discard without filling the Trash of whoever runs them.
-    private let moveToTrash: @Sendable (URL) throws -> Void
+    let moveToTrash: @Sendable (URL) throws -> Void
 
     public init() {
         moveToTrash = { try GitProcess.moveToTrash($0) }

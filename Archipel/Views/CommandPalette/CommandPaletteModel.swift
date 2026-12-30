@@ -1248,10 +1248,15 @@ final class CommandPaletteModel {
         if changed > 0 {
             parts.append(changed == 1 ? String(localized: "1 uncommitted change comes along") : String(localized: "\(changed) uncommitted changes come along"))
         }
-        let busy = app.busySessionCount(in: id)
-        if busy > 0 {
-            parts.append(busy == 1 ? String(localized: "an agent is working here") : String(localized: "\(busy) agents are working here"))
+        let work = app.workspace.worktree(id: id).map(app.ongoingWork(in:)) ?? OngoingWork()
+        if work.agents > 0 {
+            parts.append(work.agents == 1 ? String(localized: "an agent is working here") : String(localized: "\(work.agents) agents are working here"))
         }
+        if !work.commands.isEmpty {
+            let names = work.commands.formatted(.list(type: .and))
+            parts.append(work.commands.count == 1 ? String(localized: "\(names) is running here") : String(localized: "\(names) are running here"))
+        }
+        if work.unseen > 0 { parts.append(String(localized: "an agent may still be working here")) }
         return parts.joined(separator: "  ·  ")
     }
 

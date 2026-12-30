@@ -118,12 +118,4 @@ extension AppModel {
         }
         return true
     }
-
-    /// Sessions in the worktree with an agent in the middle of something, which includes one that
-    /// is waiting for an answer. The branch list and the removal sheets warn about these since a
-    /// switch changes files under them and a removal stops them.
-    func busySessionCount(in id: Worktree.ID) -> Int {
-        // A run counts as one, however many agents it has going: it is one thing to interrupt.
-        workspace.worktree(id: id)?.attentionIDs.count { activity(for: $0).hasWorkInFlight } ?? 0
-    }
 }

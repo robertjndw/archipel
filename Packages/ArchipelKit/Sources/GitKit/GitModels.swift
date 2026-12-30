@@ -16,17 +16,20 @@ public struct GitWorktreeEntry: Equatable, Sendable {
     public var isMain: Bool
     /// Locked worktrees refuse `git worktree remove` unless forced twice.
     public var isLocked: Bool
+    /// What was given with `git worktree lock --reason`.
+    public var lockReason: String?
     /// Git still knows the worktree but its folder is gone; `git worktree prune` would drop it.
     public var isPrunable: Bool
     /// The repository itself when it has no working tree. Its path is the git directory, with
     /// nothing checked out to open or edit.
     public var isBare: Bool
 
-    public init(path: URL, branch: String?, isMain: Bool, isLocked: Bool = false, isPrunable: Bool = false, isBare: Bool = false) {
+    public init(path: URL, branch: String?, isMain: Bool, isLocked: Bool = false, lockReason: String? = nil, isPrunable: Bool = false, isBare: Bool = false) {
         self.path = path
         self.branch = branch
         self.isMain = isMain
         self.isLocked = isLocked
+        self.lockReason = lockReason
         self.isPrunable = isPrunable
         self.isBare = isBare
     }

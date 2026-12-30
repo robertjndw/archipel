@@ -144,6 +144,9 @@ final class AppModel {
     /// Projects with a New Worktree still being created. Observed so the command stays disabled and
     /// the project header shows progress until git is done.
     var placeholderCreations: Set<Project.ID> = []
+    /// Folders git is deleting, by `Project.worktreeKey`. Their rows are gone, and until git is done the
+    /// sidebar would suggest them as worktrees to add.
+    var removingWorktreePaths: Set<String> = []
     /// Worktrees on their way into the archive, and archived ones on their way back. Observed so
     /// the menus and the archive list can say so until git is done. See AppModel+Archive.
     var archivingWorktrees: Set<Worktree.ID> = []
@@ -1529,14 +1532,16 @@ final class AppModel {
     }
 
     /// Takes the worktree out of the sidebar. With `deleteFolder` git removes the folder too,
-    /// forcing past uncommitted changes when `force` is set (the sheet only sets it after warning
-    /// about them). A folder that is missing only because its volume is not mounted is left
-    /// registered with git, so the worktree works again once the volume is back. `deleteBranch` names the branch the user agreed to delete; it is deleted only if
-    /// the worktree still had it checked out, and git keeps it when unmerged, unless it is still at
-    /// the head of its merged pull request.
-    /// Throws, leaving everything in place, when git refuses to remove the folder. A branch that
-    /// cannot be deleted does not throw: the worktree is gone by then, so it is reported instead.
-    func removeWorktree(_ id: Worktree.ID, deleteFolder: Bool, deleteBranch: String?, force: Bool) async throws -> BranchRemoval {
+    /// forcing past uncommitted changes when `force` is set and past submodules with
+    /// `includingSubmodules` (the sheet only sets them after warning about either). A folder that is
+    /// missing only because its volume is not mounted is left registered with git, so the worktree
+    /// works again once the volume is back. `deleteBranch` names the branch the user agreed to
+    /// delete; it is deleted only if the worktree still had it checked out, and git keeps it when
+    /// unmerged, unless it is still at the head of its merged pull request.
+    /// Throws when the folder can't be removed, with the worktree still or again in the sidebar. A
+    /// branch that cannot be deleted does not throw: the worktree is gone by then, so it is
+    /// reported instead.
+    func removeWorktree(_ id: Worktree.ID, deleteFolder: Bool, deleteBranch: String?, force: Bool, includingSubmodules: Bool = false) async throws -> BranchRemoval {
         guard let worktree = workspace.worktree(id: id), !worktree.isMain,
               let project = workspace.project(containingWorktree: id)
         else { return .notRequested }
@@ -1576,10 +1581,12 @@ final class AppModel {
                 await registeredBranch(ofWorktreeAt: worktree.path, in: project)
             }
         }
-        // A run's agents work in this folder. They are stopped before it goes, not after: an agent
-        // still at work would write into a folder that is being deleted, and can bring parts of
-        // it back.
-        if isGone || deleteFolder { await stopRuns(in: worktree) }
+        // Both before the sessions end, which takes the worktree out of the sidebar when its folder
+        // is deleted.
+        var removal = workspace.removal(ofWorktree: id)
+        // The status poll drops comments of worktrees that are gone; undo has to bring them back.
+        let comments = reviewComments.comments(in: worktree.path)
+        if isGone || (deleteFolder && !folderExists) { await stopRuns(in: worktree) }
         if isGone {
             // git still lists the worktree, and its branch counts as checked out there, so it could
             // not be used anywhere else. Asked whatever `deleteFolder` says, since there is no folder
@@ -1589,14 +1596,29 @@ final class AppModel {
             // git deletes the files one by one. A status read in the middle of that lists the
             // ones already gone as deleted, and the sheet and Changes tab would show them.
             let state = gitState(for: id)
-            state?.holdReads()
-            do {
-                try await git.removeWorktree(repository: project.folderURL, path: worktree.path, force: force)
-            } catch {
-                state?.releaseReads()
-                state?.requestRefresh()
-                throw error
-            }
+            let key = Project.worktreeKey(worktree.path)
+            defer { removingWorktreePaths.remove(key) }
+            try await git.removeWorktree(
+                repository: project.folderURL, path: worktree.path, force: force, includingSubmodules: includingSubmodules,
+                endSessions: {
+                    await stopRuns(in: worktree)
+                    removal = workspace.removal(ofWorktree: id)
+                    state?.holdReads()
+                    removingWorktreePaths.insert(key)
+                    await endSessions(of: workspace.worktree(id: id) ?? worktree) {
+                        changingSelection { $0.removeWorktree(id: id) }
+                    }
+                },
+                putBack: {
+                    state?.releaseReads()
+                    guard let removal else { return }
+                    changingSelection { $0.restore(removal) }
+                    for comment in comments { reviewComments.add(comment, in: worktree.path) }
+                    refreshBranches()
+                    refreshWorktreeDiscovery()
+                    refreshGitStatus(of: [id], lookingUpPullRequests: false)
+                }
+            )
         }
         // Edits to files that no longer exist cannot be saved anywhere. Kept, they would make every
         // Save All fail and hold up quitting with a prompt nothing can satisfy. Forgotten rather
@@ -1605,9 +1627,6 @@ final class AppModel {
         if isGone || (deleteFolder && folderExists) {
             for url in unsavedInside.union(unsavedDocuments(under: worktree.path)) { documents.forget(url) }
         }
-        let removal = workspace.removal(ofWorktree: id)
-        // The status poll drops comments of worktrees that are gone; undo has to bring them back.
-        let comments = reviewComments.comments(in: worktree.path)
         // Discovery only catches up later, slower with many projects. Until then the sidebar would
         // offer the deleted folder as a worktree to add.
         if isGone || deleteFolder {
@@ -1637,12 +1656,12 @@ final class AppModel {
     }
 
     /// What the remove sheets start out with for `worktree`, from what the sidebar already knows.
-    func removalDefaults(for worktree: Worktree) -> WorktreeRemovalDefaults {
+    func removalDefaults(for worktree: Worktree, isBusy: Bool) -> WorktreeRemovalDefaults {
         let state = gitState(for: worktree.id)
         return WorktreeRemovalDefaults(
             pullRequest: state?.pullRequest?.state,
             changedFiles: state?.summary?.changedFiles,
-            isBusy: busySessionCount(in: worktree.id) > 0,
+            isBusy: isBusy,
             isPlaceholderBranch: worktree.isOnPlaceholderBranch
         )
     }

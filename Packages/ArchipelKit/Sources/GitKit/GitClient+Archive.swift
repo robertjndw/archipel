@@ -50,6 +50,13 @@ extension GitClient {
         guard let output = try? await run(["rev-parse", "--show-toplevel"], in: folder) else { return unreadable }
         let top = URL(filePath: output.trimmingCharacters(in: .newlines), directoryHint: .isDirectory)
 
+        // Asked first because nothing else would stop for it: git only refuses a locked worktree when
+        // its folder is about to go, after its sessions have ended.
+        guard let entries = try? await worktrees(of: top) else { return unreadable }
+        let target = Self.resolvedPath(top)
+        if let entry = entries.first(where: { Self.resolvedPath($0.path) == target }), entry.isLocked {
+            return Self.lockedMessage(reason: entry.lockReason)
+        }
         // A snapshot holds files, not the half-finished operation around them, so the restored
         // worktree would have lost track of what it was doing.
         if let what = await operationInProgress(in: top, among: Self.operationsBlockingArchive) {
@@ -68,14 +75,10 @@ extension GitClient {
 
         // A snapshot records a submodule or a nested repository as the commit it is at, not as
         // its files, so its uncommitted work and even its commits would be deleted with the folder.
-        guard let staged = try? await run(["ls-files", "--stage", "-z"], in: top) else { return unreadable }
-        for entry in staged.split(separator: "\0") where entry.hasPrefix("160000 ") {
-            guard let tab = entry.firstIndex(of: "\t") else { continue }
-            let path = String(entry[entry.index(after: tab)...])
-            // An uninitialized submodule is an empty folder, which loses nothing.
-            if Self.isPopulatedDirectory(top.appending(path: path)) {
-                return String(localized: "The submodule \(path) has files checked out, which archiving would delete.")
-            }
+        guard let submodules = try? await submodulePaths(in: top) else { return unreadable }
+        // An uninitialized submodule is an empty folder, which loses nothing.
+        if let path = submodules.first(where: { Self.isPopulatedDirectory(top.appending(path: $0)) }) {
+            return String(localized: "The submodule \(path) has files checked out, which archiving would delete.")
         }
         // Listing untracked files one by one stops at a nested repository and names its folder,
         // with a trailing slash, so those are the only entries that end in one. Nested
