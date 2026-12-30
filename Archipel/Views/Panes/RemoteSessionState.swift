@@ -83,7 +83,7 @@ struct RemoteSessionPlaceholder: View {
     let connect: () -> Void
 
     var body: some View {
-        Group {
+        ZStack {
             if let obstacle, obstacle != .reconnecting {
                 ContentUnavailableView {
                     Label(obstacle.text(machineName: machineName), systemImage: RemoteMachinesFeaturePreview.symbolName)
@@ -95,6 +95,7 @@ struct RemoteSessionPlaceholder: View {
                         .controlSize(.large)
                         .accessibilityIdentifier("remoteSession.connect")
                 }
+                .transition(.crossfade)
             } else {
                 VStack(spacing: 12) {
                     OrbitIndicator()
@@ -103,6 +104,7 @@ struct RemoteSessionPlaceholder: View {
                 }
                 .padding()
                 .accessibilityElement(children: .combine)
+                .transition(.crossfade)
             }
         }
         .multilineTextAlignment(.center)
@@ -134,12 +136,14 @@ struct RemoteSessionOverlay: View {
             // The text under it can still be selected and scrolled.
             (background ?? .clear)
                 .opacity(shown == nil ? 0 : 0.4)
+                // Also with Reduce Motion: nothing moves, and a whole pane would dim in one frame.
+                .animation(Motion.crossfade, value: shown == nil)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             if let shown {
                 line(shown)
                     .padding(10)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .crossfade : .opacity)
             }
         }
         .animation(reduceMotion ? nil : Motion.crossfade, value: shown)

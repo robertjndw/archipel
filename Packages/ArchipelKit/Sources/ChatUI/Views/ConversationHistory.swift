@@ -202,6 +202,7 @@ struct ConversationHistoryPanel: View {
     var takeFocusRequest: @MainActor () -> Bool = { false }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.contentZoom) private var zoom
     @State private var query = ""
     @State private var selectedID: String?
     /// Counts moves made with the keyboard. The list scrolls to follow those, not the pointer.
@@ -248,6 +249,11 @@ struct ConversationHistoryPanel: View {
             }
         }
         .frame(maxWidth: .infinity)
+        // A footer takes its room at once while the list above it gives that up over the length of
+        // the animation. The panel keeps its height through that, and the footer comes up from
+        // behind its lower edge.
+        .frame(height: Self.height(rows: all.count, zoom: zoom), alignment: .top)
+        .clipShape(.rect(cornerRadius: Self.radius))
         .glassEffect(.regular, in: .rect(cornerRadius: Self.radius))
         .animation(reduceMotion ? nil : Motion.disclosure, value: footer)
         .animation(reduceMotion ? nil : Motion.disclosure, value: min(max(all.count, Self.minimumRows), Self.maximumRows))
@@ -289,14 +295,20 @@ struct ConversationHistoryPanel: View {
         return CGFloat(shown) * Self.rowHeight + Self.inset * 2 - (hasFooter ? Self.footerHeight : 0)
     }
 
-    /// Known without measuring, so the composer can place the panel above itself. `rows` counts
-    /// the conversations before any search.
+    /// The whole panel, with or without a footer. `rows` counts the conversations before any search.
     static func height(rows: Int, zoom: CGFloat) -> CGFloat {
         let shown = min(max(rows, minimumRows), maximumRows)
         return (fieldHeight + CGFloat(shown) * rowHeight + inset * 2) * zoom + dividerHeight
     }
 
     static let dividerHeight: CGFloat = 1
+
+    /// `.fadeIn` brings its own animation, so with Reduce Motion the matches would fade in with
+    /// every letter typed.
+    private var rowTransition: AnyTransition {
+        guard reduceMotion else { return .disclosure }
+        return query.isEmpty ? .fadeIn : .identity
+    }
 
     @ViewBuilder
     private func list(entries: [ChatHistory.Entry], all: [ChatHistory.Entry], selection: Int?) -> some View {
@@ -317,7 +329,7 @@ struct ConversationHistoryPanel: View {
                             )
                             .zoomedFrame(height: Self.rowHeight)
                             .id(entry.id)
-                            .transition(reduceMotion ? .fadeIn : .disclosure)
+                            .transition(rowTransition)
                         }
                         if model.hasMore {
                             // Asks for the next page as it scrolls into view.
@@ -332,7 +344,9 @@ struct ConversationHistoryPanel: View {
                         }
                     }
                     .padding(Self.inset)
-                    .animation(reduceMotion ? nil : Motion.disclosure, value: entries.map(\.id))
+                    // Keyed on the conversations before any search: deleting one or loading more
+                    // slides the rows, and typing filters them at once.
+                    .animation(reduceMotion ? nil : Motion.disclosure, value: all.map(\.id))
                 }
                 .overlay {
                     // Only once the search has stopped fetching pages: a match may be on the next.
@@ -593,7 +607,6 @@ private struct ConversationHistoryOverlay: ViewModifier {
     let actions: ChatViewActions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.contentZoom) private var zoom
 
     func body(content: Content) -> some View {
         let presentation = session.viewState.history
@@ -602,13 +615,13 @@ private struct ConversationHistoryOverlay: ViewModifier {
         content
             .overlay(alignment: .top) {
                 if isShown, let history {
-                    let rows = history.model.entries(current: session.agentSessionID).count
                     ConversationHistoryPanel(
                         history: history, current: session.agentSessionID, close: { session.dismissHistory() },
                         focusRequests: presentation.focusRequests, takeFocusRequest: { presentation.takeFocusRequest() }
                     )
-                    // Above the composer without taking room, as the command list sits.
-                    .offset(y: -(ConversationHistoryPanel.height(rows: rows, zoom: zoom) + 8))
+                    // Above the composer without taking room, as the command list sits. Hung from
+                    // its lower edge, which then stays put while the panel changes height.
+                    .alignmentGuide(.top) { $0[.bottom] + 8 }
                     .transition(reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
                 }
             }

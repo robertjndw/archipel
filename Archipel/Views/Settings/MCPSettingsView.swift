@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// Defines MCP servers once, for the chats of every agent.
 struct MCPSettingsView: View {
@@ -34,6 +35,7 @@ struct MCPSettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .motion(Motion.disclosure, value: store.servers.map(\.id))
         .formStyle(.grouped)
         .sheet(item: $sheet) { target in
             MCPServerSheet(store: store, server: target.server)

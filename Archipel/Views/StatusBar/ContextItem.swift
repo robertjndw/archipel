@@ -31,6 +31,11 @@ struct ContextItem: View {
                     )
                     .frame(maxHeight: .infinity)
                     .contentShape(.rect)
+                    // Another session's label is a new one that shows its values at once. As the same
+                    // label it would sweep there, as if the context had just filled. Not on the button,
+                    // or a switch would close the popover.
+                    .id(id)
+                    .transition(.identity)
                 }
                 .buttonStyle(.plain)
                 .help(ContextLabel.parts(modelName: modelName, usedPercent: context?.usedPercent).detailsHelp)
@@ -75,7 +80,7 @@ struct ContextLabel: View {
                             Text("\(percent)%")
                                 .foregroundStyle(UsageColor.style(for: usedPercent, calm: .secondary))
                                 .contentTransition(.numericText(value: Double(percent)))
-                                .animation(reduceMotion ? nil : Motion.disclosure, value: percent)
+                                .animation(reduceMotion ? nil : Motion.change, value: percent)
                         }
                     }
                 }
@@ -88,12 +93,16 @@ struct ContextLabel: View {
                                 .animation(reduceMotion ? nil : Motion.disclosure, value: countdown.shortText)
                         }
                         .foregroundStyle(countdown.isRunningOut ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        .motionTransition(AnyTransition(.blurReplace), reduced: .fadeIn)
                     } else {
                         Text("Cache expired")
                             .foregroundStyle(.tertiary)
+                            .motionTransition(AnyTransition(.blurReplace), reduced: .fadeIn)
                     }
                 }
             }
+            // The countdown leaves with every prompt and is back when the turn ends.
+            .motion(Motion.disclosure, value: countdown?.isWarm)
             .lineLimit(1)
             .fixedSize()
             .accessibilityElement(children: .ignore)
@@ -164,7 +173,7 @@ struct ContextRing: View {
             }
         }
         .frame(width: diameter, height: diameter)
-        .animation(reduceMotion ? nil : .smooth, value: filled)
+        .animation(reduceMotion ? nil : Motion.change, value: filled)
     }
 }
 
@@ -295,15 +304,17 @@ struct ContextDetails: View {
         // Only bars have a fill setting, see ContextLabel.
         let fill = model.settings.usageDisplay == .bars ? model.settings.usageBarFill : .used
         let percent = Int(context.usedPercent.rounded())
+        // What the text says, so its digits roll the way that number moves.
+        let shown = fill == .used ? percent : 100 - percent
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Context window")
                 Spacer()
-                Text(fill == .used ? "\(percent)% used" : "\(100 - percent)% left")
+                Text(fill == .used ? "\(shown)% used" : "\(shown)% left")
                     .monospacedDigit()
                     .foregroundStyle(UsageColor.style(for: context.usedPercent, calm: .primary))
-                    .contentTransition(.numericText(value: Double(percent)))
-                    .animation(reduceMotion ? nil : Motion.disclosure, value: percent)
+                    .contentTransition(.numericText(value: Double(shown)))
+                    .animation(reduceMotion ? nil : Motion.change, value: shown)
             }
             .font(.callout)
             UsageBar(usedPercent: context.usedPercent, fill: fill, height: 6, calm: AnyShapeStyle(.secondary))

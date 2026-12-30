@@ -68,6 +68,9 @@ struct SidebarWorktreeRow: View {
                         detail
                     }
                 }
+                // A condensed line can be ready seconds after the status changed, which is what the
+                // rest of the row animates with.
+                .motion(Motion.change, value: shownMessage)
                 // In a compact row the title shares its line with the metadata and wins.
                 .layoutPriority(1)
                 Spacer(minLength: 6)
@@ -90,13 +93,16 @@ struct SidebarWorktreeRow: View {
                             .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
                     }
             }
+            // Opened by the list, which moves the rows below along; see `SessionLines`.
             if !sessions.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(sessions) { session in
                         SidebarSessionRow(content: session, isInSelectedWorktree: isSelected, renaming: $renaming)
+                            .motionTransition(.disclosure, reduced: .fadeIn)
                     }
                 }
                 .padding(.leading, Self.textInset)
+                .motionTransition(.disclosure, reduced: .fadeIn)
             }
         }
         .padding(.leading, Self.indent)
@@ -143,6 +149,11 @@ struct SidebarWorktreeRow: View {
         }
         .font(.body.weight(.medium))
         .foregroundStyle(tint)
+    }
+
+    private var shownMessage: String? {
+        guard density.showsSecondLine, case .message(let message, _) = content.detail else { return nil }
+        return message
     }
 
     /// A compact row has no line for the agent's message, so the pointer brings it up instead.
@@ -454,7 +465,7 @@ private extension View {
     /// the text alone, so a new count does not also animate the rest of the row.
     func countTransition(_ value: Int, reduceMotion: Bool) -> some View {
         contentTransition(.numericText(value: Double(value)))
-            .animation(reduceMotion ? nil : Motion.status, value: value)
+            .animation(reduceMotion ? nil : Motion.change, value: value)
     }
 }
 
@@ -499,11 +510,9 @@ struct SidebarSessionRow: View {
                 }
             }
             .frame(height: density.sessionRowHeight)
-            .animation(reduceMotion ? nil : Motion.status, value: content.activity.subagents.count)
-            .animation(reduceMotion ? nil : Motion.status, value: content.activity.backgroundTasks)
-            // Its own, as the row around it only animates for the session it is itself about.
-            .animation(reduceMotion ? nil : Motion.status, value: content.activity.status)
-            .animation(reduceMotion ? nil : Motion.status, value: content.activity.unread)
+            // Its own, as the row around it only animates for the session it is itself about. All of
+            // it, since a machine out of reach changes the glyph and leaves the status as it was.
+            .animation(reduceMotion ? nil : Motion.status, value: content.activity)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

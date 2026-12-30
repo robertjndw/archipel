@@ -39,6 +39,7 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
     var takeRemoteFiles: ([URL]) -> Bool = { _ in false }
     /// Drawn over the terminal while a drop is hovering; created on first use.
     var dropHighlightLayer: CALayer?
+    var dropOutline = TerminalDropOutline()
     /// Asked before Return reaches Ghostty; true means the key was handled.
     /// See `TerminalSession.onReturnAfterExit`.
     var returnAfterExit: () -> Bool = { false }

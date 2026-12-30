@@ -28,12 +28,13 @@ struct InlineDiffView: View, Equatable {
         Group {
             if let analysis = entry.analysis {
                 diff(analysis)
+                    .transition(.fadeIn)
             } else {
-                OrbitIndicator()
+                // Late, since most diffs are ready before it would be seen.
+                LateOrbitIndicator("Loading changes")
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
                     .frame(height: min(placeholderHeight, maximumHeight * zoom))
-                    .accessibilityLabel("Loading changes")
             }
         }
         .background(showsBackground ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear))
@@ -182,11 +183,13 @@ struct DiffStatsBadge: View, Equatable {
                 Text("Large change")
                     .zoomedFont(.caption)
                     .foregroundStyle(.tertiary)
+                    .transition(.fadeIn)
             } else {
                 DiffStatsLabel(stats: ready.reduce(into: LineDiff.Stats(added: 0, removed: 0)) { total, analysis in
                     total.added += analysis.stats.added
                     total.removed += analysis.stats.removed
                 })
+                .transition(.fadeIn)
             }
         }
     }

@@ -13,6 +13,9 @@ struct ChatTranscriptView: View {
     @Environment(\.contentZoom) private var zoom
     @State private var position: ScrollPosition
     @State private var isFollowing: Bool
+    /// Follows `isFollowing`, except that it waits for an opened row to settle: following is off
+    /// for that long even when the end never leaves the pane, and the button would only flash.
+    @State private var showsJumpButton: Bool
     /// Room kept free above the first row while the find bar floats there.
     @State private var topInset: CGFloat = 0
     /// Where the transcript is scrolled to and how tall its rows are, as last reported. Kept by
@@ -38,6 +41,7 @@ struct ChatTranscriptView: View {
         let reading = session.viewState.reading
         _position = State(initialValue: reading.isFollowing ? ScrollPosition(edge: .bottom) : ScrollPosition())
         _isFollowing = State(initialValue: reading.isFollowing)
+        _showsJumpButton = State(initialValue: !reading.isFollowing)
         _expanded = State(initialValue: expanded.union(reading.expanded))
         _closedFolds = State(initialValue: reading.closedFolds)
         _openedByFind = State(initialValue: reading.openedByFind)
@@ -47,6 +51,7 @@ struct ChatTranscriptView: View {
     var body: some View {
         let items = session.transcript.items
         let rows = placedRows(openFolds: expanded)
+        let rowIDs = rows.map(\.id)
         // A compaction under way says so in its own line, which would otherwise sit right above
         // a second line saying the same.
         let showsWorking = WorkingStatus.isShown(isAgentReplying: session.isAgentReplying, isAwaitingUser: session.isAwaitingUser)
@@ -102,17 +107,18 @@ struct ChatTranscriptView: View {
                         .padding(.top, ChatRow.statusSpacing(after: rows.last?.row))
                         // A new row fades in where this line was. If the line eased down it would
                         // overlap that row for the whole move, so it jumps out of the way.
-                        .transaction(value: rows.count) { $0.animation = nil }
-                        .transition(.opacity)
+                        .transaction(value: rowIDs) { $0.animation = nil }
+                        .transition(workingLineTransition)
                     }
                 }
                 .chatColumn()
                 .padding(.top, 20 + topInset)
                 .padding(.bottom, 16)
                 .coordinateSpace(.named(Self.contentSpace))
-                // Keyed on the number of rows, so a new row eases in but text streaming into the last
-                // row never animates: a layout animation per token would make the text swim.
-                .animation(reduceMotion ? nil : Motion.disclosure, value: rows.count)
+                // Keyed on which rows there are, so a new row eases in but text streaming into the last
+                // row never animates: a layout animation per token would make the text swim. Their
+                // number is not enough: two steps folding into one as a reply starts leaves it as it was.
+                .animation(reduceMotion ? nil : Motion.disclosure, value: rowIDs)
                 .animation(reduceMotion ? nil : Motion.hover, value: showsWorking)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -167,7 +173,10 @@ struct ChatTranscriptView: View {
                     if scrolled.isRestoring { returnToReadingPlace(in: rows, with: proxy) } else { position.scrollTo(edge: .bottom) }
                 }
             }
-            .onChange(of: isFollowing) { noteReadingPlace() }
+            .onChange(of: isFollowing) {
+                if isFollowing || scrolled.togglesInFlight == 0 { showsJumpButton = !isFollowing }
+                noteReadingPlace()
+            }
             .onChange(of: expanded) { session.viewState.reading.expanded = expanded }
             .onChange(of: closedFolds) { session.viewState.reading.closedFolds = closedFolds }
             .onChange(of: openedByFind) { session.viewState.reading.openedByFind = openedByFind }
@@ -200,7 +209,7 @@ struct ChatTranscriptView: View {
                 if !isPresented { openedByFind = [] }
             }
             .overlay(alignment: .bottom) {
-                if !isFollowing {
+                if showsJumpButton {
                     Button {
                         jumpToLatest(animated: true)
                     } label: {
@@ -217,7 +226,7 @@ struct ChatTranscriptView: View {
                     .transition(reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
-            .animation(reduceMotion ? nil : Motion.hover, value: isFollowing)
+            .animation(reduceMotion ? nil : Motion.hover, value: showsJumpButton)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Conversation")
             .accessibilityIdentifier("chat.transcript")
@@ -284,8 +293,8 @@ struct ChatTranscriptView: View {
         var rows = rows
         let fold = rows.lazy.compactMap(\.row.fold).first { $0.itemIDs.contains(match.itemID) }
         // Rows open and close here without animation: the scroll aims at where they will be.
-        // Disabled rather than merely left out, or the stack's animation keyed on the number of
-        // rows would ease a fold's steps in and out all the same.
+        // Disabled rather than merely left out, or the stack's animation keyed on which rows
+        // there are would ease a fold's steps in and out all the same.
         var instant = Transaction()
         instant.disablesAnimations = true
         // Rows the search opened and has moved out of close behind it.
@@ -414,6 +423,11 @@ struct ChatTranscriptView: View {
         }
     }
 
+    /// Quick to go: the error of a failed turn fades in on the same spot.
+    private var workingLineTransition: AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.08)))
+    }
+
     private func transition(for placed: PlacedRow) -> AnyTransition {
         if reduceMotion { return .opacity }
         if let place = placed.reveal { return FoldStepReveal.transition(place) }
@@ -421,7 +435,8 @@ struct ChatTranscriptView: View {
         // from: it appears at its final spot, which is still covered by what is closing. So it
         // waits until that is nearly gone.
         if scrolled.togglesInFlight > 0 { return .opacity.animation(.easeOut(duration: 0.15).delay(0.12)) }
-        return .opacity.combined(with: .offset(y: 6))
+        // A row leaves faster than the next one comes in, because both are drawn in the same spot.
+        return .asymmetric(insertion: .opacity.combined(with: .offset(y: 6)), removal: .opacity.animation(.easeOut(duration: 0.08)))
     }
 
     private func toggle(_ id: String) {
@@ -453,9 +468,10 @@ struct ChatTranscriptView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 250))
             scrolled.togglesInFlight -= 1
-            guard scrolled.togglesInFlight == 0, let metrics = scrolled.metrics else { return }
-            if metrics.distanceFromBottom <= ScrollFollowing.threshold { isFollowing = true }
-            guard isFollowing, metrics.distanceFromBottom > 0 else { return }
+            guard scrolled.togglesInFlight == 0 else { return }
+            if let metrics = scrolled.metrics, metrics.distanceFromBottom <= ScrollFollowing.threshold { isFollowing = true }
+            showsJumpButton = !isFollowing
+            guard isFollowing, let metrics = scrolled.metrics, metrics.distanceFromBottom > 0 else { return }
             withAnimation(reduceMotion ? nil : Motion.disclosure) {
                 position.scrollTo(edge: .bottom)
             }

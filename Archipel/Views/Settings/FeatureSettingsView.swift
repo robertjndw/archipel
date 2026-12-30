@@ -214,12 +214,12 @@ private struct FeatureCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if isOn, let unavailableReason {
                         FeatureUnavailableNote(reason: unavailableReason)
-                            .transition(.disclosure)
+                            .motionTransition(.disclosure, reduced: .fadeIn)
                     }
                     if isOn, feature.hasOptions {
                         Button("Options…", action: showOptions)
                             .accessibilityIdentifier("settings.\(feature.rawValue).options")
-                            .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
+                            .motionTransition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)), reduced: .fadeIn)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -333,9 +333,9 @@ private struct FeaturePicture<Content: View>: View {
             .padding(12)
             .featurePictureSurface(isOn: isOn)
             .onChange(of: isOn) {
-                if isOn {
-                    playback += 1
-                } else {
+                // Also when it is turned off, which ends a playback that is still going.
+                playback += 1
+                if !isOn {
                     withAnimation(reduceMotion ? nil : .smooth) { step = 0 }
                 }
             }
@@ -354,8 +354,6 @@ private struct FeaturePicture<Content: View>: View {
         withAnimation(.smooth(duration: 0.2)) { step = 0 }
         for next in 1...lastStep {
             do { try await Task.sleep(for: pause(next)) } catch { return }
-            // Turning the feature off does not cancel this task, only the switch's own change does.
-            guard isOn else { return }
             withAnimation(Motion.selection) { step = next }
         }
         finishes += 1
@@ -489,7 +487,8 @@ struct SuggestionsFeaturePreview: View {
             Image(systemName: row.symbol)
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(isWritten ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                .symbolEffect(.bounce, value: isWritten)
+                // Only when it is written, not when a replay takes it back.
+                .bounceOnArrival(of: isWritten ? 1 : 0)
                 .frame(width: 12)
             ZStack(alignment: .leading) {
                 if isWritten {
@@ -723,9 +722,9 @@ struct RemoteMachinesFeaturePreview: View {
         .padding(.horizontal, 14)
         .featurePictureSurface(isOn: isOn, alignment: .center)
         .onChange(of: isOn) {
-            if isOn {
-                playback += 1
-            } else {
+            // As in `FeaturePicture`, also to end a playback.
+            playback += 1
+            if !isOn {
                 withAnimation(reduceMotion ? nil : .smooth) { isConnected = false }
             }
         }
@@ -772,10 +771,8 @@ struct RemoteMachinesFeaturePreview: View {
         }
         withAnimation(.smooth(duration: 0.2)) { isConnected = false }
         do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-        guard isOn else { return }
         withAnimation(.smooth(duration: 0.5)) { isConnected = true }
         do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-        guard isOn else { return }
         arrivals += 1
     }
 }

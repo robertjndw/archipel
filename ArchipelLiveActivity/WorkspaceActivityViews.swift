@@ -364,6 +364,9 @@ struct ActivityPanel<Row: View, Answer: View>: View {
                     entry: lead, isLead: true, message: state.message,
                     isAnswerable: state.answerable != nil, hiddenCount: state.unlistedCount(listing: 1 + others.count)
                 ))
+                // Another session is another row. Without this its title would roll in letter by
+                // letter, as if the old one had been renamed.
+                .id(lead.id)
                 .transition(.blurReplace)
                 if let answerable = state.answerable {
                     HStack(spacing: 8) {

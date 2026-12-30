@@ -148,7 +148,7 @@ private struct PlanHeader: View {
             switch plan.content {
             case let .entries(entries):
                 let progress = PlanProgress(entries: entries)
-                ProgressRing(fraction: progress.fraction)
+                PlanMark(fraction: progress.fraction)
                     .zoomedFrame(width: 14, height: 14)
                 Text("\(progress.completed) of \(entries.count)")
                     .monospacedDigit()
@@ -192,6 +192,52 @@ private struct PlanHeader: View {
     static func accessibilityValue(for plan: ChatPlan) -> String {
         guard case let .entries(entries) = plan.content else { return String(localized: "Collapsed") }
         return PlanProgress(entries: entries).current?.content ?? String(localized: "Complete")
+    }
+}
+
+/// The ring of a checklist. Once every step is done it closes and a checkmark takes its place. Gray,
+/// since the tint in a plan marks the current step.
+private struct PlanMark: View {
+    let fraction: Double
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Set from the start for a plan that is already complete, so only one that finishes on screen
+    /// draws its checkmark.
+    @State private var showsCheck: Bool
+
+    /// About as long as the ring takes to close.
+    private static let closingTime: Duration = .milliseconds(180)
+
+    init(fraction: Double) {
+        self.fraction = fraction
+        _showsCheck = State(initialValue: fraction >= 1)
+    }
+
+    var body: some View {
+        let isComplete = fraction >= 1
+        ZStack {
+            // Hidden rather than removed: a ring on its way out would stop short of closing.
+            ProgressRing(fraction: fraction)
+                .motion(Motion.disclosure, value: fraction)
+                .opacity(showsCheck ? 0 : 1)
+            if showsCheck {
+                Image(systemName: "checkmark.circle.fill")
+                    .zoomedFont(size: 12)
+                    .foregroundStyle(.secondary)
+                    .transition(reduceMotion ? .crossfade : AnyTransition(.symbolEffect(.drawOn)).combined(with: .opacity))
+                    .accessibilityHidden(true)
+            }
+        }
+        // With Reduce Motion both only fade, so the animation stays.
+        .animation(Motion.crossfade, value: showsCheck)
+        .task(id: isComplete) {
+            guard isComplete != showsCheck else { return }
+            if isComplete {
+                try? await Task.sleep(for: Self.closingTime)
+                guard !Task.isCancelled else { return }
+            }
+            showsCheck = isComplete
+        }
     }
 }
 
@@ -320,7 +366,7 @@ struct StepPager: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .contentTransition(reduceMotion ? .identity : .numericText(value: Double(index)))
-                .animation(reduceMotion ? nil : Motion.selection, value: index)
+                .animation(reduceMotion ? nil : Motion.change, value: index)
                 .accessibilityHidden(true)
             chevron("chevron.right", label: String(localized: "Next \(noun)"), to: index + 1)
         }

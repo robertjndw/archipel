@@ -24,6 +24,7 @@ struct RunDetail: View {
     /// Optional, so the previews can go without one.
     @Environment(WindowModel.self) private var window: WindowModel?
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let viewState = viewState
@@ -99,11 +100,27 @@ struct RunDetail: View {
         }
     }
 
-    @ViewBuilder
     private var content: some View {
-        if !run.hasStarted {
-            RunGoalView(engine: engine, viewState: viewState, settings: run.settings, isFocused: isFocused, sharesWorktree: model.sharesWorktree(run: run.id))
-        } else {
+        ZStack {
+            startedContent
+            // Fades and sinks over the planner's chat. The transition has its own animation, so the
+            // chat is not animated.
+            ZStack {
+                if !run.hasStarted {
+                    RunGoalView(engine: engine, viewState: viewState, settings: run.settings, isFocused: isFocused, sharesWorktree: model.sharesWorktree(run: run.id))
+                        .transition(reduceMotion ? .handOver : .asymmetric(
+                            insertion: .identity,
+                            removal: .opacity.combined(with: .offset(y: 12)).animation(Motion.change)
+                        ))
+                }
+            }
+            .allowsHitTesting(!run.hasStarted)
+        }
+    }
+
+    @ViewBuilder
+    private var startedContent: some View {
+        if run.hasStarted {
             switch selection {
             case .planner:
                 planner
@@ -158,6 +175,7 @@ struct RunDetail: View {
             PlannerRecap(run: run)
         } else {
             RunChatSlot(
+                item: .planner,
                 runtime: runtime,
                 sessionID: id,
                 session: id.flatMap(run.agentSession),

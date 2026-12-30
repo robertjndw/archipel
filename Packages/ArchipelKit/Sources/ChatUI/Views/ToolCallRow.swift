@@ -36,6 +36,10 @@ struct ToolCallGroup: View {
                                 .transition(.opacity)
                         }
                     }
+                    // A call that joins a run changes neither the rows of the transcript nor their
+                    // ids, so nothing around it animates. Only a fade: a row of the lazy stack that
+                    // grew with an animation would do so in steps.
+                    .transition(.fadeIn)
             }
         }
         .animation(reduceMotion ? nil : Motion.hover, value: mark?.currentCall)
@@ -114,7 +118,7 @@ struct ToolCallRow: View, Equatable {
                     .chatDetailIndent()
                     .padding(.top, 4)
                     .padding(.bottom, 10)
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
             }
         }
     }

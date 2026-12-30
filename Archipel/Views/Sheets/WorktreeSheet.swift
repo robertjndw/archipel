@@ -253,14 +253,14 @@ struct WorktreeSheet: View {
         }
         // A click while the worktree is being created would select a different row.
         .allowsHitTesting(!isWorking)
-        .animation(Motion.crossfade, value: card)
+        .motion(Motion.crossfade, value: card)
     }
 
     @ViewBuilder
     private func resultRow(_ row: Suggestion, isSelected: Bool, isCard: Bool) -> some View {
         if isCard, case .issue(let issue) = row.kind {
             IssueCard(issue: issue, isSelected: isSelected)
-                .transition(reduceMotion ? AnyTransition.opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                .motionTransition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)), reduced: .fadeIn)
         } else {
             SuggestionRow(
                 suggestion: row,
@@ -1099,7 +1099,7 @@ private struct IssueCard: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.top, 2)
-                        .transition(.opacity)
+                        .motionTransition(.opacity, reduced: .fadeIn)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

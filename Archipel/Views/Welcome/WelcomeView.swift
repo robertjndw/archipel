@@ -43,6 +43,8 @@ struct WelcomeView: View {
     var onStepChange: (Step) -> Void = { _ in }
 
     @State private var step: Step
+    /// The step the buttons lead to. The shown one follows it an update later, see `go`.
+    @State private var pendingStep: Step
     @State private var goingForward = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -60,6 +62,7 @@ struct WelcomeView: View {
         self.settings = settings
         _interface = interface
         _step = State(initialValue: step)
+        _pendingStep = State(initialValue: step)
         self.onAddProject = onAddProject
         self.onCloneRepository = onCloneRepository
         self.onMakeDefault = onMakeDefault
@@ -80,7 +83,7 @@ struct WelcomeView: View {
                     .clipped()
                     footer
                 }
-                // On top of the one in `go`. A real mouse click skips a Button's withAnimation for
+                // On top of the one that sets the step. A real mouse click skips a Button's withAnimation for
                 // some views in this app, and the step would then swap in one frame.
                 .animation(stepAnimation, value: step)
                 .frame(width: 520)
@@ -90,22 +93,25 @@ struct WelcomeView: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: checks)
+        .onChange(of: pendingStep) { withAnimation(stepAnimation) { step = pendingStep } }
         .onChange(of: step) { onStepChange(step) }
         .accessibilityIdentifier("welcome")
     }
 
     private var transition: AnyTransition {
-        if reduceMotion { return .opacity }
+        if reduceMotion { return .crossfade }
         return .asymmetric(
             insertion: .move(edge: goingForward ? .trailing : .leading).combined(with: .opacity),
             removal: .move(edge: goingForward ? .leading : .trailing).combined(with: .opacity)
         )
     }
 
+    /// A step leaves with the transition it was last drawn with, so the direction has to be set one
+    /// update before the step.
     private func go(_ delta: Int) {
-        guard let next = Step(rawValue: step.rawValue + delta) else { return }
+        guard let next = Step(rawValue: pendingStep.rawValue + delta) else { return }
         goingForward = delta > 0
-        withAnimation(stepAnimation) { step = next }
+        pendingStep = next
     }
 
     private var stepAnimation: Animation? {
@@ -349,7 +355,7 @@ struct WelcomeView: View {
     private func badge(_ text: String) -> some View {
         Label(text, systemImage: "checkmark.circle.fill")
             .foregroundStyle(.green)
-            .transition(.blurReplace)
+            .transition(reduceMotion ? .fadeIn : AnyTransition(.blurReplace))
     }
 
     private func note(_ text: String) -> some View {

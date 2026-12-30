@@ -85,7 +85,7 @@ struct TaskEditor: View {
                     RunSectionTitle(String(localized: "Acceptance Checks"))
                     ForEach($checks) { $check in
                         checkRow($check)
-                            .transition(.disclosure)
+                            .transition(reduceMotion ? .fadeIn : .disclosure)
                     }
                     Button("Add Check", systemImage: "plus") { addCheck() }
                         .buttonStyle(.borderless)

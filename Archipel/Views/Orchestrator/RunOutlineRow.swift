@@ -66,7 +66,7 @@ struct RunOutlineSectionHeader: View {
                 Text(progress)
                     .monospacedDigit()
                     .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : Motion.disclosure, value: progress)
+                    .animation(reduceMotion ? nil : Motion.change, value: progress)
                     .accessibilityLabel(Self.spoken(progress))
             }
         }

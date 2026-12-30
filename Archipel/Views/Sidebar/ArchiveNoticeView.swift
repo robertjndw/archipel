@@ -24,9 +24,8 @@ struct ArchiveNoticeView: View {
         HStack(spacing: 10) {
             Button { model.showArchive() } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "archivebox")
+                    ArchiveBox(phase: notice.phase)
                         .foregroundStyle(.secondary)
-                        .symbolEffect(.bounce, options: .nonRepeating, value: notice.phase == .archived)
                     // In a narrow sidebar the verb goes before the name does: the symbol says it too.
                     ViewThatFits(in: .horizontal) {
                         line(notice.text, of: notice)
@@ -67,6 +66,26 @@ struct ArchiveNoticeView: View {
             .lineLimit(1)
             .truncationMode(.middle)
             .shimmer(isActive: notice.phase != .archived, base: notice.phase == .archived ? .primary : .secondary)
+    }
+}
+
+/// Bounces when something was archived. Counted, because an effect keyed on the phase would also play on
+/// Undo.
+private struct ArchiveBox: View {
+    let phase: ArchiveNotice.Phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var landings = 0
+
+    var body: some View {
+        Image(systemName: "archivebox")
+            .symbolEffect(.bounce, options: .nonRepeating, value: landings)
+            // An island is archived by the time its notice comes up.
+            .onAppear { land() }
+            .onChange(of: phase) { land() }
+    }
+
+    private func land() {
+        if phase == .archived, !reduceMotion { landings += 1 }
     }
 }
 

@@ -345,6 +345,7 @@ struct InspectorHeader<Title: View, Accessory: View>: View {
     let accessory: Accessory
     /// Bumped on every click to spin the icon once. A refresh is usually too quick to show progress.
     @State private var spins = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(refresh: @escaping () -> Void, @ViewBuilder title: () -> Title, @ViewBuilder accessory: () -> Accessory) {
         self.refresh = refresh
@@ -365,7 +366,7 @@ struct InspectorHeader<Title: View, Accessory: View>: View {
                 refresh()
             }
                 .labelStyle(.iconOnly)
-                .symbolEffect(.rotate.clockwise.wholeSymbol, value: spins)
+                .symbolEffect(.rotate.clockwise.wholeSymbol, value: reduceMotion ? 0 : spins)
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .help("Refresh")

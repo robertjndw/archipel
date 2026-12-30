@@ -77,7 +77,7 @@ extension SurfaceView {
     private func showDropHighlight(_ visible: Bool) {
         guard let layer else { return }
         guard visible else {
-            dropHighlightLayer?.opacity = 0
+            if let dropHighlightLayer { fade(dropHighlightLayer, to: 0) }
             return
         }
         let highlight: CALayer
@@ -86,20 +86,30 @@ extension SurfaceView {
         } else {
             highlight = CALayer()
             highlight.opacity = 0
-            highlight.borderWidth = 2
             highlight.zPosition = 1
             layer.addSublayer(highlight)
             dropHighlightLayer = highlight
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        highlight.frame = layer.bounds
+        highlight.frame = layer.bounds.insetBy(dx: dropOutline.inset, dy: dropOutline.inset)
+        highlight.cornerRadius = dropOutline.cornerRadius
+        highlight.borderWidth = dropOutline.lineWidth
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            highlight.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor
-            highlight.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
+            let tint = dropOutline.tint ?? .controlAccentColor
+            highlight.borderColor = tint.cgColor
+            highlight.backgroundColor = tint.withAlphaComponent(dropOutline.fillOpacity).cgColor
         }
         CATransaction.commit()
-        // Left to the implicit animation, which fades it in.
-        highlight.opacity = 1
+        fade(highlight, to: 1)
+    }
+
+    /// The layer's implicit animation, at the pace of the app's hover highlights.
+    private func fade(_ highlight: CALayer, to opacity: Float) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.15)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        highlight.opacity = opacity
+        CATransaction.commit()
     }
 }

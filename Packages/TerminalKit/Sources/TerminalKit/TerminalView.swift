@@ -1,6 +1,25 @@
 import AppKit
 import SwiftUI
 
+/// The outline a terminal shows around itself while something is dragged onto it, so a host can match
+/// it to its own.
+public struct TerminalDropOutline: Equatable {
+    /// Nil for the system's accent color.
+    public var tint: NSColor?
+    public var inset: CGFloat
+    public var cornerRadius: CGFloat
+    public var lineWidth: CGFloat
+    public var fillOpacity: Double
+
+    public init(tint: NSColor? = nil, inset: CGFloat = 0, cornerRadius: CGFloat = 0, lineWidth: CGFloat = 1.5, fillOpacity: Double = 0.12) {
+        self.tint = tint
+        self.inset = inset
+        self.cornerRadius = cornerRadius
+        self.lineWidth = lineWidth
+        self.fillOpacity = fillOpacity
+    }
+}
+
 /// Mounts a session's view. The session outlives any number of mounts; the
 /// same NSView moves into whichever TerminalView most recently showed it.
 /// Unmounted sessions stop rendering but their processes keep running.
@@ -10,20 +29,24 @@ public struct TerminalView: NSViewRepresentable {
     /// true while it is there, unless something else in the window has the keyboard. A host showing
     /// several terminals sets it for one of them.
     public var focusOnMount: Bool
+    public var dropOutline: TerminalDropOutline
 
-    public init(session: TerminalSession, focusOnMount: Bool = true) {
+    public init(session: TerminalSession, focusOnMount: Bool = true, dropOutline: TerminalDropOutline = TerminalDropOutline()) {
         self.session = session
         self.focusOnMount = focusOnMount
+        self.dropOutline = dropOutline
     }
 
     public func makeNSView(context: Context) -> NSView {
         let host = TerminalHostView()
         host.mount(session, focusOnMount: focusOnMount)
+        (session.view as? SurfaceView)?.dropOutline = dropOutline
         return host
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
         (nsView as? TerminalHostView)?.mount(session, focusOnMount: focusOnMount)
+        (session.view as? SurfaceView)?.dropOutline = dropOutline
     }
 
     public static func dismantleNSView(_ nsView: NSView, coordinator: ()) {

@@ -110,10 +110,9 @@ public enum BoundedLaunch {
     }
 
     /// The real path of the user's temp folder, which every bounded profile lets the process
-    /// write. For agents that keep their scratch files under /tmp unless told otherwise.
-    static var userTemporaryPath: String? {
-        SandboxProfile.userTemporaryDirectories.first.map { SandboxPath.resolvedPath($0) }
-    }
+    /// write. For agents that keep their scratch files under /tmp unless told otherwise. Looked up
+    /// once: it is the same for as long as the app runs, and the tab menus ask on every update.
+    static let userTemporaryPath: String? = SandboxProfile.userTemporaryDirectories.first.map { SandboxPath.resolvedPath($0) }
 
     /// Whether sandbox-exec is there to run. macOS has shipped it for years, but it is deprecated,
     /// and a bounded session must not start when it is gone.

@@ -109,23 +109,34 @@ private struct RunTabContent: View {
             )
             .equatable()
             Divider()
-            HStack(spacing: 0) {
-                if showsOutline {
-                    RunOutlineList(
-                        engine: engine,
-                        viewState: viewState,
-                        outline: outline,
-                        milestoneIDs: run.plan.milestones.map(\.id),
-                        isEditing: run.isEditingPlan,
-                        planProblems: run.planProblems,
-                        placeholder: Self.planPlaceholder(for: run)
-                    )
-                    .equatable()
-                    .frame(width: dragWidth ?? viewState.listWidth)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-                    divider(viewState: viewState)
-                        .transition(.opacity)
+            let listWidth = dragWidth ?? viewState.listWidth
+            ZStack(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    if showsOutline {
+                        HStack(spacing: 0) {
+                            RunOutlineList(
+                                engine: engine,
+                                viewState: viewState,
+                                outline: outline,
+                                milestoneIDs: run.plan.milestones.map(\.id),
+                                isEditing: run.isEditingPlan,
+                                planProblems: run.planProblems,
+                                placeholder: Self.planPlaceholder(for: run)
+                            )
+                            .equatable()
+                            .frame(width: listWidth)
+                            divider(viewState: viewState)
+                                .frame(width: Self.dividerWidth)
+                        }
+                        // The pane's surface, so the chat does not show through on the way.
+                        .background(Color(nsColor: .textBackgroundColor))
+                        .transition(reduceMotion ? .crossfade : .move(edge: .leading))
+                    }
                 }
+                .animation(reduceMotion ? nil : Motion.page, value: showsOutline)
+                // Above the detail, which would otherwise take the clicks on its side of the hairline. Not
+                // written after it, so that the outline is still read first.
+                .zIndex(1)
                 RunDetail(
                     engine: engine,
                     runtime: entry.runtime,
@@ -145,8 +156,11 @@ private struct RunTabContent: View {
                     }(),
                     select: select
                 )
+                // The detail takes its final width at once and only the outline moves, over the room
+                // that leaves. Animated along, a long chat would rewrap on every frame, often while a
+                // sidebar is resizing the pane as well.
+                .padding(.leading, showsOutline ? listWidth + Self.dividerWidth : 0)
             }
-            .animation(reduceMotion ? nil : Motion.page, value: showsOutline)
         }
         // Measures the room the pane offers, not what the content takes. A bar's buttons do not
         // shrink, so in a narrow layout pass the content can be wider than the pane, and that width
@@ -202,6 +216,8 @@ private struct RunTabContent: View {
 
     // MARK: Divider
 
+    private static let dividerWidth: CGFloat = 1
+
     /// Drawn and dragged the way the panes' own divider is in `PaneStack`.
     private func divider(viewState: OrchestratorViewState) -> some View {
         Divider()
@@ -225,8 +241,6 @@ private struct RunTabContent: View {
                     )
                     .accessibilityHidden(true)
             }
-            // Above the detail, which would otherwise take the clicks on its side of the hairline.
-            .zIndex(1)
     }
 
     // MARK: Summaries

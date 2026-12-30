@@ -63,26 +63,33 @@ struct PaneDropLayer: View {
     }
 }
 
-/// Where a dragged tab would go: half of the pane, or all of it.
-private struct PaneDropHighlight: View {
+/// Where a dragged tab would go: half of the pane, or all of it. A terminal draws the same outline
+/// for a file, see `TerminalDropOutline`.
+struct PaneDropHighlight: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.windowCornerRadius) private var windowRadius
     let drop: PaneDrop?
     let style: AppSettings.PaneStyle
 
     /// As the sidebar's own drop outline.
-    private static let inset: CGFloat = 4
+    static let inset: CGFloat = 4
+    static let lineWidth: CGFloat = 1.5
+    static let fillOpacity = 0.12
+
+    static func cornerRadius(style: AppSettings.PaneStyle, windowRadius: CGFloat) -> CGFloat {
+        Chrome.concentricRadius(windowRadius, inset: Chrome.paneGap(for: style) + inset)
+    }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
                 if let drop {
                     RoundedRectangle(
-                        cornerRadius: Chrome.concentricRadius(windowRadius, inset: Chrome.paneGap(for: style) + Self.inset),
+                        cornerRadius: Self.cornerRadius(style: style, windowRadius: windowRadius),
                         style: Chrome.paneCornerStyle
                     )
-                    .fill(.tint.opacity(0.12))
-                    .strokeBorder(.tint, lineWidth: 1.5)
+                    .fill(.tint.opacity(Self.fillOpacity))
+                    .strokeBorder(.tint, lineWidth: Self.lineWidth)
                     .padding(Self.inset)
                     .frame(width: drop == .move ? proxy.size.width : proxy.size.width / 2)
                     .offset(x: drop == .split(.right) ? proxy.size.width / 2 : 0)

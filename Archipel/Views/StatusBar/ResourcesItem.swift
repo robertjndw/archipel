@@ -90,6 +90,9 @@ private struct ResourcesPopover: View {
     /// Expanded rows, keyed by project, worktree, tab or leftover id.
     @State private var expanded: Set<UUID> = []
     @State private var rowsHeight: CGFloat?
+    /// The usage the rows are sorted by while the pointer is over them. A new reading then changes
+    /// the numbers but not the order, so no row moves away from under a click.
+    @State private var heldUsage: [Session.ID: ResourceMonitor.Usage]?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -126,6 +129,7 @@ private struct ResourcesPopover: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .onHover { heldUsage = $0 ? model.resources.sessions : nil }
             // A scroll view takes all the height it is offered, so give it the rows' height or the
             // popover never shrinks. Past the cap it scrolls.
             .modifier(AnimatedHeight(height: min(rowsHeight ?? Self.maxRowsHeight, Self.maxRowsHeight)))
@@ -143,6 +147,8 @@ private struct ResourcesPopover: View {
         // Here rather than in the chevron's action: mouse clicks can skip a withAnimation in a
         // Button action. Covers the chevron's rotation and the rows below sliding too.
         .animation(reduceMotion ? nil : Motion.disclosure, value: expanded)
+        // Only a click on a column header moves rows, not every new reading.
+        .animation(reduceMotion ? nil : Motion.disclosure, value: sort)
         .onAppear { model.resources.isWatched = true }
         .onDisappear { model.resources.isWatched = false }
     }
@@ -165,8 +171,8 @@ private struct ResourcesPopover: View {
             }
             Spacer()
         }
-        .animation(reduceMotion ? nil : Motion.disclosure, value: cpu)
-        .animation(reduceMotion ? nil : Motion.disclosure, value: memory)
+        .animation(reduceMotion ? nil : Motion.change, value: cpu)
+        .animation(reduceMotion ? nil : Motion.change, value: memory)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .help("Memory is the footprint Activity Monitor shows. CPU above 100% means more than one core is busy.")
@@ -224,7 +230,7 @@ private struct ResourcesPopover: View {
                     worktreeRows(worktree)
                 }
             }
-            .transition(.disclosure)
+            .motionTransition(.disclosure, reduced: .fadeIn)
         }
         Divider()
     }
@@ -246,7 +252,7 @@ private struct ResourcesPopover: View {
                     sessionRows(entry)
                 }
             }
-            .transition(.disclosure)
+            .motionTransition(.disclosure, reduced: .fadeIn)
         }
     }
 
@@ -274,11 +280,11 @@ private struct ResourcesPopover: View {
         .help("Show this tab")
         if isExpanded.wrappedValue {
             VStack(spacing: 0) {
-                ForEach(sorted(entry.usage.processes)) { process in
+                ForEach(sorted(entry.usage.processes, by: entry.ranked)) { process in
                     ProcessRowView(row: process, level: 3, owner: entry.title)
                 }
             }
-            .transition(.disclosure)
+            .motionTransition(.disclosure, reduced: .fadeIn)
         }
     }
 
@@ -293,24 +299,27 @@ private struct ResourcesPopover: View {
 
     private var projectGroups: [ProjectGroup] {
         let usage = model.resources.sessions
+        func group(_ id: Session.ID, title: String) -> SessionGroup? {
+            usage[id].map { SessionGroup(id: id, title: title, usage: $0, ranked: heldUsage?[id] ?? $0) }
+        }
         var groups: [ProjectGroup] = []
         for island in model.workspace.islands {
             for project in island.projects {
                 let worktrees: [WorktreeGroup] = project.worktrees.compactMap { worktree in
                     let sessions = worktree.sessions.compactMap { session in
-                        usage[session.id].map { SessionGroup(id: session.id, title: session.displayTitle, usage: $0) }
+                        group(session.id, title: session.displayTitle)
                     } + worktree.orchestratorRunIDs.compactMap { run in
-                        usage[run].map { SessionGroup(id: run, title: model.runTitle(run), usage: $0) }
+                        group(run, title: model.runTitle(run))
                     }
                     guard !sessions.isEmpty else { return nil }
-                    return WorktreeGroup(worktree: worktree, sessions: sorted(sessions, name: \.title, cpu: \.usage.cpu, memory: \.usage.memory))
+                    return WorktreeGroup(worktree: worktree, sessions: sorted(sessions, name: \.title, cpu: \.ranked.cpu, memory: \.ranked.memory))
                 }
                 guard !worktrees.isEmpty else { continue }
                 groups.append(ProjectGroup(id: project.id, name: project.name,
-                                           worktrees: sorted(worktrees, name: \.worktree.displayName, cpu: \.cpu, memory: \.memory)))
+                                           worktrees: sorted(worktrees, name: \.worktree.displayName, cpu: \.rankedCPU, memory: \.rankedMemory)))
             }
         }
-        return sorted(groups, name: \.name, cpu: \.cpu, memory: \.memory)
+        return sorted(groups, name: \.name, cpu: \.rankedCPU, memory: \.rankedMemory)
     }
 
     private func sorted<T>(_ items: [T], name: KeyPath<T, String>, cpu: KeyPath<T, Double>, memory: KeyPath<T, UInt64>) -> [T] {
@@ -321,11 +330,13 @@ private struct ResourcesPopover: View {
         }
     }
 
-    private func sorted(_ processes: [ResourceMonitor.ProcessRow]) -> [ResourceMonitor.ProcessRow] {
-        switch sort {
+    private func sorted(_ processes: [ResourceMonitor.ProcessRow], by usage: ResourceMonitor.Usage) -> [ResourceMonitor.ProcessRow] {
+        let held = Dictionary(usage.processes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func ranked(_ process: ResourceMonitor.ProcessRow) -> ResourceMonitor.ProcessRow { held[process.id] ?? process }
+        return switch sort {
         case .name: processes.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
-        case .cpu: processes.sorted { ($0.cpu ?? 0) > ($1.cpu ?? 0) }
-        case .memory: processes.sorted { $0.memory > $1.memory }
+        case .cpu: processes.sorted { (ranked($0).cpu ?? 0) > (ranked($1).cpu ?? 0) }
+        case .memory: processes.sorted { ranked($0).memory > ranked($1).memory }
         }
     }
 }
@@ -336,6 +347,8 @@ private struct ProjectGroup: Identifiable {
     var worktrees: [WorktreeGroup]
     var memory: UInt64 { worktrees.reduce(0) { $0 + $1.memory } }
     var cpu: Double { worktrees.reduce(0) { $0 + $1.cpu } }
+    var rankedMemory: UInt64 { worktrees.reduce(0) { $0 + $1.rankedMemory } }
+    var rankedCPU: Double { worktrees.reduce(0) { $0 + $1.rankedCPU } }
 }
 
 private struct WorktreeGroup: Identifiable {
@@ -344,6 +357,8 @@ private struct WorktreeGroup: Identifiable {
     var id: Worktree.ID { worktree.id }
     var memory: UInt64 { sessions.reduce(0) { $0 + $1.usage.memory } }
     var cpu: Double { sessions.reduce(0) { $0 + $1.usage.cpu } }
+    var rankedMemory: UInt64 { sessions.reduce(0) { $0 + $1.ranked.memory } }
+    var rankedCPU: Double { sessions.reduce(0) { $0 + $1.ranked.cpu } }
 }
 
 /// A session or a run.
@@ -351,6 +366,8 @@ private struct SessionGroup: Identifiable {
     var id: Session.ID
     var title: String
     var usage: ResourceMonitor.Usage
+    /// What it is sorted by: `usage`, or an earlier reading while the order is held.
+    var ranked: ResourceMonitor.Usage
 }
 
 // MARK: Rows
@@ -504,7 +521,7 @@ private struct LeftoversRows: View {
                         }
                     }
                 }
-                .transition(.disclosure)
+                .motionTransition(.disclosure, reduced: .fadeIn)
             }
         }
         .background(.orange.opacity(0.12))

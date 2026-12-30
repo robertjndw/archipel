@@ -233,6 +233,13 @@ struct CommitArea: View {
     /// The message field's own height, see the frame around it. Nil until it is first measured.
     @State private var fieldHeight: CGFloat?
 
+    /// What the line above the buttons is about, nil while there is none. The Changes tab animates
+    /// it coming and going: an animation in here would leave the list above to jump.
+    static func transferLine(of model: ChangesModel) -> GitTransfer? {
+        guard let transfer = model.state.transfer, transfer.operation == .commit || transfer.output != nil else { return nil }
+        return transfer
+    }
+
     var body: some View {
         let action = model.primaryAction
 
@@ -244,6 +251,7 @@ struct CommitArea: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("changes.pullRequestProblem")
+                    .motionTransition(.risingDisclosure, reduced: .fadeIn)
             }
             HStack(alignment: .top, spacing: 6) {
                 TextField("Commit message", text: $model.message, axis: .vertical)
@@ -310,9 +318,9 @@ struct CommitArea: View {
                 model.registerSuggestionUndo(with: undoManager)
             }
 
-            if let transfer = model.state.transfer, transfer.operation == .commit || transfer.output != nil {
+            if let transfer = Self.transferLine(of: model) {
                 TransferLine(transfer: transfer, stop: model.state.stopTransfer)
-                    .transition(reduceMotion ? .fadeIn : .disclosure)
+                    .motionTransition(.risingDisclosure, reduced: .fadeIn)
             }
 
             // Same row and control size, otherwise the PR button ends up with a smaller radius.
@@ -326,7 +334,6 @@ struct CommitArea: View {
                 .animation(reduceMotion ? nil : Motion.change, value: model.state.newPullRequestURL)
             }
         }
-        .animation(reduceMotion ? nil : Motion.disclosure, value: model.state.transfer != nil)
         .controlSize(.regular)
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -529,7 +536,7 @@ struct SyncMenu: View {
                     .foregroundStyle(.secondary)
                     .help(transfer.stopTitle)
                     .accessibilityIdentifier("changes.stopSync")
-                    .transition(.opacity)
+                    .motionTransition(.opacity, reduced: .fadeIn)
             }
             menuButton(sync, isEnabled: isEnabled)
         }
@@ -585,6 +592,7 @@ struct SyncMenu: View {
                         Text(verbatim: percentage)
                             .monospacedDigit()
                             .contentTransition(.numericText())
+                            .motion(Motion.change, value: percentage)
                     }
                 }
                     // Fades out rather than vanishing. A sent-off arrow is already invisible, but the
@@ -596,7 +604,7 @@ struct SyncMenu: View {
                     // Around both of its branches, so the first commit ahead (or the last one
                     // pushed) crossfades between the counts and the plain icon instead of swapping
                     // them in one frame.
-                    .animation(reduceMotion ? nil : .smooth, value: sync)
+                    .animation(reduceMotion ? nil : Motion.change, value: sync)
                     // Delayed so it doesn't overlap the arrow flying off.
                     .transition(reduceMotion ? .identity : .asymmetric(
                         insertion: .opacity.combined(with: .scale(scale: 0.8)).animation(.smooth(duration: 0.3).delay(0.15)),

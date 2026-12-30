@@ -1,24 +1,32 @@
 import RemoteKit
 import SwiftUI
+import UISupport
 
 /// The machine symbol beside a project's name, struck through while the machine is out of reach.
 struct MachineGlyph: View {
     let isAway: Bool
 
     var body: some View {
+        // Always there and drawn from one end, as the system's own symbols get their slash. Hidden as
+        // well while nothing of it is drawn: a round cap leaves a dot even on a line without length.
+        let slash = Slash().trim(from: 0, to: isAway ? 1 : 0)
         Image(systemName: RemoteMachinesFeaturePreview.symbolName)
             // SF Symbols has no slashed variant of it.
             .mask {
                 Rectangle()
                     .padding(-2)
                     .overlay {
-                        if isAway { Slash().stroke(style: StrokeStyle(lineWidth: 2.6)).blendMode(.destinationOut) }
+                        slash.stroke(style: StrokeStyle(lineWidth: 2.6))
+                            .opacity(isAway ? 1 : 0)
+                            .blendMode(.destinationOut)
                     }
                     .compositingGroup()
             }
             .overlay {
-                if isAway { Slash().stroke(style: StrokeStyle(lineWidth: 1, lineCap: .round)) }
+                slash.stroke(style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                    .opacity(isAway ? 1 : 0)
             }
+            .motion(Motion.status, value: isAway)
     }
 
     private nonisolated struct Slash: Shape {

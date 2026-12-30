@@ -111,7 +111,7 @@ struct BranchNameSheet: View {
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                     .help("Writing a name for the branch")
                     .accessibilityLabel("Writing a name for the branch")
-                    .transition(.opacity)
+                    .motionTransition(.opacity, reduced: .fadeIn)
             }
             if let name = offeredSuggestion, let suggestion {
                 Button("Use \(name)") { typed = suggestion }
@@ -119,7 +119,7 @@ struct BranchNameSheet: View {
                     .disabled(isWorking)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .transition(.opacity)
+                    .motionTransition(.opacity, reduced: .fadeIn)
                     .accessibilityIdentifier("branchName.useSuggestion")
             }
             if purpose == .publish {

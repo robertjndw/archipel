@@ -58,9 +58,7 @@ extension View {
     /// A small pop for the row's status glyph at the moment the glow's lap closes. The lap starts
     /// next to the glyph, so this ties the light to the status it is about.
     ///
-    /// Pass `pops: false` while the glyph is a spinner. The spinner is an NSProgressIndicator, and a
-    /// keyframe scale lays it out at a fractional size each frame that its constraints never agree
-    /// with. A few of those at once keep the window's layout from ever finishing, and AppKit throws.
+    /// Pass `pops: false` while the glyph is a spinner: the agent is already working again.
     func statusGlowLanding(_ pulse: StatusPulseCount?, pops: Bool = true) -> some View {
         modifier(StatusGlowLanding(pulse: pulse ?? StatusPulseCount(), pops: pops))
     }
@@ -148,75 +146,96 @@ private struct StatusSpot: ViewModifier {
 private struct StatusGlow: ViewModifier {
     let pulse: StatusPulseCount
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Separate from `pulse` so that it only ever counts plays: the keyframes start when it changes,
-    /// and the view appearing with an old pulse value must not start them.
+    /// Separate from `pulse` so that it only ever counts plays: the light runs when it changes, and
+    /// the view appearing with an old pulse value must not start it.
     @State private var plays = 0
 
-    private static let lapDuration = 2.0
-    /// Laps per second at the start. The lap is at its fastest then and only slows from there,
-    /// so the light is on its way at once instead of gathering speed in the corner.
-    private static let launchSpeed = 0.7
-    private static let tailDelay = 0.28
     /// When the head is as good as back where it started, which is when the outline flares.
     static let landing = 1.65
 
     func body(content: Content) -> some View {
-        let reduceMotion = reduceMotion
-        let kind = pulse.kind
-        return content
+        content
             .background {
-                // The animation runs here, in the row; each frame is handed to the light, which lives
-                // in the list behind the rows (see BacklightHost).
-                Color.clear
-                    .keyframeAnimator(initialValue: BacklightFrame(), trigger: plays) { view, frame in
-                        view.background { BacklightHost(frame: frame, kind: kind, still: reduceMotion) }
-                    } keyframes: { current in
-                        // A lap ends where it began, so a new one picks up wherever the light is. That
-                        // is the start after a finished lap, and mid-lap it keeps the light from
-                        // jumping back when a second change comes in.
-                        let start = current.head - current.head.rounded(.down)
-                        let trailing = max(current.head - current.tail, 0)
-                        KeyframeTrack(\.head) {
-                            LinearKeyframe(start, duration: 0.001)
-                            CubicKeyframe(start + 1, duration: Self.lapDuration, startVelocity: Self.launchSpeed, endVelocity: 0)
-                        }
-                        // The same lap a moment later. The light spans from here to the head, so it
-                        // is at its longest while it is fast and gathers again as it comes to rest,
-                        // instead of standing still with its whole trail out.
-                        KeyframeTrack(\.tail) {
-                            LinearKeyframe(start - trailing, duration: 0.001 + Self.tailDelay)
-                            CubicKeyframe(start + 1, duration: Self.lapDuration, startVelocity: Self.launchSpeed, endVelocity: 0)
-                        }
-                        KeyframeTrack(\.origin) {
-                            LinearKeyframe(start, duration: 0.001)
-                        }
-                        // Gone by the time the outline has taken over, so nothing is left standing
-                        // at the point where the lap ends.
-                        KeyframeTrack(\.light) {
-                            CubicKeyframe(1, duration: 0.2)
-                            LinearKeyframe(1, duration: reduceMotion ? 0.4 : 1.45)
-                            CubicKeyframe(0, duration: 0.55)
-                        }
-                        // What the light leaves on the outline behind it: faint while it is being
-                        // drawn, flaring once when the loop closes, then let go.
-                        KeyframeTrack(\.ring) {
-                            CubicKeyframe(reduceMotion ? 0 : BacklightFrame.wake, duration: 0.35)
-                            LinearKeyframe(reduceMotion ? 0 : BacklightFrame.wake, duration: Self.landing - 0.35)
-                            CubicKeyframe(reduceMotion ? 0 : 1, duration: 0.3)
-                            CubicKeyframe(0, duration: 0.9)
-                        }
-                        KeyframeTrack(\.card) {
-                            CubicKeyframe(1, duration: 0.4)
-                            LinearKeyframe(1, duration: reduceMotion ? 0.7 : 1.75)
-                            CubicKeyframe(0, duration: 0.75)
-                        }
-                    }
+                BacklightHost(plays: plays, kind: pulse.kind, still: reduceMotion)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
             .onChange(of: pulse.count) { old, new in
                 if new > old { plays += 1 }
             }
+    }
+}
+
+/// The light over one lap. Animated here and not in the row, where every frame would also lay out the
+/// list.
+private struct Lap: View {
+    let plays: Int
+    let kind: StatusPulse
+    let still: Bool
+    let isDark: Bool
+    /// Raised in `onAppear` too: this view is created for the first lap, and keyframes only start when
+    /// their trigger changes.
+    @State private var starts = 0
+
+    private static let lapDuration = 2.0
+    /// Laps per second at the start. The lap is at its fastest then and only slows from there,
+    /// so the light is on its way at once instead of gathering speed in the corner.
+    private static let launchSpeed = 0.7
+    private static let tailDelay = 0.28
+    /// A little longer than the longest track below.
+    static let end = Duration.seconds(3.2)
+
+    var body: some View {
+        let kind = kind
+        let still = still
+        let isDark = isDark
+        Color.clear
+            .keyframeAnimator(initialValue: BacklightFrame(), trigger: starts) { view, frame in
+                view.overlay { Backlight(frame: frame, kind: kind, still: still, isDark: isDark) }
+            } keyframes: { current in
+                // A lap ends where it began, so a new one picks up wherever the light is. That
+                // is the start after a finished lap, and mid-lap it keeps the light from
+                // jumping back when a second change comes in.
+                let start = current.head - current.head.rounded(.down)
+                let trailing = max(current.head - current.tail, 0)
+                KeyframeTrack(\.head) {
+                    LinearKeyframe(start, duration: 0.001)
+                    CubicKeyframe(start + 1, duration: Self.lapDuration, startVelocity: Self.launchSpeed, endVelocity: 0)
+                }
+                // The same lap a moment later. The light spans from here to the head, so it
+                // is at its longest while it is fast and gathers again as it comes to rest,
+                // instead of standing still with its whole trail out.
+                KeyframeTrack(\.tail) {
+                    LinearKeyframe(start - trailing, duration: 0.001 + Self.tailDelay)
+                    CubicKeyframe(start + 1, duration: Self.lapDuration, startVelocity: Self.launchSpeed, endVelocity: 0)
+                }
+                KeyframeTrack(\.origin) {
+                    LinearKeyframe(start, duration: 0.001)
+                }
+                // Gone by the time the outline has taken over, so nothing is left standing
+                // at the point where the lap ends.
+                KeyframeTrack(\.light) {
+                    CubicKeyframe(1, duration: 0.2)
+                    LinearKeyframe(1, duration: still ? 0.4 : 1.45)
+                    CubicKeyframe(0, duration: 0.55)
+                }
+                // What the light leaves on the outline behind it: faint while it is being
+                // drawn, flaring once when the loop closes, then let go.
+                KeyframeTrack(\.ring) {
+                    CubicKeyframe(still ? 0 : BacklightFrame.wake, duration: 0.35)
+                    LinearKeyframe(still ? 0 : BacklightFrame.wake, duration: StatusGlow.landing - 0.35)
+                    CubicKeyframe(still ? 0 : 1, duration: 0.3)
+                    CubicKeyframe(0, duration: 0.9)
+                }
+                KeyframeTrack(\.card) {
+                    CubicKeyframe(1, duration: 0.4)
+                    LinearKeyframe(1, duration: still ? 0.7 : 1.75)
+                    CubicKeyframe(0, duration: 0.75)
+                }
+            }
+            .ignoresSafeArea()
+            .onAppear { starts += 1 }
+            .onChange(of: plays) { starts += 1 }
     }
 }
 
@@ -234,8 +253,6 @@ struct BacklightFrame {
     /// Strength of the card surface, 0...1. Gives rows that are not selected a card to light.
     var card = 0.0
 
-    var isDark: Bool { light <= 0 && ring <= 0 && card <= 0 }
-
     /// How strong `ring` is while the lap is still running.
     static let wake = 0.4
 }
@@ -248,7 +265,7 @@ struct BacklightFrame {
 /// The card is the row view's selection view: inset 10pt from the row's sides on macOS 27, with 8pt
 /// continuous corners. Rows that are not selected have none, so the same inset is applied to them.
 private struct BacklightHost: NSViewRepresentable {
-    let frame: BacklightFrame
+    let plays: Int
     let kind: StatusPulse
     let still: Bool
 
@@ -257,7 +274,7 @@ private struct BacklightHost: NSViewRepresentable {
     func updateNSView(_ probe: Probe, context: Context) {
         // The row's color scheme, handed over: the light is hosted in a view of its own, outside
         // the row's environment.
-        probe.show(Backlight(frame: frame, kind: kind, still: still, isDark: context.environment.colorScheme == .dark))
+        probe.show(Lap(plays: plays, kind: kind, still: still, isDark: context.environment.colorScheme == .dark))
     }
 
     static func dismantleNSView(_ probe: Probe, coordinator: ()) {
@@ -267,14 +284,37 @@ private struct BacklightHost: NSViewRepresentable {
     final class Probe: NSView {
         private static let cardInset: CGFloat = 10
         private var light: LightView?
-        private var pending: Backlight?
+        private var lap: Lap?
+        private var removal: Task<Void, Never>?
+        private var rowMoves: NSObjectProtocol?
 
-        func show(_ backlight: Backlight) {
-            pending = backlight
-            place()
+        func show(_ lap: Lap) {
+            let last = self.lap
+            self.lap = lap
+            guard let last, lap.plays > last.plays else {
+                light?.rootView = lap
+                return
+            }
+            if let light {
+                light.rootView = lap
+            } else {
+                let light = LightView(rootView: lap)
+                // Placed by hand, and must not take part in the list's layout.
+                light.sizingOptions = []
+                self.light = light
+                place()
+            }
+            removal?.cancel()
+            removal = Task { [weak self] in
+                try? await Task.sleep(for: Lap.end)
+                if !Task.isCancelled { self?.removeLight() }
+            }
         }
 
         func removeLight() {
+            removal?.cancel()
+            if let rowMoves { NotificationCenter.default.removeObserver(rowMoves) }
+            rowMoves = nil
             light?.removeFromSuperview()
             light = nil
         }
@@ -290,39 +330,31 @@ private struct BacklightHost: NSViewRepresentable {
         }
 
         private func place() {
-            guard let backlight = pending else { return }
-            // Nothing to draw between animations; a hidden view costs nothing.
-            if backlight.frame.isDark {
-                light?.isHidden = true
-                return
-            }
             guard
+                let light,
                 let row = sequence(first: superview, next: { $0?.superview }).first(where: { $0 is NSTableRowView }) ?? nil,
                 let table = row.superview
             else { return }
-
-            let host: LightView
-            if let light, light.superview === table {
-                host = light
-                host.rootView = backlight
-            } else {
-                removeLight()
-                host = LightView(rootView: backlight)
+            if light.superview !== table {
                 // Below every row view, so the card and the row's content stay on top of the light.
-                table.addSubview(host, positioned: .below, relativeTo: nil)
-                light = host
+                table.addSubview(light, positioned: .below, relativeTo: nil)
+                // The list moves a row without laying out what is in it.
+                if let rowMoves { NotificationCenter.default.removeObserver(rowMoves) }
+                row.postsFrameChangedNotifications = true
+                rowMoves = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: row, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.place() }
+                }
             }
             let selection = row.subviews.first { $0 is NSVisualEffectView }
             let card = table.convert(selection?.frame ?? row.bounds.insetBy(dx: Self.cardInset, dy: 0), from: row)
-            host.frame = card.insetBy(dx: -Backlight.spill.width, dy: -Backlight.spill.height)
-            host.isHidden = false
+            light.frame = card.insetBy(dx: -Backlight.spill.width, dy: -Backlight.spill.height)
         }
     }
 }
 
 /// Only ever drawn, never clicked: it sits in the list's table, and clicks between rows belong to
 /// the list.
-private final class LightView: NSHostingView<Backlight> {
+private final class LightView: NSHostingView<Lap> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -350,17 +382,20 @@ private struct Backlight: View {
     /// the narrow one does.
     private static let bloomWidth: CGFloat = 16
     private static let bloomBlur: CGFloat = 8
+    /// How much of the bloom is left on the card, where it stands in for the wash.
+    private static let bloomOnCard = 0.6
     /// The light that falls on the card itself.
     private static let washWidth: CGFloat = 10
     private static let washBlur: CGFloat = 7
     private static let edgeFade: CGFloat = 4
     /// How far the light reaches ahead of the head, so its front is as soft as its sides.
     private static let lead: CGFloat = 20
-    /// Brightness steps from the dim ends to the head. The blur hides the steps.
-    private static let levels = 24
+    /// Brightness steps from the dim ends to the head. The blur hides the steps. Every one of them
+    /// is a piece of the outline to cut out and stroke in each layer, on every frame.
+    private static let levels = 16
     /// Over what length, and in how many steps, the lit outline fades in where the lap began.
     private static let wakeFade: CGFloat = 36
-    private static let wakeLevels = 8
+    private static let wakeLevels = 6
     /// How strong the outline's glow gets when the loop closes, next to the travelling light.
     private static let ringStrength = 0.5
 
@@ -395,38 +430,50 @@ private struct Backlight: View {
                     .opacity(stretch.opacity)
             }
 
-            // On the card. Rows with a selection card of their own cover this with it.
-            var surface = context
-            surface.clip(to: outline)
-            surface.opacity = isDark ? 0.35 : 0.12
-            surface.drawBlurred(radius: Self.washBlur) { wash in
-                wash.opacity = ring
-                for stretch in passed {
-                    wash.stroke(stretch.path, with: .color(tint.opacity(stretch.opacity)), lineWidth: Self.washWidth)
-                }
-                wash.opacity = frame.light
-                for stretch in light {
-                    wash.stroke(stretch.path, with: .color(tint.opacity(stretch.opacity)), lineWidth: Self.washWidth)
+            // Not on a light sidebar. Color darkens it instead of lighting it up, and the bloom
+            // only shows as a haze around the head.
+            let blooms = !still && isDark
+
+            // On the card. Rows with a selection card of their own cover this with it. The bloom is
+            // nearly the same light, so with one there is no second blur for this.
+            if !blooms {
+                var surface = context
+                surface.clip(to: outline)
+                surface.opacity = isDark ? 0.35 : 0.12
+                surface.drawBlurred(radius: Self.washBlur) { wash in
+                    wash.opacity = ring
+                    for stretch in passed {
+                        wash.stroke(stretch.path, with: .color(tint.opacity(stretch.opacity)), lineWidth: Self.washWidth)
+                    }
+                    wash.opacity = frame.light
+                    for stretch in light {
+                        wash.stroke(stretch.path, with: .color(tint.opacity(stretch.opacity)), lineWidth: Self.washWidth)
+                    }
                 }
             }
 
-            // Behind the card: nothing of the halo shows inside it.
-            var around = context
-            var outside = Path(bounds)
-            outside.addPath(outline)
-            around.clip(to: outside, style: FillStyle(eoFill: true))
-            around.drawLayer { halo in
-                // Not on a light sidebar. Color darkens it instead of lighting it up, and the bloom
-                // only shows as a haze around the head.
-                if !still, isDark {
+            context.drawLayer { halo in
+                if blooms {
                     halo.drawBlurred(radius: Self.bloomBlur) { bloom in
+                        bloom.opacity = 0.45 * ring
+                        for stretch in passed {
+                            bloom.stroke(stretch.path, with: .color(tint.opacity(stretch.opacity)), lineWidth: Self.washWidth)
+                        }
                         bloom.opacity = 0.45 * frame.light
                         for stretch in light where stretch.strength > 0.3 {
                             bloom.stroke(stretch.path, with: .color(tint.opacity(stretch.opacity)), lineWidth: Self.bloomWidth)
                         }
                     }
+                    var onCard = halo
+                    onCard.blendMode = .destinationOut
+                    onCard.fill(outline, with: .color(.black.opacity(1 - Self.bloomOnCard)))
                 }
-                halo.drawBlurred(radius: Self.haloBlur) { band in
+                // Behind the card: nothing of the band shows inside it.
+                var around = halo
+                var outside = Path(bounds)
+                outside.addPath(outline)
+                around.clip(to: outside, style: FillStyle(eoFill: true))
+                around.drawBlurred(radius: Self.haloBlur) { band in
                     band.opacity = ring
                     for stretch in passed {
                         band.stroke(stretch.path, with: .color(tint.opacity(stretch.opacity)), lineWidth: Self.tailWidth)

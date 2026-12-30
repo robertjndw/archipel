@@ -38,6 +38,8 @@ private struct FileEditorContent: View {
     var root: URL?
     var onOpenLink: (URL) -> Void = { PreviewLinkPolicy.openByDefault($0) }
     @State private var showsSaving = false
+    /// Tells a switch from Source to Preview from a tab that comes back with its preview.
+    @State private var hasShownSource = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -52,7 +54,7 @@ private struct FileEditorContent: View {
                         ConflictBar(conflict: conflict, buffer: buffer)
                         Divider()
                     }
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
                 }
                 if let error = buffer.saveError {
                     VStack(spacing: 0) {
@@ -65,14 +67,14 @@ private struct FileEditorContent: View {
                         ) { buffer.saveError = nil }
                         Divider()
                     }
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
                 }
                 if showsSaving {
                     VStack(spacing: 0) {
                         SavingBar()
                         Divider()
                     }
-                    .transition(.disclosure)
+                    .motionTransition(.disclosure, reduced: .fadeIn)
                 }
             }
             content
@@ -108,9 +110,10 @@ private struct FileEditorContent: View {
             if buffer.isRemote { LateOrbitIndicator() } else { Color.clear }
         case .text:
             if buffer.isMarkdown, buffer.showsPreview {
-                MarkdownPreview(buffer: buffer, root: root, onOpenLink: onOpenLink)
+                MarkdownPreview(buffer: buffer, root: root, fadesIn: hasShownSource, onOpenLink: onOpenLink)
             } else {
                 CodeTextView(buffer: buffer)
+                    .onAppear { hasShownSource = true }
             }
         case .preview:
             if let url = buffer.previewURL { QuickLookPreview(url: url, revision: buffer.revision) }

@@ -158,6 +158,7 @@ struct ToolImageThumbnailView: View {
             .accessibilityLabel(name)
             .accessibilityHint("Opens the image")
             .accessibilityIdentifier("chat.toolCall.image")
+            .transition(.fadeIn)
         case .failed:
             Label("Image can't be shown", systemImage: "photo")
                 .zoomedFont(.callout)

@@ -60,7 +60,8 @@ struct MachineStep<Content: View>: View {
     }
 }
 
-/// Shows the progress of connecting, or the question ssh is asking.
+/// Shows the progress of connecting, or the question ssh is asking. Each fades on its own, since a
+/// sheet may keep this view from one question to the next.
 struct MachineConnectingSteps: View {
     let connection: MachineConnection
     let name: String
@@ -69,17 +70,22 @@ struct MachineConnectingSteps: View {
     var body: some View {
         if let asked = connection.asked {
             switch asked.question {
-            case .hostKey(let key): HostKeyStep(key: key)
+            case .hostKey(let key): HostKeyStep(key: key).transition(.crossfade)
             case .secret(let prompt):
                 SecretStep(name: name, prompt: prompt, isRepeated: asked.isRepeated, secret: $secret)
                     // Asked twice in a row it is a new question, and its field gets the focus again.
                     .id(asked.id)
+                    .transition(.crossfade)
             case .notice(let text):
                 // The only one there is. The text is from ssh and says which key.
                 MachineStep(symbolName: "key.radiowaves.forward", title: String(localized: "Touch your security key"), message: text) { OrbitIndicator() }
+                    .transition(.crossfade)
             }
         } else {
             MachineStep(title: title) { OrbitIndicator() }
+                .contentTransition(.opacity)
+                .motion(Motion.change, value: title)
+                .transition(.crossfade)
         }
     }
 

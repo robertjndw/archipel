@@ -35,7 +35,7 @@ struct SidebarAttentionBadge: View {
                     .controlSize(.mini)
             }
         }
-        // Opacity only, since the working case is a spinner; see `statusGlowLanding`.
+        // Opacity only: it sums up hidden rows, so it needs no arrival of its own.
         .transition(.opacity)
         .accessibilityHidden(true)
     }

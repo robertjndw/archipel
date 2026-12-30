@@ -8,6 +8,8 @@ import UISupport
 /// One of the run's agent sessions as a chat: the planner's conversation, a task's attempt or a
 /// review. Finding the chat is here; showing it is `RunChatPane`.
 struct RunChatSlot: View {
+    /// The row it belongs to. Two tasks follow one another in the same slot.
+    let item: RunItemID
     let runtime: ChatRunRuntime
     /// Nil before the run has started the session.
     let sessionID: UUID?
@@ -21,7 +23,33 @@ struct RunChatSlot: View {
     let isFocused: Bool
 
     var body: some View {
-        if let sessionID, let chat = runtime.chat(for: sessionID) {
+        let chat = sessionID.flatMap { runtime.chat(for: $0) }
+        let isStarting = chat == nil && session?.endedAt == nil && isRunActive
+        ZStack {
+            conversation(chat)
+            // Over the chat, which arrives under it at once: only the message fades. By row, or one
+            // that is starting would fade out over the conversation of the next.
+            ZStack {
+                if isStarting {
+                    VStack(spacing: 10) {
+                        OrbitIndicator()
+                            .controlSize(.small)
+                        Text(startingMessage)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityElement(children: .combine)
+                    .transition(.handOver)
+                }
+            }
+            .allowsHitTesting(isStarting)
+            .id(item)
+        }
+    }
+
+    @ViewBuilder
+    private func conversation(_ chat: ChatSession?) -> some View {
+        if let chat {
             RunChatPane(
                 chat: chat,
                 role: session?.role ?? .worker,
@@ -42,15 +70,6 @@ struct RunChatSlot: View {
             )
         } else if !isRunActive {
             RunQuietMessage(String(localized: "This part of the run never started."), systemImage: "text.bubble")
-        } else {
-            VStack(spacing: 10) {
-                OrbitIndicator()
-                    .controlSize(.small)
-                Text(startingMessage)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityElement(children: .combine)
         }
     }
 }

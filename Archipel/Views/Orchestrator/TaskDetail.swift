@@ -45,6 +45,7 @@ struct TaskDetail: View {
             case .transcript:
                 let sessionID = attempts.last?.sessionID
                 RunChatSlot(
+                    item: .task(task.id),
                     runtime: runtime,
                     sessionID: sessionID,
                     session: sessionID.flatMap(run.agentSession),

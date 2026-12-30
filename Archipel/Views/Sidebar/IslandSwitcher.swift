@@ -121,6 +121,8 @@ struct IslandSwitcher: View {
         // The bottom line runs through the middle of this, as it does through the status bar.
         .frame(height: 2 * Chrome.bottomLineInset)
         .animation(reduceMotion ? nil : Motion.page, value: drawnID)
+        // A set, because a drag along the strip already animates the order.
+        .animation(reduceMotion ? nil : Motion.page, value: Set(islands.map(\.id)))
         .onChange(of: selectedID, initial: true) { _, id in
             // Two run loop turns, because the first one can still be part of the mount.
             DispatchQueue.main.async {
@@ -168,6 +170,11 @@ struct IslandSwitcher: View {
                         .id(island.id)
                         .contextMenu { menu(for: island) }
                         .accessibilityActions { orderActions(for: island) }
+                        // A deleted one goes at once. It would keep drawing where it was, under the
+                        // neighbours that close up over it.
+                        .motionTransition(
+                            .asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity), removal: .identity), reduced: .fadeIn
+                        )
                 }
             }
             // Dragging an island along the strip reorders it, which is also what ⌃1 to ⌃9 follow.
@@ -291,15 +298,22 @@ private struct IslandButton: View {
                 // Two images faded against each other instead of switching symbolVariant. Swapping
                 // the variant leaves the old glyph drawn at its old position while the row reflows.
                 ZStack {
+                    // Breathing on an island you are not looking at says agents are busy there. That
+                    // hosts the image in a view of its own, which animations from out here do not
+                    // reach: so the bounce is inside, the fade outside, and the color, which would
+                    // jump on a switch, is the one it has whenever it shows.
                     Image(systemName: island.symbol)
+                        .foregroundStyle(.secondary)
+                        .bounceOnArrival(of: summary.needsAttention)
+                        .breathing(isActive: summary.working > 0 && !isSelected && appearsActive)
+                        // The button names the island. A hosted view would add its symbol to that.
+                        .accessibilityHidden(true)
                         .opacity(isSelected ? 0 : 1)
                     Image(systemName: island.symbol)
                         .symbolVariant(.fill)
+                        .bounceOnArrival(of: summary.needsAttention)
                         .opacity(isSelected ? 1 : 0)
                 }
-                // A slow pulse on an island you are not looking at says agents are busy there.
-                .symbolEffect(.pulse, options: .repeating, isActive: summary.working > 0 && !isSelected && appearsActive)
-                .bounceOnArrival(of: summary.needsAttention)
                 // A small dip and settle on the island you switch to: it happens on every switch, so
                 // it stays quiet. Plain scale keyframes rather than .symbolEffect(.bounce) to stay
                 // clear of symbol effect rendering mid-reflow.
@@ -346,7 +360,7 @@ private struct IslandButton: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .animation(reduceMotion ? nil : .smooth, value: summary)
+        .animation(reduceMotion ? nil : Motion.status, value: summary)
         .onChange(of: isSelected) {
             if isSelected && !reduceMotion { arrivals += 1 }
         }
@@ -667,8 +681,8 @@ struct IslandEditor: View {
                 // The icon tile proportion `ProjectIconTile` uses (size * 0.26), so an island's
                 // tile reads like a project's.
                 .background(tint.color.gradient, in: .rect(cornerRadius: 60 * 0.26, style: .continuous))
-                .animation(reduceMotion ? nil : .snappy, value: tint)
-                .animation(reduceMotion ? nil : .snappy, value: symbol)
+                .animation(reduceMotion ? nil : Motion.change, value: tint)
+                .animation(reduceMotion ? nil : Motion.change, value: symbol)
             Text(trimmedName.isEmpty ? (isEditing ? "Island" : "New Island") : trimmedName)
                 .font(.headline)
                 .lineLimit(1)

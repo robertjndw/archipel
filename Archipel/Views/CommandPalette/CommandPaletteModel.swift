@@ -579,6 +579,11 @@ final class CommandPaletteModel {
     /// Bumped whenever History's rows are rebuilt or History closes, so only the latest
     /// observation of its lists rebuilds them.
     @ObservationIgnored private var historyGeneration = 0
+    /// Bumped with the rows when a deletion took one of them away or its undo brought it back, the
+    /// changes of History's rows that are animated.
+    private(set) var historyRowMoves = 0
+    /// The deletion that was pending when the rows were last built.
+    @ObservationIgnored private var builtDeletion: ChatHistory.PendingDeletion?
 
     /// The branch list has not heard from git yet and shows what was known before.
     private(set) var isLoadingBranches = false
@@ -921,6 +926,7 @@ final class CommandPaletteModel {
         historyGeneration += 1
         let current = historyGeneration
         let text = query
+        let previousIDs = rows.map(\.id)
         rows = withObservationTracking {
             historyRows(matching: text)
         } onChange: { [weak self] in
@@ -938,6 +944,9 @@ final class CommandPaletteModel {
         } else {
             selection = 0
         }
+        let deletion = pendingDeletion
+        if keepingSelection, deletion != builtDeletion, rows.map(\.id).difference(from: previousIDs).count == 1 { historyRowMoves += 1 }
+        builtDeletion = deletion
         loadMoreWhileSearching()
     }
 

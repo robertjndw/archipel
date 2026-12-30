@@ -1,3 +1,4 @@
+import AppKit
 import RemoteFolderKit
 import SwiftUI
 import UISupport
@@ -7,6 +8,25 @@ struct FileNode: Identifiable, Hashable, Sendable {
     let name: String
     let isDirectory: Bool
     var id: URL { url }
+}
+
+/// Whether the file tree should animate from one listing of a folder to the next, for the reasons
+/// `ChangeListMotion` gives.
+enum FileTreeMotion {
+    /// Rows that come or go with a folder that is opened or closed.
+    static let maxOpenedRows = 30
+
+    /// `shown` is how many rows the tree has before the change. `old` is nil before the folder was
+    /// listed, which for the root is the whole tree arriving and never animates.
+    static func animates(from old: [FileNode]?, to new: [FileNode], isRoot: Bool, shown: Int) -> Bool {
+        guard shown + max(0, new.count - (old?.count ?? 0)) <= ChangeListMotion.maxRows else { return false }
+        guard let old else { return !isRoot && new.count <= maxOpenedRows }
+        return ChangeListMotion.animates(from: old.map(\.id), to: new.map(\.id))
+    }
+
+    static func animates(opening rows: Int, shown: Int) -> Bool {
+        rows <= maxOpenedRows && shown + rows <= ChangeListMotion.maxRows
+    }
 }
 
 @MainActor @Observable
@@ -87,6 +107,35 @@ final class FileTreeModel {
         }
     }
 
+    /// `setExpanded` for Return and a double click, which have none of the disclosure triangle's own
+    /// animation.
+    func toggle(_ directory: URL) {
+        let opens = !isExpanded(directory)
+        let count = rows(in: directory)
+        // The rows of a folder that closes are among the shown ones already.
+        let animates = FileTreeMotion.animates(opening: count, shown: opens ? shownRows : shownRows - count)
+        withAnimation(Self.animation(animates)) {
+            _ = setExpanded(directory, opens)
+        }
+    }
+
+    /// At least as many rows as the folder has below it while it is open.
+    private func rows(in directory: URL) -> Int {
+        let key = directory.pathKey
+        return expanded.keys.filter { $0 != key && $0.isAtOrBelow(key) }
+            .reduce(children[key]?.count ?? 0) { $0 + (children[$1]?.count ?? 0) }
+    }
+
+    private var shownRows: Int {
+        expanded.values.filter { $0.pathKey != root.pathKey && isVisible($0) }
+            .reduce(children[root.pathKey]?.count ?? 0) { $0 + (children[$1.pathKey]?.count ?? 0) }
+    }
+
+    /// Nil under Reduce Motion as well.
+    private static func animation(_ animates: Bool) -> Animation? {
+        animates && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? Motion.disclosure : nil
+    }
+
     /// Reloads only folders the user can currently see, so expansion state survives and collapsed
     /// subtrees cost nothing.
     func refresh() async {
@@ -162,7 +211,12 @@ final class FileTreeModel {
         let isRoot = key == root.pathKey
         switch listing {
         case .success(let nodes):
-            if children[key] != nodes { children[key] = nodes }
+            if children[key] != nodes {
+                // Decided here, where both listings are at hand, rather than by comparing the whole
+                // tree whenever the view updates.
+                let animates = FileTreeMotion.animates(from: children[key], to: nodes, isRoot: isRoot, shown: shownRows)
+                withAnimation(Self.animation(animates)) { children[key] = nodes }
+            }
             if isRoot, rootError != nil { rootError = nil }
             if listingErrors[key] != nil { listingErrors[key] = nil }
         case .failure(let error):
@@ -341,7 +395,7 @@ struct FilesTab: View {
     private func open(_ urls: Set<URL>) {
         for url in urls.sorted(by: { $0.path < $1.path }) {
             if model.isDirectory(url) {
-                model.setExpanded(url, !model.isExpanded(url))
+                model.toggle(url)
             } else {
                 actions.openFile(url, false)
             }
@@ -435,11 +489,9 @@ private struct FileTreeRows: View {
                     .foregroundStyle(.secondary)
             }
         } else if directory != model.root {
-            Group {
-                if directory.isRemote { LateOrbitIndicator() } else { OrbitIndicator() }
-            }
-            .controlSize(.small)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            LateOrbitIndicator()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

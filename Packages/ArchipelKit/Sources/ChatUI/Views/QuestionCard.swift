@@ -342,7 +342,7 @@ struct QuestionCard: View {
     /// The next page comes in from the side it lies on; the last one only fades, since the
     /// direction it was shown with may not be the one it leaves by.
     private func pageTransition(direction: Int) -> AnyTransition {
-        guard !reduceMotion else { return .opacity }
+        guard !reduceMotion else { return .fadeIn }
         return .asymmetric(insertion: .opacity.combined(with: .offset(x: 16 * CGFloat(direction))), removal: .opacity)
     }
 
@@ -754,8 +754,9 @@ struct QuestionCheck: View {
             .zoomedFont(.body)
             .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
             .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-            // The list around it has no animation with Reduce Motion, and the swap would cut.
-            .transaction(value: isOn) { if reduceMotion { $0.animation = Motion.crossfade } }
+            // Its own, since the list around it only animates as the highlight moves, which it does
+            // not when the highlighted answer is the one turned on or off.
+            .animation(reduceMotion ? Motion.crossfade : Motion.status, value: isOn)
             .padding(.trailing, 8)
             .accessibilityHidden(true)
     }
@@ -771,8 +772,9 @@ struct QuestionRadio: View {
             .zoomedFont(.body)
             .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
             .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-            // The list around it has no animation with Reduce Motion, and the swap would cut.
-            .transaction(value: isOn) { if reduceMotion { $0.animation = Motion.crossfade } }
+            // Its own, since the list around it only animates as the highlight moves, which it does
+            // not when the highlighted answer is the one turned on or off.
+            .animation(reduceMotion ? Motion.crossfade : Motion.status, value: isOn)
             .padding(.trailing, 8)
             .accessibilityHidden(true)
     }

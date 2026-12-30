@@ -388,15 +388,26 @@ struct RootView: View {
     /// Brings the split view to what the flag says. The flag is what is stored, like the
     /// inspector's, so the sidebar comes back the way it was left.
     private func applySidebarVisibility() {
-        if sidebarSplit.setCollapsed(window.isSidebarCollapsed, animated: !reduceMotion) { return }
+        let release = holdPanes(for: .sidebar, of: sidebarSplit, collapsing: window.isSidebarCollapsed)
+        if sidebarSplit.setCollapsed(window.isSidebarCollapsed, animated: !reduceMotion, completion: release) { return }
         columnVisibility = window.isSidebarCollapsed ? .detailOnly : .all
+    }
+
+    /// Holds the panes' content at one width while `column` slides. Call the returned closure when it is
+    /// done.
+    private func holdPanes(for column: WindowModel.LayoutColumn, of split: SplitColumn, collapsing: Bool) -> @MainActor () -> Void {
+        guard !reduceMotion, let change = split.widthChange(collapsing: collapsing) else { return {} }
+        let slide = window.holdPanes(for: column, changingBy: change)
+        return { [window] in window.releasePanes(for: column, slide: slide) }
     }
 
     /// Slides the inspector's column the way the sidebar's does. The binding is brought along once
     /// the column has arrived: set earlier, SwiftUI would move the column itself, in one frame.
     private func applyInspectorVisibility() {
         let shows = window.showsInspector
+        let release = holdPanes(for: .inspector, of: inspectorSplit, collapsing: !shows)
         let didApply = inspectorSplit.setCollapsed(!shows, animated: !reduceMotion) {
+            release()
             // The flag as it is by now: another toggle may have turned the column around meanwhile.
             isInspectorPresented = window.showsInspector
         }

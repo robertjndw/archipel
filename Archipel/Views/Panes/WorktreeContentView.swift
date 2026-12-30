@@ -14,10 +14,38 @@ let minimumPaneWidth: CGFloat = 260
 struct WorktreeContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var window
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var addProject: () -> Void = {}
     var cloneRepository: () -> Void = {}
 
     var body: some View {
+        content
+            .overlay {
+                let showsWelcome = showsWelcome
+                // Over the content, so that it can fade out above the first project's panes. The
+                // transitions bring their own animation: one around them would reach those panes.
+                ZStack {
+                    if showsWelcome {
+                        Chrome.windowSurface
+                            .ignoresSafeArea(.container, edges: .top)
+                            .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.change)))
+                        WelcomeScreen(onAddProject: addProject, onCloneRepository: cloneRepository)
+                            .transition(.asymmetric(
+                                insertion: .identity,
+                                removal: (reduceMotion ? AnyTransition.opacity : .opacity.combined(with: .scale(scale: 0.98))).animation(Motion.change)
+                            ))
+                    }
+                }
+                .allowsHitTesting(showsWelcome)
+            }
+    }
+
+    private var showsWelcome: Bool {
+        window.shownWorktree == nil && window.worktreeOpenElsewhere == nil && model.workspace.islands.allSatisfy(\.projects.isEmpty)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if let worktree = window.shownWorktree, window.isMountedElsewhere(worktree) {
             // A frame or two, until the window that showed the worktree has let go of its views.
             WorktreeTraceView(worktree: worktree)
@@ -63,8 +91,8 @@ struct WorktreeContentView: View {
             }
         } else if let worktree = window.worktreeOpenElsewhere {
             OpenElsewhereView(worktree: worktree)
-        } else if model.workspace.islands.allSatisfy(\.projects.isEmpty) {
-            WelcomeScreen(onAddProject: addProject, onCloneRepository: cloneRepository)
+        } else if showsWelcome {
+            Color.clear
         } else {
             ContentUnavailableView(
                 "Nothing Selected",
@@ -74,7 +102,44 @@ struct WorktreeContentView: View {
             // ContentUnavailableView only takes its ideal height, so without this the status bar
             // ends up halfway up the window.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(FadesInOnArrival())
         }
+    }
+}
+
+/// Fades in an empty page such as No Tabs. Not a transition: with a new worktree the whole pane is new,
+/// and a transition inside it would not play.
+private struct FadesInOnArrival: ViewModifier {
+    @State private var hasArrived = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(hasArrived ? 1 : 0)
+            .onAppear { withAnimation(Motion.crossfade) { hasArrived = true } }
+    }
+}
+
+extension AnyTransition {
+    /// For a placeholder over content that is still loading: appears at once and fades out. Has its own
+    /// animation, so the content below is not animated.
+    static var handOver: AnyTransition { .asymmetric(insertion: .identity, removal: .crossfade) }
+}
+
+/// Gives its one subview `width` instead of the full width; see `WindowModel.holdPanes`.
+private struct HeldWidth: Layout {
+    let width: CGFloat?
+    /// For a chat, whose column sits in the middle of its pane and stays there. Text of a terminal or
+    /// a file starts at the leading edge.
+    let isCentered: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = min(width ?? bounds.width, bounds.width)
+        let x = isCentered ? bounds.minX + ((bounds.width - width) / 2).rounded() : bounds.minX
+        subviews.first?.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
     }
 }
 
@@ -325,8 +390,10 @@ private struct PaneView: View {
                 isLeading: isLeading,
                 background: surface.color
             )
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HeldWidth(width: window.heldPaneWidths[pane.id], isCentered: shownInterface == .acp) {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .background(surface.color)
         .overlay {
@@ -455,6 +522,7 @@ private struct PaneView: View {
                     }
                 }
             }
+            .modifier(FadesInOnArrival())
         }
     }
 
@@ -508,6 +576,7 @@ private struct SessionContent: View {
     @Environment(WindowModel.self) private var window
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.windowCornerRadius) private var windowRadius
     let sessionID: Session.ID
     let tabID: ArchipelCore.Tab.ID
     /// Whether this is the pane the model has the focus in.
@@ -518,17 +587,25 @@ private struct SessionContent: View {
         // A chat shows its own end, with its own way to restart.
         let exitCode: Int32? = if case .exited(let code) = activity.status, model.terminal(of: sessionID) != nil { code } else { nil }
         let signIn = model.signIn(of: sessionID)
+        // As `PaneDropHighlight`, which shows where a dragged tab would go in the same place.
+        let dropOutline = TerminalDropOutline(
+            tint: window.selectedIsland.map { NSColor($0.tint.color) },
+            inset: PaneDropHighlight.inset,
+            cornerRadius: PaneDropHighlight.cornerRadius(style: model.settings.paneStyle, windowRadius: windowRadius),
+            lineWidth: PaneDropHighlight.lineWidth,
+            fillOpacity: PaneDropHighlight.fillOpacity
+        )
         Group {
             if let signIn {
                 // In the chat's place, which stays as it was underneath and comes back when the
                 // sign-in ends.
-                TerminalView(session: signIn.terminal, focusOnMount: isFocused)
+                TerminalView(session: signIn.terminal, focusOnMount: isFocused, dropOutline: dropOutline)
                     .id(signIn.terminal.id)
             } else if let terminal = model.terminal(of: sessionID) {
                 // Every pane's terminal or chat mounts when a worktree comes on screen. Only the
                 // focused pane's may take the keyboard, or the last one to mount would end up with
                 // it while the tab commands act on the other.
-                TerminalView(session: terminal, focusOnMount: isFocused)
+                TerminalView(session: terminal, focusOnMount: isFocused, dropOutline: dropOutline)
                     // A new identity per session, so SwiftUI swaps the hosted
                     // terminal view instead of reusing one representable.
                     .id(sessionID)
@@ -597,7 +674,8 @@ private struct SessionContent: View {
             } else if let remote = model.remote(of: sessionID) {
                 RemoteSessionLayer(sessionID: sessionID, state: remote)
             } else {
-                OrbitIndicator()
+                // Late, because a local terminal is usually there within a few frames.
+                LateOrbitIndicator()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -645,28 +723,33 @@ private struct RemoteSessionLayer: View {
 
     var body: some View {
         let background = model.terminalColors.map { Color($0.background) } ?? .black
+        let isWaiting = isWaiting
         ZStack {
-            if let chat {
-                if chat.phase.isStarting, obstacle != nil {
-                    RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
-                        .background(.background)
-                } else {
-                    RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: nil) {
-                        connect(reportsFailure: true)
-                    } useHere: {}
-                }
-            } else if state.stage == .connecting {
-                // Says by itself how it went.
-                RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
-                    .background(background)
-            } else {
-                RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: background) {
+            if !isWaiting {
+                RemoteSessionOverlay(obstacle: obstacle, machineName: name, background: chat == nil ? background : nil) {
                     connect(reportsFailure: true)
                 } useHere: {
-                    model.reclaimRemoteSession(sessionID)
+                    if chat == nil { model.reclaimRemoteSession(sessionID) }
                 }
             }
+            ZStack {
+                if isWaiting {
+                    // Says by itself how it went.
+                    RemoteSessionPlaceholder(obstacle: obstacle, machineName: name) { connect(reportsFailure: false) }
+                        .background(chat == nil ? AnyShapeStyle(background) : AnyShapeStyle(.background))
+                        .transition(.handOver)
+                }
+            }
+            .allowsHitTesting(isWaiting)
+            // Two tabs follow one another in this layer. One that still waits must not fade out over
+            // the other's session.
+            .id(sessionID)
         }
+    }
+
+    /// Whether the session has nothing to show yet.
+    private var isWaiting: Bool {
+        if let chat { chat.phase.isStarting && obstacle != nil } else { state.stage == .connecting }
     }
 
     private var name: String { model.remoteMachines.machine(state.machine)?.name ?? String(localized: "The machine") }

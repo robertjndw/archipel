@@ -39,8 +39,10 @@ struct CheckRow: View {
         HStack(spacing: 6) {
             Button(action: open) {
                 HStack(spacing: 6) {
-                    status
+                    ZStack { status }
                         .frame(width: 16, height: 16)
+                        // On the glyph alone: a check that goes from running to failed keeps its row.
+                        .motion(Motion.status, value: Glyph(status: check.status, isStarted: check.startedAt != nil))
                     Text(check.name)
                         .foregroundStyle(check.status == .skipped ? .secondary : .primary)
                         .lineLimit(1)
@@ -84,8 +86,15 @@ struct CheckRow: View {
                 symbol("clock", .secondary)
             } else {
                 OrbitIndicator().controlSize(.small)
+                    .motionTransition(.opacity, reduced: .crossfade)
             }
         }
+    }
+
+    /// What `status` draws depends on.
+    private struct Glyph: Equatable {
+        var status: CICheck.Status
+        var isStarted: Bool
     }
 
     private func symbol(_ name: String, _ color: Color) -> some View {
@@ -94,6 +103,8 @@ struct CheckRow: View {
             .imageScale(.small)
             .foregroundStyle(color)
             .accessibilityLabel(check.statusDescription)
+            // Drawn on like the symbol in the ring above, which changes with it.
+            .motionTransition(.asymmetric(insertion: AnyTransition(.symbolEffect(.drawOn)), removal: .opacity), reduced: .crossfade)
     }
 
     private var time: some View {
@@ -117,6 +128,8 @@ struct ThreadRow: View {
     let thread: ReviewThread
     /// Shows the checkmark until the row is removed.
     let isResolving: Bool
+    /// Whether the replies show. Kept by the tab, whose list animates its rows' heights with it.
+    @Binding var isExpanded: Bool
     let sendMenu: PullRequestSendMenu?
     let isSending: Bool
     let jump: () -> Void
@@ -124,7 +137,6 @@ struct ThreadRow: View {
     let send: (PullRequestSendTarget) -> Void
     @State private var isHovered = false
     @State private var isMenuOpen = false
-    @State private var isExpanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showsActions: Bool { isHovered || isMenuOpen || isResolving }
@@ -155,7 +167,7 @@ struct ThreadRow: View {
                     }
                 }
                 .padding(.top, 5)
-                .transition(reduceMotion ? .identity : .disclosure)
+                .motionTransition(.disclosure, reduced: .fadeIn)
             }
         }
         .padding(.vertical, 5)
@@ -273,13 +285,23 @@ private struct CommentText: View {
                 }
             }
             .lineLimit(1)
-            Text(Self.styled(comment.body))
-                .lineLimit(lineLimit)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            CommentBody(markdown: comment.body, lineLimit: lineLimit)
         }
         .font(.callout)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A view of its own, so hovering a comment, which hides its date, does not parse its text again.
+private struct CommentBody: View {
+    let markdown: String
+    let lineLimit: Int?
+
+    var body: some View {
+        Text(Self.styled(markdown))
+            .lineLimit(lineLimit)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Only inline Markdown is rendered. Blocks such as code fences don't fit in a few lines.
