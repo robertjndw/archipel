@@ -22,7 +22,9 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   those keys first; <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>]</kbd> and <kbd>[</kbd> still work.
 - Open more than one window with <kbd>⌘</kbd><kbd>N</kbd>, each on its own island or
   worktree and all sharing the same projects. A worktree is open in one window at a time:
-  pick it in another and it moves there, with its sessions still running.
+  pick it in another and it moves there, with its sessions still running. Run, New Session and
+  other commands on a worktree of another window act in that window and bring it forward. Drag a
+  project onto the sidebar of a window on another island to move it there.
 - Add a worktree from one search field: pick an existing local or remote branch,
   or type a name to create a new one. Worktrees you made with `git worktree` yourself are picked
   up too. To start before you know what to call the branch, press Return on the empty field

@@ -159,6 +159,11 @@ final class AppModel {
     /// The line above the island switcher about the last archive. Nil most of the time.
     var archiveNotice: ArchiveNotice?
     @ObservationIgnored var archiveNoticeExpiry: Task<Void, Never>?
+    /// The one that is undoing or redoing right now. See AppModel+Undo.
+    @ObservationIgnored weak var undoManagerAtWork: UndoManager?
+    /// The window a tab is being dragged in. Kept for the whole app, since every other window has to
+    /// refuse that tab: it belongs to its worktree, which is open in one window at a time.
+    var tabDragWindowID: WindowPlace.ID?
     /// Archived worktrees being deleted from the archive, which may not be restored meanwhile.
     var deletingArchivedWorktrees: Set<Worktree.ID> = []
     /// The last archive, restore or deletion from the archive, which the next one waits for.
@@ -1003,7 +1008,7 @@ final class AppModel {
         if let handover { complete(handover) }
         for window in windowModels {
             if window.id == target || moved.contains(window.id) {
-                window.selectionChanged(placeMoved: moved.contains(window.id))
+                window.selectionChanged(from: before.window(id: window.id)?.selectedWorktreeID, placeMoved: moved.contains(window.id))
             } else {
                 window.pruneSidebarSelection()
             }
@@ -1088,9 +1093,7 @@ final class AppModel {
     func isBeingViewed(_ id: Session.ID) -> Bool {
         // Archipel can be active with only Settings in front and its windows closed or in the Dock.
         guard NSApp.isActive else { return false }
-        return windowModels.contains { window in
-            (window.visibleSessionIDs.contains(id) || window.visibleRunIDs.contains(id)) && window.isVisible
-        }
+        return windowModels.contains { $0.isInSight(id) }
     }
 
     // MARK: Islands
@@ -1103,9 +1106,14 @@ final class AppModel {
     }
 
     func removeIsland(_ id: Island.ID) {
-        let projects = workspace.island(id: id)?.projects ?? []
-        changingSelection { _ = $0.removeIsland(id: id) }
+        let removal = workspace.removal(ofIsland: id)
+        let projects = removal?.island.projects ?? []
+        let comments = reviewComments(of: projects)
+        var removed = false
+        changingSelection { removed = $0.removeIsland(id: id) }
+        guard removed, let removal else { return }
         projects.forEach(forgetRelay)
+        registerRestore(removal, comments: comments)
     }
 
     // MARK: Projects
@@ -1227,27 +1235,20 @@ final class AppModel {
     }
 
     func removeProject(_ project: Project) {
+        guard let removal = workspace.removal(ofProject: project.id) else { return }
+        let comments = reviewComments(of: [removal.project])
         changingSelection { $0.removeProject(id: project.id) }
         forgetRelay(of: project)
+        registerRestore(removal, comments: comments)
     }
 
-    /// Switches to the destination island too, so the project doesn't just vanish from the
-    /// sidebar. Keeps the selected worktree if it was in this project, otherwise picks its main
-    /// checkout.
-    func moveProject(_ id: Project.ID, to island: Island.ID) {
-        let selected = activeWindow.selectedWorktree?.id
-        changingSelection { workspace in
-            workspace.moveProject(id: id, to: island)
-            guard let project = workspace.project(id: id) else { return }
-            let landing = project.worktrees.first { $0.id == selected }
-                ?? project.worktrees.first(where: \.isMain)
-                ?? project.worktrees.first
-            if let landing {
-                workspace.selectWorktree(landing.id)
-            } else {
-                workspace.selectIsland(island)
-            }
-        }
+    /// Switches `window`, nil for the active one, to the destination island too, so the project
+    /// doesn't just vanish from the sidebar. Every window that shows a worktree of it goes along.
+    func moveProject(_ id: Project.ID, to island: Island.ID, in window: WindowPlace.ID? = nil) {
+        let before = workspace.placement(ofProject: id)
+        guard before?.islandID != island else { return }
+        changingSelection(in: window) { $0.moveProjectWithWindows(id: id, to: island) }
+        registerMove(ofProject: id, from: before)
     }
 
     // MARK: Worktrees
@@ -1560,10 +1561,12 @@ final class AppModel {
     /// Throws when the folder can't be removed, with the worktree still or again in the sidebar. A
     /// branch that cannot be deleted does not throw: the worktree is gone by then, so it is
     /// reported instead.
-    func removeWorktree(_ id: Worktree.ID, deleteFolder: Bool, deleteBranch: String?, force: Bool, includingSubmodules: Bool = false) async throws -> BranchRemoval {
+    /// `window` is the one it is asked for in, nil for the active window, and the one that can undo it.
+    func removeWorktree(_ id: Worktree.ID, in window: WindowPlace.ID? = nil, deleteFolder: Bool, deleteBranch: String?, force: Bool, includingSubmodules: Bool = false) async throws -> BranchRemoval {
         guard let worktree = workspace.worktree(id: id), !worktree.isMain,
               let project = workspace.project(containingWorktree: id)
         else { return .notRequested }
+        let window = window ?? activeWindowID
         let folderExists: Bool
         let isGone: Bool
         if worktree.path.isRemote {
@@ -1616,6 +1619,8 @@ final class AppModel {
             // ones already gone as deleted, and the sheet and Changes tab would show them.
             let state = gitState(for: id)
             let key = Project.worktreeKey(worktree.path)
+            // The window that showed it, as the removal left it.
+            var left: WindowPlace?
             defer { removingWorktreePaths.remove(key) }
             try await git.removeWorktree(
                 repository: project.folderURL, path: worktree.path, force: force, includingSubmodules: includingSubmodules,
@@ -1624,14 +1629,17 @@ final class AppModel {
                     removal = workspace.removal(ofWorktree: id)
                     state?.holdReads()
                     removingWorktreePaths.insert(key)
+                    let shownIn = workspace.window(holding: id)?.id
                     await endSessions(of: workspace.worktree(id: id) ?? worktree) {
                         changingSelection { $0.removeWorktree(id: id) }
+                        left = shownIn.flatMap { workspace.window(id: $0) }
                     }
                 },
                 putBack: {
                     state?.releaseReads()
                     guard let removal else { return }
-                    changingSelection { $0.restore(removal) }
+                    mutate { $0.restore(removal, select: false) }
+                    select(worktree: id, ifStillAt: left)
                     for comment in comments { reviewComments.add(comment, in: worktree.path) }
                     refreshBranches()
                     refreshWorktreeDiscovery()
@@ -1657,7 +1665,7 @@ final class AppModel {
         changingSelection { $0.removeWorktree(id: id, dismiss: !deleteFolder) }
         missingWorktrees.remove(id)
         refreshWorktreeDiscovery()
-        if !deleteFolder, !isGone, let removal { registerRestore(removal, comments: comments) }
+        if !deleteFolder, !isGone, let removal { registerRestore(removal, comments: comments, in: window) }
 
         guard deleteFolder, let branch = deleteBranch else { return .notRequested }
         // The user confirmed the name shown in the sheet. If the worktree switched branches since,
@@ -1777,8 +1785,9 @@ final class AppModel {
     ///
     /// `initialPrompt` goes to the agent when it first starts; see `initialPrompts`. With `select`
     /// false the tab is added behind the one the user is looking at and started right away, since
-    /// only sessions on screen start by themselves. `window` is where it is selected otherwise, nil
-    /// for the active window. With `splittingFrom` the session gets a new pane next to that tab's.
+    /// only sessions on screen start by themselves. `window` is where it is selected otherwise. Nil is
+    /// for commands: the window that shows the worktree, which then comes forward, else the active
+    /// one. With `splittingFrom` the session gets a new pane next to that tab's.
     /// Returns the new session, or nil when the worktree is gone.
     @discardableResult
     func newSession(
@@ -1816,11 +1825,12 @@ final class AppModel {
         }
         // A preset can only ever run in a terminal, so it says nothing about wanting a chat.
         if session.interface == .terminal, agent.acp != nil, preset == nil { SidebarTips.terminalSessionStarted() }
-        changingSelection(in: window, keyboard: .wentToTab) {
+        changingSelection(in: window ?? workspace.window(holding: worktreeID)?.id, keyboard: .wentToTab) {
             let isSplit = if let tab { $0.addSession(session, splittingFrom: tab) } else { false }
             if !isSplit { $0.addSession(session, to: worktreeID, pane: pane) }
             $0.selectSession(session.id)
         }
+        if window == nil { bringForwardWindow(showing: worktreeID) }
         return session.id
     }
 
@@ -1969,12 +1979,14 @@ final class AppModel {
 
     /// Closes a tab whose question, if it had one, has been answered. The file's buffer is released
     /// by `mutate` once no tab shows the file any more.
-    func closeNow(_ tab: Tab) {
+    ///
+    /// `asked` is the window whose undo brings it back, nil for the key window.
+    func closeNow(_ tab: Tab, askedIn asked: WindowPlace.ID? = nil) {
         let closed = workspace.closedTab(id: tab.id)
         // The window showing the tab, whose keyboard may have been in it.
         let window = workspace.worktree(containingTab: tab.id).flatMap { workspace.window(holding: $0.id) }.flatMap { self.window(id: $0.id) }
         changingSelection(in: window?.id) { $0.closeTab(id: tab.id) }
-        if let closed { registerReopen(closed) }
+        if let closed { registerReopen(closed, in: asked) }
     }
 
     /// Whether Split Right does anything: with a tab to spare it always does, and with a single one
@@ -2908,9 +2920,13 @@ final class AppModel {
         SidebarTips.workspaceChanged(workspace)
         // Here rather than in changingSelection so clicking into another pane counts too.
         if let id = activeWindow.focusedTab?.id { recentTabs.visit(id) }
-        // Saved once things have been quiet for a moment, but never later than `longestSaveDelay`
-        // after the first change: an agent that retitles its terminal several times a second
-        // would otherwise push the save back for as long as it works.
+        saveSoon()
+    }
+
+    /// Saves once things have been quiet for a moment, but never later than `longestSaveDelay`
+    /// after the first change: an agent that retitles its terminal several times a second would
+    /// otherwise push the save back for as long as it works.
+    func saveSoon() {
         let now = ContinuousClock.now
         let first = unsavedSince ?? now
         unsavedSince = first
@@ -2959,8 +2975,12 @@ final class AppModel {
         unsavedSince = nil
         guard canSave else { return false }
         UserDefaults.standard.set(recentTabs.ids.map(\.uuidString), forKey: Self.recentTabsKey)
+        // Added to what is written only: the layouts live on the window models, and every write of
+        // `workspace` re-renders whatever reads it, in the middle of a column's slide too.
+        var saved = workspace
+        for window in windowModels { saved.setLayout(window.layout, ofWindow: window.id) }
         do {
-            try store.save(workspace)
+            try store.save(saved)
             return true
         } catch {
             problem = String(localized: "The workspace couldn't be saved. \(error.localizedDescription)")

@@ -49,6 +49,13 @@ extension AppModel {
         target.bringForward()
     }
 
+    /// For a command on a worktree that another window shows. It acts there, since taking the worktree
+    /// over would empty that window, and left in the back it would look like nothing happened.
+    func bringForwardWindow(showing worktreeID: Worktree.ID) {
+        guard let holder = workspace.window(holding: worktreeID)?.id, holder != activeWindowID else { return }
+        window(id: holder)?.bringForward()
+    }
+
     /// Brings Archipel and its active window forward. The app keeps running without a window while
     /// agents work, so the menu bar panel has to be able to bring one back.
     func showActiveWindow() {

@@ -63,8 +63,8 @@ extension AppModel {
 
     // MARK: Creating and loading
 
-    /// Opens a new run in a tab of `worktreeID`, or of the active window's open worktree. It starts
-    /// once the user says what it is for.
+    /// Opens a new run in a tab of `worktreeID`, in the window that shows it, or of the active
+    /// window's open worktree. It starts once the user says what it is for.
     func newOrchestratorRun(in worktreeID: Worktree.ID? = nil) {
         guard let worktree = worktreeID.flatMap(workspace.worktree(id:)) ?? activeWindow.openWorktree else { return }
         let run = OrchestratorRun(goal: "", settings: defaultRunSettings(on: worktree.path.machineID), workspaceRoot: worktree.path)
@@ -75,7 +75,8 @@ extension AppModel {
             return
         }
         orchestrator.add(makeEntry(for: run, in: worktree), for: run.id)
-        open(.orchestrator(runID: run.id), in: worktree.id, preview: false)
+        open(.orchestrator(runID: run.id), in: worktree.id, window: workspace.window(holding: worktree.id)?.id, preview: false)
+        bringForwardWindow(showing: worktree.id)
     }
 
     /// Loads every run a tab shows that is not loaded yet: at launch, and when a closed run tab is

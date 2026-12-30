@@ -359,11 +359,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         let islandID = islands[loc.island].id
         let removed = islands[loc.island].projects.remove(at: loc.project)
         let landing = Self.landing(in: islands[loc.island].projects, near: loc.project)
-        fixSelections { window in
-            if let selected = window.selectedWorktreeIDByIsland[islandID], removed.worktrees.contains(where: { $0.id == selected }) {
-                window.selectedWorktreeIDByIsland[islandID] = landing
-            }
-        }
+        leave(removed.worktrees.map(\.id), on: islandID, for: landing)
     }
 
     /// Moves within an island or to another one. `index` is the position among the destination's
@@ -378,12 +374,32 @@ public struct Workspace: Codable, Equatable, Sendable {
         let landing = Self.landing(in: islands[loc.island].projects, near: loc.project)
         let count = islands[dest].projects.count
         islands[dest].projects.insert(project, at: min(max(index ?? count, 0), count))
-        fixSelections { window in
-            if dest != loc.island, let selected = window.selectedWorktreeIDByIsland[source],
-               project.worktrees.contains(where: { $0.id == selected }) {
-                window.selectedWorktreeIDByIsland[source] = landing
-            }
+        if dest != loc.island { leave(project.worktrees.map(\.id), on: source, for: landing) }
+    }
+
+    /// Moves the project like `moveProject(id:to:at:)`, and every window that shows one of its
+    /// worktrees goes along. With `reveal` the active window ends up on the destination either way,
+    /// so the project does not just vanish from its sidebar, but takes nothing from another window.
+    public mutating func moveProjectWithWindows(id: Project.ID, to islandID: Island.ID, at index: Int? = nil, reveal: Bool = true) {
+        guard island(id: islandID) != nil, let source = island(containingProject: id)?.id,
+              let moved = project(id: id)?.worktrees.map(\.id)
+        else { return }
+        guard source != islandID else { return moveProject(id: id, to: islandID, at: index) }
+        let holdersBefore = holders
+        let following = windows.filter { $0.selectedWorktreeID.map(moved.contains) == true }
+        moveProject(id: id, to: islandID, at: index)
+        var places = windows
+        for i in places.indices {
+            guard let selected = following.first(where: { $0.id == places[i].id })?.selectedWorktreeID else { continue }
+            places[i].selectedIslandID = islandID
+            places[i].selectedWorktreeIDByIsland[islandID] = selected
         }
+        windows = places
+        // Which of two windows on one worktree has it is not for the move to change.
+        for id in moved { if let holder = holdersBefore[id], window(id: holder)?.selectedWorktreeID == id { holders[id] = holder } }
+        guard reveal, activeWindow.selectedIslandID != islandID else { return }
+        let worktrees = project(id: id)?.worktrees ?? []
+        if let free = Self.free(among: worktrees, taken: Set(holders.keys)) { selectWorktree(free) } else { selectIsland(islandID) }
     }
 
     /// Moves the project `offset` places within its island, stopping at either end.
@@ -500,10 +516,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         if dismiss {
             islands[loc.island].projects[loc.project].dismissedWorktreePaths.insert(Project.worktreeKey(removed.path))
         }
-        let main = project.worktrees.first(where: \.isMain)?.id
-        fixSelections { window in
-            if window.selectedWorktreeIDByIsland[islandID] == id { window.selectedWorktreeIDByIsland[islandID] = main }
-        }
+        leave([id], on: islandID, for: project.worktrees.first(where: \.isMain)?.id, near: project.id)
     }
 
     /// Stops detection from suggesting a worktree the user does not want in the sidebar.
@@ -655,6 +668,18 @@ public struct Workspace: Codable, Equatable, Sendable {
         holders[id] = activeWindowID
     }
 
+    /// For slow work that ends by showing a worktree: selects it in the window it was started in,
+    /// but only while that window still is where `place` says it was, and nobody else shows it.
+    @discardableResult
+    public mutating func selectWorktree(_ id: Worktree.ID, ifStillAt place: WindowPlace) -> Bool {
+        guard locate(worktreeID: id) != nil, let now = window(id: place.id),
+              now.selectedIslandID == place.selectedIslandID, now.selectedWorktreeID == place.selectedWorktreeID,
+              holders[id] == nil || holders[id] == place.id
+        else { return false }
+        inWindow(place.id) { $0.selectWorktree(id) }
+        return true
+    }
+
     /// Selects the session's tab (focusing its pane), plus that worktree and island.
     public mutating func selectSession(_ id: Session.ID) {
         guard let tab = tab(showing: id) else { return }
@@ -677,6 +702,18 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public func window(holding worktreeID: Worktree.ID) -> WindowPlace? {
         holders[worktreeID].flatMap { window(id: $0) }
+    }
+
+    /// The window that shows a worktree of the repository at `folder`, the active one first.
+    public func window(showingRepositoryAt folder: URL) -> WindowPlace? {
+        let key = Project.worktreeKey(folder)
+        let ids = Set(islands.flatMap(\.projects).filter { Project.worktreeKey($0.folderURL) == key }.flatMap(\.worktrees).map(\.id))
+        return ([activeWindow] + windows).first { openWorktreeID(in: $0.id).map(ids.contains) == true }
+    }
+
+    public mutating func setLayout(_ layout: WindowLayout, ofWindow id: WindowPlace.ID) {
+        guard let i = windows.firstIndex(where: { $0.id == id }), windows[i].layout != layout else { return }
+        windows[i].layout = layout
     }
 
     /// The worktree whose panes the window shows: its selection, unless another window holds that.
@@ -831,6 +868,30 @@ public struct Workspace: Codable, Equatable, Sendable {
         windows = places
     }
 
+    /// Moves every window off worktrees that went from the island, onto `landing`. A window that
+    /// would find it open in another one gets a worktree nobody shows instead, of the project
+    /// `near` if it has one, and shares `landing` only when there is none.
+    private mutating func leave(_ gone: [Worktree.ID], on islandID: Island.ID, for landing: Worktree.ID?, near projectID: Project.ID? = nil) {
+        let gone = Set(gone)
+        var taken = Set(holders.keys).subtracting(gone)
+        var landings: [WindowPlace.ID: Worktree.ID] = [:]
+        // The active window first: it is the one the user is looking at.
+        for window in [activeWindow] + windows.filter({ $0.id != activeWindowID }) where window.selectedIslandID == islandID {
+            guard let selected = window.selectedWorktreeID, gone.contains(selected), let landing else { continue }
+            var target = landing
+            if taken.contains(landing) {
+                let near = projectID.flatMap { project(id: $0) }?.worktrees ?? []
+                target = Self.free(among: near, taken: taken) ?? freeWorktree(on: islandID, taken: taken) ?? landing
+            }
+            taken.insert(target)
+            landings[window.id] = target
+        }
+        fixSelections { window in
+            guard let selected = window.selectedWorktreeIDByIsland[islandID], gone.contains(selected) else { return }
+            window.selectedWorktreeIDByIsland[islandID] = landings[window.id] ?? landing
+        }
+    }
+
     private static func prune(_ window: inout WindowPlace, in islands: [Island]) {
         window.selectedWorktreeIDByIsland = window.selectedWorktreeIDByIsland.filter { islandID, worktreeID in
             islands.first { $0.id == islandID }?.projects.contains { $0.worktrees.contains { $0.id == worktreeID } } ?? false
@@ -843,11 +904,12 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     /// The first worktree on the island no window shows, main checkouts before the rest since they
     /// are what an island opens on.
-    private func freeWorktree(on islandID: Island.ID) -> Worktree.ID? {
-        guard let island = island(id: islandID) else { return nil }
-        let worktrees = island.projects.flatMap { $0.worktrees.filter(\.isMain) }
-            + island.projects.flatMap { $0.worktrees.filter { !$0.isMain } }
-        return worktrees.first { holders[$0.id] == nil }?.id
+    private func freeWorktree(on islandID: Island.ID, taken: Set<Worktree.ID>? = nil) -> Worktree.ID? {
+        Self.free(among: island(id: islandID)?.projects.flatMap(\.worktrees) ?? [], taken: taken ?? Set(holders.keys))
+    }
+
+    private static func free(among worktrees: [Worktree], taken: Set<Worktree.ID>) -> Worktree.ID? {
+        (worktrees.filter(\.isMain) + worktrees.filter { !$0.isMain }).first { !taken.contains($0.id) }?.id
     }
 
     /// Every change to `windows` ends up here, the selection setters included, so the holders

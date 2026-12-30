@@ -160,11 +160,17 @@ extension AppModel {
     }
 
     func moveIsland(_ id: Island.ID, by offset: Int) {
-        mutate { $0.moveIsland(id: id, by: offset) }
+        movingIsland(id) { $0.moveIsland(id: id, by: offset) }
     }
 
     func moveIsland(_ id: Island.ID, before target: Island.ID?) {
-        mutate { $0.moveIsland(id: id, before: target) }
+        movingIsland(id) { $0.moveIsland(id: id, before: target) }
+    }
+
+    private func movingIsland(_ id: Island.ID, _ change: (inout Workspace) -> Void) {
+        let before = workspace.islands.firstIndex { $0.id == id }
+        mutate(change)
+        registerMove(ofIsland: id, from: before)
     }
 
     func canMoveProject(_ id: Project.ID, by offset: Int) -> Bool {
@@ -175,11 +181,17 @@ extension AppModel {
     }
 
     func moveProject(_ id: Project.ID, by offset: Int) {
-        mutate { $0.moveProject(id: id, by: offset) }
+        movingProject(id) { $0.moveProject(id: id, by: offset) }
     }
 
     func moveProject(_ id: Project.ID, before target: Project.ID?) {
-        mutate { $0.moveProject(id: id, before: target) }
+        movingProject(id) { $0.moveProject(id: id, before: target) }
+    }
+
+    private func movingProject(_ id: Project.ID, _ change: (inout Workspace) -> Void) {
+        let before = workspace.placement(ofProject: id)
+        mutate(change)
+        registerMove(ofProject: id, from: before)
     }
 }
 
@@ -258,7 +270,8 @@ extension WindowModel {
     var needsMeFilterSymbol: String { showsOnlyNeedsMe ? "bell.fill" : "bell" }
 
     /// Turning the filter on also jumps to the next session that needs the user, unless the
-    /// focused one already does, since they may be answering it. Turning it off never jumps.
+    /// focused one already does, since they may be answering it. Turning it off never jumps. One
+    /// that another window shows is only listed: a filter should not empty that window.
     func toggleNeedsMeFilter() {
         guard !showsOnlyNeedsMe else {
             showsOnlyNeedsMe = false
@@ -268,7 +281,10 @@ extension WindowModel {
         showsOnlyNeedsMe = true
         if let focused = focusedSessionID ?? focusedRunID, app.activities[focused]?.needsMe == true { return }
         // The filter is this window's, so the jump stays in it.
-        selectNextNeedingAttention(staying: true)
+        guard let next = nextSessionNeedingAttention(
+            after: focusedSessionID ?? focusedRunID, in: app.workspace, activities: app.activities, leavingOtherWindowsOf: id
+        ) else { return }
+        select(session: next)
     }
 
     /// True while at least one project of the window's island shows its worktrees.

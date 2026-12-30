@@ -171,9 +171,13 @@ public func rowSubject(of ids: [UUID], activities: [Session.ID: SessionActivity]
 public func nextSessionNeedingAttention(
     after current: Session.ID?,
     in workspace: Workspace,
-    activities: [Session.ID: SessionActivity]
+    activities: [Session.ID: SessionActivity],
+    leavingOtherWindowsOf window: WindowPlace.ID? = nil
 ) -> Session.ID? {
-    let ids = workspace.allAttentionIDs
+    let ids = workspace.allWorktrees.filter { worktree in
+        guard let window, let holder = workspace.window(holding: worktree.id) else { return true }
+        return holder.id == window
+    }.flatMap(\.attentionIDs)
     let start = current.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
     let ordered = ids[start...] + ids[..<start]
 
@@ -187,4 +191,18 @@ public func worktreesNeedingAttention(in workspace: Workspace, activities: [Sess
     Set(workspace.allWorktrees.filter { worktree in
         worktree.attentionIDs.contains { activities[$0]?.needsMe == true }
     }.map(\.id))
+}
+
+/// The worktree the "Needs Me" list keeps listed while it is selected, after the window's selection
+/// went from `old` to `new`. One that needs the user, or that the user went to, stays although
+/// opening it dealt with its request. One that was open all along, or that the window only landed
+/// on because the worktree it showed is gone, was never asked for.
+public func needsMePin(
+    after pin: Worktree.ID?, movingFrom old: Worktree.ID?, to new: Worktree.ID?,
+    in workspace: Workspace, activities: [Session.ID: SessionActivity]
+) -> Worktree.ID? {
+    if let new, worktreesNeedingAttention(in: workspace, activities: activities).contains(new) { return new }
+    if new == old { return pin }
+    if let old, workspace.worktree(id: old) == nil { return nil }
+    return new
 }

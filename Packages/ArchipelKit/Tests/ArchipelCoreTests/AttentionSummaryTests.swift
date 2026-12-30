@@ -69,6 +69,36 @@ struct AttentionTests {
         #expect(nextSessionNeedingAttention(after: .init(), in: workspace(), activities: activities()) == a.id)
     }
 
+    @Test func theJumpCanLeaveWhatOtherWindowsShowAlone() {
+        var ws = workspace()
+        let first = ws.activeWindowID
+        ws.selectWorktree(ws.islands[0].projects[0].worktrees[0].id)
+        let second = ws.openWindow(on: ws.islands[1].id)
+        let acts = activities()
+        #expect(nextSessionNeedingAttention(after: nil, in: ws, activities: acts, leavingOtherWindowsOf: second) == d.id)
+        #expect(nextSessionNeedingAttention(after: nil, in: ws, activities: acts, leavingOtherWindowsOf: first) == a.id)
+        ws.selectWorktree(ws.islands[1].projects[0].worktrees[0].id)
+        #expect(nextSessionNeedingAttention(after: nil, in: ws, activities: [d.id: acts[d.id]!], leavingOtherWindowsOf: first) == nil)
+    }
+
+    @Test func theNeedsMeListKeepsOnlyRowsThatNeededTheUserOrWereGoneTo() {
+        var ws = workspace()
+        let waiting = ws.islands[0].projects[0].worktrees[0].id, quiet = ws.islands[0].projects[1].worktrees[0].id
+        let acts = [a.id: activities()[a.id]!]
+        // A file opened in the worktree on screen: it was not listed and is not now.
+        #expect(needsMePin(after: nil, movingFrom: quiet, to: quiet, in: ws, activities: acts) == nil)
+        #expect(needsMePin(after: nil, movingFrom: waiting, to: waiting, in: ws, activities: acts) == waiting)
+        // Its request was dealt with, and the row holds still.
+        #expect(needsMePin(after: waiting, movingFrom: waiting, to: waiting, in: ws, activities: [:]) == waiting)
+        #expect(needsMePin(after: waiting, movingFrom: waiting, to: quiet, in: ws, activities: acts) == quiet)
+        // The selected row was archived, and the window landed on a worktree nobody asked for.
+        let feature = makeWorktree("p1-feat")
+        ws.addWorktree(feature, to: ws.islands[0].projects[0].id)
+        ws.archiveWorktree(id: feature.id)
+        #expect(needsMePin(after: feature.id, movingFrom: feature.id, to: quiet, in: ws, activities: acts) == nil)
+        #expect(needsMePin(after: feature.id, movingFrom: feature.id, to: waiting, in: ws, activities: acts) == waiting)
+    }
+
     @Test func dominantSignalAndDescription() {
         #expect(AttentionSummary.zero.dominant == nil)
         #expect(AttentionSummary.zero.accessibilityDescription.isEmpty)

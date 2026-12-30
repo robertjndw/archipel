@@ -3,9 +3,10 @@ import GitKit
 import SwiftUI
 
 extension View {
-    /// Folders dragged from Finder become projects of the selected island, and project headers
-    /// dragged along the list change the island's order. Anything else is refused, so the drop
-    /// never highlights for files or for the app's own tab drags (which travel as plain strings).
+    /// Folders dragged from Finder become projects of the selected island, project headers dragged
+    /// along the list change the island's order, and one dragged over from a window on another island
+    /// moves to this one. Anything else is refused, so the drop never highlights for files or for the
+    /// app's own tab drags (which travel as plain strings).
     func sidebarDrops(to model: AppModel, window: WindowModel, reorder: ProjectReorderState) -> some View {
         modifier(SidebarDropModifier(model: model, window: window, reorder: reorder))
     }
@@ -76,6 +77,25 @@ final class SidebarDropController {
         return island.projects.contains { $0.id == id } ? id : nil
     }
 
+    /// The island a project dragged here would move to: the one shown, when the project is of another.
+    private func destination(of project: Project.ID) -> Island? {
+        guard let island, let home = model.workspace.island(containingProject: project), home.id != island.id else { return nil }
+        return island
+    }
+
+    /// Whether the drag carries a project there is no place for here, as in the "Needs Me" list.
+    private func refuses(_ session: DropSession) -> Bool {
+        guard let id = session.localSession?.draggedItemIDs(for: Project.ID.self).first, model.workspace.project(id: id) != nil else { return false }
+        return draggedProject(in: session) == nil && destination(of: id) == nil
+    }
+
+    /// A project changes place rather than being copied anywhere.
+    fileprivate func operation(for session: DropSession) -> DropOperation {
+        if refuses(session) { return .forbidden }
+        let id = session.localSession?.draggedItemIDs(for: Project.ID.self).first
+        return id.flatMap(model.workspace.project(id:)) != nil ? .move : .copy
+    }
+
     // MARK: The lists
 
     func addList(_ anchor: ProjectListAnchor, of island: Island.ID) {
@@ -99,12 +119,14 @@ final class SidebarDropController {
         return 1 + project.worktrees.count + (model.suggestedWorktrees(for: project).isEmpty ? 0 : 1)
     }
 
-    /// Which of `ids` can be dragged to put the island in order: only the island's headers, and
-    /// only while there is an order to change. The list's selection would otherwise let a worktree
-    /// row be dragged too. None while the list is not the table this takes it to be, since such a
-    /// drag could neither show where it lands nor put the project there.
+    /// Which of `ids` can be dragged: only the island's headers, and only while there is an order to
+    /// change or a window on another island to drag one to. The list's selection would otherwise let
+    /// a worktree row be dragged too. None while the list is not the table this takes it to be, since
+    /// such a drag could neither show where it lands nor put the project there.
     func draggableProjects(_ ids: [Project.ID], in islandID: Island.ID) -> [Project.ID] {
-        guard let island, island.id == islandID, island.projects.count > 1, rows(of: island) != nil else { return [] }
+        guard let island, island.id == islandID, rows(of: island) != nil,
+              island.projects.count > 1 || model.workspace.windows.contains(where: { $0.selectedIslandID != islandID })
+        else { return [] }
         return ids.filter { id in island.projects.contains { $0.id == id } }
     }
 
@@ -214,7 +236,7 @@ final class SidebarDropController {
                 lift(project)
                 pointer = (target, session.location.y + origin.y)
                 follow()
-            } else {
+            } else if !refuses(session) {
                 folderTargets.insert(target)
             }
         case .exiting, .ended(.cancel), .ended(.forbidden):
@@ -239,6 +261,10 @@ final class SidebarDropController {
         for item in items {
             switch item {
             case .project(let id):
+                if let island = destination(of: id) {
+                    model.moveProject(id, to: island.id, in: window?.id)
+                    continue
+                }
                 guard let landing, landing.project == id, landing.changesOrder, let island else { continue }
                 landed = true
                 // In one turn with the move, so the rows are back in their places as the list
@@ -313,10 +339,7 @@ private struct SidebarDropTarget: ViewModifier {
                 .dropDestination(for: SidebarDropItem.self) { items, session in
                     controller.drop(items, session: session, target: id, origin: origin)
                 }
-                // A project changes place rather than being copied anywhere.
-                .dropConfiguration { session in
-                    DropConfiguration(operation: controller.draggedProject(in: session) != nil ? .move : .copy)
-                }
+                .dropConfiguration { DropConfiguration(operation: controller.operation(for: $0)) }
                 .onDropSessionUpdated { session in
                     controller.update(session, target: id, origin: origin)
                 }

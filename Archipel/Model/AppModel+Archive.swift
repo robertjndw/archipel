@@ -1,5 +1,6 @@
 import AppKit
 import ArchipelCore
+import EditorUI
 import Foundation
 import GitKit
 import RemoteFolderKit
@@ -216,7 +217,7 @@ extension AppModel {
             let work = ongoingWork(in: archivable)
             let unsaved = archivable.flatMap { unsavedDocuments(under: $0.path) }
             let lost = Self.describe(ignored, of: archivable)
-            guard !work.isEmpty || !unsaved.isEmpty || lost != nil else { return archive(archivable.map(\.id)) }
+            guard !work.isEmpty || !unsaved.isEmpty || lost != nil else { return archive(archivable.map(\.id), in: window.id) }
             // The window may have been closed by now.
             let window = self.window(id: window.id) ?? activeWindow
             guard window.readyForSheet() else { return }
@@ -247,17 +248,17 @@ extension AppModel {
         return shown.formatted(.list(type: .and))
     }
 
-    func resolve(_ confirmation: ArchiveConfirmation) {
+    func resolve(_ confirmation: ArchiveConfirmation, in window: WindowModel) {
         switch confirmation.target {
         case .worktrees(let ids):
-            archive(ids)
+            archive(ids, in: window.id)
         case .island(let id):
             // Checked again, since things may have changed while the dialog was open.
             if let island = workspace.island(id: id), canArchive(island) { archiveIsland(id) }
         }
     }
 
-    private func archive(_ ids: [Worktree.ID]) {
+    private func archive(_ ids: [Worktree.ID], in window: WindowPlace.ID) {
         let worktrees = ids.compactMap { workspace.worktree(id: $0) }.filter(canArchive)
         guard !worktrees.isEmpty else { return }
         archivingWorktrees.formUnion(worktrees.map(\.id))
@@ -279,7 +280,7 @@ extension AppModel {
                 }
                 archivingWorktrees.remove(worktree.id)
             }
-            if !archived.isEmpty { registerArchiveUndo(of: archived) }
+            if !archived.isEmpty { registerArchiveUndo(of: archived, in: window) }
             // A later archive may have taken the line over.
             if archiveNotice?.id == notice.id {
                 if archived.isEmpty {
@@ -324,6 +325,8 @@ extension AppModel {
             lookup.branch == worktree.branch && lookup.pullRequest?.state == .merged ? lookup.pullRequest?.headCommit : nil
         }
         var unsaved: Set<URL> = []
+        // The window that showed it, as the archive left it.
+        var left: WindowPlace?
         let archiver = WorktreeArchiver(git: git, steps: .init(
             endSessions: {
                 await self.suspendRuns(in: worktree)
@@ -333,9 +336,11 @@ extension AppModel {
                     throw CancellationError()
                 }
                 var entry: ArchivedWorktree?
+                let shownIn = self.workspace.window(holding: id)?.id
                 await self.endSessions(of: current) {
                     self.changingSelection { entry = $0.archiveWorktree(id: id, mergedHead: mergedHead) }
                     if entry != nil { self.missingWorktrees.remove(id) }
+                    left = shownIn.flatMap { self.workspace.window(id: $0) }
                 }
                 guard entry != nil else {
                     self.reviveRuns(in: id)
@@ -365,8 +370,9 @@ extension AppModel {
             },
             putBack: {
                 var restored = false
-                self.changingSelection { restored = $0.restoreArchivedWorktree(id: id) }
+                self.mutate { restored = $0.restoreArchivedWorktree(id: id, select: false) }
                 if restored {
+                    self.select(worktree: id, ifStillAt: left)
                     self.refreshWorktreeDiscovery()
                     self.refreshGitStatus(of: [id], lookingUpPullRequests: false)
                 }
@@ -420,20 +426,30 @@ extension AppModel {
 
     // MARK: Restoring worktrees
 
-    /// Brings an archived worktree back where it was and selects it. Returns a note for the user
-    /// when it came back without its saved changes, which says where they are. Throws, leaving it
-    /// in the archive, when git refuses; `CancellationError` when its project was removed meanwhile,
-    /// in which case the recreated folder is left as it is, as `createWorktree` does.
-    func restoreArchivedWorktree(_ id: Worktree.ID) async throws -> String? {
+    /// Selects a worktree in the window slow work was started in, unless the user went somewhere else
+    /// in that window meanwhile, or closed it. `place` is the window as it was then.
+    func select(worktree id: Worktree.ID, ifStillAt place: WindowPlace?) {
+        guard let place, workspace.window(id: place.id) != nil else { return }
+        changingSelection(in: place.id) { $0.selectWorktree(id, ifStillAt: place) }
+    }
+
+    /// Brings an archived worktree back where it was and selects it in `window`, nil for the active
+    /// one, unless `select` is false. Returns a note for the user when it came back without its saved
+    /// changes, which says where they are. Throws, leaving it in the archive, when git refuses;
+    /// `CancellationError` when its project was removed meanwhile, in which case the recreated folder
+    /// is left as it is, as `createWorktree` does.
+    func restoreArchivedWorktree(_ id: Worktree.ID, in window: WindowPlace.ID? = nil, select: Bool = true) async throws -> String? {
+        // Now, since the user may be in another window by the time git is done.
+        let window = window ?? activeWindowID
         guard !restoringWorktrees.contains(id), !archivingWorktrees.contains(id), !deletingArchivedWorktrees.contains(id) else {
             throw GitError(message: String(localized: "The worktree is already being restored or deleted."))
         }
         restoringWorktrees.insert(id)
         defer { restoringWorktrees.remove(id) }
-        return try await inArchiveQueue { try await self.restoreNow(id) }
+        return try await inArchiveQueue { try await self.restoreNow(id, in: window, select: select) }
     }
 
-    private func restoreNow(_ id: Worktree.ID) async throws -> String? {
+    private func restoreNow(_ id: Worktree.ID, in window: WindowPlace.ID, select: Bool) async throws -> String? {
         guard let project = workspace.project(containingArchivedWorktree: id),
               let entry = project.archivedWorktrees.first(where: { $0.id == id })
         else { throw GitError(message: String(localized: "The worktree is no longer in the archive.")) }
@@ -453,7 +469,7 @@ extension AppModel {
             }
             // A ref the snapshot may have left before the quit is not dropped: it can just as well
             // hold changes an earlier restore kept aside.
-            try putBackRestored(id, at: path)
+            try putBackRestored(id, at: path, in: window, select: select)
             return nil
         }
 
@@ -462,21 +478,25 @@ extension AppModel {
             id: id, repository: project.folderURL, path: path, branch: entry.worktree.branch, head: head, snapshot: entry.snapshot
         )
         guard workspace.project(containingArchivedWorktree: id) != nil else { throw CancellationError() }
-        try putBackRestored(id, at: path)
+        try putBackRestored(id, at: path, in: window, select: select)
         // Ignored files went with the folder, and the setup script is what brings them back. Not
         // for a folder that was there all along.
         if !folderExisted, FileManager.default.fileExists(atPath: path.path(percentEncoded: false)),
            workspace.project(containingWorktree: id)?.scripts.setupCommand != nil {
-            startScript(.setup, in: id)
+            startScript(.setup, in: id, select: select)
         }
         guard case .changesKept(let commit) = restoration else { return nil }
         return Self.keptChangesNote(commit: commit, entry: entry, folderExisted: folderExisted)
     }
 
-    private func putBackRestored(_ id: Worktree.ID, at path: URL) throws {
+    private func putBackRestored(_ id: Worktree.ID, at path: URL, in window: WindowPlace.ID, select: Bool) throws {
         let sessions = workspace.archivedWorktree(id: id)?.worktree.sessions ?? []
         var restored = false
-        changingSelection { restored = $0.restoreArchivedWorktree(id: id) }
+        if select {
+            changingSelection(in: window) { restored = $0.restoreArchivedWorktree(id: id) }
+        } else {
+            mutate { restored = $0.restoreArchivedWorktree(id: id, select: false) }
+        }
         guard restored else {
             throw GitError(message: String(localized: "The worktree is back at \(path.abbreviatedPath), but it couldn't be put back in the sidebar. It stays in the archive, and restoring it again picks up the folder."))
         }
@@ -502,25 +522,31 @@ extension AppModel {
     }
 
     /// For undoing a batch: restores each one, and reports what went wrong and any changes that
-    /// were kept aside.
+    /// were kept aside. Only the first is selected, once all are back, and only if the user stayed
+    /// where they were: opening each in turn would start its sessions and mark them as read.
     func restoreArchivedWorktrees(_ ids: [Worktree.ID]) {
         let names = ids.compactMap { workspace.archivedWorktree(id: $0)?.worktree.displayName }
         let notice = ArchiveNotice(phase: .restoring, target: .worktrees(ids), subject: Self.noticeSubject(names: names))
         show(notice)
+        let place = workspace.activeWindow
         Task {
             defer { if archiveNotice?.id == notice.id { archiveNotice = nil } }
+            var restored: Worktree.ID?
             var notes: [String] = []
             var failures: [(name: String, reason: String)] = []
             for id in ids {
                 let name = workspace.archivedWorktree(id: id)?.worktree.displayName ?? String(localized: "Worktree")
                 do {
-                    if let note = try await restoreArchivedWorktree(id) { notes.append(note) }
+                    let note = try await restoreArchivedWorktree(id, select: false)
+                    if restored == nil { restored = id }
+                    if let note { notes.append(note) }
                 } catch is CancellationError {
                     // Its project was removed meanwhile.
                 } catch {
                     failures.append((name: name, reason: error.localizedDescription))
                 }
             }
+            if let restored { select(worktree: restored, ifStillAt: place) }
             if let message = Self.restoreFailureMessage(failures) { problem = message }
             // Each in turn: `problem` queues what arrives while one is shown.
             for note in notes { problem = note }
@@ -569,15 +595,23 @@ extension AppModel {
             return false
         }
         dropArchiveNotice(about: .island(id))
-        handOverUnsentPrompts(of: entry.island.projects.flatMap(\.worktrees).flatMap(\.sessions))
-        // What was kept per project went while the island was hidden.
-        for project in entry.island.projects { loadIcon(of: project) }
-        // Nobody needed their machines while it was archived.
+        projectsReturned(entry.island.projects)
+        return true
+    }
+
+    /// `comments` are the review comments to put back, by worktree. An archive never lost them.
+    func projectsReturned(_ projects: [Project], comments: [URL: [ReviewComment]] = [:]) {
+        handOverUnsentPrompts(of: projects.flatMap(\.worktrees).flatMap(\.sessions))
+        for (path, comments) in comments {
+            for comment in comments { reviewComments.add(comment, in: path) }
+        }
+        // What was kept per project went with it.
+        for project in projects { loadIcon(of: project) }
+        // Nobody needed their machines meanwhile.
         connectMachinesInUse()
         refreshBranches()
         refreshWorktreeDiscovery()
         refreshGitStatus(lookingUpPullRequests: true)
-        return true
     }
 
     // MARK: Deleting from the archive

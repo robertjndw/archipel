@@ -44,6 +44,9 @@ final class LaunchTests: ArchipelUITestCase {
         waitUntil("the workspace file holds both sessions") {
             try sandbox.savedWorkspace().allSessions.map(\.title) == ["Shell", "Build"]
         }
+        waitUntil("and the inspector's tab") {
+            try sandbox.savedWorkspace().windows.first?.layout?.inspectorTab == "changes"
+        }
         quit()
         try launch(keepingState: true)
 

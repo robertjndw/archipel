@@ -51,6 +51,7 @@ struct OrchestratorHeader: View, Equatable {
         lhs.engine === rhs.engine && lhs.summary == rhs.summary
     }
 
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isRenaming = false
     @State private var renameText = ""
@@ -211,7 +212,7 @@ struct OrchestratorHeader: View, Equatable {
         let text = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text != summary.title else { return }
         // Empty goes back to the title made from the goal.
-        engine.rename(text.isEmpty ? nil : text)
+        model.renameRun(engine.run.id, to: text.isEmpty ? nil : text)
     }
 
     private var progress: some View {

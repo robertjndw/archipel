@@ -65,7 +65,7 @@ extension WindowModel {
                     tabAwaitingCloseDecision = tab
                     return
                 }
-                app.closeNow(tab)
+                app.closeNow(tab, askedIn: id)
                 continueQueuedTabCloses(after: tab.id)
             }
             return

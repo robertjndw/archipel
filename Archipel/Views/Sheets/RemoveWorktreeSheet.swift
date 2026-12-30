@@ -8,6 +8,7 @@ import UISupport
 /// a confirmation dialog because the choices are checkboxes.
 struct RemoveWorktreeSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window: WindowModel?
     @Environment(\.dismiss) private var dismiss
     let worktree: Worktree
 
@@ -283,6 +284,7 @@ struct RemoveWorktreeSheet: View {
         do {
             let result = try await model.removeWorktree(
                 worktree.id,
+                in: window?.id,
                 deleteFolder: deletesFromDisk,
                 deleteBranch: deletesFromDisk && deleteBranch ? worktree.branch : nil,
                 force: lostChanges > 0,

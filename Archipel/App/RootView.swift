@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 enum LayoutDefaults {
     static let showsInspector = "showInspector"
     static let collapsesSidebar = "sidebarCollapsed"
+    static let inspectorTab = "InspectorUI.selectedTab"
     /// How large chats are drawn, one of `ChatZoom`'s stops. One value for every chat, as a
     /// browser keeps one zoom for a site.
     static let chatZoom = "chatZoom"
@@ -136,7 +137,7 @@ struct RootView: View {
             Text(model.removalMessage(for: project))
         }
         .confirmationDialog(window.archiveConfirmation?.title ?? "", item: $window.archiveConfirmation) { confirmation in
-            Button(confirmation.confirmLabel, role: confirmation.isDestructive ? .destructive : nil) { model.resolve(confirmation) }
+            Button(confirmation.confirmLabel, role: confirmation.isDestructive ? .destructive : nil) { model.resolve(confirmation, in: window) }
             Button("Cancel", role: .cancel) {}
         } message: { confirmation in
             Text(confirmation.message)
@@ -278,6 +279,7 @@ struct RootView: View {
         } else if model.isGitAvailable {
             InspectorView(
                 git: window.openWorktree.flatMap { model.gitState(for: $0.id) },
+                tab: $window.inspectorTab,
                 focusCommitMessage: $window.focusCommitMessageRequest,
                 onOpenFile: { url, preview in model.openFile(url, window: window.id, preview: preview) },
                 onOpenDiff: { path, staged, preview in model.openDiff(path: path, staged: staged, window: window.id, preview: preview) },
@@ -461,17 +463,14 @@ private func previewRoot(_ model: AppModel, width: CGFloat = 1280) -> some View 
 
 // The comments' way out of the Changes tab, for when no diff is open.
 #Preview("Pending Review Comments") {
-    let defaults = UserDefaults(suiteName: "RootView.preview.comments")!
-    let _ = defaults.set(InspectorView.Tab.changes.rawValue, forKey: InspectorView.selectedTabKey)
     let model = AppModel.preview()
-    let _ = model.activeWindow.showsInspector = true
+    let _ = model.activeWindow.revealInspector(.changes)
     if let worktree = model.activeWindow.openWorktree {
         let _ = model.reviewComments.add(
             ReviewComment(path: "Sources/App.swift", staged: false, side: .new, line: 12, lineText: "let limit = 3", body: "Why three?"), in: worktree.path
         )
     }
     previewRoot(model)
-        .defaultAppStorage(defaults)
 }
 
 // The window tiled to half a laptop screen: the panes share what the two columns leave them.

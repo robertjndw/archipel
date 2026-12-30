@@ -231,4 +231,66 @@ struct UndoSnapshotTests {
         let again = ws.restore(removed)
         #expect(!again)
     }
+
+    // MARK: Projects and islands
+
+    @Test func aRemovedProjectComesBackWhereItWas() throws {
+        var ws = Workspace()
+        let island = ws.islands[0].id
+        let projects = ["a", "b", "c"].map { makeProject($0) }
+        for project in projects { ws.addProject(project, to: island) }
+        ws.addSession(makeSession(), to: projects[1].worktrees[0].id)
+        ws.selectWorktree(projects[1].worktrees[0].id)
+        let before = ws
+        let removal = ws.removal(ofProject: projects[1].id)
+        let removed = try #require(removal)
+        ws.removeProject(id: projects[1].id)
+        let restored = ws.restore(removed)
+        #expect(restored)
+        #expect(ws.islands == before.islands)
+        #expect(ws.selectedWorktreeID == projects[1].worktrees[0].id)
+
+        // It is there, so a second time changes nothing.
+        let again = ws.restore(removed)
+        #expect(!again)
+        #expect(ws.islands == before.islands)
+    }
+
+    @Test func aProjectWhoseFolderWasAddedAgainStaysAway() throws {
+        var ws = Workspace()
+        let project = makeProject("a")
+        ws.addProject(project, to: ws.islands[0].id)
+        let removal = ws.removal(ofProject: project.id)
+        let removed = try #require(removal)
+        ws.removeProject(id: project.id)
+        ws.addProject(Project(name: "a", folderURL: project.folderURL), to: ws.islands[0].id)
+        let before = ws
+        let restored = ws.restore(removed)
+        #expect(!restored)
+        #expect(ws == before)
+    }
+
+    @Test func aDeletedIslandComesBackUnlessItsFoldersWereAddedAgain() throws {
+        var ws = Workspace()
+        let home = ws.islands[0].id
+        let work = ws.addIsland(name: "Work")
+        let project = makeProject("a")
+        ws.addProject(project, to: work)
+        ws.selectWorktree(project.worktrees[0].id)
+        let last = ws.addIsland(name: "Last")
+        ws.selectWorktree(project.worktrees[0].id)
+        let removal = ws.removal(ofIsland: work)
+        let removed = try #require(removal)
+        ws.removeIsland(id: work)
+        var added = ws
+        added.addProject(Project(name: "a", folderURL: project.folderURL), to: home)
+
+        let restored = ws.restoreRemovedIsland(removed)
+        #expect(restored)
+        #expect(ws.islands.map(\.id) == [home, work, last])
+        #expect(ws.selectedWorktreeID == project.worktrees[0].id)
+        #expect(ws.archivedIslands.isEmpty)
+        let refused = added.restoreRemovedIsland(removed)
+        #expect(!refused)
+    }
 }

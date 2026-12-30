@@ -34,9 +34,9 @@ struct TabDropTarget: ViewModifier {
             // paste and then drop it, so the reorder container never got the tab. Passing no types
             // while a tab is dragged isn't enough, the target still swallows the drag, so it has
             // to go away completely. It's an overlay so that removing it doesn't rebuild the tab
-            // in the middle of its own drag.
+            // in the middle of its own drag. A tab from another window is no text to paste either.
             .overlay {
-                if !window.isDraggingTab {
+                if model.tabDragWindowID == nil {
                     Color.clear.onDrop(
                         of: TabDropDelegate.types,
                         delegate: TabDropDelegate(model: model, tab: tab, isTargeted: $isTargeted, springLoad: springLoad(_:))

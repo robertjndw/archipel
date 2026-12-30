@@ -152,6 +152,35 @@ struct WindowPlaceTests {
         #expect(f.ws.window(id: second)?.selectedWorktreeIDByIsland[f.work] == f.workMain)
     }
 
+    @Test func removingAWorktreeLandsOnAFreeOneWhileAnotherWindowShowsTheMainCheckout() {
+        var f = fixture()
+        let spare = makeWorktree("h-spare", branch: "spare")
+        f.ws.inWindow(f.first) { [f] in _ = $0.addWorktree(spare, to: f.homeProject, select: false) }
+        let second = f.ws.openWindow(worktree: f.homeFeat)
+        f.ws.archiveWorktree(id: f.homeFeat)
+        #expect(f.ws.openWorktreeID(in: second) == spare.id)
+        #expect(f.ws.openWorktreeID(in: f.first) == f.homeMain)
+
+        // Nothing of the project is free any more, but another project of the island is.
+        let other = makeProject("h2")
+        f.ws.addProject(other, to: f.home)
+        f.ws.removeWorktree(id: spare.id)
+        #expect(f.ws.openWorktreeID(in: second) == other.worktrees[0].id)
+
+        f.ws.removeProject(id: other.id)
+        #expect(f.ws.window(id: second)?.selectedWorktreeID == f.homeMain)
+        #expect(f.ws.isBlocked(second))
+    }
+
+    @Test func removingAProjectLandsOnAFreeWorktreeWhileAnotherWindowShowsTheNeighbour() {
+        var f = fixture()
+        let other = makeProject("h2")
+        f.ws.addProject(other, to: f.home)
+        let second = f.ws.openWindow(worktree: other.worktrees[0].id)
+        f.ws.removeProject(id: other.id)
+        #expect(f.ws.openWorktreeID(in: second) == f.homeFeat)
+    }
+
     @Test func removingAProjectMovesEveryWindowToTheNeighbour() {
         var f = fixture()
         let other = makeProject("h2")
@@ -175,6 +204,92 @@ struct WindowPlaceTests {
         }
         // Each window still remembers what it had on work.
         #expect(f.ws.window(id: f.first)?.selectedWorktreeIDByIsland[f.work] == f.workFeat)
+    }
+
+    // MARK: Moving a project along with its windows
+
+    @Test func windowsOnAMovedProjectFollowItAndTheActingOneTakesNothing() {
+        var f = fixture()
+        let other = makeProject("h2")
+        f.ws.addProject(other, to: f.home)
+        let second = f.ws.openWindow(worktree: other.worktrees[0].id)
+        // The second window moves the project whose main checkout the first one shows.
+        f.ws.moveProjectWithWindows(id: f.homeProject, to: f.work)
+        #expect(f.ws.window(id: f.first)?.selectedIslandID == f.work)
+        #expect(f.ws.openWorktreeID(in: f.first) == f.homeMain)
+        #expect(f.ws.window(id: second)?.selectedIslandID == f.work)
+        #expect(f.ws.openWorktreeID(in: second) == f.homeFeat)
+    }
+
+    @Test func withNothingFreeTheActingWindowOnlyShowsTheIsland() {
+        var f = fixture()
+        f.ws.removeWorktree(id: f.homeFeat)
+        let second = f.ws.openWindow(on: f.home)
+        f.ws.moveProjectWithWindows(id: f.homeProject, to: f.work)
+        #expect(f.ws.openWorktreeID(in: f.first) == f.homeMain)
+        #expect(f.ws.openWorktreeID(in: second) == f.workFeat)
+    }
+
+    @Test func aWindowAlreadyOnTheDestinationKeepsItsWorktree() {
+        var f = fixture()
+        let second = f.ws.openWindow(on: f.work)
+        f.ws.moveProjectWithWindows(id: f.homeProject, to: f.work, at: 0)
+        #expect(f.ws.openWorktreeID(in: second) == f.workFeat)
+        #expect(f.ws.openWorktreeID(in: f.first) == f.homeMain)
+        #expect(f.ws.placement(ofProject: f.homeProject) == ProjectPlacement(islandID: f.work, index: 0))
+    }
+
+    @Test func twoWindowsOnOneWorktreeKeepWhichOfThemHasIt() {
+        var f = fixture()
+        let second = f.ws.openWindow(worktree: f.homeMain)
+        f.ws.setActiveWindow(f.first)
+        f.ws.moveProjectWithWindows(id: f.homeProject, to: f.work)
+        #expect(f.ws.openWorktreeID(in: second) == f.homeMain)
+        #expect(f.ws.isBlocked(f.first))
+    }
+
+    @Test func undoingAMoveLeavesAnUninvolvedWindowWhereItIs() {
+        var f = fixture()
+        let second = f.ws.openWindow(on: f.work)
+        f.ws.moveProjectWithWindows(id: f.homeProject, to: f.work)
+        f.ws.moveProjectWithWindows(id: f.homeProject, to: f.home, at: 0, reveal: false)
+        #expect(f.ws.openWorktreeID(in: second) == f.workFeat)
+        #expect(f.ws.window(id: f.first)?.selectedIslandID == f.home)
+        #expect(f.ws.openWorktreeID(in: f.first) == f.homeMain)
+    }
+
+    // MARK: Slow work
+
+    @Test func slowWorkSelectsOnlyWhereTheWindowStillIs() throws {
+        var f = fixture()
+        let place = f.ws.activeWindow
+        let second = f.ws.openWindow(on: f.work)
+        let selected = f.ws.selectWorktree(f.homeFeat, ifStillAt: place)
+        #expect(selected)
+        #expect(f.ws.openWorktreeID(in: f.first) == f.homeFeat)
+        #expect(f.ws.activeWindowID == second)
+
+        // The window has moved on by now, another shows the worktree, or it was closed.
+        let movedOn = f.ws.selectWorktree(f.homeMain, ifStillAt: place)
+        #expect(!movedOn)
+        let here = f.ws.activeWindow
+        let taken = f.ws.selectWorktree(f.homeFeat, ifStillAt: here)
+        #expect(!taken)
+        f.ws.closeWindow(second)
+        let closed = f.ws.selectWorktree(f.workMain, ifStillAt: here)
+        #expect(!closed)
+        #expect(f.ws.openWorktreeID(in: f.first) == f.homeFeat)
+    }
+
+    @Test func aRepositoryIsFoundInTheWindowThatShowsIt() {
+        var f = fixture()
+        let home = f.ws.project(id: f.homeProject)!.folderURL, work = f.ws.project(id: f.workProject)!.folderURL
+        let second = f.ws.openWindow(on: f.work)
+        #expect(f.ws.window(showingRepositoryAt: home)?.id == f.first)
+        #expect(f.ws.window(showingRepositoryAt: work)?.id == second)
+        f.ws.selectWorktree(f.homeFeat)
+        #expect(f.ws.window(showingRepositoryAt: home)?.id == second)
+        #expect(f.ws.window(showingRepositoryAt: work) == nil)
     }
 
     @Test func removingAnIslandMovesEveryWindowOnIt() {
@@ -347,6 +462,37 @@ struct WindowPlaceTests {
         // The old keys still describe the active window, for builds that read only those.
         let object = try json(f.ws)
         #expect(object["selectedIslandID"] as? String == f.home.uuidString)
+    }
+
+    @Test func eachWindowKeepsItsOwnLayout() throws {
+        var f = fixture()
+        let second = f.ws.openWindow(on: f.work)
+        let bare = WindowLayout(isSidebarCollapsed: true, showsInspector: false, inspectorTab: "files")
+        let full = WindowLayout(isSidebarCollapsed: false, showsInspector: true, inspectorTab: "changes")
+        f.ws.setLayout(full, ofWindow: f.first)
+        f.ws.setLayout(bare, ofWindow: second)
+        f.ws.setLayout(bare, ofWindow: UUID())
+        let loaded = try decode(json(f.ws))
+        #expect(loaded == f.ws)
+        #expect(loaded.windows.map(\.layout) == [full, bare])
+        #expect(f.ws.window(id: f.ws.openWindow())?.layout == nil)
+    }
+
+    @Test func aWindowWithoutAReadableLayoutIsKept() throws {
+        var f = fixture()
+        f.ws.openWindow(on: f.work)
+        for index in f.ws.windows.indices {
+            f.ws.setLayout(WindowLayout(isSidebarCollapsed: true, showsInspector: true, inspectorTab: "files"), ofWindow: f.ws.windows[index].id)
+        }
+        var object = try json(f.ws)
+        var windows = try #require(object["windows"] as? [[String: Any]])
+        windows[0]["layout"] = nil
+        windows[1]["layout"] = ["isSidebarCollapsed": "yes"]
+        object["windows"] = windows
+        let loaded = try decode(object)
+        #expect(loaded.windows.map(\.id) == f.ws.windows.map(\.id))
+        #expect(loaded.windows.allSatisfy { $0.layout == nil })
+        #expect(loaded.windows.map(\.selectedWorktreeID) == f.ws.windows.map(\.selectedWorktreeID))
     }
 
     @Test func holdersAreWorkedOutActiveWindowFirstAfterLoading() throws {

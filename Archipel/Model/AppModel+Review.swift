@@ -163,8 +163,9 @@ extension AppModel {
     }
 
     /// Delivers the payload as soon as the session can take it, or gives up with a problem after
-    /// `reviewDeliveryTimeout`. A payload already waiting for the session is replaced.
-    func queueDelivery(_ payload: PendingReview.Payload, to sessionID: Session.ID) {
+    /// `reviewDeliveryTimeout`. A payload already waiting for the session is replaced. `window` is where
+    /// the send was started, for when no window shows the worktree any more; nil for the active one.
+    func queueDelivery(_ payload: PendingReview.Payload, to sessionID: Session.ID, window: WindowPlace.ID? = nil) {
         guard let session = workspace.session(id: sessionID) else { return }
         if case .exited = activity(for: sessionID).status {
             problem = payload.notRunningProblem(session.displayTitle)
@@ -175,7 +176,7 @@ extension AppModel {
         // Selecting starts a session that hasn't been shown yet. Do it in the window that has the
         // worktree open, since that's where the user wrote the comments or read the pull request.
         let holder = workspace.worktree(containing: sessionID).flatMap { workspace.window(holding: $0.id) }
-        select(session: sessionID, in: holder?.id ?? activeWindowID)
+        select(session: sessionID, in: holder?.id ?? window ?? activeWindowID)
         deliverPendingReview(to: sessionID)
         if pendingReviews[sessionID] != nil { scheduleReviewTimeout(for: sessionID, requestedAt: pending.requestedAt) }
     }

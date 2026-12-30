@@ -34,6 +34,13 @@ extension AppModel {
             return
         }
         startScript(.run, in: worktreeID)
+        bringForwardWindow(showing: worktreeID)
+    }
+
+    /// Run Setup Script, as opposed to the run a new worktree starts by itself.
+    func runSetupScript(in worktreeID: Worktree.ID) {
+        startScript(.setup, in: worktreeID)
+        bringForwardWindow(showing: worktreeID)
     }
 
     /// Reuses the worktree's session of that kind so repeated runs do not pile up tabs (and a

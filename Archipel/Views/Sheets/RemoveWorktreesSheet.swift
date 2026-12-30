@@ -9,6 +9,7 @@ import UISupport
 /// merged, so each row shows its pull request and can be unchecked.
 struct RemoveWorktreesSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window: WindowModel?
     @Environment(\.dismiss) private var dismiss
     /// Never the primary checkout: the callers leave it out.
     let worktrees: [Worktree]
@@ -340,6 +341,7 @@ struct RemoveWorktreesSheet: View {
             do {
                 let result = try await model.removeWorktree(
                     worktree.id,
+                    in: window?.id,
                     deleteFolder: fromDisk,
                     deleteBranch: fromDisk && deleteBranches ? worktree.branch : nil,
                     force: lostChanges(in: worktree) > 0,

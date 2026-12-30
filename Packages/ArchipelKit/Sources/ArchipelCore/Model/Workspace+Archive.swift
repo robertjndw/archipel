@@ -48,7 +48,9 @@ extension Workspace {
     @discardableResult
     public mutating func archiveWorktree(id: Worktree.ID, at date: Date = Date(), mergedHead: String? = nil) -> ArchivedWorktree? {
         guard let removed = removal(ofWorktree: id), !removed.worktree.isMain else { return nil }
-        let entry = ArchivedWorktree(worktree: removed.worktree, index: removed.index, archivedAt: date, mergedHead: mergedHead)
+        var index = removed.index
+        for other in (project(id: removed.projectID)?.archivedWorktrees ?? []).map(\.index).sorted() where other <= index { index += 1 }
+        let entry = ArchivedWorktree(worktree: removed.worktree, index: index, archivedAt: date, mergedHead: mergedHead)
         removeWorktree(id: id)
         updateProject(id: removed.projectID) { $0.archivedWorktrees.append(entry) }
         return entry
@@ -62,15 +64,18 @@ extension Workspace {
         }
     }
 
-    /// Puts the worktree back at its index and selects it. False, changing nothing, when the entry
-    /// is unknown or the worktree cannot return: a live one has its id or one of its sessions, or
-    /// the project already lists something at its path.
+    /// Puts the worktree back in its place and selects it unless `select` is false. False, changing
+    /// nothing, when the entry is unknown or the worktree cannot return: a live one has its id or one
+    /// of its sessions, or the project already lists something at its path.
     @discardableResult
-    public mutating func restoreArchivedWorktree(id: Worktree.ID) -> Bool {
+    public mutating func restoreArchivedWorktree(id: Worktree.ID, select: Bool = true) -> Bool {
         guard let project = project(containingArchivedWorktree: id),
               let entry = project.archivedWorktrees.first(where: { $0.id == id }),
               worktree(id: id) == nil,
-              restore(RemovedWorktree(worktree: entry.worktree, projectID: project.id, index: entry.index))
+              restore(RemovedWorktree(
+                  worktree: entry.worktree, projectID: project.id,
+                  index: entry.index - project.archivedWorktrees.count { $0.id != id && $0.index < entry.index }
+              ), select: select)
         else { return false }
         updateProject(id: project.id) { $0.archivedWorktrees.removeAll { $0.id == id } }
         return true
@@ -80,7 +85,12 @@ extension Workspace {
     @discardableResult
     public mutating func deleteArchivedWorktree(id: Worktree.ID) -> ArchivedWorktree? {
         guard let entry = archivedWorktree(id: id), let projectID = project(containingArchivedWorktree: id)?.id else { return nil }
-        updateProject(id: projectID) { $0.archivedWorktrees.removeAll { $0.id == id } }
+        updateProject(id: projectID) { project in
+            project.archivedWorktrees.removeAll { $0.id == id }
+            for i in project.archivedWorktrees.indices where project.archivedWorktrees[i].index > entry.index {
+                project.archivedWorktrees[i].index -= 1
+            }
+        }
         return entry
     }
 
@@ -104,8 +114,14 @@ extension Workspace {
     /// or the id of a project, worktree or session).
     @discardableResult
     public mutating func restoreArchivedIsland(id: Island.ID) -> Bool {
-        guard let at = archivedIslands.firstIndex(where: { $0.id == id }) else { return false }
-        var entry = archivedIslands[at]
+        guard let entry = archivedIslands.first(where: { $0.id == id }), restore(entry) else { return false }
+        archivedIslands.removeAll { $0.id == id }
+        return true
+    }
+
+    private mutating func restore(_ entry: ArchivedIsland) -> Bool {
+        var entry = entry
+        let id = entry.id
         let projects = entry.island.projects
         let worktrees = projects.flatMap(\.worktrees)
         guard island(id: id) == nil,
@@ -116,13 +132,25 @@ extension Workspace {
         for p in projects.indices {
             entry.island.projects[p].worktrees = projects[p].worktrees.map(withoutHeldConversations)
         }
-        archivedIslands.remove(at: at)
         islands.insert(entry.island, at: min(max(entry.index, 0), islands.count))
         selectedIslandID = id
         if let remembered = entry.selectedWorktreeID, worktrees.contains(where: { $0.id == remembered }) {
             selectedWorktreeIDByIsland[id] = remembered
         }
         return true
+    }
+
+    /// The snapshot to keep before deleting the island, the same an archived one leaves.
+    public func removal(ofIsland id: Island.ID, at date: Date = Date()) -> ArchivedIsland? {
+        guard let index = islands.firstIndex(where: { $0.id == id }) else { return nil }
+        return ArchivedIsland(island: islands[index], index: index, selectedWorktreeID: selectedWorktreeIDByIsland[id], archivedAt: date)
+    }
+
+    /// Brings back an island that was deleted, as `restoreArchivedIsland` does an archived one. Its
+    /// folders were free to be added again since, in which case it is refused.
+    @discardableResult
+    public mutating func restoreRemovedIsland(_ removed: ArchivedIsland) -> Bool {
+        !holdsAny(of: removed.island.projects) && restore(removed)
     }
 
     @discardableResult
