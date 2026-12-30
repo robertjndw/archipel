@@ -1,5 +1,6 @@
 import SuggestionKit
 import SwiftUI
+import UISupport
 
 /// An optional part of Archipel, turned on in the Features pane. A new feature starts off, so the
 /// setting behind a new case must default to false. Pull Request Fixes is the exception: sending

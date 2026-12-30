@@ -612,14 +612,14 @@ private struct SessionContent: View {
                     } retry: {
                         model.retrySignIn(sessionID)
                     }
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .crossfade : .opacity)
                 } else if let exitCode {
                     ExitedBar(code: exitCode) {
                         window.restartSession(sessionID)
                     } close: {
                         window.close(tab: tabID)
                     }
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .crossfade : .opacity)
                 }
             }
             .animation(reduceMotion ? nil : Motion.hover, value: exitCode)

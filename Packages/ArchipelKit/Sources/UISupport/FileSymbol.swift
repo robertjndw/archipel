@@ -1,7 +1,7 @@
 import Foundation
 
 /// SF Symbol names for files. Lives here so the editor's diff header can share it with the inspector;
-/// the app reaches it through InspectorUI's `FileIcon`, since it cannot import UISupport.
+/// the app reaches it through InspectorUI's `FileIcon`.
 public enum FileSymbol {
     public static func name(for filename: String) -> String {
         switch filename.lowercased() {

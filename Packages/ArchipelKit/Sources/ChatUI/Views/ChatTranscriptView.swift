@@ -214,7 +214,7 @@ struct ChatTranscriptView: View {
                     .accessibilityLabel("Jump to Latest")
                     .accessibilityIdentifier("chat.jumpToLatest")
                     .padding(.bottom, 10)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+                    .transition(reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
             .animation(reduceMotion ? nil : Motion.hover, value: isFollowing)
@@ -233,7 +233,7 @@ struct ChatTranscriptView: View {
                     .font(.body)
                     .padding(.top, 10)
                     .padding(.horizontal, gutter)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                    .transition(reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: find.isPresented)
@@ -320,7 +320,7 @@ struct ChatTranscriptView: View {
         }
         let id = target.rowID
         let spacing = rows.first { $0.id == id }?.spacing ?? 0
-        let animation: Animation? = reduceMotion ? nil : .snappy(duration: 0.3)
+        let animation: Animation? = reduceMotion ? nil : Motion.scroll
         func anchor(rowHeight: CGFloat?) -> UnitPoint {
             UnitPoint(x: 0.5, y: ChatRow.scrollAnchor(
                 position: target.position, rowHeight: rowHeight,
@@ -484,7 +484,7 @@ struct ChatTranscriptView: View {
 
     private func jumpToLatest(animated: Bool) {
         isFollowing = true
-        withAnimation(animated && !reduceMotion ? .snappy(duration: 0.3) : nil) {
+        withAnimation(animated && !reduceMotion ? Motion.scroll : nil) {
             position.scrollTo(edge: .bottom)
         }
     }

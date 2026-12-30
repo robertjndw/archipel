@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// Status bar icon for the resources popover. It only shows text when there is a warning: processes
 /// left running by closed tabs, a worktree using a lot of memory, or a process busy for minutes.

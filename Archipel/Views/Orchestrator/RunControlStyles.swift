@@ -1,4 +1,5 @@
 import SwiftUI
+import UISupport
 
 /// A setting drawn the way the chat composer draws its mode and model: plain secondary text and a
 /// small chevron, with a faint rounded highlight under the pointer or while its menu is open. The

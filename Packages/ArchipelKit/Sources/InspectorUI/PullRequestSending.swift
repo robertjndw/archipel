@@ -56,7 +56,7 @@ struct PullRequestActionBar: View {
             HStack(spacing: 6) {
                 if confirmation == .landed {
                     Image(systemName: "checkmark")
-                        .transition(reduceMotion ? .opacity : AnyTransition(.symbolEffect(.drawOn)))
+                        .transition(reduceMotion ? .crossfade : AnyTransition(.symbolEffect(.drawOn)))
                 } else {
                     SyncArrow(
                         systemName: "paperplane.fill", direction: .up, isBusy: isSending,
@@ -80,8 +80,8 @@ struct PullRequestActionBar: View {
         .buttonStyle(.glassProminent)
         .controlSize(.large)
         .contentTransition(reduceMotion ? .interpolate : .numericText())
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: face)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: confirmation)
+        .animation(reduceMotion ? nil : Motion.change, value: face)
+        .animation(reduceMotion ? nil : Motion.change, value: confirmation)
         // Opens on mouse down like a native pull-down. The button underneath handles the keyboard
         // and VoiceOver.
         .overlay {

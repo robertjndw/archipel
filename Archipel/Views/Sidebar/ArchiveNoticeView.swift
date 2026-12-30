@@ -1,5 +1,6 @@
 import ChatUI
 import SwiftUI
+import UISupport
 
 /// The line that rises above the island switcher when something is archived, like Mail's Undo Send:
 /// where it went, and the way back. It goes by itself after a few seconds.

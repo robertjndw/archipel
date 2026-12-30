@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// Next to a session's status while its agent has shells or other tasks running in the background.
 /// Looks like `SubagentBadge` with a symbol in front, so the two read as a pair when both show.
@@ -22,7 +23,7 @@ struct BackgroundTaskBadge: View {
             .padding(.vertical, 1)
             .background(.quaternary, in: .capsule)
             .fixedSize()
-            .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
+            .transition(reduceMotion ? .fadeIn : .scale(scale: 0.6).combined(with: .opacity))
             .help(Self.description(count))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.description(count))

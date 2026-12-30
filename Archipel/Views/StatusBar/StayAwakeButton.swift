@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UISupport
 
 /// The cup next to the island switcher. Lit while Archipel holds off system sleep; its menu picks the mode.
 ///

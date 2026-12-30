@@ -145,7 +145,7 @@ private struct SettingsLabel: View {
                 .zoomedFrame(width: 5, height: 5)
                 // Half out of the symbol's corner, like a badge, so it covers none of the gauge.
                 .offset(x: 2.5, y: -1.5)
-                .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+                .transition(reduceMotion ? .crossfade : .scale.combined(with: .opacity))
                 .accessibilityHidden(true)
         }
     }

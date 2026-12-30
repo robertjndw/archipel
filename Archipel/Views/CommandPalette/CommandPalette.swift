@@ -26,7 +26,7 @@ struct CommandPalette: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22), value: palette.isPresented)
+            .animation(Motion.panel(reduceMotion: reduceMotion), value: palette.isPresented)
         }
     }
 

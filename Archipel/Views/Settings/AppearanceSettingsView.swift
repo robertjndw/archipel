@@ -1,4 +1,5 @@
 import SwiftUI
+import UISupport
 
 struct AppearanceSettingsView: View {
     @Environment(AppModel.self) private var model

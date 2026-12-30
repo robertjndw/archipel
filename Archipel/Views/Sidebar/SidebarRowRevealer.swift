@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// Scrolls the sidebar to a worktree's row, through the table under each list like the project drag.
 /// A `ScrollViewReader` can't tell whether the list already has the row it should go to.

@@ -36,7 +36,7 @@ struct PermissionCard: View {
             } else if hasPreview, showsPreview {
                 diffs
                     // The card is docked at its bottom, so the header rises as the preview opens.
-                    .transition(reduceMotion ? .opacity : .risingDisclosure)
+                    .transition(reduceMotion ? .fadeIn : .risingDisclosure)
             }
             PermissionButtons(choices: choices, respond: respond)
         }

@@ -18,7 +18,7 @@ struct SubagentBadge: View {
                 .padding(.vertical, 1)
                 .background(.quaternary, in: .capsule)
                 .fixedSize()
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
+                .transition(reduceMotion ? .fadeIn : .scale(scale: 0.6).combined(with: .opacity))
                 .help(Self.description(count))
                 .accessibilityLabel(Self.description(count))
         }

@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// What a worker reported when it finished its task: one column read top to bottom, the way a
 /// commit message is, with no boxes around its parts.

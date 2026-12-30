@@ -5,8 +5,31 @@ import UISupport
 /// The trailing indicator on a session row.
 struct StatusGlyph: View {
     let activity: SessionActivity
+    /// Whose activity it is, where one glyph can go from one session to another.
+    let subject: UUID?
     /// The counts of what runs in the background are shown next to it, and VoiceOver reads them there.
-    var isBesideBadges = false
+    let isBesideBadges: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// What the glyph showed last, which tells a session that starts to wait from one that was
+    /// already waiting when it came on screen.
+    @State private var drawn: Shown
+
+    init(activity: SessionActivity, of subject: UUID? = nil, isBesideBadges: Bool = false) {
+        self.activity = activity
+        self.subject = subject
+        self.isBesideBadges = isBesideBadges
+        _drawn = State(initialValue: Shown(subject: subject, status: activity.status))
+    }
+
+    fileprivate struct Shown: Equatable {
+        var subject: UUID?
+        var status: SessionStatus
+
+        /// The same session, now in another state.
+        func isChange(from old: Shown) -> Bool { subject == old.subject && status != old.status }
+    }
+
+    private var shown: Shown { Shown(subject: subject, status: activity.status) }
 
     /// Whether the glyph for `activity` is a spinner: the same test that counts a session as
     /// working in the status bar and the menu bar, so a spinner never disagrees with those counts.
@@ -43,7 +66,10 @@ struct StatusGlyph: View {
         }
         .frame(width: 18)
         // Opacity only: scaling a spinner by a fractional amount crashes AppKit's layout, see `statusGlowLanding`.
-        .transition(.opacity)
+        .transition(reduceMotion ? .crossfade : .opacity)
+        // Both: another branch above is a new view, and the same one can go on with another session.
+        .onAppear { drawn = shown }
+        .onChange(of: shown) { drawn = shown }
     }
 
     private var description: String { activity.statusDescription ?? "" }
@@ -59,10 +85,10 @@ struct StatusGlyph: View {
     @ViewBuilder
     private var settled: some View {
         switch activity.status {
-        case .needsAttention(.permission):
-            attention("hand.raised.fill", label: activity.status.label)
-        case .needsAttention:
-            attention("questionmark.bubble.fill", label: activity.status.label)
+        case .needsAttention(let reason):
+            AttentionGlyph(reason: reason, shown: shown, isNew: shown.isChange(from: drawn))
+                .accessibilityLabel(activity.status.label)
+                .help(activity.status.label)
         case .finished where activity.failedTurn:
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
@@ -96,15 +122,31 @@ struct StatusGlyph: View {
             EmptyView()
         }
     }
+}
 
-    /// Bounces once when it appears or the reason changes, which is what draws the eye to a row in a
-    /// long sidebar without animating forever.
-    private func attention(_ symbol: String, label: String) -> some View {
-        Image(systemName: symbol)
+/// Bounces once when a session starts to wait or waits for something else, which is what draws the
+/// eye to a row in a long sidebar without animating forever.
+private struct AttentionGlyph: View {
+    let reason: AttentionReason
+    let shown: StatusGlyph.Shown
+    /// The session was doing something else a moment ago.
+    let isNew: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// An effect plays when its value changes on a view that is already there, and this one is
+    /// usually inserted by the very change it is about.
+    @State private var bounces = 0
+
+    var body: some View {
+        // One image for both reasons, so going from one to the other keeps the view and its count.
+        Image(systemName: reason == .permission ? "hand.raised.fill" : "questionmark.bubble.fill")
             .foregroundStyle(.orange)
-            .symbolEffect(.bounce, options: .nonRepeating, value: activity.status)
-            .accessibilityLabel(label)
-            .help(label)
+            .symbolEffect(.bounce, options: .nonRepeating, value: bounces)
+            .onAppear { if isNew { bounce() } }
+            .onChange(of: shown) { old, new in if new.isChange(from: old) { bounce() } }
+    }
+
+    private func bounce() {
+        if !reduceMotion { bounces += 1 }
     }
 }
 

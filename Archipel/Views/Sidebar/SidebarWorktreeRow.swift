@@ -3,6 +3,7 @@ import ArchipelCore
 import GitKit
 import RemoteFolderKit
 import SwiftUI
+import UISupport
 
 /// One worktree in the sidebar. Everything it shows comes from `WorktreeRowContent`; this only lays it
 /// out and swaps the trailing state for a few actions while the pointer is over the row.
@@ -104,7 +105,7 @@ struct SidebarWorktreeRow: View {
         // As for the project headers: a project drag passing over must not leave the row hovered.
         .onHover { isHovered = $0 && reorder?.lifted == nil }
         .onChange(of: reorder?.lifted) { isHovered = false }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: content.trailing)
+        .animation(reduceMotion ? nil : Motion.status, value: content.trailing)
         .statusGlow(model.statusPulses[worktree.id])
     }
 
@@ -229,7 +230,7 @@ struct SidebarWorktreeRow: View {
             .fixedSize()
             .transition(.opacity)
         } else if case .status(let activity) = content.trailing {
-            StatusGlyph(activity: activity)
+            StatusGlyph(activity: activity, of: content.subject)
         } else if isOpenElsewhere {
             openElsewhereGlyph
         }
@@ -448,7 +449,7 @@ private extension View {
     /// the text alone, so a new count does not also animate the rest of the row.
     func countTransition(_ value: Int, reduceMotion: Bool) -> some View {
         contentTransition(.numericText(value: Double(value)))
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: value)
+            .animation(reduceMotion ? nil : Motion.status, value: value)
     }
 }
 
@@ -493,8 +494,11 @@ struct SidebarSessionRow: View {
                 }
             }
             .frame(height: density.sessionRowHeight)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: content.activity.subagents.count)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: content.activity.backgroundTasks)
+            .animation(reduceMotion ? nil : Motion.status, value: content.activity.subagents.count)
+            .animation(reduceMotion ? nil : Motion.status, value: content.activity.backgroundTasks)
+            // Its own, as the row around it only animates for the session it is itself about.
+            .animation(reduceMotion ? nil : Motion.status, value: content.activity.status)
+            .animation(reduceMotion ? nil : Motion.status, value: content.activity.unread)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

@@ -1,5 +1,6 @@
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 // Dragging a project header up or down the sidebar puts the island's projects in order. The
 // picked up project's section fades out, and the others slide apart to leave a gap of its size

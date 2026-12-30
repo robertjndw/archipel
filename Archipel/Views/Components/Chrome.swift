@@ -1,18 +1,19 @@
 import InspectorUI
 import SwiftUI
+import UISupport
 
 /// Shared measurements for the window chrome, so the tab rows, their toolbar
 /// groups and the palette keep the same rhythm.
 ///
-/// `panelRadius` and `controlRadius` are the app's two corner radii. The packages cannot see this
-/// enum, so `CornerRadius` in UISupport holds the same two values; keep them in step.
+/// `panelRadius` and `controlRadius` are the app's two corner radii, shared with the packages
+/// through `CornerRadius`.
 enum Chrome {
     /// Height of a toolbar group and of a tab in the pane tab row. Leaves 4pt
     /// above and below inside `PaneTabBar.height` for the glass shadow.
     static let controlHeight: CGFloat = 28
     /// Corner radius of the command palette. Rows inside it are inset so their
     /// own radius stays concentric with it.
-    static let panelRadius: CGFloat = 20
+    static let panelRadius = CornerRadius.panel
     /// Room around each pane in the comfortable pane style. Between two panes the gap is this plus
     /// the 1pt split divider, which stays there to be dragged.
     static let paneGap: CGFloat = 6
@@ -38,7 +39,7 @@ enum Chrome {
     /// Radius for a shape nested `inset` inside a corner of `radius`. Clamped to 4pt so it never
     /// turns square.
     static func concentricRadius(_ radius: CGFloat, inset: CGFloat) -> CGFloat {
-        max(radius - inset, 4)
+        CornerRadius.concentric(radius, inset: inset)
     }
     /// How far a file, diff or web pane without focus fades into its own background.
     /// Matches Ghostty's default unfocused-split-opacity of 0.7, which terminals follow.
@@ -49,7 +50,7 @@ enum Chrome {
     /// Corner radius of small controls that stand on their own: selection fills in lists, search
     /// fields, the symbol picker's cells, the settings tiles' rings. A shape nested inside one of
     /// these takes this minus its inset, so the two stay concentric.
-    static let controlRadius: CGFloat = 8
+    static let controlRadius = CornerRadius.control
 
     /// Height of the controls on the bottom line, the island switcher's capsule among them: the
     /// small control size.
@@ -102,76 +103,6 @@ extension View {
     /// as the action to take.
     func untinted() -> some View {
         tint(nil)
-    }
-}
-
-/// The curves the chrome shares. The package has the same enum in UISupport, which the app target
-/// cannot import without a project change; keep the values in step.
-enum Motion {
-    /// A selection pill sliding between items. A slight bounce so it settles onto the new item.
-    static let selection = Animation.spring(duration: 0.35, bounce: 0.15)
-    /// Hover highlights and the reveal of hover-only controls.
-    static let hover = Animation.easeOut(duration: hoverDuration)
-    /// The hover timing for AppKit animations that should feel like it, such as a row fading.
-    static let hoverDuration: TimeInterval = 0.15
-    /// One view handing its place to another, such as the sidebar's list when the Needs Me filter
-    /// turns on.
-    static let crossfade = Animation.easeInOut(duration: 0.2)
-    /// The island switcher's labels. Matches the spring the sidebar strip uses for a shortcut or a
-    /// click (same response and damping), so the labels and the lists arrive together.
-    static let page = Animation.spring(duration: 0.25, bounce: 0.1)
-    /// Expanding and collapsing a section in place.
-    static let disclosure = Animation.snappy(duration: disclosureDuration)
-    /// A worktree leaving for the archive or coming back, and the notice about it. Slower than a
-    /// disclosure, or the row is gone before you notice which one it was.
-    static let archive = Animation.smooth(duration: 0.35)
-    /// The disclosure timing for AppKit animations that arrive with an expanding section, such as
-    /// a dropped project header fading in.
-    static let disclosureDuration: TimeInterval = 0.2
-    /// Sidebar rows sliding apart to leave room for a dragged project. Core Animation takes plain
-    /// numbers, so this is not an `Animation`.
-    static let makeRoom: (duration: TimeInterval, bounce: CGFloat) = (0.32, 0.12)
-    /// The sidebar scrolling a dropped project into view.
-    static let revealScrollDuration: TimeInterval = 0.25
-}
-
-/// Transition for the part of a row that opens in place: it fades and is clipped at an edge that
-/// travels with the rows below it. A plain fade leaves it fully drawn while those rows slide over
-/// it, so text overlaps for the length of the animation. The twin of UISupport's, like `Motion`.
-///
-/// The edge follows the transaction's animation, and so do the rows below: animate the change
-/// that removes the view, not the transition.
-private struct DisclosureReveal: ViewModifier {
-    let share: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .clipShape(TopSlice(share: share))
-            .opacity(share)
-    }
-}
-
-/// The top `share` of a rectangle. A shape of its own rather than a scaled `Rectangle`: that one
-/// ran a frame or two behind the layout it was meant to follow (macOS 27.2).
-private nonisolated struct TopSlice: Shape {
-    var share: CGFloat
-
-    var animatableData: CGFloat {
-        get { share }
-        set { share = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        // Wider than the content so things that reach past its sides, like a hover fill, are only
-        // clipped at the bottom edge.
-        Path(CGRect(x: rect.minX - 100, y: rect.minY, width: rect.width + 200, height: rect.height * max(0, share)))
-    }
-}
-
-extension AnyTransition {
-    /// Transition for the part of a row that opens in place; see `DisclosureReveal`.
-    static var disclosure: AnyTransition {
-        .modifier(active: DisclosureReveal(share: 0), identity: DisclosureReveal(share: 1))
     }
 }
 

@@ -2,6 +2,7 @@ import AgentKit
 import ChatUI
 import SuggestionKit
 import SwiftUI
+import UISupport
 
 /// Who writes Smart Suggestions and where they appear, shown from the feature's card in Features.
 struct SuggestionsSettingsView: View {

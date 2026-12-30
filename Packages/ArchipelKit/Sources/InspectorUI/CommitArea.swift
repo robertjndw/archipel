@@ -312,7 +312,7 @@ struct CommitArea: View {
 
             if let transfer = model.state.transfer, transfer.operation == .commit || transfer.output != nil {
                 TransferLine(transfer: transfer, stop: model.state.stopTransfer)
-                    .transition(reduceMotion ? .opacity : .disclosure)
+                    .transition(reduceMotion ? .fadeIn : .disclosure)
             }
 
             // Same row and control size, otherwise the PR button ends up with a smaller radius.
@@ -322,8 +322,8 @@ struct CommitArea: View {
                     pullRequestButton(action)
                 }
                 .controlSize(.large)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.pullRequest)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.state.newPullRequestURL)
+                .animation(reduceMotion ? nil : Motion.change, value: model.pullRequest)
+                .animation(reduceMotion ? nil : Motion.change, value: model.state.newPullRequestURL)
             }
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: model.state.transfer != nil)
@@ -404,22 +404,23 @@ struct CommitArea: View {
         // Only while the field is focused and the button commits, so Cmd-Return never pushes.
         .keyboardShortcut(messageFocused && action.activity == .commit ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .help(help(for: action))
-        // The digits roll when a count changes ("Push 3 Commits"); a crossfade under Reduce Motion.
+        // The digits roll when a count changes ("Push 3 Commits"). With Reduce Motion the words
+        // change at once: fading them would also slide them to where the new ones are centered.
         .contentTransition(reduceMotion ? .interpolate : .numericText())
-        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: action)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.state.transfer)
+        .animation(reduceMotion ? nil : Motion.change, value: action)
+        .animation(reduceMotion ? nil : Motion.change, value: model.state.transfer)
         .onChange(of: model.commitCompletions) {
             // The draft belonged to what is committed now, so Undo should reach past it. The count also
             // changes with the worktree, whose draft is then still there.
             if model.message.isEmpty { CommitMessageDrafts.shared.removeUndo(for: model.root, from: undoManager) }
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { showsCommitDone = true }
+            withAnimation(reduceMotion ? nil : Motion.change) { showsCommitDone = true }
         }
         // Keyed on the count, so a second commit while the mark is up restarts the wait.
         .task(id: model.commitCompletions) {
             guard showsCommitDone else { return }
             try? await Task.sleep(for: .seconds(1.2))
             guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { showsCommitDone = false }
+            withAnimation(reduceMotion ? nil : Motion.change) { showsCommitDone = false }
         }
     }
 
@@ -452,7 +453,7 @@ struct CommitArea: View {
             .help(pullRequest.title)
             .accessibilityLabel("Pull Request \(pullRequest.displayNumber)")
             .accessibilityIdentifier("changes.pullRequest")
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
+            .transition(reduceMotion ? .fadeIn : .opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
         } else if let page = model.state.newPullRequestURL {
             Button {
                 if let openURL { openURL(page) } else { NSWorkspace.shared.open(page) }
@@ -470,7 +471,7 @@ struct CommitArea: View {
             .help("Create a pull request for this branch in the browser")
             .accessibilityLabel("Create Pull Request")
             .accessibilityIdentifier("changes.createPullRequest")
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
+            .transition(reduceMotion ? .fadeIn : .opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
         }
     }
 }
@@ -532,7 +533,7 @@ struct SyncMenu: View {
             }
             menuButton(sync, isEnabled: isEnabled)
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: model.state.transfer.map { $0.operation != .commit })
+        .animation(reduceMotion ? nil : Motion.change, value: model.state.transfer.map { $0.operation != .commit })
     }
 
     private func menuButton(_ sync: SyncState, isEnabled: Bool) -> some View {
@@ -542,7 +543,7 @@ struct SyncMenu: View {
                 // Font and inset of a native menu button. The header itself uses callout.
                 .font(.body)
                 .padding(.horizontal, 3)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: remoteActivity)
+                .animation(reduceMotion ? nil : Motion.change, value: remoteActivity)
         }
         .buttonStyle(.borderless)
         // Monochrome like Refresh beside it.

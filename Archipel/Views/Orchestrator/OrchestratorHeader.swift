@@ -1,6 +1,7 @@
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The run's one line of chrome: where it stands, how far it got, and one menu with what steers
 /// it. It is there before the goal is sent, with Start Run disabled until there is a plan, so a

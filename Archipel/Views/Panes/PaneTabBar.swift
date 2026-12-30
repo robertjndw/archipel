@@ -6,6 +6,7 @@ import InspectorUI
 import RemoteFolderKit
 import SwiftUI
 import TipKit
+import UISupport
 
 /// The tab row of one pane. With the window's own title bar gone this is the
 /// top edge of the content area, so the first and last pane also carry the
@@ -156,7 +157,7 @@ struct PaneTabBar: View {
                                     width: tabWidth
                                 )
                                 .anchorPreference(key: TabFrames.self, value: .bounds) { [tab.id: $0] }
-                                .transition(reduceMotion ? .opacity : .tab)
+                                .transition(reduceMotion ? .fadeIn : .tab)
                                 .contextMenu { tabMenu(tab) }
                                 .modifier(TabDropTarget(tab: tab))
                                 // Not on the whole row: its empty part should still move the window.
@@ -212,7 +213,8 @@ struct PaneTabBar: View {
                         // The model mutates tabs without animation, so the row animates them itself.
                         .animation(reduceMotion ? nil : Motion.selection, value: pane.tabs.map(\.id))
                         .animation(reduceMotion ? nil : Motion.selection, value: pane.selectedTab?.id)
-                        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: isActive)
+                        // As the pane's own dimming, which changes with it.
+                        .animation(reduceMotion ? nil : Motion.hover, value: isActive)
                         .padding(Self.rowInset)
                     }
                     // .hidden still shows a scroller when the system is set to always show them.
@@ -558,12 +560,11 @@ private struct TabButtonContent: View, Equatable {
         }
         .padding(.horizontal, 8)
         .frame(width: width, height: Chrome.controlHeight)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: label.devServers)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: label.activity?.subagents.count)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: label.activity?.backgroundTasks)
-        // The same curve the sidebar row uses for this change, so a session's two glyphs move together.
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: label.activity?.status)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: label.activity?.unread)
+        .animation(reduceMotion ? nil : Motion.status, value: label.devServers)
+        .animation(reduceMotion ? nil : Motion.status, value: label.activity?.subagents.count)
+        .animation(reduceMotion ? nil : Motion.status, value: label.activity?.backgroundTasks)
+        .animation(reduceMotion ? nil : Motion.status, value: label.activity?.status)
+        .animation(reduceMotion ? nil : Motion.status, value: label.activity?.unread)
         .background {
             if isHovered && !isSelected {
                 Capsule().fill(.quinary)
@@ -641,7 +642,7 @@ private struct TabButtonContent: View, Equatable {
             let isWide = width >= Self.badgeWidth
             if isWide || isSelected && width >= Self.globeWidth, !label.devServers.isEmpty, case .session(let sessionID) = tab.content {
                 DevServerPill(links: label.devServers, sessionID: sessionID, isCompact: !isWide)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
+                    .transition(reduceMotion ? .fadeIn : .scale(scale: 0.6).combined(with: .opacity))
             }
             if isWide {
                 BackgroundTaskBadge(count: label.activity?.backgroundTasks ?? 0)

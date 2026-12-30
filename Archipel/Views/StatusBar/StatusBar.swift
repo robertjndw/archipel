@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// The strip under the content area: subscription usage and the focused session's context on the
 /// leading end, the agents across every island and the stay awake cup on the trailing end. It spans
@@ -495,7 +496,7 @@ struct AgentsLabel: View {
     /// "No agents working" and "1 working" take the same spot, so a plain fade shows both texts
     /// over each other for a moment.
     private var swap: AnyTransition {
-        reduceMotion ? .opacity : AnyTransition(.blurReplace)
+        reduceMotion ? .fadeIn : AnyTransition(.blurReplace)
     }
 }
 

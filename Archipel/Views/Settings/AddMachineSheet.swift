@@ -173,14 +173,14 @@ struct AddMachineSheet: View {
         ZStack {
             switch step {
             case .form:
-                NewMachineForm(attempt: attempt).sheetTitle("Add Machine").transition(.opacity)
+                NewMachineForm(attempt: attempt).sheetTitle("Add Machine").transition(.crossfade)
             case .connecting, .asking:
                 if let connection = attempt.connection {
                     MachineConnectingSteps(connection: connection, name: attempt.name, secret: $attempt.secret)
-                        .transition(.opacity)
+                        .transition(.crossfade)
                 }
             case .added:
-                if let added = attempt.added { addedStep(added).transition(.opacity) }
+                if let added = attempt.added { addedStep(added).transition(.crossfade) }
             }
         }
         .animation(reduceMotion ? nil : Motion.crossfade, value: step)

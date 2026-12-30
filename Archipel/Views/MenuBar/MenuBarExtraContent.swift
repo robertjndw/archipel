@@ -2,6 +2,7 @@ import AgentKit
 import AppKit
 import ArchipelCore
 import SwiftUI
+import UISupport
 
 /// What the menu bar panel lists, in the order it lists it: sessions that need the user, then
 /// working ones, then ones with a result or an exit nobody has looked at yet.

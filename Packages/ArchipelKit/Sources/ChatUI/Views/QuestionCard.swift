@@ -582,7 +582,7 @@ struct QuestionCard: View {
                 Label("Done", systemImage: "checkmark.circle.fill")
                     .zoomedFont(.callout, weight: .medium)
                     .foregroundStyle(.tint)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+                    .transition(reduceMotion ? .fadeIn : .opacity.combined(with: .scale(scale: 0.8)))
                 Spacer(minLength: 0)
             }
             // Kept in place while the page is worked on, as the way to stop waiting, and kept
@@ -754,6 +754,8 @@ struct QuestionCheck: View {
             .zoomedFont(.body)
             .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
             .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+            // The list around it has no animation with Reduce Motion, and the swap would cut.
+            .transaction(value: isOn) { if reduceMotion { $0.animation = Motion.crossfade } }
             .padding(.trailing, 8)
             .accessibilityHidden(true)
     }
@@ -769,6 +771,8 @@ struct QuestionRadio: View {
             .zoomedFont(.body)
             .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
             .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+            // The list around it has no animation with Reduce Motion, and the swap would cut.
+            .transaction(value: isOn) { if reduceMotion { $0.animation = Motion.crossfade } }
             .padding(.trailing, 8)
             .accessibilityHidden(true)
     }
@@ -796,7 +800,7 @@ struct ProblemCaption: View {
             .foregroundStyle(.red)
             .fixedSize(horizontal: false, vertical: true)
             // The cards are docked at their bottom: what is above a caption rises to make room.
-            .transition(reduceMotion ? .opacity : .risingDisclosure)
+            .transition(reduceMotion ? .fadeIn : .risingDisclosure)
     }
 }
 
