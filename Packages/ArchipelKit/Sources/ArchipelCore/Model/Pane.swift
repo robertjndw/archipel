@@ -51,6 +51,13 @@ public struct Pane: Codable, Equatable, Identifiable, Sendable {
         self.widthShare = widthShare
     }
 
+    /// The tab a number key goes to, as in Safari: 1 to 8 by position, and 9 the last one however
+    /// many there are.
+    public func tab(forNumberKey number: Int) -> Tab? {
+        if number == 9 { return tabs.last }
+        return (1...8).contains(number) && number <= tabs.count ? tabs[number - 1] : nil
+    }
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)

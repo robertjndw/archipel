@@ -3,6 +3,7 @@ import ArchipelCore
 import EditorUI
 import TerminalKit
 import UISupport
+import WebKit
 
 /// The keyboard is in one window at a time, so these act on the window they are asked of.
 extension WindowModel {
@@ -63,8 +64,8 @@ extension WindowModel {
         case .diff:
             return focusFocusedDiff(in: window)
         case .web:
-            // A page has nothing to hand the keyboard to by name.
-            break
+            // Not there while the page can't be shown, which has nothing to type into either.
+            return focusedPageView.map(window.makeFirstResponder) ?? false
         }
         return true
     }
@@ -110,11 +111,57 @@ extension WindowModel {
     /// Gives the keyboard to the diff the focused pane shows. The pane is on screen already, so
     /// where it reported its frame is where the diff is.
     private func focusFocusedDiff(in window: NSWindow) -> Bool {
-        guard let pane = openWorktree?.focusedPaneID, let frame = paneFrames[pane], let content = window.contentView
-        else { return false }
+        focusedPaneRect(in: window).map { DiffFocus.focusDiff(in: window, within: $0) } ?? false
+    }
+
+    private func focusedPaneRect(in window: NSWindow) -> NSRect? {
+        guard let pane = openWorktree?.focusedPaneID, let frame = paneFrames[pane], let content = window.contentView else { return nil }
         // Pane frames have their origin at the top left, AppKit's window at the bottom left.
-        let rect = NSRect(x: frame.minX, y: content.bounds.height - frame.maxY, width: frame.width, height: frame.height)
-        return DiffFocus.focusDiff(in: window, within: rect)
+        return NSRect(x: frame.minX, y: content.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+    }
+
+    // MARK: Web pages
+
+    /// The view of the page in the focused tab. `WebPage` offers neither the keyboard nor zoom nor
+    /// the steps of its find bar, so those go through the view WebKit puts on screen for it.
+    var focusedPageView: WKWebView? {
+        guard case .web? = focusedTab?.content, let window = nsWindow, let content = window.contentView,
+              let rect = focusedPaneRect(in: window)
+        else { return nil }
+        func find(in view: NSView) -> WKWebView? {
+            if view.isHidden { return nil }
+            if let page = view as? WKWebView {
+                // By its middle: the panes have a gap between them, but a page can reach into it.
+                let frame = page.convert(page.bounds, to: nil)
+                return rect.contains(CGPoint(x: frame.midX, y: frame.midY)) ? page : nil
+            }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return find(in: content)
+    }
+
+    /// Opens the find bar of the page in the focused tab, or puts the cursor back into it. False when
+    /// the tab shows no page.
+    func startPageFind() -> Bool {
+        guard let window = nsWindow, NSApp.keyWindow === window, let tab = focusedTab?.id, let page = focusedPageView else { return false }
+        if !Self.perform(.showFindInterface, inFindBarOf: page) { app.webPages.setFinding(true, in: tab) }
+        return true
+    }
+
+    /// Steps through what the page's find bar found, or opens the bar first.
+    func stepPageFind(forward: Bool) -> Bool {
+        guard let window = nsWindow, NSApp.keyWindow === window, let page = focusedPageView else { return false }
+        return Self.perform(forward ? .nextMatch : .previousMatch, inFindBarOf: page) || startPageFind()
+    }
+
+    /// The bar sits next to the page and is not in its responder chain, so with the keyboard in the
+    /// page the menu's actions would never get to it. It is the only view there that knows them.
+    private static func perform(_ action: NSTextFinder.Action, inFindBarOf page: WKWebView) -> Bool {
+        let selector = #selector(NSResponder.performTextFinderAction(_:))
+        guard let bar = page.superview?.subviews.first(where: { $0 !== page && $0.responds(to: selector) }) else { return false }
+        let sender = NSMenuItem()
+        sender.tag = action.rawValue
+        return bar.tryToPerform(selector, with: sender)
     }
 
     // MARK: Find

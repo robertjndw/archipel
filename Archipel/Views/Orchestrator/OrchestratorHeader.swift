@@ -61,10 +61,10 @@ struct OrchestratorHeader: View, Equatable {
     @State private var pickerAnchor = MenuAnchor()
 
     /// When the line is short of room, the title gives way last: first the progress drops its count
-    /// and keeps the bar, then the item picker truncates, then the title. The glyph, the primary
-    /// action and the options button never clip. Higher priorities are measured first. The spacer
-    /// is lowest: level with the progress it would share the room with it and cost the count too
-    /// early.
+    /// and keeps the bar, then the item picker truncates down to a word or two, then the title. The
+    /// glyph, the primary action and the options button never clip. Higher priorities are measured
+    /// first. The spacer is lowest: level with the progress it would share the room with it and cost
+    /// the count too early.
     private enum Priority {
         static let spacer: Double = 0
         static let progress: Double = 1
@@ -101,6 +101,8 @@ struct OrchestratorHeader: View, Equatable {
             }
             if let picker = summary.picker {
                 itemPicker(picker)
+                    // Enough of the name to say what is shown, and that this is where to change it.
+                    .frame(minWidth: 104, alignment: .trailing)
                     .layoutPriority(Priority.picker)
                     .transition(.opacity)
             }

@@ -11,30 +11,37 @@ struct ChatTranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatGutter) private var gutter
     @Environment(\.contentZoom) private var zoom
-    @State private var position = ScrollPosition(edge: .bottom)
-    @State private var isFollowing = true
+    @State private var position: ScrollPosition
+    @State private var isFollowing: Bool
     /// Room kept free above the first row while the find bar floats there.
     @State private var topInset: CGFloat = 0
     /// Where the transcript is scrolled to and how tall its rows are, as last reported. Kept by
     /// reference: it changes with every scrolled point, and nothing drawn depends on it.
-    @State private var scrolled = ScrollState()
+    @State private var scrolled: ScrollState
     /// Open tool calls and thoughts, by item id. Kept here rather than in the rows, which a lazy
     /// stack throws away and rebuilds as they scroll out and in.
     @State private var expanded: Set<String>
     /// Folds the reader closed that would otherwise open themselves, such as a group of subagents
     /// one of which waits on an answer.
-    @State private var closedFolds: Set<String> = []
+    @State private var closedFolds: Set<String>
     /// The rows Find opened to show a hit. They close again when the search moves on, so a
     /// search does not leave the transcript longer than it found it.
-    @State private var openedByFind: Set<String> = []
+    @State private var openedByFind: Set<String>
 
     private nonisolated static let contentSpace = "chat.transcript.content"
 
-    /// Previews pass the items that start out open in `expanded`.
+    /// Starts where the reader left the chat; see `TranscriptReading`. Previews pass the items that
+    /// start out open in `expanded`.
     init(session: ChatSession, actions: ChatViewActions, expanded: Set<String> = []) {
         self.session = session
         self.actions = actions
-        _expanded = State(initialValue: expanded)
+        let reading = session.viewState.reading
+        _position = State(initialValue: reading.isFollowing ? ScrollPosition(edge: .bottom) : ScrollPosition())
+        _isFollowing = State(initialValue: reading.isFollowing)
+        _expanded = State(initialValue: expanded.union(reading.expanded))
+        _closedFolds = State(initialValue: reading.closedFolds)
+        _openedByFind = State(initialValue: reading.openedByFind)
+        _scrolled = State(initialValue: ScrollState(isRestoring: !reading.isFollowing))
     }
 
     var body: some View {
@@ -127,8 +134,10 @@ struct ChatTranscriptView: View {
                 scrolled.metrics = new
                 // While a toggled row settles, the reported heights are intermediate and say
                 // nothing about where the reader is. `toggle` decides once they are final.
+                guard !scrolled.isRestoring else { return }
                 let follows = scrolled.togglesInFlight > 0 ? isFollowing : ScrollFollowing.isFollowing(was: isFollowing, old: old, new: new)
                 if follows != isFollowing { isFollowing = follows }
+                noteReadingPlace()
                 // Content grew or the pane changed size (a permission card opening takes room from
                 // below): stay on the last line. Without animation, or it would lag behind the text.
                 // Not while Find scrolls to a hit: in its first frames that scroll is still within
@@ -154,8 +163,14 @@ struct ChatTranscriptView: View {
             .onAppear {
                 var instant = Transaction()
                 instant.disablesAnimations = true
-                withTransaction(instant) { position.scrollTo(edge: .bottom) }
+                withTransaction(instant) {
+                    if scrolled.isRestoring { returnToReadingPlace(in: rows, with: proxy) } else { position.scrollTo(edge: .bottom) }
+                }
             }
+            .onChange(of: isFollowing) { noteReadingPlace() }
+            .onChange(of: expanded) { session.viewState.reading.expanded = expanded }
+            .onChange(of: closedFolds) { session.viewState.reading.closedFolds = closedFolds }
+            .onChange(of: openedByFind) { session.viewState.reading.openedByFind = openedByFind }
             // Sending from the composer brings the reader back to the conversation's end, wherever
             // they were. A prompt sent some other way, such as the queue's next one going out at a
             // turn's end, only does while the reader follows: one who scrolled up stays put.
@@ -345,6 +360,50 @@ struct ChatTranscriptView: View {
         }
     }
 
+    /// Kept up to date while the transcript is on screen. By the time it goes away, the rows have
+    /// gone first and taken their places with them.
+    private func noteReadingPlace() {
+        session.viewState.reading.isFollowing = isFollowing
+        guard !isFollowing else {
+            session.viewState.reading.anchor = nil
+            return
+        }
+        guard let metrics = scrolled.metrics, metrics.viewportHeight > 0,
+              let anchor = TranscriptReading.anchor(offset: metrics.offset, tops: scrolled.tops, heights: scrolled.heights)
+        else { return }
+        session.viewState.reading.anchor = anchor
+    }
+
+    /// A lazy stack only guesses how tall the rows above are, so the row is brought on screen first
+    /// and then put where it was. Building the rows around it can move it again, until none are new.
+    private func returnToReadingPlace(in rows: [PlacedRow], with proxy: ScrollViewProxy) {
+        // Its step may have been folded away in the meantime, and the row is then the one holding it.
+        guard let anchor = session.viewState.reading.anchor, let id = (rows.first { $0.id == anchor.rowID }
+            ?? rows.first { $0.row.contains(itemID: anchor.rowID) || $0.row.fold?.itemIDs.contains(anchor.rowID) == true })?.id
+        else {
+            scrolled.isRestoring = false
+            return jumpToLatest(animated: false)
+        }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { proxy.scrollTo(id, anchor: .top) }
+        Task { @MainActor in
+            var stillFor = 0
+            for _ in 0..<40 where stillFor < 3 {
+                try? await Task.sleep(for: .milliseconds(10))
+                guard let top = scrolled.tops[id], let metrics = scrolled.metrics else {
+                    withTransaction(instant) { proxy.scrollTo(id, anchor: .top) }
+                    continue
+                }
+                let offset = max(0, min(top + anchor.depth, metrics.contentHeight - metrics.viewportHeight))
+                stillFor = abs(offset - metrics.offset) < 1 ? stillFor + 1 : 0
+                if stillFor == 0 { withTransaction(instant) { position.scrollTo(y: offset) } }
+            }
+            scrolled.isRestoring = false
+            noteReadingPlace()
+        }
+    }
+
     private func followEndOnceSettled() {
         scrolled.followCheck?.cancel()
         scrolled.followCheck = Task { @MainActor in
@@ -447,8 +506,12 @@ private final class ScrollState {
     var revealsInFlight = 0
     /// Rows the reader opened or closed that are still animating.
     var togglesInFlight = 0
+    /// Until the transcript is back where the reader left it.
+    var isRestoring: Bool
     /// See `followEndOnceSettled()`.
     var followCheck: Task<Void, Never>?
+
+    init(isRestoring: Bool) { self.isRestoring = isRestoring }
 }
 
 /// A row with the room above it, which depends on the row before.

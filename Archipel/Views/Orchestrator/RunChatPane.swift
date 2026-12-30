@@ -31,7 +31,8 @@ struct RunChatSlot: View {
                 isFocused: isFocused
             )
             .equatable()
-            // One worker's scroll position and folds must not carry over to the next.
+            // One worker's scroll position and folds must not carry over to the next. The chat keeps
+            // its own for when it comes back.
             .id(ObjectIdentifier(chat))
         } else if let session, session.endedAt != nil {
             // A session that never reported ready ended before there was a conversation to keep.

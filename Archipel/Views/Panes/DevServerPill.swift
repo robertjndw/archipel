@@ -11,6 +11,8 @@ struct DevServerPill: View {
     let links: [DevServerLink]
     /// The one whose server it is.
     let sessionID: Session.ID
+    /// Only the globe, for a tab without room for the port.
+    var isCompact = false
 
     var body: some View {
         if let link = links.last {
@@ -20,12 +22,14 @@ struct DevServerPill: View {
                 HStack(spacing: 2) {
                     Image(systemName: "globe")
                         .imageScale(.small)
-                    Text(verbatim: link.label)
-                        .monospacedDigit()
+                    if !isCompact {
+                        Text(verbatim: link.label)
+                            .monospacedDigit()
+                    }
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.tint)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, isCompact ? 3 : 6)
                 .padding(.vertical, 2)
                 .background(.tint.opacity(0.14), in: .capsule)
                 .contentShape(.capsule)
@@ -61,6 +65,24 @@ struct DevServerPill: View {
     }
 }
 
+/// The servers in the menu of their session's tab, which has them at any width. A view of its own, so
+/// the tab bar does not follow the servers of every tab.
+struct DevServerMenuItems: View {
+    @Environment(AppModel.self) private var model
+    let sessionID: Session.ID
+
+    var body: some View {
+        if let links = model.devServers.links[sessionID], !links.isEmpty {
+            Divider()
+            ForEach(links.reversed(), id: \.port) { link in
+                Button("Open \(link.openURL.absoluteString)", systemImage: "globe") {
+                    model.openWebLink(link.openURL, in: model.workspace.worktree(containing: sessionID)?.id, from: sessionID)
+                }
+            }
+        }
+    }
+}
+
 #if DEBUG
 private func previewPills() -> some View {
     let vite = DevServerLink(url: URL(string: "http://localhost:5173/")!)!
@@ -69,6 +91,7 @@ private func previewPills() -> some View {
         DevServerPill(links: [vite], sessionID: Session.ID())
         // Several servers: the newest is shown, the rest are in the context menu.
         DevServerPill(links: [vite, api], sessionID: Session.ID())
+        DevServerPill(links: [vite], sessionID: Session.ID(), isCompact: true)
     }
     .padding()
     .environment(AppModel.preview())

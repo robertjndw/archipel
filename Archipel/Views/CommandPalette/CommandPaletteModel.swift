@@ -213,9 +213,9 @@ struct PaletteCommand: Identifiable {
                 title: String(localized: "Split Right"),
                 symbol: "rectangle.split.2x1",
                 shortcutHint: "⌘\\",
-                isAvailable: (worktree?.focusedPane?.tabs.count ?? 0) >= 2
+                isAvailable: model.canSplit(worktree?.focusedPane, in: worktree?.id)
             ) {
-                if let tab = actions.window.focusedTab { model.split(tab: tab.id) }
+                if let tab = actions.window.focusedTab { model.splitRight(tab: tab.id) }
             },
             PaletteCommand(
                 id: "focus-next-pane",
@@ -243,7 +243,10 @@ struct PaletteCommand: Identifiable {
             PaletteCommand(id: "close-window", title: String(localized: "Close Window"), symbol: "xmark.rectangle", shortcutHint: "⇧⌘W", refocusesTab: false) {
                 actions.closeWindow()
             },
-            PaletteCommand(id: "reload-page", title: String(localized: "Reload Page"), symbol: "arrow.clockwise", isAvailable: actions.focusedWebTab != nil) {
+            PaletteCommand(
+                id: "reload-page", title: String(localized: "Reload Page"), symbol: "arrow.clockwise", shortcutHint: "⌘R",
+                isAvailable: actions.focusedWebTab != nil
+            ) {
                 actions.reloadFocusedPage()
             },
             PaletteCommand(id: "zoom-in", title: String(localized: "Zoom In"), symbol: "plus.magnifyingglass", shortcutHint: "⌘+", isAvailable: actions.canZoom(.zoomIn)) {
@@ -326,7 +329,7 @@ struct PaletteCommand: Identifiable {
             PaletteCommand(id: "mark-read", title: String(localized: "Mark as Read"), symbol: "envelope.open", isAvailable: actions.selectedWorktreeHasUnread) {
                 actions.markSelectedWorktreeRead()
             },
-            PaletteCommand(id: "run", title: String(localized: "Run"), symbol: "play", shortcutHint: "⌘R", isAvailable: hasSelection) {
+            PaletteCommand(id: "run", title: String(localized: "Run"), symbol: "play", shortcutHint: actions.focusedWebTab == nil ? "⌘R" : nil, isAvailable: hasSelection) {
                 if let worktreeID { model.runProject(in: worktreeID) }
             },
             PaletteCommand(

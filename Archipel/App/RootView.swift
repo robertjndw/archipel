@@ -439,10 +439,10 @@ struct RootView: View {
 #if DEBUG
 // The inspector reaches for git, but the fixture paths do not exist, so no git process can start
 // in them.
-private func previewRoot(_ model: AppModel) -> some View {
+private func previewRoot(_ model: AppModel, width: CGFloat = 1280) -> some View {
     RootView(window: model.activeWindow)
         .environment(model)
-        .frame(width: 1280, height: 800)
+        .frame(width: width, height: 800)
 }
 
 #Preview("Populated") {
@@ -467,6 +467,11 @@ private func previewRoot(_ model: AppModel) -> some View {
     }
     previewRoot(model)
         .defaultAppStorage(defaults)
+}
+
+// The window tiled to half a laptop screen: the panes share what the two columns leave them.
+#Preview("Split in a Narrow Window") {
+    previewRoot(PanePreviews.model(selecting: PanePreviews.split()), width: 900)
 }
 
 #Preview("Fresh Install") {

@@ -9,6 +9,7 @@ import Observation
 import RemoteFolderKit
 import SuggestionKit
 import TerminalKit
+import UISupport
 
 @Observable
 final class AppModel {
@@ -482,15 +483,18 @@ final class AppModel {
         remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
         GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress($0) }
         webPages.machineBehind = { [weak self] in self?.machineBehind($0) }
+        webPages.openLink = { [weak self] in self?.openLink($0, fromWebTab: $1) }
+        webPages.windowShowing = { [weak self] in self?.windowShowing(webTab: $0) }
         removeWebsitesOfRemovedMachines()
         connectMachinesInUse()
         if let known = everyKnownChat { RemoteChatAgent.removeJournals(in: remoteChatsDirectory, keeping: known) }
         loadProjectIcons()
         for adapter in agentRegistry.usageReporters { refreshUsage(of: adapter) }
         watchSessionInteraction()
-        devServers.start(terminals: { [weak self] in self?.terminals ?? [:] },
+        devServers.start(sources: { [weak self] in self?.devServerSources() ?? [:] },
                            remote: { [weak self] in self?.remotePlace(of: $0) },
                            processIDs: { [weak self] in self?.resources.processIDs ?? [:] },
+                           agentProcesses: { [weak self] in self?.chats.compactMapValues(\.agentProcessID) ?? [:] },
                            forwardedPorts: { [weak self] in self?.forwardedPorts ?? [] })
         resources.onScan = { [weak self] in self?.reconcileDetectedAgents() }
         resources.start { [weak self] in self?.resourceSources() ?? [:] }
@@ -1755,7 +1759,8 @@ final class AppModel {
     /// `initialPrompt` goes to the agent when it first starts; see `initialPrompts`. With `select`
     /// false the tab is added behind the one the user is looking at and started right away, since
     /// only sessions on screen start by themselves. `window` is where it is selected otherwise, nil
-    /// for the active window. Returns the new session, or nil when the worktree is gone.
+    /// for the active window. With `splittingFrom` the session gets a new pane next to that tab's.
+    /// Returns the new session, or nil when the worktree is gone.
     @discardableResult
     func newSession(
         in worktreeID: Worktree.ID,
@@ -1765,7 +1770,8 @@ final class AppModel {
         interface: SessionInterface? = nil,
         initialPrompt: String? = nil,
         select: Bool = true,
-        window: WindowPlace.ID? = nil
+        window: WindowPlace.ID? = nil,
+        splittingFrom tab: Tab.ID? = nil
     ) -> Session.ID? {
         guard let worktree = workspace.worktree(id: worktreeID) else { return nil }
         // Numbered per agent, not per preset, so "Claude Code (Opus) 2" means the second Claude tab.
@@ -1791,7 +1797,8 @@ final class AppModel {
         // A preset can only ever run in a terminal, so it says nothing about wanting a chat.
         if session.interface == .terminal, agent.acp != nil, preset == nil { SidebarTips.terminalSessionStarted() }
         changingSelection(in: window, keyboard: .wentToTab) {
-            _ = $0.addSession(session, to: worktreeID, pane: pane)
+            let isSplit = if let tab { $0.addSession(session, splittingFrom: tab) } else { false }
+            if !isSplit { $0.addSession(session, to: worktreeID, pane: pane) }
             $0.selectSession(session.id)
         }
         return session.id
@@ -1848,7 +1855,8 @@ final class AppModel {
                 if let position { EditorReveal.request(url, line: position.line, column: position.column) }
                 open(.file(url), in: worktreeID, window: window, preview: true)
             } else {
-                link.openExternally()
+                // The Files panel's rule: what would run when opened is shown in Finder instead.
+                ExternalFileOpen.openOrReveal(url)
             }
         case .file, .mail:
             // Folders have no tab of their own, so they always go to Finder; mail to the mail app.
@@ -1949,7 +1957,23 @@ final class AppModel {
         if let closed { registerReopen(closed) }
     }
 
-    func split(tab id: Tab.ID) {
+    /// Whether Split Right does anything: with a tab to spare it always does, and with a single one
+    /// it needs a folder to start a session in.
+    func canSplit(_ pane: Pane?, in worktreeID: Worktree.ID?) -> Bool {
+        guard let pane, !pane.tabs.isEmpty else { return false }
+        return pane.tabs.count > 1 || worktreeForNewSession(worktreeID) != nil
+    }
+
+    /// Moves the tab into a pane of its own to the right. A pane's only tab stays, since it would
+    /// leave an empty pane behind, and a new session of the default agent goes next to it.
+    func splitRight(tab id: Tab.ID) {
+        guard let worktree = workspace.worktree(containingTab: id), let pane = worktree.panes.first(where: { $0.tabs.contains { $0.id == id } }) else { return }
+        guard canSplit(pane, in: worktree.id) else { return }
+        if pane.tabs.count > 1 { return split(tab: id) }
+        newSession(in: worktree.id, agent: defaultAgent, window: workspace.window(holding: worktree.id)?.id, splittingFrom: id)
+    }
+
+    private func split(tab id: Tab.ID) {
         let before = workspace.placement(ofTab: id)
         changingSelection { _ = $0.splitTab(id: id) }
         registerMove(of: id, from: before, actionName: String(localized: "Split Pane"))
@@ -2092,6 +2116,12 @@ final class AppModel {
     }
 
     // MARK: Running sessions
+
+    private func devServerSources() -> [Session.ID: any DevServerSource] {
+        var sources: [Session.ID: any DevServerSource] = chats
+        for (id, terminal) in terminals { sources[id] = terminal }
+        return sources
+    }
 
     /// One walk over the workspace rather than two lookups per terminal, since this runs on every scan.
     private func resourceSources() -> [Session.ID: ResourceMonitor.Source] {

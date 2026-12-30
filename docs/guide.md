@@ -66,7 +66,12 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   without switching to it. The arrow keys go through the worktrees and leave the keyboard in
   the sidebar; <kbd>Return</kbd> moves it to the one you picked.
 - Drop files onto a session to paste their paths.
-- When an agent starts a dev server, its URL shows up as a link on the tab.
+- When an agent starts a dev server, its URL shows up as a link on the tab, in a terminal
+  and in a chat. On a narrow tab it is in the tab's context menu.
+- Web links open in your browser, or in a tab if you choose that under Settings > General.
+  While such a tab has the focus, <kbd>⌘</kbd><kbd>R</kbd> reloads the page instead of running
+  the project, <kbd>⌘</kbd><kbd>F</kbd> searches it and <kbd>⌘</kbd><kbd>+</kbd> zooms it. With
+  a single pane <kbd>⌘</kbd><kbd>[</kbd> and <kbd>]</kbd> go back and forward.
 
 ## Chat
 
@@ -108,7 +113,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 
 ![Light mode with an agent session, the file editor and the Files inspector](images/archipel-light.png)
 
-- Split the window into panes, each with tabs for sessions, files and diffs.
+- Split the window into panes, each with tabs for sessions, files and diffs. Split Right moves
+  the selected tab to a new pane, or starts a session there when it is the only one.
 - Side-by-side diffs and an editor with syntax highlighting.
 - Leave comments on diff lines and send them to an agent in one go, from the diff or the
   Changes tab.
@@ -182,8 +188,10 @@ Settings > General.
 | Switch session between chat and terminal | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>C</kbd> |
 | Conversation history | <kbd>⌘</kbd><kbd>Y</kbd> |
 | Next / previous tab | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>]</kbd> / <kbd>⇧</kbd><kbd>⌘</kbd><kbd>[</kbd> |
+| Tab 1 to 8 / last tab | <kbd>⌘</kbd><kbd>1</kbd>...<kbd>8</kbd> / <kbd>⌘</kbd><kbd>9</kbd> |
 | Split right | <kbd>⌘</kbd><kbd>\\</kbd> |
 | Focus next / previous pane | <kbd>⌘</kbd><kbd>]</kbd> / <kbd>⌘</kbd><kbd>[</kbd> |
+| Forward / back in a web tab, with a single pane | <kbd>⌘</kbd><kbd>]</kbd> / <kbd>⌘</kbd><kbd>[</kbd> |
 | Switch island | <kbd>Ctrl</kbd><kbd>1</kbd>...<kbd>9</kbd> |
 | Next / previous island | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>]</kbd> / <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>[</kbd> |
 | Next session needing attention | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>U</kbd> |
@@ -192,7 +200,7 @@ Settings > General.
 | Switch branch | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd> |
 | Add project | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd> |
 | Clone repository | <kbd>⌥</kbd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd> |
-| Run project | <kbd>⌘</kbd><kbd>R</kbd> |
+| Run project, or reload the page in a web tab | <kbd>⌘</kbd><kbd>R</kbd> |
 | Commit | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>C</kbd> |
 | Save all files | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd> |
 | Show Files / Changes / Pull Request / toggle inspector | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>0</kbd> |

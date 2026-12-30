@@ -3,8 +3,6 @@ import Observation
 
 /// State of the chat's views that has to outlive them. A tab that is switched away from loses
 /// its views, and a turn's elapsed time or an open find bar must not start over when it returns.
-/// Chat tabs that share a pane even reuse the same views for another session, so state kept in
-/// them would follow the pane instead of the chat.
 ///
 /// The app opens and steps Find through the session's `canFind`, `showFind` and `stepFind`,
 /// since the menu bar knows sessions, not views.
@@ -28,6 +26,10 @@ final class ChatViewState {
     /// The plan pill above the composer. Kept here since the pill gives way to every permission
     /// or question card and comes back after it.
     let plan = PlanPresentation()
+
+    /// Where the reader left the transcript. Not observed: the transcript view keeps its own copy
+    /// while it is on screen and only starts from this one.
+    @ObservationIgnored var reading = TranscriptReading()
 
     struct ItemReveal: Equatable {
         var itemID: String

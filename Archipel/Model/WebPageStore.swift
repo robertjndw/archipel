@@ -1,3 +1,4 @@
+import AppKit
 import ArchipelCore
 import Foundation
 import Observation
@@ -30,17 +31,30 @@ final class WebPageStore {
     private struct Entry {
         let url: URL
         let page: WebPage
+        let dialogs: WebPageDialogs
         let server: Server?
         /// Where the tab's address was last reached.
         var address: URL?
         var failure: Failure?
         /// The page has shown something.
         var isShown = false
+        var isFinding = false
+
+        /// A link of the page, as the tab's own address is written. The page of a server on another
+        /// machine is reached at a port of this Mac, which means nothing in that machine's project.
+        func tabAddress(of link: URL) -> URL {
+            guard server != nil, let address else { return link }
+            return LoopbackAddress.destination(of: link, from: address, to: url) ?? link
+        }
     }
 
     private var pages: [Tab.ID: Entry] = [:]
     /// The machine a port of this Mac leads to, if it does.
     @ObservationIgnored var machineBehind: (_ port: Int) -> Machine.ID? = { _ in nil }
+    /// Opens a link that asks for a window of its own, given as an address the tab could have.
+    @ObservationIgnored var openLink: (_ url: URL, _ tab: Tab.ID) -> Void = { _, _ in }
+    /// The window that has the tab on screen, if one does.
+    @ObservationIgnored var windowShowing: (_ tab: Tab.ID) -> NSWindow? = { _ in nil }
 
     /// Creates and starts loading the tab's page unless it has one for that URL. The model calls
     /// this when a web tab comes on screen, so the view's `page(for:url:)` only has to look it up:
@@ -55,20 +69,30 @@ final class WebPageStore {
         if let entry = pages[tab], entry.url == url { return }
         var configuration = WebPage.Configuration()
         configuration.websiteDataStore = websites
-        let decider = OwnMachineOnly(machine: machine) { [weak self] in
+        let dialogs = WebPageDialogs { [weak self] in self?.windowShowing(tab) }
+        let decider = PageNavigation(machine: machine) { [weak self] in
             self?.machineBehind($0)
+        } onOpening: {
+            dialogs.pageOpens($0)
+        } onNewWindow: { [weak self] in
+            guard let self, let entry = pages[tab], entry.url == url else { return }
+            openLink(entry.tabAddress(of: $0), tab)
         } onRefusal: { [weak self] in
             // Not over a page that is there. A link of it just leads nowhere then.
             guard let self, let entry = pages[tab], entry.url == url, !entry.isShown else { return }
             pages[tab]?.failure = .leadsTo($0, port: $1)
         }
-        pages[tab] = Entry(url: url, page: WebPage(configuration: configuration, navigationDecider: decider), server: server)
+        let page = WebPage(configuration: configuration, navigationDecider: decider, dialogPresenter: dialogs)
+        pages[tab] = Entry(url: url, page: page, dialogs: dialogs, server: server)
         load(tab, isReload: false)
     }
 
     /// Reloads the page, or tries its address again when it never got anywhere: WebKit has nothing
     /// to reload then.
-    func reload(_ tab: Tab.ID) { load(tab, isReload: true) }
+    func reload(_ tab: Tab.ID) {
+        pages[tab]?.dialogs.pageReloaded()
+        load(tab, isReload: true)
+    }
 
     /// The machine of the tab's server is connected, and may be reached at another port than before.
     /// A page that is there already stays as it is, wherever it has gone.
@@ -76,7 +100,19 @@ final class WebPageStore {
         if pages[tab]?.server != nil { load(tab, isReload: false) }
     }
 
-    func go(to item: WebPage.BackForwardList.Item, in tab: Tab.ID) {
+    func canGoBack(in tab: Tab.ID) -> Bool { pages[tab]?.page.backForwardList.backList.isEmpty == false }
+
+    func canGoForward(in tab: Tab.ID) -> Bool { pages[tab]?.page.backForwardList.forwardList.isEmpty == false }
+
+    func goBack(in tab: Tab.ID) {
+        if let item = pages[tab]?.page.backForwardList.backList.last { go(to: item, in: tab) }
+    }
+
+    func goForward(in tab: Tab.ID) {
+        if let item = pages[tab]?.page.backForwardList.forwardList.first { go(to: item, in: tab) }
+    }
+
+    private func go(to item: WebPage.BackForwardList.Item, in tab: Tab.ID) {
         guard let page = pages[tab]?.page else { return }
         Task { await follow(page.load(item), in: tab, of: page) }
     }
@@ -149,6 +185,18 @@ final class WebPageStore {
 
     func failure(of tab: Tab.ID) -> Failure? { pages[tab]?.failure }
 
+    /// Whether the page has shown anything yet.
+    func isShown(_ tab: Tab.ID) -> Bool { pages[tab]?.isShown == true }
+
+    // MARK: Find
+
+    func isFinding(in tab: Tab.ID) -> Bool { pages[tab]?.isFinding == true }
+
+    func setFinding(_ isFinding: Bool, in tab: Tab.ID) {
+        guard let entry = pages[tab], entry.isFinding != isFinding else { return }
+        pages[tab]?.isFinding = isFinding
+    }
+
     /// The page's own title once it has loaded one.
     func title(for tab: Tab.ID) -> String? {
         guard let title = pages[tab]?.page.title, !title.isEmpty else { return nil }
@@ -169,18 +217,45 @@ final class WebPageStore {
     }
 }
 
+#if DEBUG
+extension WebPageStore {
+    /// A tab whose first load failed, without asking the network.
+    func showFailureForPreview(_ failure: Failure, in tab: Tab.ID, url: URL) {
+        pages[tab] = Entry(url: url, page: WebPage(), dialogs: WebPageDialogs { nil }, server: nil, failure: failure)
+    }
+}
+#endif
+
 /// Keeps a page away from ports that lead to a machine other than its own. The address says
 /// `localhost` either way, so the machine would get the cookies meant for a server here. A link in a
 /// local terminal can lead there, and so can a redirect of any site.
-private struct OwnMachineOnly: WebPage.NavigationDeciding {
+///
+/// Also takes the links that ask for a window of their own. WebKit does nothing with those itself.
+private struct PageNavigation: WebPage.NavigationDeciding {
     let machine: Machine.ID?
     let machineBehind: (Int) -> Machine.ID?
+    /// The tab itself goes to an address, not just a frame of its page.
+    let onOpening: (URL) -> Void
+    let onNewWindow: (URL) -> Void
     let onRefusal: (Machine.ID, _ port: Int) -> Void
 
     func decidePolicy(for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
-        guard let port = action.request.url.flatMap(LoopbackAddress.init)?.port, let owner = machineBehind(port) else { return .allow }
-        guard owner != machine else { return .allow }
-        if action.target?.isMainFrame == true { onRefusal(owner, port) }
+        if let port = action.request.url.flatMap(LoopbackAddress.init)?.port, let owner = machineBehind(port), owner != machine {
+            if action.target?.isMainFrame == true { onRefusal(owner, port) }
+            return .cancel
+        }
+        if action.target?.isMainFrame == true, let url = action.request.url { onOpening(url) }
+        guard action.target == nil, let url = action.request.url, ["http", "https"].contains(url.scheme?.lowercased()) else { return .allow }
+        if Self.isFromUser(action) { onNewWindow(url) }
         return .cancel
+    }
+
+    /// A page can click its own links as often as it likes, and each would open another tab or
+    /// browser window. WebKit names the mouse button for a real click only; Return on a link or a
+    /// script behind a button follows an event the user made a moment ago.
+    private static func isFromUser(_ action: WebPage.NavigationAction) -> Bool {
+        if action.buttonNumber > 0 { return true }
+        guard let event = NSApp.currentEvent, [.keyDown, .keyUp, .leftMouseDown, .leftMouseUp].contains(event.type) else { return false }
+        return ProcessInfo.processInfo.systemUptime - event.timestamp < 1
     }
 }

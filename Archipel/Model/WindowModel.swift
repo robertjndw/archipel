@@ -289,6 +289,11 @@ final class WindowModel {
         select(tab: pane.tabs[(index + offset + count) % count].id)
     }
 
+    /// ⌘1 to ⌘9; see `Pane.tab(forNumberKey:)`.
+    func selectTab(forNumberKey number: Int) {
+        if let tab = openWorktree?.focusedPane?.tab(forNumberKey: number) { select(tab: tab.id) }
+    }
+
     /// - Parameter staying: Selects it in this window even when another one shows its worktree.
     ///   Otherwise it goes where a jump from outside the window would, which brings that forward.
     func selectNextNeedingAttention(staying: Bool = false) {
