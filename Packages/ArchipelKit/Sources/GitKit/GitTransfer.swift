@@ -1,7 +1,7 @@
 import Foundation
 
-/// A push, pull or fetch for a repository on another machine that takes a moment, for showing how far it
-/// is. The first one brings over a whole history.
+/// A push, pull, fetch or commit that takes a moment, for showing how far it is. Between machines the first
+/// one brings over a whole history, and on this Mac a hook can run a whole test suite.
 public struct GitTransfer: Equatable, Sendable {
     public var operation: GitOperation
     /// Nil until something is under way.
@@ -20,9 +20,14 @@ public struct GitTransfer: Equatable, Sendable {
         }
     }
 
+    /// The last line a hook printed.
+    public var output: String? {
+        if case .output(let line) = progress { line } else { nil }
+    }
+
     public var title: String {
         let step = switch progress {
-        case nil:
+        case nil, .output:
             switch operation {
             case .push: String(localized: "Pushing")
             case .pull: String(localized: "Pulling")
@@ -44,7 +49,7 @@ public struct GitTransfer: Equatable, Sendable {
         case .push: String(localized: "Stop Push")
         case .pull: String(localized: "Stop Pull")
         case .fetch: String(localized: "Stop Fetch")
-        case .commit: String(localized: "Stop")
+        case .commit: String(localized: "Stop Commit")
         }
     }
 }

@@ -40,7 +40,7 @@ final class ChangesModelTests {
         model.message = "only a"
         // No refresh in between: the status the model holds still has nothing staged, which reads
         // as "Commit All".
-        model.stage(change)
+        model.stage([change])
         #expect(model.commitControl.mode == .commitAll)
         model.commit()
         try await idle(model)
@@ -49,6 +49,77 @@ final class ChangesModelTests {
         #expect(try await git("show", "--name-only", "--format=%s", "HEAD") == "only a\n\na.txt")
         #expect(model.status.unstaged.map(\.path) == ["b.txt"])
         #expect(model.message.isEmpty)
+    }
+
+    @Test func aCommitStuckInItsHookCanBeStopped() async throws {
+        let hook = repo.appending(path: ".git/hooks/pre-commit")
+        try "#!/bin/sh\ntouch .git/hook-ran\nsleep 60\n".write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        model.message = "slow"
+        model.commit()
+        try await until { FileManager.default.fileExists(atPath: self.repo.appending(path: ".git/hook-ran").path) }
+        state.stopTransfer()
+        try await idle(model)
+        #expect(model.actionError == "The commit was stopped, so nothing was committed. Its changes are still staged.")
+        #expect(model.message == "slow")
+        #expect(model.status.staged.map(\.path) == ["a.txt", "b.txt"])
+        #expect(try await git("log", "--format=%s") == "first")
+        model.actionError = nil
+    }
+
+    @Test func actionsTakeEverySelectedFile() async throws {
+        try write("c.txt", "new\n")
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        let picked: Set<ChangeID> = [ChangeID(path: "a.txt", staged: false), ChangeID(path: "c.txt", staged: false)]
+        model.stage(SelectedChanges(picked, in: model.status).stageable)
+        try await until { model.status.staged.map(\.path) == ["a.txt", "c.txt"] }
+        #expect(model.status.unstaged.map(\.path) == ["b.txt"])
+
+        let staged = Set(picked.map { ChangeID(path: $0.path, staged: true) })
+        let request = try #require(SelectedChanges(staged, in: model.status).discard)
+        #expect(request == .several(model.status.staged, staged: true))
+        #expect(request.title == "Discard changes to 2 files?")
+        // With rows of both sections there is no one answer to what would be lost.
+        #expect(SelectedChanges(staged.union([ChangeID(path: "b.txt", staged: false)]), in: model.status).discard == nil)
+
+        model.discardAll(request.changes, staged: true)
+        try await until { model.status.staged.isEmpty }
+        #expect(model.actionError == nil)
+        #expect(try String(contentsOf: repo.appending(path: "a.txt"), encoding: .utf8) == "a\n")
+        #expect(!FileManager.default.fileExists(atPath: repo.appending(path: "c.txt").path))
+        #expect(model.status.unstaged.map(\.path) == ["b.txt"])
+    }
+
+    @Test func aSelectionLeavesOutWhatNeedsAClickOfItsOwn() {
+        let status = GitStatus(branch: "main", staged: [], unstaged: [
+            GitFileChange(path: "a", kind: .modified), GitFileChange(path: "b", kind: .conflicted), GitFileChange(path: "c/", kind: .untracked),
+        ])
+        let selected = SelectedChanges(Set(status.unstaged.map { ChangeID(path: $0.path, staged: false) }), in: status)
+        #expect(selected.stageable.map(\.path) == ["a"])
+        #expect(selected.discard?.changes.map(\.path) == ["a"])
+        #expect(selected.discard?.title == "Discard changes to a?")
+        #expect(selected.paths == ["a", "b", "c/"])
+    }
+
+    @Test func aSelectionThatShrinksByItselfOpensNothing() async throws {
+        try write("c.txt", "new\n")
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        let all = Set(["a.txt", "b.txt", "c.txt"].map { ChangeID(path: $0, staged: false) })
+        model.selection = all
+        try await git("add", "a.txt")
+        await model.refresh()
+        model.dropSelectionIfUnlisted()
+        #expect(model.selection.count == 2)
+        try await git("add", "b.txt")
+        await model.refresh()
+        model.dropSelectionIfUnlisted()
+        // One row selected is what opens a diff.
+        #expect(model.selection.isEmpty)
     }
 
     @Test func stageDuringACommitWaitsForIt() async throws {
@@ -61,12 +132,12 @@ final class ChangesModelTests {
         await model.refresh()
         let a = try #require(model.status.unstaged.first { $0.path == "a.txt" })
         let b = try #require(model.status.unstaged.first { $0.path == "b.txt" })
-        model.stage(a)
+        model.stage([a])
         model.message = "slow"
         model.commit()
         try await Task.sleep(for: .milliseconds(300))
         #expect(model.activity == .commit)
-        model.stage(b)
+        model.stage([b])
         try await idle(model)
         // Idle can come before the stage's refresh lands, and until then the model may still show
         // a.txt staged from before the commit.
@@ -191,7 +262,7 @@ final class ChangesModelTests {
         try write("a.txt", "written while the dialog was open\n")
 
         // Still queued when the discard is turned down, and done only after the notice is up.
-        model.stage(b)
+        model.stage([b])
         model.discard(a, staged: false, seen: seen)
         let notice = try #require(model.actionError)
         #expect(notice.hasPrefix("Nothing was discarded"))
@@ -206,9 +277,9 @@ final class ChangesModelTests {
         await model.refresh()
         let b = try #require(model.status.unstaged.first { $0.path == "b.txt" })
 
-        model.stage(GitFileChange(path: "missing.txt", kind: .modified))
+        model.stage([GitFileChange(path: "missing.txt", kind: .modified)])
         try await until { model.actionError != nil }
-        model.stage(b)
+        model.stage([b])
         try await until { model.status.staged.map(\.path) == ["b.txt"] }
         #expect(model.actionError == nil)
     }
@@ -336,14 +407,14 @@ final class ChangesModelTests {
         let model = ChangesModel(state: state)
         await model.refresh()
         let id = ChangeID(path: "a.txt", staged: false)
-        model.selection = id
+        model.selection = [id]
         model.dropSelectionIfUnlisted()
-        #expect(model.selection == id)
+        #expect(model.selection == [id])
 
-        model.stage(try #require(model.change(for: id)))
+        model.stage([try #require(model.change(for: id))])
         try await until { model.status.staged.map(\.path) == ["a.txt"] }
         model.dropSelectionIfUnlisted()
-        #expect(model.selection == nil)
+        #expect(model.selection.isEmpty)
     }
 
     /// An agent's worktree inside this one, as status lists it: one folder with a trailing slash.
@@ -595,7 +666,7 @@ final class ChangesModelTests {
         #expect(rename.kind == .renamed)
         #expect(rename.originalPath == "a.txt")
 
-        model.unstage(rename)
+        model.unstage([rename])
         try await until { model.status.staged.isEmpty }
         #expect(model.actionError == nil)
         // The old name's deletion was unstaged too: it is now a working tree change, not a staged one.

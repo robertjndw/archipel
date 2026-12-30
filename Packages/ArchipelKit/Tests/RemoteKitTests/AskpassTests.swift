@@ -70,18 +70,14 @@ struct AskpassTests {
     }
 
     @Test func aQuestionNobodyAnswersRunsOutEvenIfTheHandlerNeverReturns() async throws {
+        // Stays shut until the program is done, so waiting for the handler would never end.
+        let gate = Gate()
+        defer { gate.open() }
         let askpass = try Askpass(handler: { _ in
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(3))
-                    continuation.resume()
-                }
-            }
+            await gate.pass()
             return .secret("late")
         }, limit: .milliseconds(50), onFailure: { _ in })
-        let start = ContinuousClock.now
         #expect(try await run(askpass, "Password: ").status == 1)
-        #expect(ContinuousClock.now - start < .seconds(2.5))
         #expect(askpass.failure == .questionUnanswered)
     }
 

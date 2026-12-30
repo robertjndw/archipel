@@ -78,7 +78,7 @@ import TestSupport
     @Test func picksLikeGh() throws {
         func pick(_ entries: String, isDefault: Bool = false, commit: String? = nil) throws -> Int? {
             let branch = GitRelay.GitHubBranch(name: try #require(GitRelayName("feat")), owner: "o", commit: commit, isDefault: isDefault, repositories: [])
-            return RelayedGitHub.request(for: branch, among: try GitHubParser.pullRequests(Data("[\(entries)]".utf8)))?.number
+            return RelayedGitHub.request(for: branch, among: try GitHubParser.pullRequests(Data("[\(entries)]".utf8)))?.request.number
         }
         #expect(try pick("") == nil)
         #expect(try pick("\(entry(1)),\(entry(5, "MERGED"))") == 1)

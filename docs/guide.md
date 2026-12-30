@@ -118,8 +118,11 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - Side-by-side diffs and an editor with syntax highlighting.
 - Leave comments on diff lines and send them to an agent in one go, from the diff or the
   Changes tab.
-- Stage, discard, commit, push and pull from the Changes panel. Pull only
-  fast-forwards.
+- Stage, discard, commit, push and pull from the Changes panel, for one file or several selected
+  ones. Pull only fast-forwards. A push or commit held up by a slow hook shows what the hook
+  prints and can be stopped.
+- A branch that is published and has no pull request yet gets a Create Pull Request button, which
+  opens GitHub's page for it.
 - With `gh` installed, the sidebar shows each branch's pull request and whether its checks
   pass. Click it or press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>3</kbd> to see the checks and review
   comments. You can send failing logs and comments to an agent, resolve comments, and archive

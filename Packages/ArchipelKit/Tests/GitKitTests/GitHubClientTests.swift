@@ -182,7 +182,7 @@ struct GitHubChecksParsingTests {
         #expect(GitHubParser.pullRequestAddress(URL(string: "https://github.com/o/r")!) == nil)
     }
 
-    @Test func keepsOnlyUnresolvedCurrentThreads() throws {
+    @Test func keepsOnlyUnresolvedThreadsAndMarksTheOutdated() throws {
         let json = #"""
         {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
           {"id":"PRRT_1","isResolved":false,"isOutdated":false,"path":"a.swift","line":12,"originalLine":10,"comments":{"nodes":[
@@ -194,8 +194,10 @@ struct GitHubChecksParsingTests {
           {"id":"PRRT_5","isResolved":false,"isOutdated":false,"path":"e.swift","line":null,"originalLine":null}
         ]}}}}}
         """#
-        let threads = try GitHubParser.unresolvedReviewThreads(Data(json.utf8))
-        #expect(threads.count == 3)
+        let (all, next) = try GitHubParser.unresolvedReviewThreads(Data(json.utf8))
+        #expect(next == nil)
+        #expect(all.map(\.isOutdated) == [false, true, false, false])
+        let threads = all.filter { !$0.isOutdated }
         #expect(threads[0] == ReviewThread(id: "PRRT_1", path: "a.swift", line: 12, comments: [
             .init(
                 author: "rev", body: "Rename this", url: URL(string: "https://github.com/o/r/pull/86#discussion_r1"),

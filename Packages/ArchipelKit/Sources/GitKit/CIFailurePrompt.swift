@@ -150,7 +150,8 @@ public enum CIFailurePrompt {
         for (failure, log) in zip(failures, logs) {
             lines.append("")
             let check = failure.check
-            lines.append("Failing check: " + (check.workflow.map { "\($0) / \(check.name)" } ?? check.name))
+            let origin = [check.workflow, check.event.map { "(\($0))" }].compactMap(\.self).joined(separator: " ")
+            lines.append("Failing check: " + (origin.isEmpty ? check.name : "\(origin) / \(check.name)"))
             if let url = check.detailsURL { lines.append(url.absoluteString) }
             if let command = failure.fullLogCommand { lines.append("Full log: \(command)") }
             if failure.logFailed { lines.append("The log couldn't be downloaded.") }

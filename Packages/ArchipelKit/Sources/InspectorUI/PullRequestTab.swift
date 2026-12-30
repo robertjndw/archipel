@@ -11,6 +11,8 @@ struct PullRequestTab: View {
     let root: URL
     let actions: InspectorActions
     let pullRequestActions: PullRequestActions?
+    /// Why the pull request may no longer be as shown, see `GitWorktreeState.pullRequestProblem`.
+    let problem: CodeHostProblem?
     /// Looks the pull request up again if the last answer is at least this old.
     let refreshPullRequest: (Duration) async -> Void
     @State private var threads: ReviewThreadsModel
@@ -22,13 +24,14 @@ struct PullRequestTab: View {
 
     init(
         pullRequest: GitPullRequest, root: URL, source: ReviewThreadSource, conflicts: ConflictSource,
-        actions: InspectorActions, pullRequestActions: PullRequestActions?,
+        actions: InspectorActions, pullRequestActions: PullRequestActions?, problem: CodeHostProblem? = nil,
         refreshPullRequest: @escaping (Duration) async -> Void = { _ in }
     ) {
         self.pullRequest = pullRequest
         self.root = root
         self.actions = actions
         self.pullRequestActions = pullRequestActions
+        self.problem = problem
         self.refreshPullRequest = refreshPullRequest
         // Only the first value is kept by @State, so the tab doesn't refetch whenever its parent redraws.
         _threads = State(initialValue: ReviewThreadsModel(source: source, showing: pullRequest))
@@ -93,6 +96,13 @@ struct PullRequestTab: View {
                 PullRequestStatusLine(overview: overview, showsSettled: $showsSettled)
                     // Switching to another pull request must not play the ring's animation.
                     .id(pullRequest.number)
+                if let problem {
+                    LoadErrorLine(message: String(localized: "This may be out of date. \(problem.localizedDescription)"), lineLimit: 4) {
+                        Task { await refreshPullRequest(.zero) }
+                    }
+                    .accessibilityIdentifier("pullRequest.problem")
+                    .transition(.disclosure)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
@@ -109,6 +119,7 @@ struct PullRequestTab: View {
             .animation(reduceMotion ? nil : Motion.disclosure, value: rows(overview).map(\.rowID))
             .animation(reduceMotion ? nil : Motion.disclosure, value: conflicts.files)
             .animation(reduceMotion ? nil : Motion.disclosure, value: pullRequest.hasConflicts)
+            .animation(reduceMotion ? nil : Motion.disclosure, value: threads.outdatedCount)
             switch bottomBar {
             case .nextStep(let step, let sendMenu):
                 PullRequestActionBar(
@@ -132,6 +143,7 @@ struct PullRequestTab: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: bottomBar?.kind)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: problem)
         .background {
             // Its own identity per key, so a new head commit restarts the polling with a fetch.
             Color.clear
@@ -240,9 +252,10 @@ struct PullRequestTab: View {
         let listed = threads.threads ?? []
         let isFirstLoad = threads.threads == nil
         // "No open comments" is only useful while the pull request is open.
+        let outdated = pullRequest.state == .open ? threads.outdatedCount : 0
         if !listed.isEmpty || threads.loadError != nil || pullRequest.state == .open {
             Section {
-                if listed.isEmpty, threads.loadError == nil {
+                if listed.isEmpty, outdated == 0, threads.loadError == nil {
                     // Invisible during the first load, so the row is already there and the text
                     // only fades in. A loading row was replaced by this line right away on most
                     // pull requests, which looked like a glitch.
@@ -259,6 +272,10 @@ struct PullRequestTab: View {
                         )
                         .contextMenu { threadMenu(row.thread) }
                     }
+                }
+                if outdated > 0 {
+                    QuietLine(outdated == 1 ? "1 outdated comment" : "\(outdated) outdated comments")
+                        .help("Unresolved, on lines that have changed since. Agents don't get them. Read them on \(pullRequest.host.displayName).")
                 }
                 if let error = threads.loadError {
                     LoadErrorLine(message: error) { Task { await threads.load(pullRequest) } }
@@ -473,6 +490,7 @@ private struct LateOrbit: View {
 
 private struct LoadErrorLine: View {
     let message: String
+    var lineLimit = 2
     let retry: () -> Void
 
     var body: some View {
@@ -482,7 +500,7 @@ private struct LoadErrorLine: View {
                 .accessibilityHidden(true)
             Text(verbatim: message)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .lineLimit(lineLimit)
                 .help(message)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Retry", action: retry)
@@ -515,6 +533,33 @@ private struct LoadErrorLine: View {
         conflicts: PreviewSamples.conflictSource([]),
         actions: PreviewSamples.actions,
         pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Changes Requested, Outdated Comments") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.passingChecks, reviewDecision: .changesRequested),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource(PreviewSamples.outdatedThreads),
+        conflicts: PreviewSamples.conflictSource([]),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1)
+    )
+    .frame(width: 300, height: 480)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Signed Out, Checks For Two Events") {
+    PullRequestTab(
+        pullRequest: PreviewSamples.pullRequest(.open, checks: PreviewSamples.checksOfTwoEvents),
+        root: PreviewSamples.root,
+        source: PreviewSamples.threadSource([]),
+        conflicts: PreviewSamples.conflictSource([]),
+        actions: PreviewSamples.actions,
+        pullRequestActions: PreviewSamples.pullRequestActions(targets: 1),
+        problem: .signedOut
     )
     .frame(width: 300, height: 480)
     .background(Color.inspectorBackground)

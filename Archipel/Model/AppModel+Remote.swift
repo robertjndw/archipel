@@ -139,8 +139,10 @@ extension AppModel {
             letGoOfRemoteSession(session)
             failRemotely(session, String(localized: "The machine of this project is no longer in Settings."))
         }
-        try? gitRelay.remove(machine: id)
-        remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        Task {
+            try? await gitRelay.remove(machine: id)
+            remoteMachines.setApprovedAddresses(gitRelay.approvals)
+        }
         removeWebsitesOfRemovedMachines()
         reopenRuns(on: id)
     }

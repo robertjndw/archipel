@@ -14,16 +14,19 @@ public struct PullRequestLookup: Equatable, Sendable {
     /// The host had not worked out yet whether the pull request merges cleanly, so `pullRequest`
     /// says what was known before, if anything.
     public var isMergeabilityPending: Bool
+    /// Why the last lookup failed. Nil after one that worked, and without a host to ask.
+    public var problem: CodeHostProblem?
 
     public init(
         branch: String, pullRequest: GitPullRequest?, checkedAt: ContinuousClock.Instant, failures: Int = 0,
-        isMergeabilityPending: Bool = false
+        isMergeabilityPending: Bool = false, problem: CodeHostProblem? = nil
     ) {
         self.branch = branch
         self.pullRequest = pullRequest
         self.checkedAt = checkedAt
         self.failures = failures
         self.isMergeabilityPending = isMergeabilityPending
+        self.problem = problem
     }
 
     /// The host's answer filed for `branch`, with what `previous` knew filled in where the host is
@@ -57,8 +60,8 @@ public struct PullRequestLookup: Equatable, Sendable {
 
 /// What one refresh of a `GitWorktreeState` reads besides the status.
 public struct GitRefreshRequest: Equatable, Sendable {
-    /// Ask `git remote` even though the branch has an upstream. Without one it is asked anyway,
-    /// since that is when the remotes decide whether the branch can be published.
+    /// Ask `git remote` although the last answer is recent. For a change to the repository's config, and
+    /// for someone who just came to look.
     public var readsRemotes: Bool
     /// Look up the pull request when the last answer for the branch is at least this old; nil
     /// leaves it alone. See `PullRequestFreshness`.
@@ -87,6 +90,7 @@ public final class GitStateEnvironment {
     /// Off means no lookups and no pull request shown anywhere. Read in views, so an observable
     /// setting behind it redraws them when it changes.
     let looksUpPullRequests: @MainActor () -> Bool
+    var pullRequestBudget = PullRequestBudget()
     private let resolveCodeHost: @MainActor (URL) async -> (any CodeHost)?
     private var codeHosts: [URL: Task<(any CodeHost)?, Never>] = [:]
 
@@ -145,12 +149,15 @@ public final class GitWorktreeState {
     public private(set) var refreshError: String?
     /// Only kept while there are changes and `GitStateEnvironment.countsLines` says so.
     public private(set) var diffStat: GitDiffStat?
-    /// The configured remotes; nil until read.
+    /// The names of the configured remotes; nil until read.
     public private(set) var remotes: [String]?
+    /// Where a push to each remote goes.
+    private var pushURLs: [String: String] = [:]
+    /// The branch `origin/HEAD` stands for, if the clone knows.
+    private var defaultBranch: String?
     public private(set) var pullRequestLookup: PullRequestLookup?
     public private(set) var operation: GitOperation?
-    /// How far `operation` is and that it can be stopped. Only set once it has taken a moment, and only
-    /// for a folder on another machine.
+    /// How far `operation` is and that it can be stopped. Only set once it has taken a moment.
     public private(set) var transfer: GitTransfer?
 
     @ObservationIgnored private var transferTask: Task<Void, any Error>?
@@ -167,6 +174,7 @@ public final class GitWorktreeState {
     @ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var diffStatCheckedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var remotesCheckedAt: ContinuousClock.Instant?
     /// The branch the running lookup was started for.
     @ObservationIgnored private var pullRequestInFlight: String?
     /// A lookup asked for while another ran for a different branch, or forced, with the age it asked for.
@@ -175,6 +183,9 @@ public final class GitWorktreeState {
     /// Unlike the status, a diff reads every changed file. While the status stays the same the last
     /// count is reused for this long, so a huge generated file is not diffed on every poll.
     static let diffStatInterval = Duration.seconds(60)
+    /// Remotes hardly ever change, and a change to the config asks for them by itself. This is for a
+    /// repository nothing watches.
+    static let remotesInterval = Duration.seconds(300)
 
     public init(root: URL, environment: GitStateEnvironment = GitStateEnvironment()) {
         self.root = root
@@ -196,6 +207,39 @@ public final class GitWorktreeState {
               let branch = status?.branch, lookup.branch == branch
         else { return nil }
         return lookup.pullRequest
+    }
+
+    /// Why `pullRequest` may be out of date, or nil. A single failure without a clear cause is not
+    /// worth a word: the next lookup is a minute away, and a network that just woke up often fails once.
+    public var pullRequestProblem: CodeHostProblem? {
+        guard environment.looksUpPullRequests(), let lookup = pullRequestLookup, lookup.branch == status?.branch,
+              let problem = lookup.problem, problem.needsUser || lookup.failures > 1
+        else { return nil }
+        return problem
+    }
+
+    /// Why no pull request ever shows here, if the user can do something about it.
+    public var missingPullRequestProblem: CodeHostProblem? {
+        guard pullRequest == nil, let problem = pullRequestProblem, problem.needsUser else { return nil }
+        // gh asks for a sign-in before it looks at the remotes, so that one says nothing about where the
+        // repository is.
+        guard problem != .signedOut || pushURLs.values.contains(where: { GitRemote(remoteURL: $0)?.forge == .gitHub }) else { return nil }
+        return problem
+    }
+
+    /// The page for opening a pull request from the current branch. Nil unless it is published, isn't the
+    /// default branch, and was looked up without finding one.
+    public var newPullRequestURL: URL? {
+        guard environment.looksUpPullRequests(), let status, let branch = status.branch, let upstream = status.publishedUpstream,
+              let lookup = pullRequestLookup, lookup.branch == branch, lookup.pullRequest == nil,
+              let remote = remotes?.filter({ upstream.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }),
+              let address = pushURLs[remote].flatMap(GitRemote.init(remoteURL:))
+        else { return nil }
+        let published = String(upstream.dropFirst(remote.count + 1))
+        guard published != defaultBranch, defaultBranch != nil || !["main", "master"].contains(published) else { return nil }
+        // Any host can be a GitHub Enterprise, and is one once gh has looked there.
+        guard address.forge == .gitHub || (address.forge == .other && lookup.failures == 0) else { return nil }
+        return address.newPullRequestURL(from: published)
     }
 
     /// The host of this worktree's change requests, for actions that talk to it directly, such as
@@ -229,12 +273,12 @@ public final class GitWorktreeState {
         if self.operation == operation { self.operation = nil }
     }
 
-    /// Runs the push, pull or fetch that was begun. `work` is handed what to report its progress to.
+    /// Runs the operation that was begun. `work` is handed what to report its progress to.
     /// Throws `CancellationError` after `stopTransfer()`.
     public func runTransfer(
         showingAfter delay: Duration = .milliseconds(1500), _ work: @escaping @Sendable (@escaping @Sendable (GitRelayProgress) -> Void) async throws -> Void
     ) async throws {
-        guard root.isRemote, let operation else { return try await work { _ in } }
+        guard let operation else { return try await work { _ in } }
         // It reports far more often than anyone can read.
         let (updates, update) = AsyncStream.makeStream(of: GitRelayProgress.self, bufferingPolicy: .bufferingNewest(1))
         let task = Task { try await work { update.yield($0) } }
@@ -262,7 +306,8 @@ public final class GitWorktreeState {
         }
     }
 
-    /// Leaves both sides as they were, or with commits no branch points to yet.
+    /// Leaves both sides as they were, or with commits no branch points to yet. What was staged for a
+    /// commit stays staged.
     public func stopTransfer() { transferTask?.cancel() }
 
     // MARK: Reading
@@ -363,9 +408,16 @@ public final class GitWorktreeState {
             diffStat = nil
         }
 
-        var remotes: [String]?
-        if let read, request.readsRemotes || read.upstream == nil || self.remotes == nil {
-            if let snapshot { remotes = snapshot.remotes } else { remotes = await git.remoteNames(in: root) }
+        var remotes: [GitConfiguredRemote]?
+        var defaultBranch: String?
+        let hasFreshRemotes = remotesCheckedAt.map { $0.duration(to: .now) < Self.remotesInterval } ?? false
+        if let snapshot {
+            remotes = snapshot.remotes
+            defaultBranch = snapshot.defaultBranch
+        } else if read != nil, request.readsRemotes || !hasFreshRemotes {
+            // Nil when git couldn't be asked, which leaves what is known and asks again next time.
+            remotes = try? await git.configuredRemotes(in: root)
+            defaultBranch = remotes?.contains { $0.name == "origin" } == true ? await git.originDefaultBranch(in: root) : nil
         }
 
         guard generation == self.generation else { return }
@@ -384,7 +436,14 @@ public final class GitWorktreeState {
             if refreshError != failure { refreshError = failure }
         }
         if self.diffStat != diffStat { self.diffStat = diffStat }
-        if let remotes, self.remotes != remotes { self.remotes = remotes }
+        if let remotes {
+            remotesCheckedAt = .now
+            let names = remotes.map(\.name)
+            let urls = Dictionary(remotes.compactMap { remote in remote.pushURL.map { (remote.name, $0) } }) { first, _ in first }
+            if self.remotes != names { self.remotes = names }
+            if pushURLs != urls { pushURLs = urls }
+            if self.defaultBranch != defaultBranch { self.defaultBranch = defaultBranch }
+        }
         if let read { onStatusRead?(read) }
         if let age = request.pullRequestAge { lookUpPullRequest(minimumAge: age) }
     }
@@ -404,8 +463,9 @@ public final class GitWorktreeState {
            !PullRequestFreshness.isDue(
                last.answer,
                age: last.checkedAt.duration(to: .now),
-               hasUpstream: status.upstream != nil,
-               requestedAge: minimumAge
+               hasUpstream: status.publishedUpstream != nil,
+               requestedAge: minimumAge,
+               isSparing: environment.pullRequestBudget.isSpent()
            ) {
             return
         }
@@ -420,6 +480,7 @@ public final class GitWorktreeState {
             return
         }
         pullRequestInFlight = branch
+        environment.pullRequestBudget.record()
         let codeHost = environment.codeHost(for: root)
         let root = root
         Task {
@@ -427,11 +488,13 @@ public final class GitWorktreeState {
             var pullRequest: GitPullRequest?
             // Counts as a failure so a missing host backs off instead of being searched for every minute.
             var failed = client == nil
+            var problem: CodeHostProblem?
             if let client {
                 do {
                     pullRequest = try await client.changeRequest(in: root)
                 } catch {
                     failed = true
+                    problem = error as? CodeHostProblem ?? .failed(error.localizedDescription)
                 }
             }
             if client == nil { environment.forgetMissingCodeHost(codeHost) }
@@ -444,7 +507,7 @@ public final class GitWorktreeState {
                 pullRequestLookup = PullRequestLookup(
                     branch: branch, pullRequest: client == nil ? nil : previous?.pullRequest, checkedAt: .now,
                     failures: (previous?.failures ?? 0) + 1,
-                    isMergeabilityPending: client != nil && previous?.isMergeabilityPending == true
+                    isMergeabilityPending: client != nil && previous?.isMergeabilityPending == true, problem: problem
                 )
             } else {
                 pullRequestLookup = .answered(pullRequest, branch: branch, previous: previous)
@@ -463,6 +526,7 @@ public final class GitWorktreeState {
         refreshError: String? = nil,
         diffStat: GitDiffStat? = nil,
         remotes: [String]? = ["origin"],
+        remoteURL: String? = nil,
         pullRequest: PullRequestLookup? = nil,
         operation: GitOperation? = nil,
         transfer: GitTransfer? = nil
@@ -473,6 +537,7 @@ public final class GitWorktreeState {
         state.refreshError = refreshError
         state.diffStat = diffStat
         state.remotes = remotes
+        state.pushURLs = Dictionary(uniqueKeysWithValues: (remotes ?? []).compactMap { name in remoteURL.map { (name, $0) } })
         state.pullRequestLookup = pullRequest
         state.operation = operation
         state.transfer = transfer

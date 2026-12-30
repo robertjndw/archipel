@@ -37,6 +37,18 @@ struct GitSyncStateTests {
         #expect(!state.canPull)
     }
 
+    @Test func aBranchThatTracksItsBaseIsPublishedAndStillPulls() {
+        let state = sync(GitStatus(branch: "feature", staged: [], unstaged: [], upstream: "origin/main", ahead: 1, behind: 2, upstreamIsBase: true))
+        for surface in [GitSyncState.Surface.changesTab, .command] {
+            #expect(state.canPush(from: surface))
+            #expect(state.pushTitle(from: surface) == "Publish Branch")
+        }
+        #expect(state.canPull)
+        // New commits on main are no reason to hold the publishing up.
+        #expect(!state.needsPull)
+        #expect(state.promotesPush)
+    }
+
     @Test func publishingNeedsARemoteThePushCanName() {
         let unpublished = GitStatus(branch: "feature", staged: [], unstaged: [])
         for surface in [GitSyncState.Surface.changesTab, .command] {

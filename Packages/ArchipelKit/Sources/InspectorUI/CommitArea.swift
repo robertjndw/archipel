@@ -82,6 +82,7 @@ extension GitSyncState {
             if let goneUpstream { return String(localized: "\(goneUpstream) no longer exists") }
             return hasRemote ? String(localized: "Not published") : String(localized: "No remote")
         }
+        if upstreamIsBase { return String(localized: "Not published, \(ahead) ahead and \(behind) behind \(upstream)") }
         if ahead == 0 && behind == 0 { return String(localized: "Up to date with \(upstream)") }
         return String(localized: "\(ahead) ahead, \(behind) behind \(upstream)")
     }
@@ -118,6 +119,11 @@ enum PrimaryAction: Equatable {
         case .commit(let control): control.isEnabled
         case .pull(_, _, let isEnabled), .push(_, let isEnabled), .publish(let isEnabled): isEnabled
         }
+    }
+
+    /// Nothing to commit, pull or push.
+    var isIdle: Bool {
+        if case .commit(let control) = self { !control.hasChanges && !control.concludesMerge } else { false }
     }
 
     var activity: ChangesModel.Activity {
@@ -215,6 +221,9 @@ struct CommitArea: View {
     var publishBranch: (() -> Void)? = nil
     /// Nil leaves the message field without its suggest button.
     var suggestMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil
+    var showPullRequest: () -> Void = {}
+    /// Nil opens web pages in the default browser.
+    var openURL: ((URL) -> Void)? = nil
     @FocusState private var messageFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Push and pull get their flying arrow; a commit gets a brief checkmark in place of the spinner.
@@ -227,6 +236,14 @@ struct CommitArea: View {
         let action = model.primaryAction
 
         VStack(alignment: .leading, spacing: 8) {
+            if let problem = model.state.missingPullRequestProblem {
+                Text(verbatim: problem.localizedDescription)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("changes.pullRequestProblem")
+            }
             HStack(alignment: .top, spacing: 6) {
                 TextField("Commit message", text: $model.message, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -290,16 +307,23 @@ struct CommitArea: View {
                 if old.model == new.model, new.count > old.count { suggestionReveals += 1 }
             }
 
+            if let transfer = model.state.transfer, transfer.operation == .commit || transfer.output != nil {
+                TransferLine(transfer: transfer, stop: model.state.stopTransfer)
+                    .transition(reduceMotion ? .opacity : .disclosure)
+            }
+
             // Same row and control size, otherwise the PR button ends up with a smaller radius.
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     primaryButton(action)
-                    pullRequestButton
+                    pullRequestButton(action)
                 }
                 .controlSize(.large)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.pullRequest)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.state.newPullRequestURL)
             }
         }
+        .animation(reduceMotion ? nil : Motion.disclosure, value: model.state.transfer != nil)
         .controlSize(.regular)
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -407,24 +431,69 @@ struct CommitArea: View {
     }
 
     @ViewBuilder
-    private var pullRequestButton: some View {
+    private func pullRequestButton(_ action: PrimaryAction) -> some View {
         if let pullRequest = model.pullRequest {
-            Button {
-                NSWorkspace.shared.open(pullRequest.url)
-            } label: {
+            Button(action: showPullRequest) {
                 HStack(spacing: 4) {
                     // Not colored by state. Glass recolors tinted content for contrast, so the
                     // icon ended up a different color than the number.
                     Image(systemName: pullRequest.symbol)
-                    Text("#\(pullRequest.number)").monospacedDigit()
+                    Text(verbatim: pullRequest.displayNumber).monospacedDigit()
                 }
             }
             .buttonStyle(.glass)
             .fixedSize()
             .help(pullRequest.title)
-            .accessibilityLabel("Pull Request #\(pullRequest.number)")
+            .accessibilityLabel("Pull Request \(pullRequest.displayNumber)")
+            .accessibilityIdentifier("changes.pullRequest")
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
+        } else if let page = model.state.newPullRequestURL {
+            Button {
+                if let openURL { openURL(page) } else { NSWorkspace.shared.open(page) }
+            } label: {
+                // The words only while there is nothing else to press: they don't fit beside a
+                // commit or a push.
+                if action.isIdle {
+                    Label("Create Pull Request", systemImage: "arrow.triangle.pull")
+                } else {
+                    Image(systemName: "arrow.triangle.pull")
+                }
+            }
+            .buttonStyle(.glass)
+            .fixedSize()
+            .help("Create a pull request for this branch in the browser")
+            .accessibilityLabel("Create Pull Request")
+            .accessibilityIdentifier("changes.createPullRequest")
             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
         }
+    }
+}
+
+/// What a hook has printed last, and a way out for a commit. Pushes, pulls and fetches have theirs in the
+/// header, next to their other controls.
+private struct TransferLine: View {
+    let transfer: GitTransfer
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: transfer.output ?? transfer.title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(transfer.output ?? transfer.title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if transfer.operation == .commit {
+                Button(transfer.stopTitle, systemImage: "xmark.circle.fill", action: stop)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help(transfer.stopTitle)
+                    .accessibilityIdentifier("changes.stopCommit")
+            }
+        }
+        .padding(.horizontal, 10)
     }
 }
 
@@ -446,7 +515,7 @@ struct SyncMenu: View {
         let isEnabled = !(sync.isDetached && !sync.canFetch)
 
         HStack(spacing: 2) {
-            if let transfer = model.state.transfer {
+            if let transfer = model.state.transfer, transfer.operation != .commit {
                 Button(transfer.stopTitle, systemImage: "xmark.circle.fill", action: model.state.stopTransfer)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
@@ -457,7 +526,7 @@ struct SyncMenu: View {
             }
             menuButton(sync, isEnabled: isEnabled)
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: model.state.transfer != nil)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: model.state.transfer.map { $0.operation != .commit })
     }
 
     private func menuButton(_ sync: SyncState, isEnabled: Bool) -> some View {
@@ -753,6 +822,9 @@ private func previewCommitArea(_ title: String, _ model: ChangesModel) -> some V
                 PreviewSamples.synced(ahead: 2), activity: .push, pullRequest: PreviewSamples.pullRequest(.open, isDraft: true)
             ))
             previewCommitArea("Pushing for a while", .previewSample(PreviewSamples.synced(ahead: 2), activity: .push, progress: .fromServer(0.4)))
+            previewCommitArea("Tracks its base", .previewSample(
+                GitStatus(branch: "feat/login", staged: [], unstaged: [], upstream: "origin/main", ahead: 1, behind: 2, upstreamIsBase: true)
+            ))
             previewCommitArea("Not published", .previewSample(PreviewSamples.synced(upstream: nil)))
             previewCommitArea("Upstream deleted", .previewSample(
                 GitStatus(branch: "fix/login", staged: [], unstaged: [], goneUpstream: "origin/fix/login")
@@ -762,6 +834,35 @@ private func previewCommitArea(_ title: String, _ model: ChangesModel) -> some V
         .padding(.vertical)
     }
     .frame(width: 300, height: 760)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("Slow Hooks") {
+    VStack(alignment: .leading, spacing: 8) {
+        previewCommitArea("Committing for a while", .previewSample(
+            PreviewSamples.stagedOnly, message: "Fix the session switcher", activity: .commit, progress: .output("Running tests in ArchipelKit (214 of 1,380)")
+        ))
+        previewCommitArea("Pushing, slow hook", .previewSample(PreviewSamples.synced(ahead: 2), activity: .push, progress: .output("husky - running pre-push hook")))
+    }
+    .padding(.vertical)
+    .frame(width: 300)
+    .background(Color.inspectorBackground)
+}
+
+#Preview("No Pull Request Yet") {
+    VStack(alignment: .leading, spacing: 8) {
+        previewCommitArea("Published, no pull request", .previewSample(
+            PreviewSamples.synced(upstream: "origin/feat/login", branch: "feat/login"), lookup: PreviewSamples.noPullRequest
+        ))
+        previewCommitArea("Ahead, no pull request", .previewSample(
+            PreviewSamples.synced(ahead: 1, upstream: "origin/feat/login", branch: "feat/login"), lookup: PreviewSamples.noPullRequest
+        ))
+        previewCommitArea("Signed out of GitHub", .previewSample(
+            PreviewSamples.synced(upstream: "origin/feat/login", branch: "feat/login"), lookup: PreviewSamples.signedOut
+        ))
+    }
+    .padding(.vertical)
+    .frame(width: 300)
     .background(Color.inspectorBackground)
 }
 

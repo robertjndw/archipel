@@ -55,7 +55,7 @@ extension GitRelay {
         let survey = try await GitRelaySurvey.take(in: place, withStatus: true, withBranches: false)
         guard let branch = survey.branch else { return nil }
         let repositories = try gitHubRepositories(of: survey, on: place.machine)
-        // A branch that tracks one of another name, main for example, is not pushed there.
+        // A branch that tracks main is pushed under its own name, and so are its pull requests.
         let plan = try? survey.pushPlan(for: branch)
         let target = plan.flatMap { try? approvedAddress(of: $0.remote, forPush: true, for: survey, on: place.machine) }.flatMap(GitHubLocation.init)
         let name = plan?.destination ?? branch
@@ -108,21 +108,21 @@ struct RelayedGitHub: CodeHost {
                 // Its comments are asked for, and resolved, at the host in its link, which is this
                 // server's word. A repository that was renamed has another name there, never another host.
                 .filter { $0.request.url.scheme == "https" && $0.request.url.host()?.lowercased() == repository.host && $0.request.url.port == nil }
-            if let request = Self.request(for: branch, among: found) { return request }
+            if let chosen = Self.request(for: branch, among: found) { return await gitHub.tellingRunsApart(chosen, in: GitHubClient.anywhere) }
         }
         return nil
     }
 
     /// Picks what `gh pr view` would. Forks have branches of the same name, and those are other
     /// people's. On the default branch only an open one counts.
-    static func request(for branch: GitRelay.GitHubBranch, among found: [GitHubParser.Listed]) -> GitPullRequest? {
+    static func request(for branch: GitRelay.GitHubBranch, among found: [GitHubParser.Listed]) -> GitHubParser.Listed? {
         let own = found.filter { listed in
             listed.request.headBranch?.utf8.elementsEqual(branch.name.text.utf8) == true
                 && listed.headOwner?.caseInsensitiveCompare(branch.owner) == .orderedSame
-        }.map(\.request)
-        if let open = own.filter({ $0.state == .open }).max(by: { $0.number < $1.number }) { return open }
+        }
+        if let open = own.filter({ $0.request.state == .open }).max(by: { $0.request.number < $1.request.number }) { return open }
         guard !branch.isDefault else { return nil }
-        return own.first { $0.headCommit != nil && $0.headCommit == branch.commit } ?? own.max { $0.number < $1.number }
+        return own.first { $0.request.headCommit != nil && $0.request.headCommit == branch.commit } ?? own.max { $0.request.number < $1.request.number }
     }
 
     func failedLog(of check: CICheck, in folder: URL) async throws -> String? {

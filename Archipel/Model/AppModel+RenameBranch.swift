@@ -20,14 +20,14 @@ struct BranchNameRequest: Identifiable, Equatable {
 extension AppModel {
     /// Only before the branch is on a remote. Renaming a published branch leaves the old one
     /// behind there, and on GitHub a renamed head closes its pull request, so that stays a job for
-    /// the terminal. A gone or pending upstream does not count as published: nothing of this name
-    /// is on the remote now.
+    /// the terminal. A gone or pending upstream does not count as published, nor does the base a
+    /// branch was started from: nothing of this name is on the remote now.
     func canRenameBranch(_ id: Worktree.ID?) -> Bool {
         guard let id, isGitAvailable, let worktree = workspace.worktree(id: id), !worktree.isMain,
               worktree.branch != nil, !missingWorktrees.contains(id),
               let state = gitState(for: id), let status = state.status
         else { return false }
-        return status.branch != nil && status.upstream == nil && !state.syncState.isBusy
+        return status.branch != nil && status.publishedUpstream == nil && !state.syncState.isBusy
     }
 
     /// Whether Publish should ask for a name first: the branch still has the name the app made up,
@@ -37,7 +37,7 @@ extension AppModel {
         guard let id, let worktree = workspace.worktree(id: id), worktree.isOnPlaceholderBranch,
               let status = gitState(for: id)?.status
         else { return false }
-        return status.upstream == nil
+        return status.publishedUpstream == nil
     }
 
     /// Renames the worktree's branch with `git branch -m`, which refuses a name that is taken, so

@@ -17,6 +17,8 @@ public enum GitMetadataChange: Hashable, Sendable {
     case refs
     /// A linked worktree was added, removed or moved.
     case worktreeList
+    /// The repository's own `config`: a remote or an upstream may have changed.
+    case config
 
     /// `path` is relative to the repository's common git directory, with `/` separators.
     public init?(relativePath path: String) {
@@ -27,6 +29,8 @@ public enum GitMetadataChange: Hashable, Sendable {
             self = .head(worktree: nil)
         case "packed-refs" where parts.count == 1:
             self = .refs
+        case "config" where parts.count == 1:
+            self = .config
         case "reftable":
             self = .refs
         case "refs" where parts.count >= 3 && parts[1] == "heads":
@@ -107,7 +111,7 @@ public struct GitWatchedWorktree<ID: Hashable & Sendable>: Sendable {
     public var id: ID
     public var link: GitWorktreeLink
     public var branch: String?
-    /// As `git status` reports it (`origin/feature`); nil when unknown or not set.
+    /// Where it is published (`origin/feature`); nil when unknown or not published.
     public var upstream: String?
     /// Whether its row is on screen and therefore worth a `git status`.
     public var isOnScreen: Bool
@@ -131,12 +135,14 @@ public struct GitChangeResponse<ID: Hashable & Sendable>: Equatable, Sendable {
     /// only when the remote branch now points where the local one does, which the caller checks;
     /// otherwise someone else's commits were fetched. Each gets at least a status refresh.
     public var pushCandidates: [ID: String] = [:]
+    /// Checkouts on screen whose remotes may be others now.
+    public var remoteReads: Set<ID> = []
     public var discoversWorktrees = false
 
     public init() {}
 
     public var isEmpty: Bool {
-        branchReads.isEmpty && statusRefreshes.isEmpty && pushCandidates.isEmpty && !discoversWorktrees
+        branchReads.isEmpty && statusRefreshes.isEmpty && pushCandidates.isEmpty && remoteReads.isEmpty && !discoversWorktrees
     }
 
     public static func plan(for changes: Set<GitMetadataChange>, in worktrees: [GitWatchedWorktree<ID>]) -> GitChangeResponse {
@@ -169,11 +175,17 @@ public struct GitChangeResponse<ID: Hashable & Sendable>: Equatable, Sendable {
                 for worktree in worktrees { touch(worktree) }
             case .worktreeList:
                 response.discoversWorktrees = true
+            case .config:
+                for worktree in worktrees where worktree.isOnScreen {
+                    response.remoteReads.insert(worktree.id)
+                }
             }
         }
         let candidates = Set(response.pushCandidates.keys)
         response.statusRefreshes.subtract(candidates)
-        response.branchReads.subtract(response.statusRefreshes.union(candidates))
+        // A read of the remotes brings the status along.
+        response.statusRefreshes.subtract(response.remoteReads)
+        response.branchReads.subtract(response.statusRefreshes.union(candidates).union(response.remoteReads))
         return response
     }
 

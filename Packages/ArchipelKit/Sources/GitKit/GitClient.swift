@@ -426,6 +426,10 @@ public struct GitClient: Sendable {
             status.goneUpstream = nil
             status.pendingUpstream = missing
         }
+        if let branch = status.branch, let upstream = status.upstream, GitPushConfiguration.matters(upstream: upstream, branch: branch) {
+            let configured = try? await run(["config", "-z", "--get-regexp", GitPushConfiguration.pattern], in: folder, reach: reach)
+            status.upstreamIsBase = GitPushConfiguration(entries: (configured ?? "").split(separator: "\0")).upstreamIsOnlyTheBase(of: branch)
+        }
         return status
     }
 
@@ -434,7 +438,8 @@ public struct GitClient: Sendable {
     /// still has the one it was merged into, while the clone of an empty repository knows no
     /// branch of its remote at all until the first push.
     ///
-    /// Only asked for a branch whose upstream is missing, so the usual poll stays one git call.
+    /// Only asked for a branch whose upstream is missing, so the usual poll stays one git call. The same
+    /// goes for `GitPushConfiguration`, which only an upstream of another name needs.
     private func upstreamRemoteHasNoBranches(of branch: String?, in folder: URL, reach: GitProcess.Reach) async -> Bool {
         guard let branch, let configured = try? await run(["config", "--get", "branch.\(branch).remote"], in: folder, reach: reach) else { return false }
         let remote = configured.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -449,10 +454,36 @@ public struct GitClient: Sendable {
     ///
     /// On another machine the author, the hooks and the key that signs are that machine's. Throws
     /// `GitCommitOutcomeUnknownError` when it stopped answering in between.
-    public func commit(message: String, in folder: URL) async throws {
+    ///
+    /// On this Mac, cancelling stops git and the hook it is in, and throws `CancellationError` only when
+    /// no commit was made. What was staged stays staged.
+    public func commit(message: String, in folder: URL, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
         if folder.isRemote { return try await commitOnMachine(message: message, in: folder) }
-        let result = try await GitProcess.run(["commit", "-m", message], in: folder, readOnly: false)
+        let before = await head(of: folder)
+        let result: GitProcess.Output
+        do {
+            result = try await GitProcess.run(
+                ["commit", "-m", message], in: folder, readOnly: false, isStoppable: true, onStderr: Self.lineReader(progress)
+            )
+        } catch is CancellationError {
+            // Stopped during a post-commit hook, when the commit was already there.
+            guard let after = await head(of: folder), after != before else { throw CancellationError() }
+            return
+        }
         guard result.status == 0 else { throw GitError(commitFailure: result) }
+    }
+
+    /// Nil before the first commit.
+    private func head(of folder: URL) async -> String? {
+        try? await run(["rev-parse", "--verify", "--quiet", "HEAD"], in: folder)
+    }
+
+    private static func lineReader(_ progress: (@Sendable (GitRelayProgress) -> Void)?) -> (@Sendable (Data) -> Void)? {
+        guard let progress else { return nil }
+        let last = Mutex(GitOutputLine())
+        return { chunk in
+            if let line = last.withLock({ $0.feed(chunk) }) { progress(.output(line)) }
+        }
     }
 
     /// The URL of `origin`, or nil without one.
@@ -486,15 +517,16 @@ public struct GitClient: Sendable {
         return remotes.count == 1 ? remotes[0] : nil
     }
 
-    /// Plain `git push` when the branch tracks something, otherwise publishes it to the remote
-    /// `publishRemote` picks and sets the upstream. Nothing here can prompt: stdin is /dev/null, `GIT_TERMINAL_PROMPT=0` is set, and the
-    /// app has no controlling terminal for ssh or credential helpers to open.
+    /// Plain `git push` when the branch is published, otherwise publishes it to the remote
+    /// `publishRemote` picks and sets the upstream, in place of the base it may have tracked so far.
+    /// Nothing here can prompt: stdin is /dev/null, `GIT_TERMINAL_PROMPT=0` is set, and the app has no
+    /// controlling terminal for ssh or credential helpers to open.
     ///
     /// No BatchMode, unlike the unattended fetches: a push is something the user asked for, so an askpass
     /// helper they set up for their key may still show its window.
     ///
-    /// `expected` is what the user was shown. A folder on another machine is not pushed without. Only for
-    /// such a folder is there any `progress`, here and below.
+    /// `expected` is what the user was shown. A folder on another machine is not pushed without.
+    /// `progress` tells how far such a push is, and what the hooks print for a folder on this Mac.
     public func push(in folder: URL, expecting expected: GitPushExpectation? = nil, progress: (@Sendable (GitRelayProgress) -> Void)? = nil) async throws {
         if folder.isRemote {
             guard let expected else {
@@ -506,8 +538,8 @@ public struct GitClient: Sendable {
         guard summary.branch != nil else {
             throw GitError(message: String(localized: "HEAD is detached. Check out a branch before pushing."))
         }
-        if summary.upstream != nil {
-            try await runPush(["push"], in: folder)
+        if summary.publishedUpstream != nil {
+            try await runPush(["push"], in: folder, progress: progress)
             return
         }
         let remotes = try await run(["remote"], in: folder).split(whereSeparator: \.isNewline).map(String.init)
@@ -518,13 +550,13 @@ public struct GitClient: Sendable {
         }
         // Also for a gone upstream: a plain push is refused under `push.default=simple` when the
         // old upstream had another name, and naming the remote and HEAD works either way.
-        try await runPush(["push", "-u", remote, "HEAD"], in: folder)
+        try await runPush(["push", "-u", remote, "HEAD"], in: folder, progress: progress)
     }
 
-    private func runPush(_ arguments: [String], in folder: URL) async throws {
+    private func runPush(_ arguments: [String], in folder: URL, progress: (@Sendable (GitRelayProgress) -> Void)?) async throws {
         let result = try await GitProcess.run(
             Self.stallOptions + arguments, in: folder, readOnly: false,
-            environment: await sshEnvironment(batchMode: false, in: folder), lane: .network
+            environment: await sshEnvironment(batchMode: false, in: folder), lane: .network, onStderr: Self.lineReader(progress)
         )
         guard result.status == 0 else { throw GitError(command: "git push", output: result) }
     }
@@ -1109,6 +1141,10 @@ public struct GitClient: Sendable {
 extension GitError {
     /// git and gh explain themselves on stderr; the exit code is all that is left when they don't.
     init(command: String, output: GitProcess.Output) {
+        if let lock = output.lockedIndex {
+            self.init(lockedIndex: lock)
+            return
+        }
         let stderr = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(message: stderr.isEmpty ? String(localized: "\(command) failed with exit code \(output.status)") : stderr)
     }
@@ -1140,6 +1176,10 @@ extension GitError {
     /// A refused switch lists the conflicting files on the lines after "error:", so unlike
     /// `worktree add` we keep plain lines and only drop the hints and the trailing "Aborting".
     init(switchFailure output: GitProcess.Output) {
+        if let lock = output.lockedIndex {
+            self.init(lockedIndex: lock)
+            return
+        }
         let lines = output.stderr.split(whereSeparator: \.isNewline).compactMap { line -> String? in
             if line.hasPrefix("hint: ") || line == "hint:" || line == "Aborting" { return nil }
             for prefix in ["fatal: ", "error: "] where line.hasPrefix(prefix) {
@@ -1162,6 +1202,8 @@ enum GitProcess {
         var status: Int32
         var stdout: String
         var stderr: String
+        /// Whether a status of 1 is git's own. A commit or push also ends with it when a hook said no.
+        var failsWithoutHooks = false
     }
 
     static let gitExecutable = URL(filePath: "/usr/bin/git")
@@ -1227,8 +1269,8 @@ enum GitProcess {
     static let localReadTimeout: Duration = .seconds(120)
 
     /// `environment` is layered over the defaults below. For a folder on another machine `searchPATH`,
-    /// `lane` and `onStderr` mean nothing: those are about this Mac and the network it is on. `limits`
-    /// only mean something there.
+    /// `lane`, `isStoppable` and `onStderr` mean nothing: those are about this Mac and the network it is
+    /// on. `limits` only mean something there.
     static func run(
         _ arguments: [String],
         in folder: URL,
@@ -1239,11 +1281,15 @@ enum GitProcess {
         readTimeout: Duration = GitProcess.localReadTimeout,
         reach: Reach = .thisMac,
         limits: MachineLimits = .list,
+        isStoppable: Bool = false,
         onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
+        // Only post-merge comes after a fast-forward, and it has no say in the status.
+        let failsWithoutHooks = arguments.first == "merge"
         if folder.isRemote, reach == .anyMachine {
             guard let place = RemotePath(folder) else { throw RemoteFolderError() }
-            return try await runRemotely(arguments, in: place, readOnly: readOnly, environment: extra, timeout: readOnly ? readTimeout : nil, limits: limits)
+            let attempt = { try await runRemotely(arguments, in: place, readOnly: readOnly, environment: extra, timeout: readOnly ? readTimeout : nil, limits: limits) }
+            return readOnly ? try await attempt() : try await retryingIndexLock(failsWithoutHooks: failsWithoutHooks, attempt)
         }
         var environment = ["GIT_TERMINAL_PROMPT": "0"].merging(extra) { _, new in new }
         if readOnly {
@@ -1258,12 +1304,16 @@ enum GitProcess {
             if let path { environment["PATH"] = path }
         }
         let timeout = readOnly && lane == .local ? readTimeout : nil
-        do {
+        let finalEnvironment = environment
+        let attempt = {
             // Without core.quotepath=false, diff headers escape non-ASCII file names as octal.
-            return try await run(
-                gitExecutable, ["-c", "core.quotepath=false"] + arguments, in: folder, environment: environment, lane: lane,
-                timeout: timeout, onStderr: onStderr
+            try await run(
+                gitExecutable, ["-c", "core.quotepath=false"] + arguments, in: folder, environment: finalEnvironment, lane: lane,
+                timeout: timeout, isStoppable: isStoppable, onStderr: onStderr
             )
+        }
+        do {
+            return readOnly ? try await attempt() : try await retryingIndexLock(failsWithoutHooks: failsWithoutHooks, attempt)
         } catch is TimedOut {
             let seconds = Int(readTimeout.components.seconds)
             throw GitError(message: String(localized: "git \(arguments.first ?? "") didn't finish within \(seconds) seconds and was stopped."))
@@ -1283,7 +1333,11 @@ enum GitProcess {
     /// Cancelling the calling task stops a process that talks to the network, and the call throws
     /// `CancellationError`. Local commands run to the end regardless: they are quick, half of them
     /// write to the repository, and the views that poll them are cancelled every time the app
-    /// leaves the foreground, where a killed status or diff would only surface as an error.
+    /// leaves the foreground, where a killed status or diff would only surface as an error. With
+    /// `isStoppable` a local command is stopped as well, for one the user can wait on for a long time.
+    ///
+    /// Stopping is what Ctrl-C does in a terminal, see `Child.interrupt`. The call returns once the
+    /// hooks have ended too, which can still be putting files back when git itself is gone.
     ///
     /// A process still running `timeout` after it started is stopped, and the call throws
     /// `TimedOut`. That is what frees the slot of a local read that hangs, which cancellation
@@ -1298,6 +1352,7 @@ enum GitProcess {
         environment: [String: String],
         lane: Lane = .local,
         timeout: Duration? = nil,
+        isStoppable: Bool = false,
         onStderr: (@Sendable (Data) -> Void)? = nil
     ) async throws -> Output {
         // Here because every git and gh call comes through, whoever made the client. `Process` raises
@@ -1320,7 +1375,7 @@ enum GitProcess {
                 }
             }
         } onCancel: {
-            if lane != .local { child.cancel() }
+            if lane != .local || isStoppable { child.cancel() }
         }
     }
 
@@ -1365,6 +1420,7 @@ enum GitProcess {
         let (outputData, errorData) = collect(stdout.fileHandleForReading, stderr.fileHandleForReading, of: process, onStderr: onStderr)
         process.waitUntilExit()
         timer?.cancel()
+        child.waitForGroup()
         switch child.finished() {
         case .exited: break
         case .cancelled: throw CancellationError()
@@ -1430,8 +1486,10 @@ enum GitProcess {
         private let lock = NSLock()
         private var process: Process?
         private var cancelled = false
-        private var terminated = false
+        private var interrupted = false
         private var timedOut = false
+        /// The process group of an interrupted process, while anything in it may still run.
+        private var group: pid_t?
 
         var isCancelled: Bool { lock.withLock { cancelled } }
 
@@ -1439,29 +1497,53 @@ enum GitProcess {
             lock.withLock {
                 self.process = process
                 // The cancellation came between the check and the launch.
-                if cancelled { terminate(process) }
+                if cancelled { interrupt(process) }
             }
         }
 
         func cancel() {
             lock.withLock {
                 cancelled = true
-                if let process { terminate(process) }
+                if let process { interrupt(process) }
             }
         }
 
         func timeOut() {
             lock.withLock {
                 guard let process, process.isRunning else { return }
-                terminate(process)
+                interrupt(process)
                 timedOut = true
             }
         }
 
-        private func terminate(_ process: Process) {
-            guard process.isRunning else { return }
-            process.terminate()
-            terminated = true
+        /// How long a hook has to clean up. After that it is one that ignores the interrupt, as a shell
+        /// makes its background jobs do. Generous, because ending pre-commit too early leaves the
+        /// user's unstaged changes out of the working tree, and a busy Mac is slow to put them back.
+        private static let gracePeriod = 15
+
+        /// SIGINT and not SIGTERM: pre-commit takes unstaged changes out of the working tree while it runs,
+        /// and only puts them back when it is interrupted.
+        ///
+        /// The whole group, which `Process` gives each child: git would end alone and leave the test
+        /// suite its hook started running.
+        private func interrupt(_ process: Process) {
+            guard process.isRunning, !interrupted else { return }
+            interrupted = true
+            let pid = process.processIdentifier
+            guard getpgid(pid) == pid, killpg(pid, SIGINT) == 0 else { return process.terminate() }
+            group = pid
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(Self.gracePeriod)) { [self] in
+                lock.withLock { if let group { _ = killpg(group, SIGTERM) } }
+            }
+        }
+
+        /// Call after git has exited. Gives up on a process that SIGTERM doesn't end either.
+        func waitForGroup() {
+            let clock = SuspendingClock()
+            let deadline = clock.now + .seconds(2 * Self.gracePeriod)
+            while let group = lock.withLock({ group }), clock.now < deadline, killpg(group, 0) == 0 { usleep(20_000) }
+            // The number can go to another process once the group is empty.
+            lock.withLock { group = nil }
         }
 
         enum Ending {
@@ -1475,7 +1557,7 @@ enum GitProcess {
             lock.withLock {
                 process = nil
                 if timedOut { return .timedOut }
-                return terminated ? .cancelled : .exited
+                return interrupted ? .cancelled : .exited
             }
         }
     }

@@ -101,7 +101,7 @@ extension AppModel {
 
     private func receive(_ batch: GitMetadataWatcher.Batch, in project: Project.ID) {
         var changes = Set(batch.paths.compactMap(GitMetadataChange.init(relativePath:)))
-        if batch.mayHaveMissedChanges { changes.formUnion([.refs, .worktreeList]) }
+        if batch.mayHaveMissedChanges { changes.formUnion([.refs, .worktreeList, .config]) }
         guard !changes.isEmpty else { return }
         gitWatch.pending[project, default: []].formUnion(changes)
         guard gitWatch.flushes[project] == nil else { return }
@@ -129,13 +129,14 @@ extension AppModel {
                 id: worktree.id,
                 link: links[worktree.id] ?? .unknown,
                 branch: worktree.branch,
-                upstream: gitStates.existingState(for: worktree.id)?.status?.upstream,
+                upstream: gitStates.existingState(for: worktree.id)?.status?.publishedUpstream,
                 isOnScreen: onScreen.contains(worktree.id)
             )
         }
         let response = GitChangeResponse.plan(for: changes, in: worktrees)
         if response.discoversWorktrees { refreshWorktreeDiscovery() }
         refreshGitStatus(of: Array(response.statusRefreshes), lookingUpPullRequests: false)
+        for id in response.remoteReads { gitState(for: id)?.requestRefresh(GitRefreshRequest(readsRemotes: true)) }
         readBranches(of: response.branchReads)
         await respondToRemoteMoves(response.pushCandidates, in: project)
     }

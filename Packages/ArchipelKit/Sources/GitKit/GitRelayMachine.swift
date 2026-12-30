@@ -100,6 +100,9 @@ final class KeyedLock<Key: Hashable & Sendable>: Sendable {
         guard isGranted else { throw CancellationError() }
     }
 
+    /// All that are taken.
+    var keys: [Key] { waiters.withLock { Array($0.keys) } }
+
     /// How many are in line behind whoever has it. Nil when nobody has.
     func waiting(for key: Key) -> Int? { waiters.withLock { $0[key]?.count } }
 

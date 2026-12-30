@@ -150,6 +150,85 @@ final class GitWorktreeStateTests {
         #expect(await state.codeHost() == nil)
     }
 
+    @Test func thePollDoesNotAskForTheRemotesEveryTime() async throws {
+        let state = GitWorktreeState(root: repo)
+        await state.refresh()
+        #expect(state.remotes == [])
+        try await git("remote", "add", "origin", "https://github.com/o/r.git")
+        await state.refresh()
+        #expect(state.remotes == [])
+        // What a change to the config, which this was, asks for.
+        await state.refresh(GitRefreshRequest(readsRemotes: true))
+        #expect(state.remotes == ["origin"])
+    }
+
+    @Test func aFailedLookupKeepsThePullRequestAndSaysWhy() async throws {
+        try await git("remote", "add", "origin", "https://github.com/o/r.git")
+        let pullRequest = GitPullRequest(number: 7, url: URL(string: "https://github.com/o/r/pull/7")!, title: "Stub", state: .open, isDraft: false)
+        let host = StubCodeHost(pullRequest: pullRequest)
+        let state = GitWorktreeState(root: repo, environment: GitStateEnvironment(looksUpPullRequests: { true }, codeHost: { _ in host }))
+        func lookUp(failing problem: CodeHostProblem?) async throws {
+            host.problem.withLock { $0 = problem }
+            let before = state.pullRequestLookup?.checkedAt
+            await state.refresh(GitRefreshRequest(pullRequestAge: .zero))
+            try await waitUntil("the lookup is back", timeout: .seconds(20)) { state.pullRequestLookup?.checkedAt != before }
+        }
+        // Nothing found so far: only what the user can put right is worth a line in the Changes tab.
+        try await lookUp(failing: .failed("offline"))
+        #expect(state.missingPullRequestProblem == nil)
+        try await lookUp(failing: .signedOut)
+        #expect(state.missingPullRequestProblem == .signedOut)
+
+        try await lookUp(failing: nil)
+        #expect(state.pullRequest == pullRequest)
+        #expect(state.pullRequestProblem == nil)
+        try await lookUp(failing: .signedOut)
+        #expect(state.pullRequest == pullRequest)
+        #expect(state.pullRequestProblem == .signedOut)
+        #expect(state.missingPullRequestProblem == nil)
+
+        // A network that is gone for a moment is not worth a word, one that stays away is.
+        try await lookUp(failing: nil)
+        try await lookUp(failing: .failed("offline"))
+        #expect(state.pullRequestProblem == nil)
+        try await lookUp(failing: .failed("offline"))
+        #expect(state.pullRequestProblem == .failed("offline"))
+    }
+
+    @Test func aSignInIsNotAskedForInARepositoryElsewhere() {
+        let lookup = PullRequestLookup(branch: "feature", pullRequest: nil, checkedAt: .now, failures: 1, problem: .signedOut)
+        let status = GitStatus(branch: "feature", staged: [], unstaged: [], upstream: "origin/feature")
+        func problem(_ url: String) -> CodeHostProblem? {
+            GitWorktreeState.preview(root: repo, status: status, remoteURL: url, pullRequest: lookup).missingPullRequestProblem
+        }
+        #expect(problem("git@gitlab.com:o/r.git") == nil)
+        #expect(problem("git@git.company.com:o/r.git") == nil)
+        #expect(problem("/some/folder") == nil)
+        #expect(problem("git@github.com:o/r.git") == .signedOut)
+    }
+
+    @Test func offersAPullRequestForAPublishedBranchWithoutOne() {
+        func page(
+            _ status: GitStatus, _ url: String = "git@github.com:o/r.git", found: GitPullRequest? = nil, problem: CodeHostProblem? = nil, isLookedUp: Bool = true
+        ) -> String? {
+            let lookup = PullRequestLookup(
+                branch: status.branch ?? "", pullRequest: found, checkedAt: .now, failures: problem == nil ? 0 : 1, problem: problem
+            )
+            return GitWorktreeState.preview(root: repo, status: status, remoteURL: url, pullRequest: isLookedUp ? lookup : nil).newPullRequestURL?.absoluteString
+        }
+        let published = GitStatus(branch: "feat/x", staged: [], unstaged: [], upstream: "origin/feat/x")
+        #expect(page(published) == "https://github.com/o/r/pull/new/feat/x")
+        #expect(page(published, isLookedUp: false) == nil)
+        #expect(page(published, found: GitPullRequest(number: 1, url: repo, title: "T", state: .open, isDraft: false)) == nil)
+        #expect(page(GitStatus(branch: "feat/x", staged: [], unstaged: [])) == nil)
+        #expect(page(GitStatus(branch: "feat/x", staged: [], unstaged: [], upstream: "origin/main", upstreamIsBase: true)) == nil)
+        #expect(page(GitStatus(branch: "main", staged: [], unstaged: [], upstream: "origin/main")) == nil)
+        // An unknown host is a GitHub Enterprise once gh has found its way there.
+        #expect(page(published, "git@code.example.com:o/r.git") == "https://code.example.com/o/r/pull/new/feat/x")
+        #expect(page(published, "git@code.example.com:o/r.git", problem: .notOnHost) == nil)
+        #expect(page(published, "git@gitlab.com:o/r.git") == nil)
+    }
+
     @discardableResult
     private func git(_ arguments: String...) async throws -> String {
         let result = try await runProcess(URL(filePath: "/usr/bin/git"), ["-C", repo.path] + arguments)
@@ -161,6 +240,7 @@ final class GitWorktreeStateTests {
 private final class StubCodeHost: CodeHost {
     let pullRequest: GitPullRequest?
     let folders = Mutex<[URL]>([])
+    let problem = Mutex<CodeHostProblem?>(nil)
 
     init(pullRequest: GitPullRequest?) {
         self.pullRequest = pullRequest
@@ -170,6 +250,7 @@ private final class StubCodeHost: CodeHost {
 
     func changeRequest(in folder: URL) async throws -> GitPullRequest? {
         folders.withLock { $0.append(folder) }
+        if let problem = problem.withLock({ $0 }) { throw problem }
         return pullRequest
     }
 

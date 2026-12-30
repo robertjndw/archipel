@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct GitHubClient: CodeHost {
     private let executable: URL
@@ -35,9 +36,38 @@ public struct GitHubClient: CodeHost {
         guard result.status == 0 else {
             // gh has no dedicated exit code for this case, so the message is the only signal.
             if result.stderr.localizedCaseInsensitiveContains("no pull requests found") { return nil }
-            throw GitError(command: "gh pr view", output: result)
+            throw CodeHostProblem(result)
         }
-        return try GitHubParser.pullRequest(Data(result.stdout.utf8))
+        return await tellingRunsApart(try GitHubParser.listed(Data(result.stdout.utf8)), in: folder)
+    }
+
+    /// The events of workflow runs by their page. A run never changes what set it off, so each is asked
+    /// about once.
+    private static let runEvents = Mutex<[URL: String]>([:])
+
+    /// The pull request with every check that counts by itself.
+    ///
+    /// A workflow set off by both a push and the pull request has each job twice, and GitHub holds a
+    /// failure of either against it. The rollup gives them the same name, like it does a job and its
+    /// re-run, so only then the runs are looked at. Without an answer the later one stands for both.
+    func tellingRunsApart(_ listed: GitHubParser.Listed, in folder: URL) async -> GitPullRequest {
+        let runs = GitHubParser.ambiguousRuns(listed.reported)
+        guard !runs.isEmpty else { return listed.request }
+        var events = Self.runEvents.withLock { known in known.filter { runs.contains($0.key) } }
+        if events.count < runs.count, let commit = listed.request.headCommit, let address = GitHubParser.pullRequestAddress(listed.request.url) {
+            let result = try? await run([
+                "api", "--hostname", address.host, "repos/\(address.owner)/\(address.name)/actions/runs?head_sha=\(commit)&per_page=100",
+                "--jq", #".workflow_runs[] | "\(.html_url) \(.event)""#,
+            ], in: folder)
+            if let result, result.status == 0 {
+                events = GitHubParser.runEvents(result.stdout)
+                // Empty for a run missing from the answer, so that it isn't asked about again.
+                Self.runEvents.withLock { known in for run in runs { known[run] = events[run] ?? "" } }
+            }
+        }
+        var request = listed.request
+        request.checks = GitHubParser.deduplicated(listed.reported, events: events)
+        return request
     }
 
     /// The pull requests from a branch of this name to `repository` (`host/owner/name`), whoever's
@@ -49,7 +79,7 @@ public struct GitHubClient: CodeHost {
             "pr", "list", "--repo=\(repository)", "--head=\(branch)", "--state=all", "--limit=20",
             "--json", GitHubParser.pullRequestFields + ",headRepositoryOwner",
         ], in: Self.anywhere)
-        guard result.status == 0 else { throw GitError(command: "gh pr list", output: result) }
+        guard result.status == 0 else { throw CodeHostProblem(result) }
         return try GitHubParser.pullRequests(Data(result.stdout.utf8))
     }
 
@@ -77,15 +107,24 @@ public struct GitHubClient: CodeHost {
         guard let address = GitHubParser.pullRequestAddress(request.url) else {
             throw GitError(message: String(localized: "Not a GitHub pull request address: \(request.url.absoluteString)"))
         }
-        let result = try await run([
-            // `gh api` talks to github.com unless told otherwise, even inside a GitHub Enterprise clone.
-            "api", "graphql", "--hostname", address.host,
-            "-f", "query=\(GitHubParser.reviewThreadsQuery)",
-            // -f keeps owner and name strings even when they look like numbers; -F makes the number an Int.
-            "-f", "owner=\(address.owner)", "-f", "name=\(address.name)", "-F", "number=\(request.number)",
-        ], in: folder, lane: .network)
-        guard result.status == 0 else { throw GitError(command: "gh api graphql", output: result) }
-        return try GitHubParser.unresolvedReviewThreads(Data(result.stdout.utf8))
+        var threads: [ReviewThread] = []
+        var cursor: String?
+        // Far more than anyone leaves open. The limit is for an answer that never says it is the last.
+        for _ in 0..<20 {
+            let result = try await run([
+                // `gh api` talks to github.com unless told otherwise, even inside a GitHub Enterprise clone.
+                "api", "graphql", "--hostname", address.host,
+                "-f", "query=\(GitHubParser.reviewThreadsQuery)",
+                // -f keeps owner and name strings even when they look like numbers; -F makes the number an Int.
+                "-f", "owner=\(address.owner)", "-f", "name=\(address.name)", "-F", "number=\(request.number)",
+            ] + (cursor.map { ["-f", "after=\($0)"] } ?? []), in: folder, lane: .network)
+            guard result.status == 0 else { throw GitError(command: "gh api graphql", output: result) }
+            let page = try GitHubParser.unresolvedReviewThreads(Data(result.stdout.utf8))
+            threads += page.threads
+            guard let next = page.next, next != cursor else { break }
+            cursor = next
+        }
+        return threads
     }
 
     public func resolveReviewThread(_ thread: ReviewThread, of request: GitPullRequest, in folder: URL) async throws {
@@ -137,14 +176,24 @@ public struct GitHubClient: CodeHost {
     /// For commands about the account rather than a repository, which gh runs from any folder.
     static var anywhere: URL { FileManager.default.homeDirectoryForCurrentUser }
 
-    func run(_ arguments: [String], in folder: URL, lane: GitProcess.Lane = .lookup) async throws -> GitProcess.Output {
-        try await GitProcess.run(executable, arguments, in: folder, environment: [
-            // gh shells out to git, which also needs to be findable.
-            "PATH": searchPATH,
-            "GH_PROMPT_DISABLED": "1",
-            "NO_COLOR": "1",
-            "GIT_TERMINAL_PROMPT": "0",
-        ], lane: lane)
+    /// Lookups run unattended, a few at a time for all worktrees. One that never ends would keep its
+    /// slot, and its worktree from ever asking again.
+    static let lookupTimeout = Duration.seconds(30)
+
+    func run(
+        _ arguments: [String], in folder: URL, lane: GitProcess.Lane = .lookup, lookupTimeout: Duration = lookupTimeout
+    ) async throws -> GitProcess.Output {
+        do {
+            return try await GitProcess.run(executable, arguments, in: folder, environment: [
+                // gh shells out to git, which also needs to be findable.
+                "PATH": searchPATH,
+                "GH_PROMPT_DISABLED": "1",
+                "NO_COLOR": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+            ], lane: lane, timeout: lane == .lookup ? lookupTimeout : nil)
+        } catch is GitProcess.TimedOut {
+            throw GitError(message: String(localized: "GitHub didn't answer within \(Int(lookupTimeout.components.seconds)) seconds."))
+        }
     }
 }
 
@@ -179,7 +228,7 @@ public struct GitHubRepository: Identifiable, Equatable, Sendable {
 }
 
 enum GitHubParser {
-    static let pullRequestFields = "number,url,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup"
+    static let pullRequestFields = "number,url,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,reviewDecision,statusCheckRollup"
 
     private struct Payload: Decodable {
         var number: Int
@@ -191,10 +240,11 @@ enum GitHubParser {
         var headRefName: String?
         var baseRefName: String?
         var mergeable: String?
+        var reviewDecision: String?
         var statusCheckRollup: [RollupEntry]
 
         private enum CodingKeys: String, CodingKey {
-            case number, url, title, state, isDraft, headRefOid, headRefName, baseRefName, mergeable, statusCheckRollup
+            case number, url, title, state, isDraft, headRefOid, headRefName, baseRefName, mergeable, reviewDecision, statusCheckRollup
         }
 
         init(from decoder: any Decoder) throws {
@@ -209,6 +259,7 @@ enum GitHubParser {
             headRefName = (try? container.decodeIfPresent(String.self, forKey: .headRefName)).flatMap { $0.isEmpty ? nil : $0 }
             baseRefName = (try? container.decodeIfPresent(String.self, forKey: .baseRefName)).flatMap { $0.isEmpty ? nil : $0 }
             mergeable = (try? container.decodeIfPresent(String.self, forKey: .mergeable)) ?? nil
+            reviewDecision = (try? container.decodeIfPresent(String.self, forKey: .reviewDecision)) ?? nil
             // A rollup gh changed the shape of must not take the pull request badge down with it.
             statusCheckRollup = (try? container.decodeIfPresent([RollupEntry].self, forKey: .statusCheckRollup)) ?? []
         }
@@ -254,14 +305,16 @@ enum GitHubParser {
     }
 
     /// Decodes `gh pr view --json` with `pullRequestFields`.
-    static func pullRequest(_ json: Data) throws -> GitPullRequest {
+    static func pullRequest(_ json: Data) throws -> GitPullRequest { try listed(json).request }
+
+    static func listed(_ json: Data) throws -> Listed {
         let payload: Payload
         do {
             payload = try JSONDecoder().decode(Payload.self, from: json)
         } catch {
             throw GitError(message: String(localized: "Unexpected output from gh: \(error.localizedDescription)"))
         }
-        return try pullRequest(payload)
+        return try listed(payload)
     }
 
     /// A pull request and the owner of the repository its branch is in, who is unknown once that
@@ -269,6 +322,8 @@ enum GitHubParser {
     struct Listed {
         var request: GitPullRequest
         var headOwner: String?
+        /// The checks as GitHub listed them, before `deduplicated`.
+        var reported: [CICheck]
     }
 
     /// Decodes `gh pr list --json` with `pullRequestFields` and `headRepositoryOwner`.
@@ -291,19 +346,31 @@ enum GitHubParser {
         } catch {
             throw GitError(message: String(localized: "Unexpected output from gh: \(error.localizedDescription)"))
         }
-        return try entries.map { Listed(request: try pullRequest($0.payload), headOwner: $0.headRepositoryOwner?.login) }
+        return try entries.map { try listed($0.payload, headOwner: $0.headRepositoryOwner?.login) }
     }
 
-    private static func pullRequest(_ payload: Payload) throws -> GitPullRequest {
+    private static func listed(_ payload: Payload, headOwner: String? = nil) throws -> Listed {
         guard let state = GitPullRequest.State(rawValue: payload.state.lowercased()) else {
             throw GitError(message: String(localized: "Unknown pull request state \(payload.state)"))
         }
-        return GitPullRequest(
+        let reported = payload.statusCheckRollup.compactMap(\.check)
+        let request = GitPullRequest(
             number: payload.number, url: payload.url, title: payload.title, state: state, isDraft: payload.isDraft,
             headCommit: payload.headRefOid, headBranch: payload.headRefName, baseBranch: payload.baseRefName,
-            host: .gitHub, checks: deduplicated(payload.statusCheckRollup.compactMap(\.check)),
-            mergeability: mergeability(payload.mergeable)
+            host: .gitHub, checks: deduplicated(reported),
+            mergeability: mergeability(payload.mergeable), reviewDecision: reviewDecision(payload.reviewDecision)
         )
+        return Listed(request: request, headOwner: headOwner, reported: reported)
+    }
+
+    /// gh writes an empty string where no review is asked for.
+    static func reviewDecision(_ decision: String?) -> GitPullRequest.ReviewDecision? {
+        switch decision {
+        case "APPROVED": .approved
+        case "CHANGES_REQUESTED": .changesRequested
+        case "REVIEW_REQUIRED": .reviewRequired
+        default: nil
+        }
     }
 
     /// GitHub's `MergeableState`. Anything else, including a value added later, is not known.
@@ -321,13 +388,60 @@ enum GitHubParser {
         return date
     }
 
+    private struct CheckKey: Hashable {
+        var workflow: String?, name: String, event: String?
+
+        init(_ check: CICheck, event: String? = nil) {
+            workflow = check.workflow
+            name = check.name
+            self.event = event
+        }
+    }
+
     /// The rollup has the latest run of each check suite, but a check can still show up twice, for
     /// example when a workflow was re-run under the same name. The later entry is the newer one.
-    static func deduplicated(_ checks: [CICheck]) -> [CICheck] {
-        struct Key: Hashable { var workflow: String?, name: String }
-        var seen = Set<Key>()
-        let lastFirst = checks.reversed().filter { seen.insert(Key(workflow: $0.workflow, name: $0.name)).inserted }
-        return lastFirst.reversed()
+    ///
+    /// Unless `events`, by the page of the run, tells that they ran for different reasons.
+    static func deduplicated(_ checks: [CICheck], events: [URL: String] = [:]) -> [CICheck] {
+        func event(_ check: CICheck) -> String? {
+            check.detailsURL.flatMap(runPage(of:)).flatMap { events[$0] }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        var seen = Set<CheckKey>()
+        let kept = Array(checks.reversed().filter { seen.insert(CheckKey($0, event: event($0))).inserted }.reversed())
+        let names = Dictionary(grouping: kept) { CheckKey($0) }
+        return kept.map { check in
+            guard names[CheckKey(check)].map({ $0.count > 1 }) == true else { return check }
+            var check = check
+            check.event = event(check)
+            return check
+        }
+    }
+
+    /// The runs whose jobs the rollup lists under the same name as those of another run.
+    static func ambiguousRuns(_ checks: [CICheck]) -> Set<URL> {
+        var runs: [CheckKey: Set<URL>] = [:]
+        for check in checks {
+            if let run = check.detailsURL.flatMap(runPage(of:)) { runs[CheckKey(check), default: []].insert(run) }
+        }
+        return runs.values.filter { $0.count > 1 }.reduce(into: []) { $0.formUnion($1) }
+    }
+
+    /// `https://github.com/<owner>/<repo>/actions/runs/<run>` for the page of one of its jobs.
+    static func runPage(of url: URL) -> URL? {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let host = url.host(), parts.count >= 5, parts[2] == "actions", parts[3] == "runs", !parts[4].isEmpty,
+              parts[4].allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return URL(string: "https://\(host)/" + parts.prefix(5).joined(separator: "/"))
+    }
+
+    /// Lines of a run's page and its event.
+    static func runEvents(_ output: String) -> [URL: String] {
+        var events: [URL: String] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ")
+            if parts.count == 2, let page = URL(string: String(parts[0])).flatMap(runPage(of:)) { events[page] = String(parts[1]) }
+        }
+        return events
     }
 
     static func checkRunStatus(status: String?, conclusion: String?) -> CICheck.Status {
@@ -396,8 +510,8 @@ enum GitHubParser {
     }
 
     static let reviewThreadsQuery = """
-        query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){\
-        reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine \
+        query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){\
+        reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine \
         comments(first:20){nodes{author{login} body url createdAt}}}}}}}
         """
 
@@ -405,7 +519,14 @@ enum GitHubParser {
         struct Data: Decodable { var repository: Repository? }
         struct Repository: Decodable { var pullRequest: PullRequest? }
         struct PullRequest: Decodable { var reviewThreads: Nodes<Thread> }
-        struct Nodes<Node: Decodable>: Decodable { var nodes: [Node?]? }
+        struct Nodes<Node: Decodable>: Decodable {
+            var nodes: [Node?]?
+            var pageInfo: PageInfo?
+        }
+        struct PageInfo: Decodable {
+            var hasNextPage: Bool?
+            var endCursor: String?
+        }
         struct Thread: Decodable {
             var id: String?
             var isResolved: Bool
@@ -426,9 +547,8 @@ enum GitHubParser {
     }
 
     /// Decodes the answer to `reviewThreadsQuery`, keeping the threads still waiting on the author.
-    /// An outdated thread is left out too: the line it was about has changed since, so whether it
-    /// still applies is anyone's guess, and the agent would be chasing code that is gone.
-    static func unresolvedReviewThreads(_ json: Data) throws -> [ReviewThread] {
+    /// `next` is where the next page begins, nil on the last one.
+    static func unresolvedReviewThreads(_ json: Data) throws -> (threads: [ReviewThread], next: String?) {
         let response: ThreadsResponse
         do {
             response = try JSONDecoder().decode(ThreadsResponse.self, from: json)
@@ -439,9 +559,9 @@ enum GitHubParser {
             throw GitError(message: String(localized: "gh did not return the pull request's review threads"))
         }
         let dates = ISO8601DateFormatter()
-        return (pullRequest.reviewThreads.nodes ?? []).compactMap { $0 }.filter { !$0.isResolved && !$0.isOutdated }.map { thread in
+        let threads = (pullRequest.reviewThreads.nodes ?? []).compactMap { $0 }.filter { !$0.isResolved }.map { thread in
             ReviewThread(
-                id: thread.id ?? "", path: thread.path, line: thread.line ?? thread.originalLine,
+                id: thread.id ?? "", path: thread.path, line: thread.line ?? thread.originalLine, isOutdated: thread.isOutdated,
                 comments: (thread.comments?.nodes ?? []).compactMap { $0 }.map { comment in
                     ReviewThread.Comment(
                         // GitHub reports a deleted account as no author at all and shows it as "ghost".
@@ -451,6 +571,8 @@ enum GitHubParser {
                 }
             )
         }
+        let page = pullRequest.reviewThreads.pageInfo
+        return (threads, page?.hasNextPage == true ? page?.endCursor : nil)
     }
 
     static let resolveThreadMutation = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"

@@ -68,7 +68,10 @@ async def answer(reader, writer):
         for i in range(int(query["n"])):
             writer.write(f"data: {i}\n\n".encode())
             await writer.drain()
-            await asyncio.sleep(float(query["every"]))
+            await seen.acquire()
+    elif url.path == "/seen":
+        seen.release()
+        text("ok")
     elif url.path == "/wait":
         await asyncio.sleep(float(query["for"]))
         text("waited")
@@ -88,6 +91,10 @@ async def serve(reader, writer):
 
 
 async def main():
+    # Released by /seen for every event the visitor of /events got. Made here, as Python 3.9 (Apple's)
+    # ties it to the loop there is at the time.
+    global seen
+    seen = asyncio.Semaphore(0)
     port, sockets = int(sys.argv[1]), []
     for host in sys.argv[2:]:
         s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)

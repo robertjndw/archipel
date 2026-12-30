@@ -15,6 +15,14 @@ struct GitRemoteTests {
         #expect(GitRemote(remoteURL: remote)?.webURL?.absoluteString == page)
     }
 
+    @Test func opensAPullRequestWhereGitHubWould() {
+        func page(_ remote: String) -> String? { GitRemote(remoteURL: remote)?.newPullRequestURL(from: "feat/a#b")?.absoluteString }
+        #expect(page("git@github.com:o/r.git") == "https://github.com/o/r/pull/new/feat/a%23b")
+        #expect(page("ssh://git@ssh.github.com:443/o/r.git") == "https://github.com/o/r/pull/new/feat/a%23b")
+        #expect(page("git@github.com-work:o/r.git") == "https://github.com/o/r/pull/new/feat/a%23b")
+        #expect(page("work:o/r.git") == nil)
+    }
+
     @Test(arguments: [
         "/local/path/repo.git",
         "file:///local/path/repo.git",

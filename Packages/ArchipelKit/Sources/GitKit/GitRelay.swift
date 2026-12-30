@@ -177,7 +177,7 @@ public final class GitRelay: Sendable {
             throw GitError(message: String(localized: "The machine is now on the branch \(branch.text), so nothing was pushed. Check it and push again."))
         }
         let destination = "\(plan.remote.text)/\(plan.destination.text)"
-        guard survey.status.upstream == expected.upstream, plan.destination == branch || destination.utf8.elementsEqual((expected.upstream ?? "").utf8) else {
+        guard survey.status.publishedUpstream == expected.upstream, plan.destination == branch || destination.utf8.elementsEqual((expected.upstream ?? "").utf8) else {
             throw GitError(message: String(localized: "The machine now has \(branch.text) go to \(destination), which isn't what was shown here, so nothing was pushed. Check it and push again."))
         }
     }
@@ -214,9 +214,18 @@ public final class GitRelay: Sendable {
         }
     }
 
-    /// Forgets all projects on a machine. Its operations have to be over: without the machine they fail.
-    public func remove(machine: UUID) throws {
+    /// Forgets all projects on a machine. Waits for what still runs: without the machine it fails soon.
+    public func remove(machine: UUID) async throws {
         approved.withLock { $0 = $0.filter { $0.machine != machine } }
+        // Git may be packing in there, and a folder that is being written to can't be deleted.
+        let keys = Set(tidying.withLock { Array($0.keys) } + running.keys).filter { $0.machine == machine }
+        var held: [Key] = []
+        defer { held.forEach(running.release) }
+        // Always in the same order, or two calls could wait for each other.
+        for key in keys.sorted(by: { $0.repository < $1.repository }) {
+            try await acquire(key)
+            held.append(key)
+        }
         try Self.removeFolder(GitRelayStore.folder(root: root, machine: machine))
     }
 
@@ -699,6 +708,8 @@ public enum GitRelayProgress: Equatable, Sendable {
     /// How much there will be is not known in advance.
     case fromMachine(bytes: Int)
     case toServer(Double?)
+    /// The last line git or one of its hooks wrote. Only for a repository on this Mac.
+    case output(String)
 }
 
 public enum GitRelayError: Error, Equatable, Sendable, LocalizedError {
