@@ -9,6 +9,13 @@ struct RunBars: View, Equatable {
     let engine: RunEngine
     let hold: RunHold?
     let phase: RunPhase
+    /// Paused by the user, with a turn still finishing.
+    let isPausing: Bool
+    let recordsCommits: Bool
+    let canFixCheckpoint: Bool
+    let canRevisePlan: Bool
+    /// Why Start Run was refused, when nothing else on screen says it.
+    let planProblems: [String]
     let draftEdited: Bool
     let newerProposalAvailable: Bool
     let persistenceError: String?
@@ -23,6 +30,9 @@ struct RunBars: View, Equatable {
     /// The row whose conversation is on screen, if any.
     let shownTranscript: RunItemID?
     let select: (RunItemID) -> Void
+    /// Opens the sheet that asks what the planner should change.
+    let requestChanges: () -> Void
+    let switchBack: (String) -> Void
     let showTranscript: (RunItemID) -> Void
     /// Selects a row and follows the work again from there.
     let follow: (RunItemID) -> Void
@@ -32,7 +42,8 @@ struct RunBars: View, Equatable {
             && lhs.newerProposalAvailable == rhs.newerProposalAvailable && lhs.persistenceError == rhs.persistenceError
             && lhs.plannerIsOpen == rhs.plannerIsOpen && lhs.names == rhs.names && lhs.waitingForPermission == rhs.waitingForPermission
             && lhs.firstWaitingTitle == rhs.firstWaitingTitle && lhs.selection == rhs.selection
-            && lhs.shownTranscript == rhs.shownTranscript
+            && lhs.shownTranscript == rhs.shownTranscript && lhs.isPausing == rhs.isPausing && lhs.recordsCommits == rhs.recordsCommits
+            && lhs.canFixCheckpoint == rhs.canFixCheckpoint && lhs.canRevisePlan == rhs.canRevisePlan && lhs.planProblems == rhs.planProblems
     }
 
     /// Optional, so the previews can go without one.
@@ -69,6 +80,10 @@ struct RunBars: View, Equatable {
                 .transition(.opacity)
             }
             if phase == .awaitingPlanApproval {
+                if let problem = planProblems.first {
+                    RunActionBar(message: startRefusal(problem), systemImage: "exclamationmark.triangle", actions: [])
+                        .transition(.opacity)
+                }
                 if newerProposalAvailable {
                     RunActionBar(
                         message: String(localized: "The planner proposed a newer plan after you made changes."),
@@ -109,7 +124,17 @@ struct RunBars: View, Equatable {
         .animation(reduceMotion ? nil : Motion.disclosure, value: hold.map(HoldKind.init))
         .animation(reduceMotion ? nil : Motion.disclosure, value: newerProposalAvailable)
         .animation(reduceMotion ? nil : Motion.disclosure, value: draftEdited)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: isPausing)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: planProblems)
         .animation(reduceMotion ? nil : Motion.disclosure, value: waitingForPermission.isEmpty)
+    }
+
+    private func startRefusal(_ problem: String) -> String {
+        switch planProblems.count {
+        case 1: String(localized: "The run can't start yet. \(problem)")
+        case 2: String(localized: "The run can't start yet. \(problem) There is 1 more problem.")
+        default: String(localized: "The run can't start yet. \(problem) There are \(planProblems.count - 1) more problems.")
+        }
     }
 
     // MARK: Holds
@@ -123,6 +148,7 @@ struct RunBars: View, Equatable {
         if case .blocker(let id, _) = hold {
             return String(localized: "\(task(id)) has a question for you. Answer it in the task's chat.")
         }
+        if hold == .userPaused, isPausing { return String(localized: "The run pauses once the work under way is done.") }
         return hold.message(taskTitle: task, milestoneTitle: milestone)
     }
 
@@ -136,6 +162,7 @@ struct RunBars: View, Equatable {
         case .reviewCapReached: "exclamationmark.bubble"
         case .checkFailed: "xmark.circle"
         case .checkpointFailed, .agentUnavailable: "exclamationmark.triangle"
+        case .branchChanged: "arrow.triangle.branch"
         }
     }
 
@@ -147,11 +174,19 @@ struct RunBars: View, Equatable {
         let retry = { (id: String, prominent: Bool) in
             RunBarAction(String(localized: "Retry Task"), id: "orchestrator.action.retry", isProminent: prominent) { engine.retry(taskID: id) }
         }
-        let revise = RunBarAction(String(localized: "Ask Planner to Revise"), id: "orchestrator.action.revise") { engine.askPlannerToRevise() }
+        let requestChanges = requestChanges
+        let revise = RunBarAction(String(localized: "Ask Planner to Revise…"), id: "orchestrator.action.revise") { requestChanges() }
         switch hold {
         case .limit(.sessions), .limit(.replans):
             // Resume raises these limits for the run, so the button says what it does.
             return [resume(String(localized: "Allow More"))]
+        case .userPaused where isPausing:
+            return [
+                RunBarAction(String(localized: "Pause Now"), id: "orchestrator.action.pauseNow") { engine.pause(now: true) },
+                resume(String(localized: "Resume")),
+            ]
+        case .agentUnavailable(role: .worker, _) where canRevisePlan:
+            return [revise, resume(String(localized: "Resume"))]
         case .userPaused, .interrupted, .limit, .agentUnavailable:
             return [resume(String(localized: "Resume"))]
         case .blocker(let id, _):
@@ -165,14 +200,19 @@ struct RunBars: View, Equatable {
         case .signOff:
             return [
                 RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges(in: window) },
+                RunBarAction(String(localized: "Request Changes…"), id: "orchestrator.action.requestChanges") { requestChanges() },
                 RunBarAction(String(localized: "Continue"), id: "orchestrator.action.continue", isProminent: true) { engine.signOff() },
             ]
         case .stalled(let id):
-            return (id.isEmpty ? [] : [retry(id, false)]) + [resume(String(localized: "Keep Waiting"))]
+            let again = id.isEmpty
+                ? RunBarAction(String(localized: "Start Over"), id: "orchestrator.action.startOver") { engine.startOver() }
+                : retry(id, false)
+            return [again, resume(String(localized: "Keep Waiting"))]
         case .reviewCapReached:
             return [
                 RunBarAction(String(localized: "Show Changes"), id: "orchestrator.action.changes") { RunWorkspaceActions.showChanges(in: window) },
-                RunBarAction(String(localized: "Continue Anyway"), id: "orchestrator.action.continue", isProminent: true) { engine.resume() },
+                RunBarAction(String(localized: "Continue Anyway"), id: "orchestrator.action.continue") { engine.resume() },
+                RunBarAction(String(localized: "Fix and Review Again"), id: "orchestrator.action.fixFindings", isProminent: true) { engine.fixFindings() },
             ]
         case .checkFailed(let id):
             return [
@@ -182,7 +222,20 @@ struct RunBars: View, Equatable {
                 retry(id, true),
             ]
         case .checkpointFailed:
-            return [resume(String(localized: "Try Again"))]
+            var actions: [RunBarAction] = []
+            if recordsCommits {
+                actions.append(RunBarAction(String(localized: "Use Snapshots Instead"), id: "orchestrator.action.useSnapshots") { engine.useSnapshots() })
+            }
+            if canFixCheckpoint {
+                actions.append(RunBarAction(String(localized: "Let an Agent Fix It"), id: "orchestrator.action.fixCheckpoint") { engine.fixCheckpoint() })
+            }
+            return actions + [resume(String(localized: "Try Again"))]
+        case .branchChanged(let expected, _):
+            let switchBack = switchBack
+            return [
+                RunBarAction(String(localized: "Continue Here"), id: "orchestrator.action.continueOnBranch") { engine.continueOnBranch() },
+                RunBarAction(String(localized: "Switch Back"), id: "orchestrator.action.switchBack", isProminent: true) { switchBack(expected) },
+            ]
         case .plannerNeedsUser:
             // With the planner's chat gone (after a relaunch that could not reopen it, say) there
             // is nowhere to answer; Resume reopens it or starts a fresh planner.
@@ -197,7 +250,7 @@ struct RunBars: View, Equatable {
     /// fade the bar out and in.
     private enum HoldKind: Hashable {
         case userPaused, interrupted, blocker, signOff, stalled, limit, reviewCapReached, checkFailed
-        case checkpointFailed, agentUnavailable, plannerNeedsUser
+        case checkpointFailed, agentUnavailable, plannerNeedsUser, branchChanged
 
         init(_ hold: RunHold) {
             self = switch hold {
@@ -212,6 +265,7 @@ struct RunBars: View, Equatable {
             case .checkpointFailed: .checkpointFailed
             case .agentUnavailable: .agentUnavailable
             case .plannerNeedsUser: .plannerNeedsUser
+            case .branchChanged: .branchChanged
             }
         }
     }
@@ -375,28 +429,35 @@ private struct RunBarsGallery: View {
         .stalled(taskID: "T2"), .limit(.sessions), .reviewCapReached(milestoneID: "M1"), .checkFailed(taskID: "T2"),
         .checkpointFailed(taskID: "T2", message: "The index is locked."),
         .agentUnavailable(role: .worker, message: "Claude Code isn't installed."), .plannerNeedsUser(question: "Which database do you use in tests?"),
+        .stalled(taskID: ""), .branchChanged(expected: "offline-mode", current: "main"),
     ]
+
+    private func bars(
+        _ hold: RunHold?, phase: RunPhase = .executing, isPausing: Bool = false, planProblems: [String] = [], isEdited: Bool = false,
+        persistenceError: String? = nil, waiting: [RunItemID] = []
+    ) -> some View {
+        RunBars(
+            engine: engine, hold: hold, phase: phase, isPausing: isPausing, recordsCommits: true, canFixCheckpoint: true, canRevisePlan: true,
+            planProblems: planProblems, draftEdited: isEdited, newerProposalAvailable: isEdited, persistenceError: persistenceError,
+            plannerIsOpen: true, names: ["task:T2": "Queue writes made offline", "milestone:M1": "Local queue"],
+            waitingForPermission: waiting, firstWaitingTitle: waiting.isEmpty ? nil : "Replay the queue on reconnect",
+            selection: .planner, shownTranscript: nil, select: { _ in }, requestChanges: {}, switchBack: { _ in },
+            showTranscript: { _ in }, follow: { _ in }
+        )
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
                 ForEach(Array(Self.holds.enumerated()), id: \.offset) { _, hold in
-                    RunBars(
-                        engine: engine, hold: hold, phase: .executing, draftEdited: false, newerProposalAvailable: false,
-                        persistenceError: nil, plannerIsOpen: true, names: ["task:T2": "Queue writes made offline", "milestone:M1": "Local queue"],
-                        waitingForPermission: [], firstWaitingTitle: nil, selection: .planner, shownTranscript: nil,
-                        select: { _ in }, showTranscript: { _ in }, follow: { _ in }
-                    )
+                    bars(hold)
                 }
-                RunBars(
-                    engine: engine, hold: nil, phase: .awaitingPlanApproval, draftEdited: true, newerProposalAvailable: true,
-                    persistenceError: "The disk is full.", plannerIsOpen: true, names: [:],
-                    waitingForPermission: [.task("T4"), .planner], firstWaitingTitle: "Replay the queue on reconnect",
-                    selection: .planner, shownTranscript: nil, select: { _ in }, showTranscript: { _ in }, follow: { _ in }
-                )
+                bars(.userPaused, isPausing: true)
+                bars(nil, phase: .awaitingPlanApproval, planProblems: ["Keep the newest edit on conflict has no acceptance checks.", "Another."])
+                bars(nil, phase: .awaitingPlanApproval, isEdited: true, persistenceError: "The disk is full.", waiting: [.task("T4"), .planner])
             }
         }
-        .frame(width: 720, height: 700)
+        .frame(width: 720, height: 1000)
         .background(Color(nsColor: .textBackgroundColor))
     }
 }

@@ -56,6 +56,7 @@ extension AppModel {
         branchGenerations[id, default: 0] += 1
         state?.invalidatePendingReads()
         try await git.renameBranch(current, to: name, in: worktree.path)
+        for run in worktree.orchestratorRunIDs { orchestrator.engine(for: run)?.branchRenamed(from: current, to: name) }
         branchGenerations[id, default: 0] += 1
         state?.invalidatePendingReads()
         mutate {

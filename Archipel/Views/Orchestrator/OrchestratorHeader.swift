@@ -28,6 +28,9 @@ struct OrchestratorHeader: View, Equatable {
         /// From `OrchestratorTab.pauseAction(for:)`, so the app's menus and this one agree.
         var canPause = false
         var canResume = false
+        /// Paused with a turn still under way, which can be cut short.
+        var isPausing = false
+        var canRequestChanges = false
         var settings = RunSettings()
         var canChangeCheckpoints = true
         /// Set when the outline is hidden for want of room, so the header picks the item instead.
@@ -42,6 +45,7 @@ struct OrchestratorHeader: View, Equatable {
     let engine: RunEngine
     let summary: Summary
     let select: (RunItemID) -> Void
+    let requestChanges: () -> Void
 
     nonisolated static func == (lhs: OrchestratorHeader, rhs: OrchestratorHeader) -> Bool {
         lhs.engine === rhs.engine && lhs.summary == rhs.summary
@@ -305,6 +309,9 @@ struct OrchestratorHeader: View, Equatable {
         if summary.isPlanApproved {
             if summary.canResume {
                 menu.addItem(Self.identified(actions.item(String(localized: "Resume Run")) { engine.resume() }, "orchestrator.resume"))
+                if summary.isPausing {
+                    menu.addItem(Self.identified(actions.item(String(localized: "Pause Now")) { engine.pause(now: true) }, "orchestrator.pauseNow"))
+                }
             } else {
                 let pause = actions.item(String(localized: "Pause Run"), enabled: summary.canPause) { engine.pause(now: false) }
                 pause.toolTip = String(localized: "Pause after the task at hand finishes. Hold Option to pause now.")
@@ -317,6 +324,11 @@ struct OrchestratorHeader: View, Equatable {
                 now.isAlternate = true
                 menu.addItem(Self.identified(now, "orchestrator.pauseNow"))
             }
+            let changes = actions.item(String(localized: "Request Changes…"), enabled: summary.canRequestChanges, action: requestChanges)
+            changes.toolTip = summary.canRequestChanges
+                ? String(localized: "Tell the planner what to change in the rest of the plan.")
+                : String(localized: "Available once no task or review is under way. Pause the run to get there.")
+            menu.addItem(Self.identified(changes, "orchestrator.requestChanges"))
             menu.addItem(.separator())
         }
         menu.addItem(.sectionHeader(title: String(localized: "Autonomy")))
@@ -350,7 +362,7 @@ struct OrchestratorHeader: View, Equatable {
 
 #if DEBUG
 private func previewHeader(_ summary: OrchestratorHeader.Summary, width: CGFloat = 900) -> some View {
-    OrchestratorHeader(engine: OrchestratorStore.Entry.preview(.preview(.running)).engine, summary: summary, select: { _ in })
+    OrchestratorHeader(engine: OrchestratorStore.Entry.preview(.preview(.running)).engine, summary: summary, select: { _ in }, requestChanges: {})
         .environment(AppModel.preview())
         .frame(width: width)
         .background(Color(nsColor: .textBackgroundColor))

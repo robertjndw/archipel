@@ -42,6 +42,8 @@ public final class ChatRunRuntime: RunRuntime {
     @ObservationIgnored private var takesQuestions: Set<UUID> = []
     @ObservationIgnored private var reportedQuestions: [UUID: String] = [:]
     @ObservationIgnored private var ended: Set<UUID> = []
+    /// What each chat had cost so far when a turn of it last ended. Agents report a running total.
+    @ObservationIgnored private var costs: [UUID: Double] = [:]
 
     public init(makeChat: @escaping MakeChat, modes: AccessModes = .builtIn) {
         self.makeChat = makeChat
@@ -122,6 +124,8 @@ public final class ChatRunRuntime: RunRuntime {
             throw error
         }
         let model = await applyModel(request.model, to: chat, notes: &notes)
+        // A reopened conversation starts from what it cost before, which was counted then.
+        costs[id] = chat.transcript.usage?.cost?.amount
         return AgentSessionInfo(
             agentSessionID: chat.isAgentSessionIDConfirmed ? chat.agentSessionID : nil,
             resolvedMode: mode,
@@ -214,13 +218,15 @@ public final class ChatRunRuntime: RunRuntime {
     private func receive(_ event: ChatSession.Event, from chat: ChatSession, in id: UUID) {
         switch event {
         case .agent(.promptSubmitted):
-            if engineTurns[id] == nil { userTurns.insert(id) }
+            if engineTurns[id] == nil, userTurns.insert(id).inserted { continuation.yield(.userTurnStarted(sessionID: id)) }
         case .agent(.activity):
             continuation.yield(.activity(sessionID: id))
         case .agent(.attentionRequested):
             break
         case .agent(.turnFinished), .agent(.turnFailed), .agent(.turnInterrupted):
-            finishTurn(result(of: chat), in: id)
+            var result = result(of: chat)
+            (result.cost, result.currency) = costOfTurn(in: chat, id)
+            finishTurn(result, in: id)
         case .agent(.processExited):
             ended.insert(id)
             finishTurn(TurnResult(outcome: .processExited, text: chat.lastAgentText ?? ""), in: id)
@@ -291,6 +297,14 @@ public final class ChatRunRuntime: RunRuntime {
             continuation.yield(.userTurnFinished(sessionID: id, result: result))
             releaseIdleWaiters(of: id)
         }
+    }
+
+    private func costOfTurn(in chat: ChatSession, _ id: UUID) -> (Double?, String?) {
+        guard let cost = chat.transcript.usage?.cost else { return (nil, nil) }
+        let before = costs[id] ?? 0
+        costs[id] = cost.amount
+        // Less than before is an agent that began counting again.
+        return (cost.amount >= before ? cost.amount - before : cost.amount, cost.currency)
     }
 
     private func releaseIdleWaiters(of id: UUID) {

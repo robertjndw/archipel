@@ -95,6 +95,7 @@ struct TaskDetail: View {
         case .cancelled: String(localized: "Stopped")
         case .timedOut: String(localized: "Ran past its time limit")
         case .signInRequired: String(localized: "The agent needs you to sign in")
+        case .checkpointRejected: String(localized: "Git refused the commit")
         }
     }
 }
@@ -136,9 +137,38 @@ struct TaskInfoView: View {
                         Text(task.dependsOn.map(run.taskTitle).formatted(.list(type: .and)))
                     }
                 }
+                RunNotesList(title: String(localized: "What Happened"), notes: run.notes.filter { $0.taskID == task.id })
             }
             .padding(24)
             .frame(maxWidth: 720, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// What the run noted along the way: retries, a model that wasn't available, what the user decided.
+struct RunNotesList: View {
+    let title: String
+    let notes: [RunNote]
+
+    var body: some View {
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                RunSectionTitle(title)
+                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(note.message)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Text(note.date.formatted(date: .omitted, time: .shortened))
+                            .font(.callout)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -175,6 +205,13 @@ struct RunDetailHeader<Trailing: View>: View {
 }
 
 #if DEBUG
+#Preview("Task, Notes") {
+    let run = OrchestratorRun.preview(.finished)
+    TaskInfoView(run: run, task: run.plan.task(id: "T2")!)
+        .frame(width: 680, height: 420)
+        .background(Color(nsColor: .textBackgroundColor))
+}
+
 #Preview("Task, Handoff") {
     let run = OrchestratorRun.preview(.checkFailed)
     let entry = OrchestratorStore.Entry.preview(run)

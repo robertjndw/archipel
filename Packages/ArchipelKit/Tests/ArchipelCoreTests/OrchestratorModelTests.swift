@@ -48,6 +48,27 @@ struct OrchestratorModelTests {
         }
     }
 
+    @Test func whatNewerRunsKeepRoundTrips() throws {
+        for trigger in [ReplanTrigger.userRequested, .changesRequested("Use SQLite\nnot JSON")] {
+            #expect(try decoder().decode(ReplanTrigger.self, from: encoder().encode(trigger)) == trigger)
+        }
+        let hold = RunHold.branchChanged(expected: "feature", current: "")
+        #expect(try decoder().decode(RunHold.self, from: encoder().encode(hold)) == hold)
+        let failure = AttemptFailure.checkpointRejected("lint failed")
+        #expect(try decoder().decode(AttemptFailure.self, from: encoder().encode(failure)) == failure)
+        var run = OrchestratorRun(goal: "g", notes: [RunNote(date: orchestratorEpoch, message: "m", taskID: "T1")], createdAt: orchestratorEpoch, branch: "feature")
+        run.counters.commits = 2
+        #expect(try decoder().decode(OrchestratorRun.self, from: encoder().encode(run)) == run)
+    }
+
+    @Test func aRunFromBeforeBranchesAndNotesOfTasksStillLoads() throws {
+        let run = try decode(OrchestratorRun.self, """
+        {"id":"\(UUID())","createdAt":"2025-01-01T00:00:00Z","counters":{"replans":1},"notes":[{"date":"2025-01-01T00:00:00Z","message":"old"}]}
+        """)
+        #expect(run.branch == nil && run.counters.commits == nil)
+        #expect(run.notes.map(\.taskID) == [nil])
+    }
+
     @Test func rolesEncodeAsObjectKeyedByRoleName() throws {
         let settings = RunSettings(roles: [.planner: RoleAssignment(agent: .claude, model: "opus")])
         let object = try #require(JSONSerialization.jsonObject(with: encoder().encode(settings)) as? [String: Any])
@@ -190,7 +211,7 @@ struct OrchestratorModelTests {
         #expect(limits.sessionStartSeconds == 120)
         #expect(limits.checkpointSeconds == 120)
         #expect(try decode(RunLimits.self, "{}") == limits)
-        #expect(RunLimits.defaults(for: .economy).reviewRounds == 1)
+        #expect(RunLimits.defaults(for: .economy).reviewRounds == 2)
         #expect(RunLimits.defaults(for: .balanced).reviewRounds == 2)
         #expect(RunLimits.defaults(for: .thorough).reviewRounds == 3)
         #expect(RunSettings(effort: .thorough).limits.reviewRounds == 3)

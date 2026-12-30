@@ -66,6 +66,22 @@ struct RunSummaryView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                let dropped = run.droppedTasksThatRan
+                if !dropped.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        RunSectionTitle(String(localized: "Dropped After They Started"))
+                        ForEach(dropped) { task in
+                            Label(run.taskTitle(task.id), systemImage: "minus.circle")
+                        }
+                        Text("Some of their changes may still be in the worktree.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                RunNotesList(title: String(localized: "What Happened"), notes: run.notes)
+
                 VStack(spacing: 10) {
                     Button("Show Changes", systemImage: "plus.forwardslash.minus") { RunWorkspaceActions.showChanges(in: window) }
                         .buttonStyle(.glassProminent)
@@ -108,13 +124,16 @@ struct RunSummaryView: View {
         let tasks = run.plan.allTasks.filter { $0.status != .dropped }
         let fixes = tasks.filter { if case .fix = $0.origin { true } else { false } }.count
         let done = tasks.filter { $0.status == .done }.count
-        let duration = run.finishedAt.map { Duration.seconds($0.timeIntervalSince(run.createdAt)) }
+        let duration = run.finishedAt.map { Duration.seconds($0.timeIntervalSince(run.startedAt)) }
         return HStack(spacing: 28) {
             stat(String(localized: "\(done) of \(tasks.count)"), String(localized: "Tasks Done"))
             stat("\(fixes)", fixes == 1 ? String(localized: "Fix Task") : String(localized: "Fix Tasks"))
             stat("\(run.reviews.count)", run.reviews.count == 1 ? String(localized: "Review Round") : String(localized: "Review Rounds"))
             if let duration {
                 stat(duration.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2)), String(localized: "Duration"))
+            }
+            if let cost = run.counters.reportedCost, cost > 0 {
+                stat(cost.formatted(.currency(code: run.counters.costCurrency ?? "USD")), String(localized: "Cost"))
             }
         }
     }
@@ -160,6 +179,8 @@ struct RunSummaryView: View {
 
     private var footnote: String {
         switch run.settings.checkpointMode {
+        case .snapshots where run.counters.commits != nil:
+            String(localized: "The first tasks were committed on this branch, and the rest is uncommitted. Nothing was pushed.")
         case .snapshots: String(localized: "Nothing was committed or pushed. Review the changes and commit when you're ready.")
         case .commits: String(localized: "Each finished task was committed on this branch. Nothing was pushed.")
         }

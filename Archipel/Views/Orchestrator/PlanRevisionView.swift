@@ -13,6 +13,14 @@ struct PlanRevisionView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if case .changesRequested(let message) = note.trigger {
+                        VStack(alignment: .leading, spacing: 8) {
+                            RunSectionTitle(String(localized: "Your Request"))
+                            Text(message)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     if !note.rationale.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             RunSectionTitle(String(localized: "Why"))
@@ -41,7 +49,7 @@ struct PlanRevisionView: View {
         case .milestoneFinished(let id): String(localized: "After \(run.milestoneTitle(id))")
         case .taskFailed(let id): String(localized: "After \(run.taskTitle(id)) failed")
         case .taskBlocked(let id): String(localized: "After \(run.taskTitle(id)) couldn't go on")
-        case .userRequested: String(localized: "You asked for it")
+        case .userRequested, .changesRequested: String(localized: "You asked for it")
         }
         return trigger + " · " + note.date.formatted(date: .omitted, time: .shortened)
     }

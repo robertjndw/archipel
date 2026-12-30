@@ -259,6 +259,11 @@ struct ChatRunRuntimeTests {
 
         chat.draft = "one more thing"
         #expect(chat.send())
+        let started = try await harness.next { event in
+            if case let .userTurnStarted(session) = event { return session }
+            return nil
+        }
+        #expect(started == id)
         try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
         try agent.agentText("s-new", "Noted.")
         try agent.finishPrompt(try #require(agent.requests(ACPMethod.sessionPrompt).first).id)
@@ -269,6 +274,23 @@ struct ChatRunRuntimeTests {
         }
         #expect(finished.0 == id)
         #expect(finished.1 == TurnResult(outcome: .endTurn, text: "Noted."))
+    }
+
+    @Test func aTurnCostsWhatTheChatsTotalWentUpBy() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        var costs: [Double?] = []
+        for (turn, total) in [0.25, 0.75].enumerated() {
+            async let result = runtime.runTurn("go on", displayedAs: nil, in: id)
+            try await waitUntil("prompt \(turn + 1) arrives") { agent.requests(ACPMethod.sessionPrompt).count == turn + 1 }
+            try agent.update("s-new", #"{"sessionUpdate":"usage_update","used":1,"size":100,"cost":{"amount":\#(total),"currency":"USD"}}"#)
+            try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[turn].id)
+            let ended = await result
+            #expect(ended.currency == "USD")
+            costs.append(ended.cost)
+        }
+        #expect(costs == [0.25, 0.5])
     }
 
     @Test func aMessageTypedDuringTheEnginesTurnEndsWithIt() async throws {

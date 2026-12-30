@@ -35,8 +35,12 @@ public struct GitRunWorkspace: RunWorkspace {
         return states
     }
 
-    public func branch() async -> String? {
-        (try? await reachingMachine { try await git.checkedOutBranch(in: root) }) ?? nil
+    public func branch() async throws -> String? {
+        try await reachingMachine { try await git.checkedOutBranch(in: root) }
+    }
+
+    public func changedFiles(from: String, to: String) async -> [String]? {
+        try? await reachingMachine { try await git.changedFiles(from: from, to: to, in: root) }
     }
 
     public func checkpoint(mode: CheckpointMode, runID: UUID, index: Int, message: String) async throws -> String {

@@ -17,7 +17,10 @@ extension AppModel {
             )
         }
         for run in worktree.orchestratorRunIDs {
-            work.addRun(isActive: activity(for: run).hasWorkInFlight || orchestrator.engine(for: run)?.run.isActive == true)
+            let isAtWork = activity(for: run).hasWorkInFlight
+            // A new run nobody has sent a goal to has nothing to lose.
+            let isUnfinished = orchestrator.engine(for: run).map { $0.run.isActive && !$0.run.agentSessions.isEmpty } ?? false
+            work.addRun(isActive: isAtWork || isUnfinished, isAtWork: isAtWork)
         }
         return work
     }
@@ -42,6 +45,11 @@ extension OngoingWork {
         case 0: break
         case 1: parts.append(String(localized: "an agent that is still working"))
         default: parts.append(String(localized: "\(agents) agents that are still working"))
+        }
+        switch restingRuns {
+        case 0: break
+        case 1: parts.append(String(localized: "an Orchestrator run that isn't finished"))
+        default: parts.append(String(localized: "\(restingRuns) Orchestrator runs that aren't finished"))
         }
         parts += commands
         switch unseen {

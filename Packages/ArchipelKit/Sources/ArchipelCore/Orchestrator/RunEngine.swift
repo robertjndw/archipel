@@ -53,6 +53,9 @@ public final class RunEngine {
     /// The question each session waits on, oldest first. Like the requests above they are
     /// answered in the session's chat and never change `run.hold`.
     public private(set) var pendingQuestions: [PendingQuestion] = []
+    /// Sessions at work on something the user typed into their chat. Transient like the two above:
+    /// the run only hears of such a turn once it has ended.
+    public private(set) var userTurns: Set<UUID> = []
     /// The run file came from a newer build. Nothing is started, changed or saved.
     public let isReadOnly: Bool
     /// The last save failed. No new work starts until `retryPersistence()` succeeds.
@@ -95,6 +98,7 @@ public final class RunEngine {
     @ObservationIgnored private var checkpointToken: UUID?
     @ObservationIgnored private var checkpointTimer: Countdown?
     @ObservationIgnored private var checkpointTask: Task<Void, Never>?
+    @ObservationIgnored private var branchCheck: Task<Void, Never>?
     /// Permission requests the machine is being asked about, as `PendingPermission.id`.
     @ObservationIgnored private var asksInQuestion: Set<String> = []
     /// After `terminate()`, results still arriving from the old runtime must not touch the run file,
@@ -163,17 +167,81 @@ public final class RunEngine {
     public func editDraft(_ plan: Plan) { send(.editDraft(plan)) }
     public func revertDraft() { send(.revertDraft) }
     public func keepDraftEdits() { send(.keepDraftEdits) }
-    public func pause(now: Bool) { send(.pause(now: now)) }
-    public func resume() { send(.resume) }
-    public func stop() { send(.stop) }
-    public func signOff() { send(.signOff) }
-    public func retry(taskID: String) { send(.retry(taskID: taskID)) }
-    public func accept(taskID: String) { send(.accept(taskID: taskID)) }
-    public func addFixTask(for taskID: String) { send(.addFixTask(taskID: taskID)) }
-    public func askPlannerToRevise() { send(.askPlannerToRevise) }
+    public func pause(now: Bool) {
+        branchCheck?.cancel()
+        send(.pause(now: now))
+    }
+    public func resume() { goOn(.resume) }
+    public func stop() {
+        branchCheck?.cancel()
+        send(.stop)
+    }
+    public func signOff() { goOn(.signOff) }
+    public func retry(taskID: String) { goOn(.retry(taskID: taskID)) }
+    public func accept(taskID: String) { goOn(.accept(taskID: taskID)) }
+    public func addFixTask(for taskID: String) { goOn(.addFixTask(taskID: taskID)) }
+    public func requestChanges(_ message: String) {
+        // Before the branch is looked at, so what the user wrote is kept if the run then holds. The
+        // planner changes no files, and the revised plan waits until the branch is settled.
+        send(.requestChanges(message))
+        goOn(nil)
+    }
+    public func fixFindings() { goOn(.fixFindings) }
+    public func startOver() { goOn(.startOver) }
+    public func fixCheckpoint() { goOn(.fixCheckpoint) }
+    public func useSnapshots() { goOn(.useSnapshots) }
+    public func continueOnBranch() { send(.continueOnBranch) }
+    public func branchRenamed(from old: String, to new: String) { send(.branchRenamed(from: old, to: new)) }
     public func updateSettings(_ settings: RunSettings) { send(.settingsChanged(settings)) }
     public func rename(_ title: String?) { send(.renamed(title)) }
     public func editGoal(_ goal: String) { send(.goalEdited(goal)) }
+
+    /// Sends what the user lets the run go on with, unless the worktree has been switched to another
+    /// branch meanwhile. The run then holds and says so before an agent works on the wrong one.
+    private func goOn(_ event: RunEvent?) {
+        branchCheck?.cancel()
+        let sendEvent = { [weak self] in
+            if let self, let event { self.send(event) }
+        }
+        // A machine that is away can't be asked, and the next checkpoint looks again.
+        guard run.branch != nil, run.isActive, !isWaitingForMachine else { return sendEvent() }
+        switch run.hold {
+        // A question is answered without touching the worktree, and a quiet agent is at work already.
+        case .plannerNeedsUser, .stalled: return sendEvent()
+        default: break
+        }
+        let workspace = workspace
+        branchCheck = Task { [weak self] in
+            let (expected, current) = await Self.branches(in: workspace) { self?.run.branch }
+            guard let self, !Task.isCancelled else { return }
+            if let expected, let current, current != expected {
+                self.send(.branchChanged(current))
+            } else {
+                sendEvent()
+            }
+        }
+    }
+
+    /// The run's branch and the one checked out. When the run's is renamed while git is asked, the
+    /// answer can be from before or after that, so git is asked again.
+    private static func branches(
+        in workspace: any RunWorkspace, ofRun expected: () -> String?
+    ) async -> (expected: String?, current: String?) {
+        while true {
+            let before = expected()
+            let current = await checkedOutBranch(in: workspace)
+            if expected() == before || Task.isCancelled { return (before, current) }
+        }
+    }
+
+    /// Empty when the worktree is on no branch, nil when that can't be told.
+    private nonisolated static func checkedOutBranch(in workspace: any RunWorkspace) async -> String? {
+        do {
+            return try await workspace.branch() ?? ""
+        } catch {
+            return nil
+        }
+    }
 
     /// Call once after loading a run at app launch, before anything else.
     public func relaunched() { send(.relaunched) }
@@ -238,6 +306,8 @@ public final class RunEngine {
         asksInQuestion = []
         pendingPermissions = []
         pendingQuestions = []
+        userTurns = []
+        branchCheck?.cancel()
         dropCheckpointRequest()
     }
 
@@ -330,6 +400,7 @@ public final class RunEngine {
         turns.removeValue(forKey: id)?.cancel()
         pendingPermissions.removeAll { $0.ask.sessionID == id }
         pendingQuestions.removeAll { $0.sessionID == id }
+        userTurns.remove(id)
         asksInQuestion = asksInQuestion.filter { !$0.hasPrefix(id.uuidString) }
     }
 
@@ -379,6 +450,8 @@ public final class RunEngine {
         let workspace = workspace
         let mode = run.settings.checkpointMode
         let runID = run.id
+        // Only a commit is the user's to find later, so only there it matters what else went in.
+        let previous = mode == .commits && taskID != nil ? run.headCheckpoint : nil
         let token = UUID()
         dropCheckpointRequest()
         checkpointToken = token
@@ -389,11 +462,18 @@ public final class RunEngine {
         }
         checkpointTask = Task { [weak self] in
             let event: RunEvent
-            do {
-                let sha = try await workspace.checkpoint(mode: mode, runID: runID, index: index, message: message)
-                event = .checkpointRecorded(taskID: taskID, sha: sha)
-            } catch {
-                event = .checkpointFailed(taskID: taskID, message: error.localizedDescription)
+            let (expected, branch) = await Self.branches(in: workspace) { self?.run.branch }
+            if taskID != nil, let expected, let branch, branch != expected {
+                event = .branchChanged(branch)
+            } else {
+                do {
+                    let sha = try await workspace.checkpoint(mode: mode, runID: runID, index: index, message: message)
+                    var files: [String]?
+                    if let previous { files = await workspace.changedFiles(from: previous, to: sha) }
+                    event = .checkpointRecorded(taskID: taskID, sha: sha, branch: branch?.isEmpty == false ? branch : nil, files: files)
+                } catch {
+                    event = .checkpointFailed(taskID: taskID, message: error.localizedDescription)
+                }
             }
             guard let self, self.checkpointToken == token else { return }
             self.dropCheckpointRequest()
@@ -452,7 +532,7 @@ public final class RunEngine {
         let path = RemotePath(workspace.root)?.absolutePath ?? workspace.root.path
         switch request {
         case .planner:
-            let branch = await workspace.branch()
+            let branch = await Self.checkedOutBranch(in: workspace).flatMap { $0.isEmpty ? nil : $0 }
             return (RolePrompts.planner(goal: run.goal, worktreePath: path, branch: branch, limits: run.settings.limits), run.goal)
         case .replanner(let trigger):
             return (
@@ -572,7 +652,11 @@ public final class RunEngine {
         case .sessionEnded(let sessionID):
             forget(sessionID)
             send(.sessionEnded(sessionID))
+        case .userTurnStarted(let sessionID):
+            guard let session = run.agentSession(sessionID), session.endedAt == nil else { return }
+            userTurns.insert(sessionID)
         case .userTurnFinished(let sessionID, let result):
+            userTurns.remove(sessionID)
             userTurnFinished(sessionID, result)
         }
     }
@@ -607,7 +691,11 @@ public final class RunEngine {
 
     private func userTurnFinished(_ id: UUID, _ result: TurnResult) {
         guard let session = run.agentSession(id) else { return }
-        let reply = reply(to: result, in: id)
+        var reply = reply(to: result, in: id)
+        // Only a handoff that was tried is worth asking for again; without one they were just talking.
+        if session.role == .worker, case .malformed = reply, !StructuredReply.blocks(in: result.text).contains(where: { $0.kind == .handoff }) {
+            reply = .noBlock(result.text)
+        }
         send(.turnEnded(id, reply, byUser: true, cost: Self.cost(of: result)))
         // Only a valid handoff ends a blocked task; anything else is the user and the worker talking.
         if session.role == .worker, case .handoff(let handoff) = reply,

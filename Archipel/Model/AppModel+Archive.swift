@@ -322,15 +322,21 @@ extension AppModel {
         var unsaved: Set<URL> = []
         let archiver = WorktreeArchiver(git: git, steps: .init(
             endSessions: {
-                await self.stopRuns(in: worktree)
+                await self.suspendRuns(in: worktree)
                 // The user may have removed it, or the repository may have moved, while the runs stopped.
-                guard let current = self.workspace.worktree(id: id), current.path == path else { throw CancellationError() }
+                guard let current = self.workspace.worktree(id: id), current.path == path else {
+                    self.reviveRuns(in: id)
+                    throw CancellationError()
+                }
                 var entry: ArchivedWorktree?
                 await self.endSessions(of: current) {
                     self.changingSelection { entry = $0.archiveWorktree(id: id, mergedHead: mergedHead) }
                     if entry != nil { self.missingWorktrees.remove(id) }
                 }
-                guard entry != nil else { throw CancellationError() }
+                guard entry != nil else {
+                    self.reviveRuns(in: id)
+                    throw CancellationError()
+                }
             },
             record: { record, branch in
                 self.mutate {
@@ -637,6 +643,7 @@ extension AppModel {
         }
         try requireGit()
         try await git.deleteArchiveRef(id: id, in: repository)
+        await removeSnapshots(ofRuns: entry.worktree.orchestratorRunIDs, in: repository)
         mutate { _ = $0.deleteArchivedWorktree(id: id) }
 
         // A folder still there was left half archived and holds the branch checked out. It is the
@@ -712,6 +719,7 @@ extension AppModel {
         parts.append(single
             ? String(localized: "Uncommitted files are kept and come back when you restore the worktree.")
             : String(localized: "Uncommitted files are kept and come back when you restore the worktrees."))
+        if work.runs + work.restingRuns > 0 { parts.append(String(localized: "You can resume an unfinished run then.")) }
         return ArchiveConfirmation(
             target: .worktrees(worktrees.map(\.id)),
             title: single

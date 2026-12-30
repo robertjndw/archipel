@@ -55,8 +55,10 @@ public enum ReplanTrigger: Codable, Equatable, Hashable, Sendable {
     case taskFailed(String)
     case taskBlocked(String)
     case userRequested
+    /// The user said in their own words what should change.
+    case changesRequested(String)
 
-    private enum CodingKeys: String, CodingKey { case kind, id }
+    private enum CodingKeys: String, CodingKey { case kind, id, message }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +68,7 @@ public enum ReplanTrigger: Codable, Equatable, Hashable, Sendable {
         case "milestoneFinished": self = .milestoneFinished(id)
         case "taskFailed": self = .taskFailed(id)
         case "taskBlocked": self = .taskBlocked(id)
+        case "changesRequested": self = .changesRequested(try c.decodeIfPresent(String.self, forKey: .message) ?? "")
         // The one trigger that names nothing: the planner just reviews the whole plan.
         default: self = .userRequested
         }
@@ -85,6 +88,9 @@ public enum ReplanTrigger: Codable, Equatable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
         case .userRequested:
             try c.encode("userRequested", forKey: .kind)
+        case .changesRequested(let message):
+            try c.encode("changesRequested", forKey: .kind)
+            try c.encode(message, forKey: .message)
         }
     }
 }
@@ -104,8 +110,10 @@ public enum RunHold: Codable, Equatable, Hashable, Sendable {
     case checkpointFailed(taskID: String, message: String)
     case agentUnavailable(role: RunRole, message: String)
     case plannerNeedsUser(question: String)
+    /// The worktree is on another branch than the one the run works on. `current` is empty when it is on none.
+    case branchChanged(expected: String, current: String)
 
-    private enum CodingKeys: String, CodingKey { case kind, taskID, question, milestoneID, limit, message, role }
+    private enum CodingKeys: String, CodingKey { case kind, taskID, question, milestoneID, limit, message, role, expected, current }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -126,6 +134,7 @@ public enum RunHold: Codable, Equatable, Hashable, Sendable {
                 message: try string(.message)
             )
         case "plannerNeedsUser": self = .plannerNeedsUser(question: try string(.question))
+        case "branchChanged": self = .branchChanged(expected: try string(.expected), current: try string(.current))
         // Never nil: a hold from a newer build means something stopped the run, and dropping it
         // would let this build resume past it. The user's pause is the one hold they can lift
         // without any context.
@@ -168,6 +177,10 @@ public enum RunHold: Codable, Equatable, Hashable, Sendable {
         case .plannerNeedsUser(let question):
             try c.encode("plannerNeedsUser", forKey: .kind)
             try c.encode(question, forKey: .question)
+        case .branchChanged(let expected, let current):
+            try c.encode("branchChanged", forKey: .kind)
+            try c.encode(expected, forKey: .expected)
+            try c.encode(current, forKey: .current)
         }
     }
 }
@@ -307,19 +320,24 @@ public struct RunCounters: Codable, Equatable, Hashable, Sendable {
     public var replansSinceProgress: Int
     public var reportedCost: Double?
     public var costCurrency: String?
+    /// Tasks recorded as commits. A run can go over to snapshots after its first ones.
+    /// Nil while there is none.
+    public var commits: Int?
 
     public init(
         sessionsStarted: Int = 0,
         replans: Int = 0,
         replansSinceProgress: Int = 0,
         reportedCost: Double? = nil,
-        costCurrency: String? = nil
+        costCurrency: String? = nil,
+        commits: Int? = nil
     ) {
         self.sessionsStarted = sessionsStarted
         self.replans = replans
         self.replansSinceProgress = replansSinceProgress
         self.reportedCost = reportedCost
         self.costCurrency = costCurrency
+        self.commits = commits
     }
 
     public init(from decoder: any Decoder) throws {
@@ -329,15 +347,19 @@ public struct RunCounters: Codable, Equatable, Hashable, Sendable {
         replansSinceProgress = try c.decodeIfPresent(Int.self, forKey: .replansSinceProgress) ?? 0
         reportedCost = try c.decodeIfPresent(Double.self, forKey: .reportedCost)
         costCurrency = try c.decodeIfPresent(String.self, forKey: .costCurrency)
+        commits = try c.decodeIfPresent(Int.self, forKey: .commits)
     }
 }
 
 public struct RunNote: Codable, Equatable, Hashable, Sendable {
     public var date: Date
     public var message: String
+    /// The task the note is about, nil for one about the run.
+    public var taskID: String?
 
-    public init(date: Date = Date(), message: String) {
+    public init(date: Date = Date(), message: String, taskID: String? = nil) {
         self.date = date
         self.message = message
+        self.taskID = taskID
     }
 }

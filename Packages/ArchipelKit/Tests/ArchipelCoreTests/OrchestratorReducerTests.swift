@@ -240,7 +240,8 @@ struct OrchestratorReducerTests {
         let out = d.send(.retry(taskID: "T1"))
         #expect(out.startedTasks == ["T1"])
         #expect(d.session(of: "T1") != firstSession)
-        #expect(d.startSessions(out).prompts == [.worker(taskID: "T1")])
+        // Its edits are still in the worktree, so the new agent is told rather than sent off afresh.
+        #expect(d.startSessions(out).prompts == [.resume(taskID: "T1", sameSession: false, startCheckpoint: "base")])
         #expect(d.run.attempts(for: "T1").count == 2)
     }
 
@@ -287,7 +288,7 @@ struct OrchestratorReducerTests {
         #expect(d.run.phase == .executing)
         #expect(d.run.hold == .blocker(taskID: "T1", question: "?"))
         // The user may hand it to the planner instead.
-        let out = d.send(.askPlannerToRevise)
+        let out = d.send(.requestChanges(""))
         #expect(d.run.phase == .replanning(.taskBlocked("T1")))
         #expect(out.contains(.endSession(d.session(of: "T1"))))
         #expect(d.run.hold == nil)
@@ -307,8 +308,8 @@ struct OrchestratorReducerTests {
         #expect(d.run.hold == .checkFailed(taskID: "T1"))
     }
 
-    @Test(arguments: [AttemptFailure.processExited, .turnFailed("boom"), .maxTokens, .refusal, .timedOut])
-    func transportFailureRetriesOnceInAFreshSessionThenFails(failure: AttemptFailure) {
+    @Test(arguments: [AttemptFailure.maxTokens, .refusal, .timedOut])
+    func failedTurnRetriesOnceInAFreshSessionThenFails(failure: AttemptFailure) {
         var d = RunDriver(settings: settings(.askEverything))
         d.approve(threeTasks)
         let first = d.session(of: "T1")
@@ -342,8 +343,8 @@ struct OrchestratorReducerTests {
         #expect(out.startedTasks == ["T1"])
         #expect(out.launches[0].resumeAgentSessionID == "agent-2")
         #expect(d.startSessions(out).prompts == [.resume(taskID: "T1", sameSession: true, startCheckpoint: "base")])
-        // With one attempt allowed, a transport failure now fails it: the sign-in did not count.
-        d.send(.turnEnded(d.session(of: "T1"), .failed(.processExited)))
+        // With one attempt allowed, a failure now fails it: the sign-in did not count.
+        d.send(.turnEnded(d.session(of: "T1"), .failed(.maxTokens)))
         #expect(d.task("T1").status == .failed)
     }
 
@@ -670,11 +671,11 @@ struct OrchestratorReducerTests {
     @Test func userAsksThePlannerToReviseOnlyWithNothingRunning() {
         var d = RunDriver()
         d.approve(threeTasks)
-        #expect(d.send(.askPlannerToRevise).isEmpty)
+        #expect(d.send(.requestChanges("")).isEmpty)
         d.finish("T1")
         d.send(.pause(now: false))
         d.finish("T2")
-        let out = d.send(.askPlannerToRevise)
+        let out = d.send(.requestChanges(""))
         #expect(d.run.phase == .replanning(.userRequested))
         #expect(out.launches.map(\.role) == [.planner])
     }
@@ -852,7 +853,8 @@ struct OrchestratorReducerTests {
         var d = RunDriver(settings: settings(.askEverything) { $0.attemptsPerTask = 1 })
         d.approve(threeTasks)
         d.send(.sessionEnded(d.session(of: "T1")))
-        #expect(d.task("T1").status == .failed)
+        #expect(d.task("T1").status == .interrupted)
+        #expect(d.run.hold == .agentUnavailable(role: .worker, message: "The agent process exited."))
         #expect(d.run.attempts(for: "T1")[0].failure == .processExited)
     }
 

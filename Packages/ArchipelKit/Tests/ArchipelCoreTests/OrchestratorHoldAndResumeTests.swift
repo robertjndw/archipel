@@ -254,7 +254,7 @@ struct OrchestratorHoldAndResumeTests {
         d.approve(threeTasks)
         let blocked = d.session(of: "T1")
         d.send(.turnEnded(blocked, .handoff(Handoff(status: .blocked, blocker: "Key?"))))
-        d.send(.askPlannerToRevise)
+        d.send(.requestChanges(""))
         #expect(d.run.phase == .replanning(.taskBlocked("T1")))
         let out = d.send(.relaunched)
         #expect(out.launches.isEmpty)
@@ -283,7 +283,7 @@ struct OrchestratorHoldAndResumeTests {
         d.approve(threeTasks)
         d.send(.pause(now: true))
         d.send(.turnEnded(d.session(of: "T1"), .failed(.cancelled)))
-        d.startSessions(d.send(.askPlannerToRevise))
+        d.startSessions(d.send(.requestChanges("")))
         var revised = threeTasks
         revised.milestones[0].tasks[0].instructions = "Do T1 differently"
         let out = d.send(.turnEnded(d.plannerSession!, .plan(PlanProposal(plan: revised))))
@@ -448,9 +448,11 @@ struct OrchestratorHoldAndResumeTests {
         #expect(out.startedTasks == ["T1"])
         #expect(d.run.hold == nil)
         #expect(d.run.attempts(for: "T1").map(\.failure) == [.timedOut, nil])
-        #expect(d.run.attempts(for: "T1").last?.isContinuation == false)
+        // What the quiet agent had changed is still in the worktree, so the next one is told.
+        #expect(d.run.attempts(for: "T1").last?.isContinuation == true)
+        #expect(d.startSessions(out).prompts == [.resume(taskID: "T1", sameSession: false, startCheckpoint: "base")])
         #expect(d.task("T1").status == .running)
-        #expect(d.run.notes.last?.message == "T1 went quiet and was retried by the user.")
+        #expect(d.run.notes.last == RunNote(date: d.run.notes.last?.date ?? .now, message: "Title T1 went quiet, and you retried it.", taskID: "T1"))
     }
 
     @Test func retryIgnoresARunningTaskThatIsNotTheStalledOne() {
@@ -470,7 +472,7 @@ struct OrchestratorHoldAndResumeTests {
         #expect(d.run.settings.limits.sessionsPerRun == 2 + RunLimits().sessionsPerRun)
         #expect(d.run.hold == nil)
         #expect(!out.launches.isEmpty)
-        #expect(d.run.notes.last?.message == "The user allowed \(RunLimits().sessionsPerRun) more agent sessions.")
+        #expect(d.run.notes.last?.message == "You allowed \(RunLimits().sessionsPerRun) more agent sessions.")
     }
 
     @Test func allowingMorePlanRevisionsRaisesTheRunsOwnLimit() {

@@ -86,20 +86,26 @@ private struct RunTabContent: View {
         let engine = entry.engine
         let viewState = entry.viewState
         let run = engine.run
+        let hold = run.openHold(userTurns: engine.userTurns)
         let plannerAsks = engine.pendingQuestions.contains { $0.role == .planner }
-        let outline = RunOutline(run, plannerAsks: plannerAsks)
+        let asking = RunOutline.items(waitingFor: engine.pendingPermissions, in: run)
+        let outline = RunOutline(run, plannerAsks: plannerAsks, waiting: Set(asking), userTurns: engine.userTurns)
         let active = RunOutline.activeItem(of: run)
         let selection = OrchestratorTab.resolvedSelection(viewState.selection, in: run)
         let showsOutline = !isCompact
-        let waiting = Self.waitingItems(in: run, pending: engine.pendingPermissions)
+        let plannerIsAnswering = run.plannerSessionID.map(engine.userTurns.contains) ?? false
         // A run that is only its planner has nothing to pick between.
         let picker: OrchestratorHeader.ItemPicker? = isCompact && outline.allRows.count > 1
             ? .init(outline: outline, current: selection) : nil
         VStack(spacing: 0) {
             OrchestratorHeader(
                 engine: engine,
-                summary: Self.summary(of: run, waiting: !waiting.isEmpty || plannerAsks, awaitedMachine: model.machineAwaited(byRun: run.id), picker: picker),
-                select: select
+                summary: Self.summary(
+                    of: run, hold: hold, waiting: !asking.isEmpty || plannerAsks, plannerIsAnswering: plannerIsAnswering,
+                    awaitedMachine: model.machineAwaited(byRun: run.id), picker: picker
+                ),
+                select: select,
+                requestChanges: { viewState.asksForChanges = true }
             )
             .equatable()
             Divider()
@@ -125,18 +131,17 @@ private struct RunTabContent: View {
                     runtime: entry.runtime,
                     viewState: viewState,
                     run: run,
+                    hold: hold,
                     outline: outline,
+                    // The outline lists these over the plan while there is room for it.
+                    planProblems: showsOutline ? [] : run.planProblems,
                     selection: selection,
                     worktreeID: worktreeID,
                     worktreeRoot: worktreeRoot,
                     isFocused: isFocused,
                     waitingForPermission: {
-                        // Without the hold, the list is only the rows with a permission request.
-                        var permissionsOnly = run
-                        permissionsOnly.hold = nil
-                        let named = run.hold.map(Self.namesItem) == true ? active : nil
-                        return Self.waitingItems(in: permissionsOnly, pending: engine.pendingPermissions)
-                            .filter { $0 != selection && $0 != named }
+                        let named = hold.map(Self.namesItem) == true ? active : nil
+                        return asking.filter { $0 != selection && $0 != named }
                     }(),
                     select: select
                 )
@@ -159,6 +164,9 @@ private struct RunTabContent: View {
                 return
             }
             isCompact = compact
+        }
+        .sheet(isPresented: Bindable(viewState).asksForChanges) {
+            RequestChangesSheet(isOptional: RequestChangesSheet.isOptional(for: run.hold)) { engine.requestChanges($0) }
         }
         // While following, the selection goes where the work is.
         .onChange(of: active, initial: true) { _, active in
@@ -230,9 +238,11 @@ private struct RunTabContent: View {
         return run.hasStarted && run.hold == nil ? .drafting : .empty
     }
 
-    private static func summary(of run: OrchestratorRun, waiting: Bool, awaitedMachine: String?, picker: OrchestratorHeader.ItemPicker?) -> OrchestratorHeader.Summary {
+    private static func summary(
+        of run: OrchestratorRun, hold: RunHold?, waiting: Bool, plannerIsAnswering: Bool, awaitedMachine: String?, picker: OrchestratorHeader.ItemPicker?
+    ) -> OrchestratorHeader.Summary {
         let progress = run.progress
-        let (status, symbol, label) = headerStatus(of: run, waiting: waiting, awaitedMachine: awaitedMachine)
+        let (status, symbol, label) = headerStatus(of: run, hold: hold, waiting: waiting, plannerIsAnswering: plannerIsAnswering, awaitedMachine: awaitedMachine)
         return OrchestratorHeader.Summary(
             title: run.displayTitle,
             isActive: run.isActive,
@@ -248,19 +258,25 @@ private struct RunTabContent: View {
             autonomy: RunAutonomy.Choice(run.settings),
             canPause: OrchestratorTab.pauseAction(for: run) == .pause,
             canResume: OrchestratorTab.pauseAction(for: run) == .resume,
+            isPausing: run.isPausing,
+            canRequestChanges: run.canRevisePlan,
             settings: run.settings,
             canChangeCheckpoints: run.attempts.isEmpty,
             picker: picker
         )
     }
 
-    private static func headerStatus(of run: OrchestratorRun, waiting: Bool, awaitedMachine: String?) -> (RunItemStatus?, String?, String) {
+    private static func headerStatus(
+        of run: OrchestratorRun, hold: RunHold?, waiting: Bool, plannerIsAnswering: Bool, awaitedMachine: String?
+    ) -> (RunItemStatus?, String?, String) {
         switch run.phase {
         case .completed: return (.done, nil, String(localized: "Finished"))
         case .stopped: return (nil, "stop.circle", String(localized: "Stopped"))
         default: break
         }
-        switch run.hold {
+        switch hold {
+        case .userPaused? where waiting: return (.needsUser, nil, String(localized: "Needs you"))
+        case .userPaused? where run.isPausing: return (.working, nil, String(localized: "Pausing"))
         case .userPaused?, .interrupted?: return (.interrupted, nil, String(localized: "Paused"))
         case .some: return (.needsUser, nil, String(localized: "Needs you"))
         case nil: break
@@ -270,37 +286,15 @@ private struct RunTabContent: View {
         if let awaitedMachine { return (nil, "hourglass", String(localized: "Waiting for \(awaitedMachine)")) }
         if run.phase == .planning {
             let thinking = run.agentSessions.last { $0.role == .planner }.map(RunAttention.isWorking) ?? true
-            return thinking ? (.working, nil, String(localized: "Planning")) : (nil, "text.bubble", String(localized: "Your turn"))
+            return thinking || plannerIsAnswering ? (.working, nil, String(localized: "Planning")) : (nil, "text.bubble", String(localized: "Your turn"))
         }
         return (.working, nil, String(localized: "Working"))
-    }
-
-    /// What waits for the user, for the header's status and the bottom bars: the row a hold names,
-    /// then every row with a permission request, oldest first. A pause of the user's own is not
-    /// news to them.
-    static func waitingItems(in run: OrchestratorRun, pending: [PendingPermission]) -> [RunItemID] {
-        var items: [RunItemID] = []
-        // A pause and a relaunch are quiet everywhere else in the app: the run waits, but for
-        // nothing the user has to decide. The bar at the bottom says so and offers Resume.
-        if let hold = run.hold, hold != .userPaused, hold != .interrupted {
-            items.append(RunOutline.activeItem(of: run))
-        }
-        for permission in pending {
-            let item: RunItemID? = switch permission.role {
-            case .planner: .planner
-            case .worker: permission.taskID.map { .task($0) }
-            case .reviewer: run.reviews.last { $0.sessionID == permission.ask.sessionID }
-                .map { .review(milestoneID: $0.milestoneID, round: $0.round) }
-            }
-            if let item, !items.contains(item) { items.append(item) }
-        }
-        return items
     }
 
     static func namesItem(_ hold: RunHold) -> Bool {
         switch hold {
         case .blocker, .signOff, .stalled, .reviewCapReached, .checkFailed, .checkpointFailed, .plannerNeedsUser: true
-        case .userPaused, .interrupted, .limit, .agentUnavailable: false
+        case .userPaused, .interrupted, .limit, .agentUnavailable, .branchChanged: false
         }
     }
 }

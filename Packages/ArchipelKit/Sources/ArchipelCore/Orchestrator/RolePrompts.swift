@@ -127,14 +127,19 @@ public enum RolePrompts {
         """
     }
 
-    /// For a task whose session was cut off by the app quitting; `sameSession` says whether the agent still has its context.
+    /// For a write task an earlier attempt did not finish, however that ended; `sameSession` says whether the agent still has its context.
     public static func resume(task: PlanTask, run: OrchestratorRun, sameSession: Bool, startCheckpoint: String?) -> String {
-        var sections: [String] = [
-            """
-            \(marker(for: .worker))
-            This task was interrupted before you finished it. Some of your work may already be in the working tree.
-            """,
-        ]
+        // The attempt this prompt opens has neither yet.
+        let failure = run.attempts(for: task.id).last { $0.handoff != nil || $0.failure != nil }?.failure
+        let handoff = run.latestHandoff(for: task.id)
+        let opening = sameSession || handoff == nil
+            ? "This task was interrupted before you finished it. Some of your work may already be in the working tree."
+            : "An earlier attempt at this task did not get it done. Its changes may still be in the working tree."
+        var sections: [String] = ["\(marker(for: .worker))\n\(opening)"]
+        if !sameSession, let handoff {
+            sections.append("What the earlier attempt reported:\n" + indented(handoffText(handoff), by: "  "))
+        }
+        if !sameSession, let reason = failure.flatMap(describe) { sections.append(reason) }
         var steps = ["Inspect the working tree with `git status` and `git diff` to see what is already done."]
         if let startCheckpoint {
             steps.append("Run `git diff \(startCheckpoint)` to see everything changed since the task started.")
@@ -297,6 +302,19 @@ public enum RolePrompts {
         }.joined(separator: "\n")
     }
 
+    /// Why the earlier attempt ended, for the worker that takes over. Nil when that says nothing about the task.
+    private static func describe(_ failure: AttemptFailure) -> String? {
+        switch failure {
+        case .cancelled, .signInRequired, .processExited, .refusal: nil
+        case .turnFailed(let message): message.isEmpty ? nil : "The last attempt ended with an error: \(message)"
+        case .malformedOutput: "The last attempt's handoff could not be read."
+        case .maxTokens: "The last attempt ran out of output tokens."
+        case .timedOut: "The last attempt ran past its time limit."
+        case .checkpointRejected(let message):
+            "Git then refused to commit the work. Fix what it complains about, but do not commit yourself. It said:\n" + indented(message, by: "  ")
+        }
+    }
+
     private static func describe(_ trigger: ReplanTrigger, in plan: Plan) -> String {
         func named(_ id: String) -> String {
             plan.task(id: id).map { "\(id) (\($0.title))" } ?? id
@@ -306,6 +324,8 @@ public enum RolePrompts {
         case .taskFailed(let id): return "task \(named(id)) failed"
         case .taskBlocked(let id): return "task \(named(id)) is blocked and needs a different approach or an answer"
         case .userRequested: return "the user asked you to review the whole plan"
+        case .changesRequested(let message):
+            return "the user looked at the work so far and wants something changed. Plan it as new or reworded tasks, in a milestone that has not been reviewed. The user said:\n" + indented(message, by: "  ")
         }
     }
 

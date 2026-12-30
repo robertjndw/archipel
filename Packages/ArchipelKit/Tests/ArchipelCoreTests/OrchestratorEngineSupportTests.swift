@@ -259,6 +259,9 @@ final class FakeWorkspace: RunWorkspace, @unchecked Sendable {
     let machine = AsyncStream.makeStream(of: Bool.self)
     let placesGate = Guarded<AsyncGate?>(nil)
     let answer = Guarded<[[String]?]>([])
+    /// What the worktree is on, nil for a detached HEAD.
+    let checkedOut = Guarded<String?>("feature")
+    let changed = Guarded<[String]?>(nil)
     let asked = Guarded<[[String]]>([])
     /// Runs before each checkpoint, for checks against what was saved.
     let onCheckpoint: @Sendable (Int) -> Void
@@ -279,8 +282,10 @@ final class FakeWorkspace: RunWorkspace, @unchecked Sendable {
 
     func branch() async -> String? {
         if let gate = branchGate.current { await gate.wait() }
-        return "feature"
+        return checkedOut.current
     }
+
+    func changedFiles(from: String, to: String) async -> [String]? { changed.current }
 
     func checkpoint(mode: CheckpointMode, runID: UUID, index: Int, message: String) async throws -> String {
         onCheckpoint(index)

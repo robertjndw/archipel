@@ -77,7 +77,8 @@ public enum RunInvariants {
 
         if let pending = run.pendingCheckpoint, let taskID = pending.taskID {
             let status = run.plan.task(id: taskID)?.status
-            if status != .running && status != .interrupted {
+            // A dropped task's leftovers are recorded too, before the review that has to see them.
+            if status != .running && status != .interrupted && status != .dropped {
                 problems.append("A checkpoint is pending for \(taskID), which is \(status.map(\.rawValue) ?? "missing").")
             }
         }

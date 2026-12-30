@@ -71,8 +71,8 @@ struct GitRunWorkspaceTests {
     @Test func theBranchWaitsToo() async throws {
         presence.isUp = false
         let workspace = workspace([.failure(RemoteCommandError.timedOut), .success(.printed("refs/heads/main\n"))])
-        let branch = Task { await workspace.branch() }
+        let branch = Task { try await workspace.branch() }
         presence.isUp = true
-        #expect(await branch.value == "main")
+        #expect(try await branch.value == "main")
     }
 }

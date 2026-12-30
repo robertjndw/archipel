@@ -15,9 +15,15 @@ public enum RunEvent: Equatable, Sendable {
     case turnEnded(UUID, TurnReply, byUser: Bool = false, cost: TurnCost? = nil)
     /// The user answered a blocked task in its still-open session, and the turn ended in a valid handoff.
     case blockerAnswered(UUID, Handoff)
-    /// `taskID` is nil for the run's base checkpoint.
-    case checkpointRecorded(taskID: String?, sha: String)
+    /// `taskID` is nil for the run's base checkpoint, which also says the branch the run starts on.
+    /// `files` is what a commit changed, when that was looked up.
+    case checkpointRecorded(taskID: String?, sha: String, branch: String? = nil, files: [String]? = nil)
     case checkpointFailed(taskID: String?, message: String)
+    /// The worktree is on another branch than the run's, found before recording or going on. Empty
+    /// when it is on none.
+    case branchChanged(String)
+    /// The run's branch got another name in the app.
+    case branchRenamed(from: String, to: String)
     /// No activity and no open permission request for the stall interval while a turn ran.
     case stalled(UUID)
     /// A session reported stalled showed activity again.
@@ -47,7 +53,19 @@ public enum RunEvent: Equatable, Sendable {
     case retry(taskID: String)
     case accept(taskID: String)
     case addFixTask(taskID: String)
-    case askPlannerToRevise
+    /// Asks the planner to revise the plan, with what the user wants changed in their own words.
+    /// Empty when the task the run holds for is reason enough.
+    case requestChanges(String)
+    /// The last review round's findings become fix tasks after all, and one more round follows.
+    case fixFindings
+    /// Ends a reviewer or planner that went quiet and asks a fresh one.
+    case startOver
+    /// Sends a worker back to the task git refused to commit.
+    case fixCheckpoint
+    /// Records this checkpoint and all later ones as snapshots.
+    case useSnapshots
+    /// The branch the worktree is on now is the run's from here on.
+    case continueOnBranch
     /// Takes effect from the next session.
     case settingsChanged(RunSettings)
     case renamed(String?)
@@ -232,6 +250,9 @@ private struct RunReducer {
         case .goalEdited(let goal):
             run.goal = goal
             return
+        case .branchRenamed(let old, let new):
+            branchRenamed(from: old, to: new)
+            return
         case .relaunched:
             relaunched()
             return
@@ -257,13 +278,22 @@ private struct RunReducer {
         case .sessionEnded(let id): sessionEnded(id)
         case .turnEnded(let id, let reply, let byUser, let cost): turnEnded(id, reply, byUser: byUser, cost: cost)
         case .blockerAnswered(let id, let handoff): blockerAnswered(id, handoff)
-        case .checkpointRecorded(let taskID, let sha): checkpointRecorded(taskID, sha)
+        case .checkpointRecorded(let taskID, let sha, let branch, let files): checkpointRecorded(taskID, sha, branch: branch, files: files)
         case .checkpointFailed(let taskID, let message):
             guard let pending = run.pendingCheckpoint, pending.taskID == taskID else { return }
             run.pendingCheckpoint?.isRequested = false
             setHold(.checkpointFailed(taskID: taskID ?? "", message: message))
+        case .branchChanged(let current):
+            run.pendingCheckpoint?.isRequested = false
+            guard let expected = run.branch, current != expected else {
+                advance()
+                return
+            }
+            // Whatever it replaces comes back from state once the branch is settled.
+            run.hold = .branchChanged(expected: expected, current: current)
         case .stalled(let id):
             guard let session = run.agentSession(id), session.endedAt == nil, session.awaitingReply else { return }
+            if giveUpOnRepair(id) { return }
             // The softest hold: it never replaces another, and any other replaces it.
             if run.hold == nil { run.hold = .stalled(taskID: session.taskID ?? "") }
         case .activityResumed(let id): clearStall(for: id, advancing: true)
@@ -294,8 +324,17 @@ private struct RunReducer {
         case .retry(let taskID): retry(taskID)
         case .accept(let taskID): accept(taskID, advancing: true)
         case .addFixTask(let taskID): addFixTask(for: taskID)
-        case .askPlannerToRevise: askPlannerToRevise()
-        case .settingsChanged, .renamed, .goalEdited, .relaunched: break
+        case .requestChanges(let message): requestChanges(message)
+        case .fixFindings: fixFindings()
+        case .startOver: startOver()
+        case .fixCheckpoint: fixCheckpoint()
+        case .useSnapshots: useSnapshots()
+        case .continueOnBranch:
+            guard case .branchChanged(_, let current) = run.hold else { return }
+            run.branch = current.isEmpty ? nil : current
+            run.hold = nil
+            advance()
+        case .settingsChanged, .renamed, .goalEdited, .branchRenamed, .relaunched: break
         }
     }
 
@@ -316,7 +355,12 @@ private struct RunReducer {
                 if openSession(role: .planner) == nil, resumablePlannerID() != nil { reopenPlannerChat() }
                 return
             case .replanning:
-                if openSession(role: .planner) == nil { _ = launch(role: .planner, taskID: nil) }
+                if let planner = openSession(role: .planner).flatMap(run.agentSession) {
+                    // It asked something while the run held for something harder, which hid the question.
+                    if !RunAttention.isWorking(planner) { run.hold = .plannerNeedsUser(question: "") }
+                } else {
+                    _ = launch(role: .planner, taskID: nil)
+                }
                 return
             case .reviewing(let milestoneID):
                 if reviewCapReached(scope: milestoneID) {
@@ -372,7 +416,7 @@ private struct RunReducer {
                     automaticReplan(.taskFailed(taskID), failedTask: taskID)
                 case .deadlocked(let ids):
                     // Only a defective plan gets here; the planner is the one who can fix it.
-                    note("\(ids.joined(separator: ", ")) cannot start: a dependency will never be done.")
+                    note(String(localized: "\(ids.map(run.titleOfTask).formatted(.list(type: .and))) can't start: a dependency will never be done."))
                     automaticReplan(.taskBlocked(ids[0]), failedTask: nil)
                 case .milestoneFinished(let milestoneID):
                     finishMilestone(milestoneID)
@@ -474,11 +518,17 @@ private struct RunReducer {
 
     mutating func approve() {
         guard run.phase == .awaitingPlanApproval else { return }
-        let problems = PlanValidator.problems(in: run.plan, limits: limits)
+        var plan = run.plan
+        // Kept in the draft so that tasks could be added back. A run has nothing to do in them.
+        if !plan.isEmpty { plan.milestones.removeAll(where: \.tasks.isEmpty) }
+        let problems = PlanValidator.problems(in: plan, limits: limits) { task in
+            task.title.isEmpty ? String(localized: "A task without a name") : task.title
+        }
         guard problems.isEmpty else {
             run.planProblems = problems
             return
         }
+        run.plan = plan
         for m in run.plan.milestones.indices {
             for t in run.plan.milestones[m].tasks.indices {
                 run.plan.milestones[m].tasks[t].status = .pending
@@ -583,15 +633,20 @@ private struct RunReducer {
         }
     }
 
-    mutating func askPlannerToRevise() {
-        guard run.phase == .executing, RunScheduler.runningTaskIDs(run.plan).isEmpty,
-              run.pendingCheckpoint == nil else { return }
+    mutating func requestChanges(_ message: String) {
+        guard run.canRevisePlan else { return }
+        let changes = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let trigger: ReplanTrigger
         switch run.hold {
+        // The planner reads about a failed or blocked task in its handoff either way.
+        case _ where !changes.isEmpty: trigger = .changesRequested(changes)
         case .checkFailed(let taskID): trigger = .taskFailed(taskID)
         case .blocker(let taskID, _): trigger = .taskBlocked(taskID)
         default: trigger = .userRequested
         }
+        // Asking for changes is the answer to a sign-off. Left open, it would hold the run again
+        // before any of them was made.
+        for m in run.plan.milestones.indices { run.plan.milestones[m].awaitsSignOff = false }
         run.hold = nil
         beginReplan(trigger)
         advance()
@@ -604,9 +659,8 @@ private struct RunReducer {
         guard let (m, t) = taskIndex(taskID) else { return false }
         let task = run.plan.milestones[m].tasks[t]
         let previous = run.attempts(for: taskID).last
-        // A write task cut off mid-turn may have left part of its work in the tree; it is told so.
-        let continuation = task.kind == .write && task.status == .interrupted
-            && previous != nil && previous?.endCheckpoint == nil
+        // However the earlier attempt ended, what it changed is still in the tree; the next is told so.
+        let continuation = task.kind == .write && previous != nil && previous?.endCheckpoint == nil
         var resumeID: String?
         if continuation, let previous, previous.planRevision == run.planRevision,
            previous.failure == .cancelled || previous.failure == .signInRequired {
@@ -685,7 +739,9 @@ private struct RunReducer {
     mutating func attemptFailed(_ index: Int, _ failure: AttemptFailure) {
         let taskID = run.attempts[index].taskID
         guard let task = run.plan.task(id: taskID) else { return }
+        let neverStarted = !run.ranAgent(run.attempts[index])
         closeAttempt(index, failure)
+        let again: TaskStatus = task.kind == .write ? .interrupted : .pending
         switch failure {
         case .cancelled:
             setStatus(taskID, .interrupted)
@@ -697,11 +753,20 @@ private struct RunReducer {
             setHold(.agentUnavailable(role: .worker, message: Self.describe(failure)))
         case .malformedOutput:
             setStatus(taskID, .failed)
-        case .processExited, .turnFailed, .maxTokens, .refusal, .timedOut:
-            let counted = run.attempts(for: taskID).filter { Self.countsAsAttempt($0.failure) }.count
+        case .processExited, .turnFailed, .maxTokens, .refusal, .timedOut, .checkpointRejected:
+            // An agent that can't start, or gives out before it hands anything in, says nothing
+            // about the task: it is offline, out of its usage limit or broken. A new plan would not
+            // help, so the user hears of the agent instead.
+            let isAgentsFault = neverStarted || Self.isAgentsFault(failure)
+            let attempts = run.attempts(for: taskID)
+            let counted = (isAgentsFault ? Array(attempts.reversed().prefix { $0.handoff == nil }) : attempts)
+                .filter { Self.countsAsAttempt($0.failure) }.count
             if counted < limits.attemptsPerTask {
-                note("\(taskID) is retried in a fresh session after: \(Self.describe(failure))")
-                setStatus(taskID, task.kind == .write ? .interrupted : .pending)
+                note(String(localized: "\(run.titleOfTask(taskID)) was retried in a fresh session. \(Self.describe(failure))"), about: taskID)
+                setStatus(taskID, again)
+            } else if isAgentsFault {
+                setStatus(taskID, again)
+                setHold(.agentUnavailable(role: .worker, message: Self.describe(failure)))
             } else {
                 setStatus(taskID, .failed)
             }
@@ -719,16 +784,48 @@ private struct RunReducer {
     /// Cut-offs the user caused or must fix do not use up a task's attempts.
     static func countsAsAttempt(_ failure: AttemptFailure?) -> Bool {
         switch failure {
-        case .cancelled, .signInRequired: false
+        case .cancelled, .signInRequired, .checkpointRejected: false
         default: true
         }
     }
 
+    static func isAgentsFault(_ failure: AttemptFailure) -> Bool {
+        switch failure {
+        case .processExited, .turnFailed: true
+        default: false
+        }
+    }
+
     mutating func timedOut(_ session: UUID) {
+        if giveUpOnRepair(session) { return }
         guard let index = activeAttempt(session),
               run.attempts.lastIndex(where: { $0.taskID == run.attempts[index].taskID }) == index else { return }
         commands.append(.cancelTurn(session))
         attemptFailed(index, .timedOut)
+    }
+
+    /// A turn in a blocked task's chat. Without a handoff the user and the worker are only talking;
+    /// one that was tried and can't be read is asked for again, or the answer would be lost.
+    mutating func blockedReply(_ id: UUID, _ reply: TurnReply, byUser: Bool) {
+        switch reply {
+        case .handoff(let handoff):
+            // The engine reports the user's own turns as `blockerAnswered`.
+            if !byUser { blockerAnswered(id, handoff) }
+        case .malformed(_, let problems):
+            _ = repair(id, kind: .handoff, problems: problems)
+        case .plan, .review, .noBlock, .failed:
+            break
+        }
+    }
+
+    /// Ends a repair turn that hangs in a blocked task's chat, so that the question shows again with
+    /// what the user can do about it. False when `id` has no such turn.
+    mutating func giveUpOnRepair(_ id: UUID) -> Bool {
+        guard isBlocked(id), let i = sessionIndex(id), run.agentSessions[i].awaitingReply else { return false }
+        commands.append(.cancelTurn(id))
+        run.agentSessions[i].awaitingReply = false
+        advance()
+        return true
     }
 
     mutating func blockerAnswered(_ id: UUID, _ handoff: Handoff) {
@@ -738,7 +835,7 @@ private struct RunReducer {
               let task = run.plan.task(id: run.attempts[index].taskID),
               task.status == .blocked else { return }
         let question = run.attempts[index].handoff?.blocker ?? ""
-        note("\(task.id) was blocked (\(question)); the user answered in its session.")
+        note(String(localized: "\(run.titleOfTask(task.id)) had a question, which you answered: \(question)"), about: task.id)
         setStatus(task.id, .running)
         if case .blocker(let held, _) = run.hold, held == task.id { run.hold = nil }
         acceptHandoff(index, handoff)
@@ -768,16 +865,32 @@ private struct RunReducer {
         if run.agentSession(session)?.awaitingReply == true { commands.append(.cancelTurn(session)) }
         // Ending the session takes the stall with it.
         closeAttempt(index, .timedOut)
-        note("\(taskID) went quiet and was retried by the user.")
+        note(String(localized: "\(run.titleOfTask(taskID)) went quiet, and you retried it."), about: taskID)
         setStatus(taskID, .pending)
         if case .stalled = run.hold { run.hold = nil }
+        advance()
+    }
+
+    /// The same for a session without a task: a review round or a revision runs again.
+    mutating func startOver() {
+        guard case .stalled("") = run.hold,
+              let session = run.agentSessions.last(where: { $0.taskID == nil && $0.endedAt == nil && $0.awaitingReply })
+        else { return }
+        commands.append(.cancelTurn(session.id))
+        endSession(session.id)
+        // Reopening the conversation of a planner that never answered would ask the same quiet agent.
+        if session.role == .planner, !plannerHasReplied, let i = sessionIndex(session.id) {
+            run.agentSessions[i].agentSessionID = nil
+        }
+        note(String(localized: "The \(session.role == .planner ? String(localized: "planner") : String(localized: "reviewer")) went quiet, and you had it start over."))
+        run.hold = nil
         advance()
     }
 
     mutating func accept(_ taskID: String, advancing: Bool) {
         guard run.phase == .executing, run.pendingCheckpoint == nil,
               let task = run.plan.task(id: taskID), task.status == .failed else { return }
-        note("\(taskID) was accepted by the user despite failing.")
+        note(String(localized: "You accepted \(run.titleOfTask(taskID)) although it failed."), about: taskID)
         clearTaskHold(taskID)
         if task.kind == .write {
             setStatus(taskID, .running)
@@ -830,14 +943,58 @@ private struct RunReducer {
         pending.isRequested = true
         run.pendingCheckpoint = pending
         if let taskID = pending.taskID {
-            setStatus(taskID, .running)
+            if run.plan.task(id: taskID)?.status != .dropped { setStatus(taskID, .running) }
             commands.append(.recordCheckpoint(taskID: taskID, index: pending.index, message: pending.message))
         } else {
             commands.append(.readBaseCheckpoint)
         }
     }
 
-    mutating func checkpointRecorded(_ taskID: String?, _ sha: String) {
+    mutating func branchRenamed(from old: String, to new: String) {
+        if run.branch == old { run.branch = new }
+        guard case .branchChanged(var expected, var current) = run.hold else { return }
+        if expected == old { expected = new }
+        if current == old { current = new }
+        // Git had the new name before the run did.
+        run.hold = expected == current ? nil : .branchChanged(expected: expected, current: current)
+        advance()
+    }
+
+    mutating func fixCheckpoint() {
+        guard run.canFixCheckpoint, case .checkpointFailed(let taskID, let message) = run.hold,
+              let index = run.attempts.lastIndex(where: { $0.taskID == taskID }) else { return }
+        run.attempts[index].failure = .checkpointRejected(message)
+        run.pendingCheckpoint = nil
+        setStatus(taskID, .interrupted)
+        run.hold = nil
+        note(String(localized: "Git refused to commit \(run.titleOfTask(taskID)), and you sent an agent to fix it."), about: taskID)
+        advance()
+    }
+
+    mutating func useSnapshots() {
+        guard case .checkpointFailed = run.hold else { return }
+        run.settings.checkpointMode = .snapshots
+        note(String(localized: "You switched the run from commits to snapshots."))
+        run.hold = nil
+        advance()
+    }
+
+    /// Says which files of a task's commit its worker had not listed: with someone else at work in
+    /// the worktree, theirs go into the commit as well.
+    mutating func noteUnlisted(_ files: [String], of taskID: String) {
+        let listed = run.attempts(for: taskID).flatMap { $0.handoff?.filesTouched ?? [] }
+            .map { $0.hasPrefix("./") ? String($0.dropFirst(2)) : $0 }
+        // Agents name files from the worktree or from the root, and sometimes only the folder.
+        let unlisted = files.filter { file in
+            !listed.contains { $0 == file || $0.hasSuffix("/" + file) || file.hasSuffix("/" + $0) || file.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
+        }
+        guard !unlisted.isEmpty else { return }
+        var shown = Array(unlisted.prefix(3))
+        if unlisted.count > shown.count { shown.append(String(localized: "\(unlisted.count - shown.count) more")) }
+        note(String(localized: "The commit of \(run.titleOfTask(taskID)) also has changes its agent didn't list: \(shown.formatted(.list(type: .and)))."), about: taskID)
+    }
+
+    mutating func checkpointRecorded(_ taskID: String?, _ sha: String, branch: String?, files: [String]?) {
         guard let pending = run.pendingCheckpoint, pending.taskID == taskID else { return }
         run.pendingCheckpoint = nil
         if case .checkpointFailed = run.hold { run.hold = nil }
@@ -846,9 +1003,14 @@ private struct RunReducer {
                 run.attempts[index].endCheckpoint = sha
                 if run.attempts[index].endedAt == nil { run.attempts[index].endedAt = now }
             }
-            markDone(taskID)
+            if run.settings.checkpointMode == .commits { run.counters.commits = (run.counters.commits ?? 0) + 1 }
+            if run.plan.task(id: taskID)?.status != .dropped {
+                if let files { noteUnlisted(files, of: taskID) }
+                markDone(taskID)
+            }
         } else {
             run.baseCheckpoint = sha
+            run.branch = branch
         }
         advance()
     }
@@ -858,11 +1020,17 @@ private struct RunReducer {
     mutating func finishMilestone(_ milestoneID: String) {
         guard let m = milestoneIndex(milestoneID) else { return }
         let milestone = run.plan.milestones[m]
+        if let taskID = unrecordedLeftovers(in: milestone) {
+            requestCheckpoint(for: taskID)
+            return
+        }
         if milestone.isFinalFixes {
             run.plan.milestones[m].isReviewed = true
             return
         }
-        let changedCode = milestone.tasks.contains { $0.kind == .write && $0.status == .done }
+        let changedCode = milestone.tasks.contains { task in
+            task.kind == .write && (task.status == .done || run.attempts(for: task.id).contains { $0.endCheckpoint != nil })
+        }
         guard changedCode else {
             markReviewed(milestoneID)
             return
@@ -870,6 +1038,15 @@ private struct RunReducer {
         let base = milestone.checkpoint?.base ?? run.baseCheckpoint ?? ""
         run.plan.milestones[m].checkpoint = MilestoneCheckpoint(base: base, head: run.headCheckpoint)
         run.phase = .reviewing(milestoneID: milestoneID)
+    }
+
+    /// A dropped task whose changes no checkpoint has yet. They stay in the worktree, so a review
+    /// has to see them; one recorded after them, for a later task, covers them already.
+    func unrecordedLeftovers(in milestone: Milestone) -> String? {
+        let dropped = Set(run.droppedTasksThatRan.map(\.id)).intersection(milestone.tasks.map(\.id))
+        guard let last = run.attempts.lastIndex(where: { dropped.contains($0.taskID) && run.ranAgent($0) }) else { return nil }
+        let recorded = run.attempts.lastIndex { $0.endCheckpoint != nil } ?? -1
+        return last > recorded ? run.attempts[last].taskID : nil
     }
 
     /// Starts the scope's open round, or a new round, unless its reviewer is already at work.
@@ -897,7 +1074,23 @@ private struct RunReducer {
     /// The scope's last round found major problems and used up the rounds; the user decides.
     func reviewCapReached(scope: String?) -> Bool {
         guard let last = run.reviews.last(where: { $0.milestoneID == scope }), last.verdict != nil else { return false }
-        return last.round >= limits.reviewRounds && last.findings.contains { $0.severity >= .major }
+        return last.round >= limits.reviewRounds && !openFindings(of: last).isEmpty
+    }
+
+    /// The findings that need fixing and have no task for it yet.
+    func openFindings(of round: ReviewRound) -> [ReviewFinding] {
+        round.findings.filter { $0.severity >= .major && $0.fixTaskID == nil }
+    }
+
+    mutating func fixFindings() {
+        guard case .reviewCapReached(let scope) = run.hold,
+              let index = run.reviews.lastIndex(where: { $0.milestoneID == scope }) else { return }
+        note(scope.map { String(localized: "You asked for another fix and review of \(run.titleOfMilestone($0)).") }
+            ?? String(localized: "You asked for another fix and final review."))
+        addFixTasks(openFindings(of: run.reviews[index]), reviewIndex: index)
+        run.hold = nil
+        run.phase = .executing
+        advance()
     }
 
     mutating func reviewerReply(_ id: UUID, _ reply: TurnReply) {
@@ -1028,7 +1221,7 @@ private struct RunReducer {
         }
         guard flagged, workRemains else { return }
         if run.counters.replans >= limits.replansPerRun || run.counters.replansSinceProgress >= limits.replansWithoutProgress {
-            note("The plan was not revised after \(milestoneID) because the re-plan limit was reached.")
+            note(String(localized: "The plan wasn't revised after \(run.titleOfMilestone(milestoneID)), because the run reached its limit of plan revisions."))
             return
         }
         beginReplan(.milestoneFinished(milestoneID))
@@ -1112,7 +1305,7 @@ private struct RunReducer {
         if let agentID = info.agentSessionID { run.agentSessions[i].agentSessionID = agentID }
         run.agentSessions[i].resolvedMode = info.resolvedMode
         run.agentSessions[i].resolvedModel = info.resolvedModel
-        for message in info.notes { note(message) }
+        for message in info.notes { note(message, about: run.agentSessions[i].taskID) }
         let session = run.agentSessions[i]
         // An agent that could not reopen the conversation started a new one, which knows nothing.
         let reopened = session.resumedAgentSessionID != nil
@@ -1221,9 +1414,15 @@ private struct RunReducer {
         switch run.agentSessions[i].role {
         case .planner: plannerReply(id, reply)
         // The user steering a worker is part of its turn; only a blocked task's answer moves the run.
-        case .worker: if !byUser { workerReply(id, reply) }
+        case .worker:
+            if isBlocked(id) { blockedReply(id, reply, byUser: byUser) } else if !byUser { workerReply(id, reply) }
         case .reviewer: if !byUser { reviewerReply(id, reply) }
         }
+    }
+
+    func isBlocked(_ id: UUID) -> Bool {
+        guard run.phase == .executing, let attempt = run.attempt(inSession: id) else { return false }
+        return run.plan.task(id: attempt.taskID)?.status == .blocked
     }
 
     mutating func sessionFailed(_ id: UUID, _ failure: AttemptFailure) {
@@ -1274,7 +1473,7 @@ private struct RunReducer {
     /// 0. `userPaused` and `stalled`: they hide nothing the run needs to remember.
     /// 1. Decisions (sign-off, a failed check, a blocker, limits, review cap, planner question,
     ///    interrupted). Most are re-derived by `advance` from the run's state once the run is free.
-    /// 2. Failures of the machinery that block progress: `checkpointFailed`, `agentUnavailable`.
+    /// 2. What blocks progress from outside the plan: `checkpointFailed`, `agentUnavailable`, `branchChanged`.
     /// A hold from a result replaces one of the same or a lower rank, so a failure is never lost
     /// behind a softer hold. Whatever it replaced either comes back from state on the next advance
     /// or, for a pause, is answered by the Resume the user gives the harder hold.
@@ -1286,7 +1485,7 @@ private struct RunReducer {
         switch hold {
         case nil: -1
         case .userPaused?, .stalled?: 0
-        case .checkpointFailed?, .agentUnavailable?: 2
+        case .checkpointFailed?, .agentUnavailable?, .branchChanged?: 2
         default: 1
         }
     }
@@ -1322,8 +1521,9 @@ private struct RunReducer {
     /// so Resume leaves them in place and only reopens the chat the answer goes into.
     mutating func resume() {
         switch run.hold {
-        case nil, .userPaused?, .stalled?, .interrupted?, .checkpointFailed?, .agentUnavailable?:
-            // A checkpoint request left without an answer is asked again by the advance below.
+        case nil, .userPaused?, .stalled?, .interrupted?, .checkpointFailed?, .agentUnavailable?, .branchChanged?:
+            // The engine looked at the branch before it passed this on. A checkpoint request left
+            // without an answer is asked again by the advance below.
             run.hold = nil
         case .limit(.replansWithoutProgress)?:
             run.counters.replansSinceProgress = 0
@@ -1333,19 +1533,19 @@ private struct RunReducer {
             // default-sized allowance on top of what the run has used.
             let more = RunLimits.defaults(for: run.settings.effort).sessionsPerRun
             run.settings.limits.sessionsPerRun = max(limits.sessionsPerRun, run.counters.sessionsStarted) + more
-            note("The user allowed \(more) more agent sessions.")
+            note(String(localized: "You allowed \(more) more agent sessions."))
             run.hold = nil
         case .limit(.replans)?:
             let more = RunLimits.defaults(for: run.settings.effort).replansPerRun
             run.settings.limits.replansPerRun = max(limits.replansPerRun, run.counters.replans) + more
-            note("The user allowed \(more) more plan revisions.")
+            note(String(localized: "You allowed \(more) more plan revisions."))
             run.hold = nil
         case .limit?:
             // No limit of tasks holds a run yet; Resume only lets it try again.
             run.hold = nil
         case .reviewCapReached(let scope)?:
-            note(scope.map { "Review of \($0) accepted by the user with findings still open." }
-                ?? "Final review accepted by the user with findings still open.")
+            note(scope.map { String(localized: "You accepted \(run.titleOfMilestone($0)) with review findings still open.") }
+                ?? String(localized: "You accepted the run with findings of the final review still open."))
             run.hold = nil
             acceptReview(scope: scope)
         case .plannerNeedsUser?:
@@ -1513,8 +1713,8 @@ private struct RunReducer {
         return "\(base)\(n)"
     }
 
-    mutating func note(_ message: String) {
-        run.notes.append(RunNote(date: now, message: message))
+    mutating func note(_ message: String, about taskID: String? = nil) {
+        run.notes.append(RunNote(date: now, message: message, taskID: taskID))
     }
 
     static func excerpt(_ text: String) -> String {
@@ -1532,6 +1732,7 @@ private struct RunReducer {
         case .cancelled: String(localized: "The turn was cancelled.")
         case .timedOut: String(localized: "The task ran past its time limit.")
         case .signInRequired: String(localized: "The agent needs you to sign in.")
+        case .checkpointRejected(let message): message
         }
     }
 }

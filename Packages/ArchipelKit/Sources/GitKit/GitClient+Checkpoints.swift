@@ -120,6 +120,12 @@ extension GitClient {
         return head
     }
 
+    /// The files that differ between two checkpoints, as paths from the repository's root.
+    public func changedFiles(from: String, to: String, in folder: URL) async throws -> [String] {
+        try await run(["diff", "--name-only", "--no-renames", "-z", from, to, "--"], in: folder, reach: .anyMachine)
+            .split(separator: "\0").map(String.init)
+    }
+
     /// Why the working tree is no place to start committing into, or nil when it is clean and at
     /// rest. A run that commits its work stages everything there is, so anything already
     /// uncommitted would go into its first commit, and a commit made in the middle of a merge or

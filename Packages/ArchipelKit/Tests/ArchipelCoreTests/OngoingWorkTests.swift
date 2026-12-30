@@ -40,6 +40,15 @@ struct OngoingWorkTests {
         #expect(work.unseen == 0)
     }
 
+    @Test func aPausedRunIsNotAtWorkButStillSomethingToLose() {
+        var work = OngoingWork()
+        work.addRun(isActive: true, isAtWork: false)
+        work.addRun(isActive: false, isAtWork: false)
+        #expect(work.agents == 0)
+        #expect(work.restingRuns == 1)
+        #expect(!work.isEmpty)
+    }
+
     @Test func severalWorktreesAddUpAndNameACommandOnce() {
         var first = OngoingWork()
         first.addSession(titled: "One", activity: working, foregroundCommand: { nil }, isUnseenAtWork: { false })
