@@ -577,7 +577,7 @@ private struct SessionContent: View {
                         .untinted()
                         .controlSize(.large)
                     } else {
-                        Button("Try Again") { window.restartSession(sessionID) }
+                        Button("Try Again") { window.startAgain(sessionID) }
                             .buttonStyle(.glassProminent)
                             .controlSize(.large)
                         Button("Agent Settings…") {

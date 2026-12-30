@@ -34,7 +34,10 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - Start a worktree from a GitHub issue: Add Worktree lists the repository's open issues next to
   its branches, and finds one by title, by `#42` or by its link. Picking it creates a branch named
   after it, like `42-fix-login-crash`, and starts your default agent with the issue as its first
-  message. Issues come from `gh`, and the Pull Requests setting turns them off too.
+  message. Issues come from `gh`. To turn them off, use Pull requests and issues from GitHub in
+  Settings > Features.
+- New Worktree and Add Worktree in a folder without a git repository offer to create one. Commit
+  your files in Changes afterwards, since a worktree starts from a commit.
 - Switch the branch a worktree has checked out with <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd>,
   from its context menu or by clicking the branch name in the Changes panel. Pick a
   local or remote branch, or type a name to create one. Uncommitted changes come
@@ -128,7 +131,7 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   prints and can be stopped.
 - A branch that is published and has no pull request yet gets a Create Pull Request button, which
   opens GitHub's page for it.
-- With `gh` installed, the sidebar shows each branch's pull request and whether its checks
+- With `gh` installed and signed in, the sidebar shows each branch's pull request and whether its checks
   pass. Click it or press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>3</kbd> to see the checks and review
   comments. You can send failing logs and comments to an agent, resolve comments, and archive
   the worktree after the merge.

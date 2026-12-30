@@ -5,6 +5,7 @@ import ArchipelCore
 import ChatUI
 import EditorUI
 import RemoteFolderKit
+import Synchronization
 import TerminalKit
 
 /// Where chat agents come from: the registry index and the adapters installed from it. One of each
@@ -78,21 +79,29 @@ extension AppModel {
                 return
             }
             guard let launcher = chatLauncher(for: adapter, inPATH: path, exported: exported, forSession: true) else { return }
-            var configuration = chatOpener.configuration(
-                for: .conversation(
-                    folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)),
-                    resuming: session.agentSessionID,
-                    mcpServers: { [weak self] in await self?.mcpServers.wireServers() ?? [] }
-                ),
-                launcher: launcher
+            let purpose = ChatOpener.Purpose.conversation(
+                folder: ChatHistory.agentFolder(worktree.path.path(percentEncoded: false)),
+                resuming: session.agentSessionID,
+                mcpServers: { [weak self] in await self?.mcpServers.wireServers() ?? [] }
             )
+            var configuration = chatOpener.configuration(for: purpose, launcher: launcher)
             // Installed whatever the boundary is now: it is read at every resolve, a retry's and a
             // terminal sign-in's included, so a chat whose worktree is bounded while it is open
             // cannot come back unbounded. With full access the launch passes through untouched.
             let resolve = configuration.resolveLaunch
+            let isRetry = Mutex(false)
             configuration.resolveLaunch = { [weak self] progress in
-                let launch = try await resolve(progress)
                 guard let self else { throw CancellationError() }
+                var (resolve, exported) = (resolve, exported)
+                // What was missing may have been installed since, into a folder only a new shell knows.
+                if isRetry.withLock({ let was = $0; $0 = true; return was }) {
+                    await self.refreshLoginEnvironment(force: true)
+                    if let launcher = await self.chatLauncher(for: adapter, forSession: true) {
+                        resolve = await self.chatOpener.configuration(for: purpose, launcher: launcher).resolveLaunch
+                        exported = await LoginEnvironment.exported.value ?? [:]
+                    }
+                }
+                let launch = try await resolve(progress)
                 return try await self.boundedChatLaunch(launch, for: .session(id), in: worktree, adapter: adapter, support: support, exported: exported)
             }
             let chat = ChatSession(configuration: configuration)

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Whether the tools behind `/usr/bin/git` are there.
 enum DeveloperTools {
@@ -27,5 +27,17 @@ enum DeveloperTools {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         // The selected folder can be gone, for example after Xcode was moved to the Trash.
         return !path.isEmpty && FileManager.default.fileExists(atPath: path)
+    }
+
+    /// Brings up the system's own dialog for installing the Command Line Tools, which does the rest.
+    /// Returns at once; the app looks for git again whenever it comes back to the front.
+    static func install() {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/xcode-select")
+        process.arguments = ["--install"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { NSSound.beep() }
     }
 }

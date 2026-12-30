@@ -166,8 +166,10 @@ extension AppModel {
         }
     }
 
-    func dismissSuggestedWorktree(_ entry: GitWorktreeEntry, in project: Project.ID) {
-        mutate { $0.dismissWorktree(path: entry.path, in: project) }
+    func dismissSuggestedWorktrees(_ entries: [GitWorktreeEntry], in project: Project.ID) {
+        mutate { workspace in
+            for entry in entries { workspace.dismissWorktree(path: entry.path, in: project) }
+        }
     }
 
     func restoreDismissedWorktrees(in project: Project.ID) {

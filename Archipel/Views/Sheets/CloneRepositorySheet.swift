@@ -89,6 +89,10 @@ struct CloneRepositorySheet: View {
             model.refreshGitHubRepositories()
             model.refreshProjectRemotes()
         }
+        // The user may have just signed in or installed gh in a terminal.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if asksGit, model.gitHubAccess != .signedIn { model.refreshGitHubRepositories() }
+        }
         // The name follows the source until the user edits it, and starts over when the source
         // changes. Keyed by repository rather than URL: gh's protocol arriving late changes the URL.
         .onChange(of: source.map(Self.identity(of:)), initial: true) {
@@ -173,17 +177,43 @@ struct CloneRepositorySheet: View {
             case .unknown:
                 OrbitIndicator().controlSize(.small)
             case .turnedOff:
-                Text("Enter a repository URL. Turn on pull requests in Settings to list your GitHub repositories here.")
+                SheetSearchUnavailable(
+                    title: String(localized: "GitHub Is Turned Off"), symbol: "folder",
+                    message: String(localized: "Enter a repository URL, or turn on pull requests and issues from GitHub to list your repositories here."),
+                    action: (String(localized: "Turn On"), {
+                        model.settings.showsPullRequests = true
+                        listAgain()
+                    })
+                )
             case .notInstalled:
-                Text("Enter a repository URL. Install the GitHub CLI (gh) to list your GitHub repositories here.")
+                SheetSearchUnavailable(
+                    title: String(localized: "Command Line Tool Missing"), symbol: "terminal",
+                    message: String(localized: "Enter a repository URL, or install the GitHub CLI (gh) to list your GitHub repositories here."),
+                    action: tryAgain
+                )
             case .signedOut:
-                Text("Enter a repository URL, or run gh auth login in Terminal to list your GitHub repositories here.")
+                SheetSearchUnavailable(
+                    title: String(localized: "Not Signed In to GitHub"), symbol: "person.crop.circle.badge.questionmark",
+                    message: String(localized: "Enter a repository URL, or run “gh auth login” in Terminal to list your GitHub repositories here."),
+                    action: tryAgain
+                )
             case .failed(let message):
-                Text("Your GitHub repositories couldn't be listed. \(message)")
+                SheetSearchUnavailable(
+                    title: String(localized: "Repositories Couldn't Be Listed"), symbol: "exclamationmark.triangle",
+                    message: message, action: tryAgain
+                )
             case .signedIn:
                 Text("Enter a repository URL. Your GitHub account has no repositories yet.")
             }
         }
+    }
+
+    private var tryAgain: (title: String, perform: () -> Void) { (String(localized: "Try Again"), listAgain) }
+
+    private func listAgain() {
+        model.gitHubAccess = .unknown
+        model.refreshGitHubRepositories()
+        queryFocused = true
     }
 
     // MARK: Location
@@ -715,17 +745,27 @@ private func previewModel(access: GitHubAccess = .signedIn, repositories: [GitHu
 
 #Preview("No gh") {
     CloneRepositorySheet(previewing: "")
-        .environment(previewModel(access: .notInstalled, repositories: nil))
+        .previewEnvironment(previewModel(access: .notInstalled, repositories: nil))
 }
 
 #Preview("Signed out") {
     CloneRepositorySheet(previewing: "")
-        .environment(previewModel(access: .signedOut, repositories: nil))
+        .previewEnvironment(previewModel(access: .signedOut, repositories: nil))
+}
+
+#Preview("Turned off") {
+    CloneRepositorySheet(previewing: "")
+        .previewEnvironment(previewModel(access: .turnedOff, repositories: nil))
+}
+
+#Preview("Listing failed") {
+    CloneRepositorySheet(previewing: "")
+        .previewEnvironment(previewModel(access: .failed("Could not resolve host: api.github.com"), repositories: nil))
 }
 
 #Preview("Loading") {
     CloneRepositorySheet(previewing: "")
-        .environment(previewModel(access: .unknown, repositories: nil))
+        .previewEnvironment(previewModel(access: .unknown, repositories: nil))
 }
 
 #Preview("Cloning") {

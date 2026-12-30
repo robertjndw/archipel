@@ -390,6 +390,43 @@ struct AppActions {
         if let project = projectForNewWorktree { model.startPlaceholderWorktree(in: project, window: window.id) }
     }
 
+    // MARK: Scripts
+
+    /// A missing folder has nowhere to run, as for new sessions.
+    var worktreeForRun: Worktree? {
+        model.worktreeForNewSession(window.openWorktree?.id)
+    }
+
+    var worktreeForSetup: Worktree? {
+        guard let worktree = worktreeForRun, model.project(ofWorktree: worktree.id)?.scripts.setupCommand != nil else { return nil }
+        return worktree
+    }
+
+    func run() {
+        if let worktree = worktreeForRun { model.runProject(in: worktree.id) }
+    }
+
+    func runSetup() {
+        if let worktree = worktreeForSetup { model.runSetupScript(in: worktree.id) }
+    }
+
+    // MARK: Navigation
+
+    var canOpenQuickly: Bool { window.openWorktree != nil }
+
+    var hasOtherTab: Bool {
+        (window.openWorktree?.focusedPane?.tabs.count ?? 0) > 1
+    }
+
+    /// Off a count the model keeps, since the menu bar would otherwise be rebuilt with every change
+    /// of any session.
+    var hasSessionNeedingAttention: Bool {
+        let attention = model.workspaceAttention
+        return attention.needsAttention + attention.failed + attention.unread > 0
+    }
+
+    // MARK: Branches
+
     var worktreeForBranchRename: Worktree? {
         guard let worktree = window.openWorktree, model.canRenameBranch(worktree.id) else { return nil }
         return worktree
@@ -739,7 +776,7 @@ private struct GoMenuItems: View {
             .keyboardShortcut("k")
         Button("Open Quickly…", systemImage: "doc.text.magnifyingglass") { actions.present(.openFile) }
             .keyboardShortcut("p")
-            .disabled(window.openWorktree == nil)
+            .disabled(!actions.canOpenQuickly)
         // Safari's key for its history.
         Button("History…", systemImage: "clock.arrow.circlepath") { actions.showHistory() }
             .keyboardShortcut("y")
@@ -747,8 +784,10 @@ private struct GoMenuItems: View {
         Divider()
         Button("Next Tab", systemImage: "chevron.right") { actions.inMainWindow { actions.window.selectAdjacentTab(offset: 1) } }
             .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled(!actions.hasOtherTab)
         Button("Previous Tab", systemImage: "chevron.left") { actions.inMainWindow { actions.window.selectAdjacentTab(offset: -1) } }
             .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled(!actions.hasOtherTab)
         // The shortcut is shown for discoverability only; the key monitor takes Ctrl-Tab
         // first so it can keep the panel up while Control is held.
         Button("Switch to Recent Tab", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
@@ -769,6 +808,7 @@ private struct GoMenuItems: View {
         Divider()
         Button("Next Session Needing Attention", systemImage: "bell.badge") { actions.inMainWindow { actions.window.selectNextNeedingAttention() } }
             .keyboardShortcut("u", modifiers: [.command, .shift])
+            .disabled(!actions.hasSessionNeedingAttention)
         Divider()
         Button("Next Island", systemImage: "chevron.right") { actions.inMainWindow { actions.window.selectAdjacentIsland(offset: 1) } }
             .keyboardShortcut("]", modifiers: [.command, .control])
@@ -812,19 +852,13 @@ private struct ProjectMenuItems: View {
     var body: some View {
         let worktree = model.activeWindow.openWorktree
         let project = model.project(ofWorktree: worktree?.id)
-        // A missing folder has nowhere to run, as for the New Session items.
-        let canRun = model.worktreeForNewSession(worktree?.id) != nil
-        Button("Run", systemImage: "play") {
-            if let worktree { actions.inMainWindow { model.runProject(in: worktree.id) } }
-        }
+        Button("Run", systemImage: "play") { actions.inMainWindow { actions.run() } }
         // In a web tab the key reloads the page, as in a browser. Running the project instead could
         // restart the very server the page comes from.
         .keyboardShortcut(actions.focusedWebTab == nil ? KeyboardShortcut("r") : nil)
-        .disabled(!canRun)
-        Button("Run Setup Script", systemImage: "wrench.and.screwdriver") {
-            if let worktree { actions.inMainWindow { model.runSetupScript(in: worktree.id) } }
-        }
-        .disabled(!canRun || project?.scripts.setupCommand == nil)
+        .disabled(actions.worktreeForRun == nil)
+        Button("Run Setup Script", systemImage: "wrench.and.screwdriver") { actions.inMainWindow { actions.runSetup() } }
+            .disabled(actions.worktreeForSetup == nil)
         Divider()
         Button(model.preferredEditor.map { String(localized: "Open in \($0.name)") } ?? String(localized: "Open in Editor"), systemImage: "chevron.left.forwardslash.chevron.right") {
             if let worktree { model.openInEditor(worktree.path) }

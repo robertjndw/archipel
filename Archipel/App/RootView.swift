@@ -291,6 +291,8 @@ struct RootView: View {
                 onPublishBranch: window.openWorktree?.isOnPlaceholderBranch == true ? {
                     if let worktree = window.openWorktree { window.requestBranchName(for: worktree.id, purpose: .publish) }
                 } : nil,
+                // Only for the project's own folder. One with a broken link to its repository is no plain folder.
+                onCreateRepository: window.openWorktree?.isMain == true ? { createRepository() } : nil,
                 // Read here, so the button comes and goes with the setting.
                 onSuggestCommitMessage: model.settings.suggests(.commitMessages) ? { root, staged in
                     await model.suggestCommitMessage(root: root, staged: staged)
@@ -315,7 +317,22 @@ struct RootView: View {
             ContentUnavailableView {
                 Label("Git Is Not Installed", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(AppModel.gitMissingMessage)
+                Text("Branches, changes and worktrees need it. It comes with Apple's Command Line Tools.")
+            } actions: {
+                Button("Install") { DeveloperTools.install() }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+            }
+        }
+    }
+
+    private func createRepository() {
+        guard let project = model.project(ofWorktree: window.openWorktree?.id) else { return }
+        Task {
+            do {
+                try await model.createRepository(in: project, window: window)
+            } catch {
+                model.problem = String(localized: "The repository couldn't be created. \(error.localizedDescription)")
             }
         }
     }

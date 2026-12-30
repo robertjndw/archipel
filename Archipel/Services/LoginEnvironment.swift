@@ -1,15 +1,34 @@
 import AgentKit
 import Foundation
+import Synchronization
 
 /// Apps launched from Finder or the Dock get launchd's bare environment, so agents
 /// installed through Homebrew, npm or mise would not be found, and nothing a shell
-/// profile exports would reach them. We ask the user's shell once and reuse the
-/// answer for every session and for the app's own lookups.
+/// profile exports would reach them. We ask the user's shell at launch and reuse the
+/// answer for every session and for the app's own lookups, until `askAgain` gets another.
 enum LoginEnvironment {
     /// Everything the login shell exports, or nil when it gave no answer. Sessions are started
     /// with it and the app reads its own copies of `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME` and
     /// `CODEX_HOME` from it, so both sides look in the same places.
-    nonisolated static let exported: Task<[String: String]?, Never> = Task.detached {
+    nonisolated static var exported: Task<[String: String]?, Never> { answer.withLock { $0 } }
+
+    private nonisolated static let answer = Mutex(ask())
+
+    /// Asks the shell once more and returns whether it exports anything else now. The last answer
+    /// stands until the new one is in, and for good when the shell gives none this time.
+    nonisolated static func askAgain() async -> Bool {
+        let last = await exported.value
+        let latest = ask()
+        guard let environment = await latest.value, environment != last else { return false }
+        answer.withLock { $0 = latest }
+        return true
+    }
+
+    private nonisolated static func ask() -> Task<[String: String]?, Never> {
+        Task.detached { exports() }
+    }
+
+    private nonisolated static func exports() -> [String: String]? {
         let shell = ShellAdapter.loginShellPath
         // Interactive first: zsh reads ~/.zshrc only then, and that is where nvm, mise, fnm, volta and
         // ~/.local/bin usually end up. An rc file written for a terminal can hang or bail out without

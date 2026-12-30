@@ -1002,12 +1002,25 @@ struct ChangesTab: View {
             )
         case .loading:
             OrbitIndicator()
-        case .notRepository:
+        case .notRepository where model.state.isBare:
             ContentUnavailableView(
-                "Not a Git Repository",
+                "No Files Checked Out",
                 systemImage: "arrow.triangle.branch",
-                description: Text("This folder isn't tracked by Git.")
+                description: Text("This folder holds a bare Git repository. Select one of its worktrees to see changes.")
             )
+        case .notRepository:
+            ContentUnavailableView {
+                Label("Not a Git Repository", systemImage: "arrow.triangle.branch")
+            } description: {
+                Text("This folder isn't tracked by Git.")
+            } actions: {
+                if let createRepository = actions.createRepository {
+                    Button("Create Git Repository", action: createRepository)
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .accessibilityIdentifier("changes.createRepository")
+                }
+            }
         case .ready where model.status.staged.isEmpty && model.status.unstaged.isEmpty:
             ContentUnavailableView(
                 "No Changes",
@@ -1478,8 +1491,8 @@ extension ChangesModel {
 }
 
 @MainActor
-private func previewChanges(_ model: ChangesModel) -> some View {
-    ChangesTab(model: model, actions: PreviewSamples.actions, focusCommitMessage: .constant(false))
+private func previewChanges(_ model: ChangesModel, actions: InspectorActions = PreviewSamples.actions) -> some View {
+    ChangesTab(model: model, actions: actions, focusCommitMessage: .constant(false))
         .frame(width: 300, height: 560)
         .background(Color.inspectorBackground)
 }
@@ -1514,6 +1527,12 @@ private func previewChanges(_ model: ChangesModel) -> some View {
 
 #Preview("Not a Repository") {
     previewChanges(.previewSample(.empty, phase: .notRepository))
+}
+
+#Preview("Not a Repository, Can Be Created") {
+    var actions = PreviewSamples.actions
+    actions.createRepository = {}
+    return previewChanges(.previewSample(.empty, phase: .notRepository), actions: actions)
 }
 
 #Preview("Loading") {

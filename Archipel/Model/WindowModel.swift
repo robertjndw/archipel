@@ -133,6 +133,8 @@ final class WindowModel {
     /// the workspace's selection because picking rows does not change what the window shows. Cleared
     /// when the window's selected island or worktree changes.
     var sidebarSelection: Set<Worktree.ID> = []
+    /// The worktree whose row the sidebar should scroll to, taken back by the sidebar once it does.
+    var rowToReveal: Worktree.ID?
     /// Called right before the window's island changes, while the workspace is still unchanged.
     /// Putting the new island's content on screen keeps the main thread busy for several frames.
     /// The sidebar sends its slide to the screen from here, which only works ahead of the change:
@@ -262,6 +264,8 @@ final class WindowModel {
         let leaving = shownWorktree?.id
         if isSwitch { SidebarTips.islandSwitched() }
         app.changingSelection(in: id, keyboard: isSwitch ? .wentToTab : .tabChanged) { $0.selectIsland(islandID) }
+        // Its list comes back the way it was left.
+        rowToReveal = nil
         guard holdingPane, isSwitch, let leaving, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         heldWorktreeID = leaving
         paneHold = Task { [weak self] in
@@ -330,6 +334,7 @@ final class WindowModel {
     /// Bookkeeping after `AppModel.changingSelection`, for the window it acted in and every window
     /// whose place it moved. `old` is the worktree it had selected.
     func selectionChanged(from old: Worktree.ID?, placeMoved: Bool) {
+        if placeMoved { rowToReveal = selectedWorktree?.id }
         if showsOnlyNeedsMe {
             needsMePin = ArchipelCore.needsMePin(
                 after: needsMePin, movingFrom: old, to: selectedWorktree?.id, in: app.workspace, activities: app.activities

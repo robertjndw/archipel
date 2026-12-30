@@ -21,6 +21,7 @@ public struct InspectorView: View {
     /// With `onSwitchBranch`, the branch name in the Changes tab becomes a button that calls it.
     /// With `onPublishBranch`, publishing a branch that has no upstream calls it instead of pushing,
     /// for the host to ask for a name first and push itself.
+    /// With `onCreateRepository`, the Changes tab of a folder without a repository offers to create one.
     /// With `onSuggestCommitMessage`, the commit message field gets a button that fills it in.
     /// `onTrashRemotely` moves files on another machine to the Trash there and returns those it left
     /// behind; `root` is the worktree they are in. Without it such files have no Move to Trash.
@@ -35,6 +36,7 @@ public struct InspectorView: View {
         onOpenDiff: @escaping (_ path: String, _ staged: Bool, _ preview: Bool) -> Void,
         onSwitchBranch: (() -> Void)? = nil,
         onPublishBranch: (() -> Void)? = nil,
+        onCreateRepository: (() -> Void)? = nil,
         onSuggestCommitMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil,
         onTrash: @escaping (_ urls: [URL]) -> Void = { _ in },
         onTrashRemotely: ((_ items: [URL], _ root: URL) async throws -> [RemoteTrash.Leftover])? = nil,
@@ -48,7 +50,7 @@ public struct InspectorView: View {
         _focusCommitMessage = focusCommitMessage
         actions = InspectorActions(
             openFile: onOpenFile, openDiff: onOpenDiff, switchBranch: onSwitchBranch, publishBranch: onPublishBranch,
-            suggestCommitMessage: onSuggestCommitMessage, openURL: pullRequestActions?.openURL,
+            createRepository: onCreateRepository, suggestCommitMessage: onSuggestCommitMessage, openURL: pullRequestActions?.openURL,
             didTrash: onTrash, trashRemotely: onTrashRemotely, reportProblem: onProblem,
             changesAccessory: changesAccessory
         )
@@ -321,6 +323,7 @@ struct InspectorActions {
     var openDiff: (_ path: String, _ staged: Bool, _ preview: Bool) -> Void
     var switchBranch: (() -> Void)? = nil
     var publishBranch: (() -> Void)? = nil
+    var createRepository: (() -> Void)? = nil
     /// Writes a commit message for the worktree at `root`; `staged` is true when the commit would take
     /// only the index. Nil hides the suggest button, so the host decides whether there is one.
     var suggestCommitMessage: ((_ root: URL, _ staged: Bool) async -> String?)? = nil

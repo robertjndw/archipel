@@ -234,7 +234,7 @@ struct SidebarProjectHeader: View {
         }
     }
 
-    private static func openRepositoryTitle(on forge: Forge) -> String {
+    static func openRepositoryTitle(on forge: Forge) -> String {
         if let name = forge.name {
             String(localized: "Open Repository on \(name)", comment: "Project menu item; the name is a site such as GitHub or GitLab")
         } else {

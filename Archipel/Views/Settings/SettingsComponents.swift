@@ -386,7 +386,7 @@ struct SidebarRowsPreview: View {
     var body: some View {
         let options = WorktreeRowContent.Options(
             showsGitStatus: settings.showsGitStatusInSidebar,
-            showsPullRequests: settings.showsPullRequests,
+            showsPullRequests: settings.showsPullRequestsInSidebar,
             showsMessages: settings.showsAgentMessagesInSidebar
         )
         let shape = RoundedRectangle(cornerRadius: Chrome.controlRadius, style: .continuous)
@@ -444,7 +444,7 @@ struct SidebarRowsPreview: View {
     /// The parts of a row the preview can show or hide, for its menu and its VoiceOver actions.
     private static let parts: [(title: String, setting: ReferenceWritableKeyPath<AppSettings, Bool>)] = [
         (String(localized: "Git Status"), \.showsGitStatusInSidebar),
-        (String(localized: "Pull Requests"), \.showsPullRequests),
+        (String(localized: "Pull Requests"), \.showsPullRequestsInSidebar),
         (String(localized: "Agent Messages"), \.showsAgentMessagesInSidebar),
     ]
 

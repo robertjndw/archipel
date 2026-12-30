@@ -395,7 +395,7 @@ final class ProjectListAnchor {
     var table: NSTableView? { scrollView?.documentView as? NSTableView }
 }
 
-private struct ProjectListAnchorView: NSViewRepresentable {
+struct ProjectListAnchorView: NSViewRepresentable {
     let anchor: ProjectListAnchor
 
     func makeNSView(context: Context) -> NSView {

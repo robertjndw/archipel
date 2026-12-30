@@ -145,6 +145,8 @@ public final class GitWorktreeState {
     public private(set) var status: GitStatus?
     /// False once git said the folder is not (or no longer) a repository; nil until it was asked.
     public private(set) var isRepository: Bool?
+    /// Whether a folder that is no repository to work in belongs to a bare one all the same.
+    public private(set) var isBare = false
     /// Why the last read failed in a folder that is a repository.
     public private(set) var refreshError: String?
     /// Only kept while there are changes and `GitStateEnvironment.countsLines` says so.
@@ -366,6 +368,7 @@ public final class GitWorktreeState {
         var read: GitStatus?
         var failure: String?
         var isRepository = true
+        var isBare = false
         var hasAnswer = true
         let isFresh = diffStatCheckedAt.map { $0.duration(to: .now) < Self.diffStatInterval } ?? false
         // On another machine every question costs a round trip, so they all go in one. The lines are
@@ -384,7 +387,13 @@ public final class GitWorktreeState {
             if countsAlong { diffStatCheckedAt = .now }
             // A folder that is not a repository, or has vanished, throws as well as a repository
             // git could not read for a moment. A machine that can't be asked says neither.
-            do { isRepository = try await git.checkIsRepository(root) } catch { hasAnswer = error is GitError }
+            do {
+                let kind = try await git.repositoryKind(of: root)
+                isRepository = kind == .checkedOut
+                isBare = kind == .bare
+            } catch {
+                hasAnswer = error is GitError
+            }
             failure = error.localizedDescription
         }
 
@@ -428,6 +437,7 @@ public final class GitWorktreeState {
             if refreshError != nil { refreshError = nil }
         } else if !isRepository {
             if status != nil { status = nil }
+            if self.isBare != isBare { self.isBare = isBare }
             if self.isRepository != false { self.isRepository = false }
             if refreshError != nil { refreshError = nil }
         } else {
@@ -450,7 +460,11 @@ public final class GitWorktreeState {
 
     /// A missing code host means no pull request. Any other failure keeps the one that was there.
     private func lookUpPullRequest(minimumAge: Duration) {
-        guard environment.looksUpPullRequests() else { return }
+        guard environment.looksUpPullRequests() else {
+            // Nobody would keep it up to date.
+            if pullRequestLookup != nil { pullRequestLookup = nil }
+            return
+        }
         // No upstream is not enough to skip: `gh` matches the branch name, and a branch pushed
         // without `-u` (`git push origin HEAD`) can have a pull request all the same.
         guard let status, let branch = status.branch, status.upstream != nil || !(remotes ?? []).isEmpty else {

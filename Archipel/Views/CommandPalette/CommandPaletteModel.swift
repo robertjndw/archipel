@@ -40,10 +40,10 @@ struct PaletteCommand: Identifiable {
         let window = actions.window
         let worktree = window.openWorktree
         let worktreeID = worktree?.id
-        let hasSelection = worktreeID != nil
         // Only a folder on this Mac can be handed to another app.
         let isLocal = worktree?.path.isRemote == false
         let project = model.project(ofWorktree: worktreeID)
+        let remote = project.flatMap { model.projectRemotes[$0.id] }
         let session = actions.focusedSession
         let publishes = model.pushPublishes(worktreeID)
         // Unavailable commands are left out, so the fallback never shows.
@@ -145,7 +145,7 @@ struct PaletteCommand: Identifiable {
             },
         ]
         let projectCommands = projectMoves + [
-            PaletteCommand(id: "remove-project", title: String(localized: "Remove Project…"), symbol: "trash", isAvailable: project != nil, refocusesTab: false) {
+            PaletteCommand(id: "remove-project", title: String(localized: "Remove Project…"), symbol: "trash", isAvailable: project != nil, refocusesTab: false, alias: "Delete Project") {
                 if let project, actions.window.readyForSheet() { actions.window.projectAwaitingRemoval = project }
             },
         ]
@@ -233,6 +233,12 @@ struct PaletteCommand: Identifiable {
                 isAvailable: (worktree?.panes.count ?? 0) > 1,
                 refocusesTab: false
             ) { actions.window.focusAdjacentPane(offset: -1) },
+            PaletteCommand(id: "next-tab", title: String(localized: "Next Tab"), symbol: "chevron.right", shortcutHint: "⇧⌘]", isAvailable: actions.hasOtherTab) {
+                actions.window.selectAdjacentTab(offset: 1)
+            },
+            PaletteCommand(id: "previous-tab", title: String(localized: "Previous Tab"), symbol: "chevron.left", shortcutHint: "⇧⌘[", isAvailable: actions.hasOtherTab) {
+                actions.window.selectAdjacentTab(offset: -1)
+            },
             PaletteCommand(id: "close-tab", title: String(localized: "Close Tab"), symbol: "xmark", shortcutHint: "⌘W", isAvailable: window.focusedTab != nil) {
                 if let tab = actions.window.focusedTab { actions.window.close(tab: tab.id) }
             },
@@ -289,6 +295,15 @@ struct PaletteCommand: Identifiable {
                 isAvailable: session?.agentSessionID != nil
             ) { actions.restartFocusedSession(fresh: true) },
             PaletteCommand(
+                id: "open-quickly",
+                title: String(localized: "Open Quickly…"),
+                symbol: "doc.text.magnifyingglass",
+                shortcutHint: "⌘P",
+                isAvailable: actions.canOpenQuickly,
+                alias: "Open File Find File",
+                opensMode: .openFile
+            ) {},
+            PaletteCommand(
                 id: "conversation-history",
                 title: String(localized: "History…"),
                 symbol: "clock.arrow.circlepath",
@@ -317,7 +332,8 @@ struct PaletteCommand: Identifiable {
                 id: "next-attention",
                 title: String(localized: "Next Session Needing Attention"),
                 symbol: "bell.badge",
-                shortcutHint: "⇧⌘U"
+                shortcutHint: "⇧⌘U",
+                isAvailable: actions.hasSessionNeedingAttention
             ) { actions.window.selectNextNeedingAttention() },
             PaletteCommand(
                 id: "needs-me-filter",
@@ -328,17 +344,15 @@ struct PaletteCommand: Identifiable {
             PaletteCommand(id: "mark-read", title: String(localized: "Mark as Read"), symbol: "envelope.open", isAvailable: actions.selectedWorktreeHasUnread) {
                 actions.markSelectedWorktreeRead()
             },
-            PaletteCommand(id: "run", title: String(localized: "Run"), symbol: "play", shortcutHint: actions.focusedWebTab == nil ? "⌘R" : nil, isAvailable: hasSelection) {
-                if let worktreeID { model.runProject(in: worktreeID) }
+            PaletteCommand(id: "run", title: String(localized: "Run"), symbol: "play", shortcutHint: actions.focusedWebTab == nil ? "⌘R" : nil, isAvailable: actions.worktreeForRun != nil) {
+                actions.run()
             },
             PaletteCommand(
                 id: "run-setup",
                 title: String(localized: "Run Setup Script"),
                 symbol: "wrench.and.screwdriver",
-                isAvailable: project?.scripts.setupCommand != nil
-            ) {
-                if let worktreeID { model.runSetupScript(in: worktreeID) }
-            },
+                isAvailable: actions.worktreeForSetup != nil
+            ) { actions.runSetup() },
             PaletteCommand(
                 id: "commit",
                 title: String(localized: "Commit…"),
@@ -363,6 +377,14 @@ struct PaletteCommand: Identifiable {
                 isAvailable: isLocal && model.preferredEditor != nil
             ) {
                 if let worktree { model.openInEditor(worktree.path) }
+            },
+            PaletteCommand(
+                id: "open-repository",
+                title: remote.map { SidebarProjectHeader.openRepositoryTitle(on: $0.forge) } ?? "",
+                symbol: "globe",
+                isAvailable: remote?.webURL != nil
+            ) {
+                if let url = remote?.webURL { model.openWebLink(url, in: worktreeID) }
             },
             PaletteCommand(id: "show-in-finder", title: String(localized: "Show in Finder"), symbol: "folder", isAvailable: isLocal) {
                 if let worktree { model.revealInFinder(worktree.path) }
@@ -400,7 +422,7 @@ struct PaletteCommand: Identifiable {
                 shortcutHint: "⇧⌘B",
                 isAvailable: actions.worktreeForBranchSwitch != nil,
                 // What git calls it.
-                alias: "Checkout Branch Check Out",
+                alias: "Checkout Branch Check Out New Branch Create Branch",
                 opensMode: .branches
             ) {},
             PaletteCommand(
@@ -424,7 +446,8 @@ struct PaletteCommand: Identifiable {
                 title: actions.removeWorktreesTitle,
                 symbol: "minus.circle",
                 isAvailable: !actions.removableWorktrees.isEmpty,
-                refocusesTab: false
+                refocusesTab: false,
+                alias: "Delete Worktree Trash"
             ) { actions.removeSelectedWorktree() },
             PaletteCommand(
                 id: "show-archive",
@@ -438,7 +461,7 @@ struct PaletteCommand: Identifiable {
                 if let project { actions.window.openProjectSettings(project.id) }
             },
         ] + projectCommands + islandCommands + stayAwakeModes + [
-            PaletteCommand(id: "settings", title: String(localized: "Settings…"), symbol: "gearshape", shortcutHint: "⌘,", refocusesTab: false) { actions.openSettings() },
+            PaletteCommand(id: "settings", title: String(localized: "Settings…"), symbol: "gearshape", shortcutHint: "⌘,", refocusesTab: false, alias: "Preferences") { actions.openSettings() },
             PaletteCommand(
                 id: "check-for-updates",
                 title: String(localized: "Check for Updates…"),
