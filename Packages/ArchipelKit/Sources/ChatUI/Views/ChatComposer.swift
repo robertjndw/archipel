@@ -160,7 +160,7 @@ struct ChatComposer: View {
                     ContextUsageRing(usage: usage)
                 }
                 SendButton(
-                    isTurnRunning: session.isTurnRunning, isCancelling: session.isCancelling,
+                    isAgentReplying: session.isAgentReplying, isCancelling: session.isCancelling,
                     isCancelIgnored: session.isCancelIgnored, canSend: session.canSend, canQueue: session.canQueue,
                     agentName: session.agentName,
                     send: send, stop: stop
@@ -183,7 +183,7 @@ struct ChatComposer: View {
                 if let completion {
                     CompletionList(kind: completion.kind, rows: rows, selection: selectedRow, choose: { choose($0, from: completion) })
                     // Sits above the composer without taking room, so nothing moves when it opens.
-                    .offset(y: -(CompletionList.height(for: completion.count) + 8))
+                    .offset(y: -(CompletionList.height(for: completion.count, zoom: zoom) + 8))
                     .transition(.opacity)
                 }
             }
@@ -226,6 +226,7 @@ struct ChatComposer: View {
 
     private var textView: some View {
         ComposerTextView(
+            draftID: ObjectIdentifier(session),
             text: Binding(
                 get: { session.draft },
                 set: { newValue in
@@ -300,7 +301,7 @@ struct ChatComposer: View {
             isCompletionVisible: completion != nil,
             isFindVisible: session.viewState.find.isPresented,
             canSend: session.canSend || session.canQueue,
-            isTurnRunning: session.isTurnRunning,
+            isAgentReplying: session.isAgentReplying,
             isDraftEmpty: session.draft.isEmpty && session.attachments.isEmpty,
             canAllowPermission: allowPermission != nil,
             canRejectPermission: rejectPermission != nil,
@@ -447,6 +448,8 @@ struct ChatComposer: View {
     }
 
     private func send() {
+        // A click can come while an input method composes, and what it holds belongs to the message.
+        editor.commitMarkedText()
         let queues = session.canQueue
         if session.send(), !queues { session.viewState.composerSent() }
         actions.userInteracted()
@@ -509,11 +512,12 @@ private struct CaretState: Equatable {
     var selection: NSRange
 }
 
-/// Send, which turns into Stop while a turn runs. One button in one place, so the hand that sent
-/// the prompt is already where stopping it is. With something typed during a turn it is Send
-/// again and queues the message; Esc still stops.
+/// Send, which turns into Stop while the agent replies. One button in one place, so the hand that
+/// sent the prompt is already where stopping it is. With something typed during a turn it is Send
+/// again and queues the message; Esc still stops. During a reply the agent gives on its own the
+/// message goes out at once.
 private struct SendButton: View {
-    let isTurnRunning: Bool
+    let isAgentReplying: Bool
     let isCancelling: Bool
     /// The agent went on after Stop; pressing again stops the agent itself.
     let isCancelIgnored: Bool
@@ -525,7 +529,7 @@ private struct SendButton: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var showsStop: Bool { isTurnRunning && !canQueue }
+    private var showsStop: Bool { isAgentReplying && !canQueue && !canSend }
     private var isEnabled: Bool { showsStop ? !isCancelling || isCancelIgnored : canSend || canQueue }
 
     var body: some View {
@@ -569,7 +573,7 @@ private struct SendButton: View {
 
     private var title: String {
         if canQueue { return String(localized: "Queue Message") }
-        guard isTurnRunning else { return String(localized: "Send") }
+        guard showsStop else { return String(localized: "Send") }
         if isCancelIgnored { return String(localized: "Stop \(agentName)") }
         return isCancelling ? String(localized: "Stopping") : String(localized: "Stop")
     }

@@ -53,6 +53,10 @@ private func chatPreview(
     return chatPreview(session)
 }
 
+#Preview("Replying on Its Own") {
+    chatPreview(ChatPreviewScenes.unpromptedReply)
+}
+
 #Preview("Working Status") {
     VStack(alignment: .leading, spacing: 0) {
         WorkingStatusLine(phrase: WorkingStatus.working, anchor: .now)
@@ -463,6 +467,20 @@ private enum ChatPreviewScenes {
         transcript.apply(SessionSetup(modes: ChatPreviewSamples.modes, configOptions: ChatPreviewSamples.configOptions))
         transcript.appendUserPrompt([.text(ChatPreviewSamples.userPrompt)])
         return ChatSession(previewAgentName: "Claude Code", phase: .ready, transcript: transcript, isTurnRunning: true)
+    }
+
+    /// The turn is over, and the agent went back to work when the build it left running ended.
+    static var unpromptedReply: ChatSession {
+        var transcript = ChatTranscript()
+        transcript.apply(SessionSetup(modes: ChatPreviewSamples.modes, configOptions: ChatPreviewSamples.configOptions))
+        transcript.appendUserPrompt([.text("Build the project in the background and fix what breaks.")])
+        transcript.apply(.agentMessageChunk(ContentChunk(content: .text("The build is running. I'll look at the result when it is done."))))
+        transcript.endTurn(.endTurn)
+        transcript.apply(.agentMessageChunk(ContentChunk(content: .text("The build failed in `LoginViewModel.swift`. Fixing it now."))))
+        transcript.apply(.toolCall(ToolCall(toolCallId: "sample-fix", title: "Edit LoginViewModel.swift", kind: .edit, status: .inProgress)))
+        let session = ChatSession(previewAgentName: "Claude Code", phase: .ready, transcript: transcript)
+        session.isReplyingUnprompted = true
+        return session
     }
 
     /// A turn that is over while a dev server and a subagent it started are still running.

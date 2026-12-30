@@ -164,6 +164,7 @@ extension ToolCallContent {
         case let .content(block): block.weight
         case let .diff(path, old, new): path.utf8.count + (old?.utf8.count ?? 0) + new.utf8.count + 64
         case let .terminal(id), let .session(id): id.utf8.count + 64
+        case .stored: 256
         case let .unknown(raw): raw.weight
         }
     }
@@ -173,7 +174,7 @@ extension ToolCallContent {
         case let .content(block): .content(block.shortened(to: limit))
         // Comparing two halves would show changes nobody made.
         case let .diff(path, _, _): weight > 4 * limit ? .content(.text("\(path)\n\(String.leftOutNote)")) : self
-        case .terminal, .session: self
+        case .terminal, .session, .stored: self
         case let .unknown(raw): .unknown(raw.shortened(to: limit))
         }
     }

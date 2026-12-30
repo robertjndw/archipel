@@ -61,7 +61,8 @@ struct ComposerKeyContext: Equatable, Sendable {
     /// The find bar is open over the conversation, with the cursor back in the composer.
     var isFindVisible = false
     var canSend = false
-    var isTurnRunning = false
+    /// Esc has a reply to stop, asked for or not.
+    var isAgentReplying = false
     var isDraftEmpty = true
     /// A permission card is showing an allow-once button.
     var canAllowPermission = false
@@ -160,7 +161,7 @@ enum ComposerKeys {
             if context.canRejectPermission { return context.isDraftEmpty && mayAnswer ? .rejectPermission : .swallow }
             if context.isQuestionOpen { return context.isDraftEmpty && mayAnswer ? .declineQuestion : .swallow }
             // Never left to the text view, where Esc opens the word completion list.
-            return context.isTurnRunning && !context.isRepeat ? .cancelTurn : .swallow
+            return context.isAgentReplying && !context.isRepeat ? .cancelTurn : .swallow
         case .up:
             // The queue comes before the history: it holds what was typed last.
             if context.isDraftEmpty, context.hasQueuedPrompts { return .editQueuedPrompt }

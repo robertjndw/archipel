@@ -233,6 +233,80 @@ struct ChatSessionTests {
         await harness.session.shutDown()
     }
 
+    private static let openEdit = #"{"sessionUpdate":"tool_call","toolCallId":"e1","title":"Edit a.swift","kind":"edit","status":"in_progress"}"#
+    private static let failedEdit = #"{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"failed"}"#
+
+    @Test func aReplyWithoutAPromptShowsAsWorkAndCanBeStopped() async throws {
+        let (harness, agent) = try await chatWithWorkLeft(Self.workflow)
+        let session = harness.session
+        #expect(!session.isAgentReplying)
+        session.viewState.follow(session)
+        session.backgroundTasksEnded([TaskEnd(id: "w1", date: Date(), wasStopped: false)])
+        try agent.update("s-new", Self.openEdit)
+        try await waitUntil("the edit shows") { session.transcript.toolCall(id: "e1") != nil }
+        #expect(session.isAgentReplying)
+        #expect(!session.isTurnRunning)
+        try await waitUntil("the clock runs") { session.viewState.turnClock.anchor != nil }
+
+        harness.clearEvents()
+        await session.cancel()
+        #expect(session.isCancelling)
+        try await waitUntil("the agent hears of it") { agent.notifications(ACPMethod.sessionCancel).count == 1 }
+        // The call is still open, so the agent has not stopped yet.
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(session.isAgentReplying)
+        try agent.update("s-new", Self.failedEdit)
+        try await waitUntil("the reply is over") { !session.isAgentReplying }
+        #expect(!session.isCancelling)
+        #expect(harness.agentEvents == [.turnInterrupted])
+        try await waitUntil("the clock stops") { session.viewState.turnClock.anchor == nil }
+        await session.shutDown()
+    }
+
+    @Test func aReplyWithoutAPromptThatIgnoresStopEndsWithTheAgent() async throws {
+        let timing = ChatSession.Timing(request: .seconds(5), loadSession: .seconds(5), cancelGrace: .milliseconds(100), followUpQuiet: .seconds(30), followUpSettle: .milliseconds(50))
+        let harness = ChatHarness(timing: timing)
+        try await harness.start()
+        let (session, agent) = (harness.session, try harness.agent())
+        let promptID = try await harness.send("Go")
+        for update in Self.workflow { try agent.update("s-new", update) }
+        try agent.finishPrompt(promptID)
+        try await waitUntil("the turn ends") { !session.isTurnRunning }
+        session.backgroundTasksEnded([TaskEnd(id: "w1", date: Date(), wasStopped: false)])
+        try agent.update("s-new", Self.openEdit)
+        try await waitUntil("the edit shows") { session.transcript.toolCall(id: "e1") != nil }
+        await session.cancel()
+        try await waitUntil("Stop works again") { session.isCancelIgnored }
+        await session.cancel()
+        #expect(session.phase.ending?.message == "Fake Agent was stopped.")
+        #expect(!session.isAgentReplying && !session.isCancelling)
+    }
+
+    /// The subagent's card is the user's to answer, and the agent did stop.
+    @Test func aSubagentsRequestDoesNotKeepAStoppedReplyOpen() async throws {
+        let child = #"{"sessionUpdate":"subagent_update","sessionId":"child","name":"Child","state":{"state":"running"}}"#
+        let (harness, agent) = try await chatWithWorkLeft(Self.workflow + [child])
+        let session = harness.session
+        try agent.agentText("s-new", "One more thing.")
+        try await waitUntil("the reply shows") { session.isAgentReplying }
+        try agent.requestPermission(id: .int(900), sessionId: "child", toolCall: ["toolCallId": "run-1", "title": "Run make", "kind": "execute"])
+        try await waitUntil("the card shows") { !session.permissionRequests.isEmpty }
+        await session.cancel()
+        try await waitUntil("the reply is over") { !session.isAgentReplying }
+        #expect(!session.isCancelling && !session.isCancelIgnored)
+        #expect(session.permissionRequests.map(\.subagentID) == ["child"])
+        await session.shutDown()
+    }
+
+    @Test func aPromptDuringAReplyWithoutOneGoesOutAtOnce() async throws {
+        let (harness, _) = try await chatWithWorkLeft(Self.workflow)
+        harness.session.backgroundTasksEnded([TaskEnd(id: "w1", date: Date(), wasStopped: false)])
+        #expect(harness.session.isAgentReplying)
+        try await harness.send("Never mind")
+        #expect(harness.session.isTurnRunning && !harness.session.isReplyingUnprompted)
+        await harness.session.shutDown()
+    }
+
     /// The app only checks every few seconds, so a short reply can already be over.
     @Test func aReplyThatIsOverBeforeTheEndIsFoundIsNotWaitedForAgain() async throws {
         let (harness, agent) = try await chatWithWorkLeft(Self.workflow)
@@ -348,6 +422,22 @@ struct ChatSessionTests {
         #expect(harness.session.queuedPrompts.isEmpty)
         #expect(harness.session.isTurnRunning)
         #expect(harness.session.transcript.readableItems == ["user: First", "user: Second"])
+        await harness.session.shutDown()
+    }
+
+    @Test func stopHoldsBackTheQueueEvenWhenTheTurnEndedOnItsOwn() async throws {
+        let harness = ChatHarness()
+        try await harness.start()
+        let promptID = try await harness.send("First")
+        harness.session.draft = "Second"
+        #expect(harness.session.send())
+        await harness.session.cancel()
+        let agent = try harness.agent()
+        try agent.finishPrompt(promptID)
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(harness.session.draft == "Second")
+        #expect(harness.session.queuedPrompts.isEmpty)
+        #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
         await harness.session.shutDown()
     }
 
@@ -998,6 +1088,30 @@ struct ChatSessionTests {
         #expect(second.requests(ACPMethod.sessionPrompt).first?.params["prompt"] == first.requests(ACPMethod.sessionPrompt).first?.params["prompt"])
         #expect(harness.session.transcript.readableItems == ["user: Explain this repo"])
         #expect(harness.session.isTurnRunning)
+        await harness.session.shutDown()
+    }
+
+    /// Whether the agent keeps a prompt it refused is up to the agent. It shows once either way, also
+    /// when the same words were sent before.
+    @Test(arguments: [false, true])
+    func aResentPromptShowsOnceAfterTheConversationIsLoadedAgain(isKept: Bool) async throws {
+        func user(_ text: String) -> String { #"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"\#(text)"}}"# }
+        let reply = #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}"#
+        var script = ScriptedAgent.Script()
+        script.initialize = .result(ScriptedAgent.initializeResult(loadSession: true, authMethods: Self.authMethods))
+        script.replay = [user("Continue"), reply]
+        let harness = ChatHarness(script: script, existingSessionID: "s-old")
+        try await harness.start()
+        let first = try harness.agent()
+        let promptID = try await harness.send("Continue")
+        try first.failPrompt(promptID, code: JSONRPCError.authenticationRequired, message: "Authentication required")
+        try await waitUntil("sign-in is asked for") { harness.session.phase.failure != nil }
+
+        if isKept { harness.editTemplate { $0.replay.append(user("Continue")) } }
+        await harness.session.retry()
+        let second = try harness.agent()
+        try await waitUntil("the prompt is resent") { second.requests(ACPMethod.sessionPrompt).count == 1 }
+        #expect(harness.session.transcript.readableItems == ["user: Continue", "agent: Done.", "user: Continue"])
         await harness.session.shutDown()
     }
 

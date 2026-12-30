@@ -13,7 +13,7 @@ struct DiffCacheTests {
                 $0.runs += 1
                 $0.onMain = $0.onMain || Thread.isMainThread
             }
-            return LineDiff.analysis(old: key.oldText, new: key.newText)
+            return LineDiff.analysis(old: key.oldText?.load(), new: key.newText.load() ?? "")
         }
         return (cache, record)
     }

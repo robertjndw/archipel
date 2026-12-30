@@ -61,7 +61,8 @@ final class ChatViewState {
 
     private func track(_ session: ChatSession) {
         let (turn, isWaiting) = withObservationTracking {
-            (session.isTurnRunning ? session.turnCount : nil, session.isAwaitingUser)
+            // Below zero, so a reply without a prompt is never taken for a turn.
+            (session.isTurnRunning ? session.turnCount : session.isReplyingUnprompted ? -session.followUpCount : nil, session.isAwaitingUser)
         } onChange: { [weak self, weak session] in
             // Observation reports a change before it is made. Reading it comes a step later.
             Task { @MainActor in

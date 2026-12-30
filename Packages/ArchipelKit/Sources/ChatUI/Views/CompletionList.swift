@@ -91,6 +91,8 @@ struct CompletionList: View {
     /// Called with the index of the row that was clicked.
     let choose: @MainActor (Int) -> Void
 
+    @Environment(\.contentZoom) private var zoom
+
     private static let rowHeight: CGFloat = 30
     private static let inset: CGFloat = 6
     private static let visibleRows: CGFloat = 7
@@ -98,8 +100,8 @@ struct CompletionList: View {
     private static let radius = ChatMetrics.surfaceRadius
 
     /// Known without measuring, so the composer can place the list above itself.
-    static func height(for count: Int) -> CGFloat {
-        min(CGFloat(count), visibleRows) * rowHeight + inset * 2
+    static func height(for count: Int, zoom: CGFloat) -> CGFloat {
+        min(CGFloat(count), visibleRows) * rowHeight * zoom + inset * 2
     }
 
     var body: some View {
@@ -121,7 +123,7 @@ struct CompletionList: View {
         }
         // As wide as the composer it opens over, so their edges line up.
         .frame(maxWidth: .infinity)
-        .frame(height: Self.height(for: rows.count))
+        .frame(height: Self.height(for: rows.count, zoom: zoom))
         .glassEffect(.regular, in: .rect(cornerRadius: Self.radius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(kind.label)
@@ -143,7 +145,7 @@ struct CompletionList: View {
                     if let symbol = row.symbol {
                         Image(systemName: symbol)
                             .foregroundStyle(.secondary)
-                            .frame(width: ChatMetrics.symbolColumn)
+                            .zoomedFrame(width: ChatMetrics.symbolColumn)
                             .accessibilityHidden(true)
                     }
                     Text(verbatim: row.title)
@@ -158,11 +160,11 @@ struct CompletionList: View {
                     .truncationMode(row.detailTruncation)
                     // A long name would otherwise leave the folder one clipped letter, which is
                     // neither a path nor nothing. This much of it can be read.
-                    .frame(minWidth: row.detail.isEmpty ? 0 : Self.detailFloor, alignment: .leading)
+                    .frame(minWidth: row.detail.isEmpty ? 0 : Self.detailFloor * zoom, alignment: .leading)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
-            .frame(height: Self.rowHeight)
+            .zoomedFrame(height: Self.rowHeight)
             .background {
                 if isSelected {
                     // Concentric with the panel: its radius less the inset.
@@ -188,6 +190,18 @@ struct CompletionList: View {
     )
     .padding(24)
     .frame(width: 520)
+}
+
+#Preview("Files, Zoomed") {
+    CompletionList(
+        kind: .files,
+        rows: FileMentions.candidates(fromFiles: ChatSession.previewFiles).filter { $0.path.contains("Login") }.map(CompletionRow.init(file:)),
+        selection: 1, choose: { _ in }
+    )
+    .zoomedFont(.body)
+    .environment(\.contentZoom, 2)
+    .padding(24)
+    .frame(width: 720)
 }
 
 #Preview("Commands") {

@@ -67,8 +67,10 @@ struct ToolCallDiff: Equatable, Identifiable {
     /// with the path of the one file.
     var id: Int
     var path: String
-    var oldText: String?
-    var newText: String
+    var oldText: HeldText?
+    var newText: HeldText
+
+    var texts: DiffCache.Key { DiffCache.Key(oldText: oldText, newText: newText) }
 
     var fileName: String { (path as NSString).lastPathComponent }
 }
@@ -112,9 +114,16 @@ extension ToolCall {
 
     var diffs: [ToolCallDiff] {
         content.enumerated().compactMap { index, item in
-            if case let .diff(path, oldText, newText) = item {
-                ToolCallDiff(id: index, path: path, oldText: oldText, newText: newText)
-            } else {
+            switch item {
+            case let .diff(path, oldText, newText):
+                ToolCallDiff(id: index, path: path, oldText: oldText.map(HeldText.whole), newText: .whole(newText))
+            case let .stored(content):
+                if case let .diff(path, oldText) = content.kind {
+                    ToolCallDiff(id: index, path: path, oldText: oldText.map(HeldText.stored), newText: .stored(content.text))
+                } else {
+                    nil
+                }
+            default:
                 nil
             }
         }
@@ -139,13 +148,25 @@ extension ToolCall {
         return nil
     }
 
-    /// The text blocks of the content, in order.
+    /// The text blocks of the content, in order. Reads the ones that are on disk.
     var textContent: [String] {
         content.compactMap { item in
-            if case let .content(.text(text)) = item, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                text
-            } else {
-                nil
+            let text: String? = switch item {
+            case let .content(.text(text)): text
+            case let .stored(content) where content.kind == .text: content.text.load()
+            default: nil
+            }
+            return text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        }
+    }
+
+    /// Whether `textContent` has anything. Rows ask on every update, so this doesn't read the disk.
+    var hasTextContent: Bool {
+        content.contains { item in
+            switch item {
+            case let .content(.text(text)): text.contains { !$0.isWhitespace }
+            case let .stored(content): content.kind == .text
+            default: false
             }
         }
     }
@@ -153,9 +174,16 @@ extension ToolCall {
     /// The image blocks of the content, in order.
     var images: [ToolCallImage] {
         content.compactMap { item in
-            if case let .content(.image(data, mimeType, uri)) = item, !data.isEmpty {
+            switch item {
+            case let .content(.image(data, mimeType, uri)) where !data.isEmpty:
                 ToolCallImage(data: data, mimeType: mimeType, uri: uri)
-            } else {
+            case let .stored(content):
+                if case let .image(mimeType, uri) = content.kind {
+                    ToolCallImage(data: .stored(content.text), mimeType: mimeType, uri: uri)
+                } else {
+                    nil
+                }
+            default:
                 nil
             }
         }
@@ -163,7 +191,7 @@ extension ToolCall {
 
     /// Whether expanding the row would show anything.
     var hasDetails: Bool {
-        !locations.isEmpty || !textContent.isEmpty || !diffs.isEmpty || !images.isEmpty
+        !locations.isEmpty || hasTextContent || !diffs.isEmpty || !images.isEmpty
             || !(terminalOutput ?? "").isEmpty || (terminalExitCode ?? 0) != 0 || commandDiffersFromTitle
             || !sessionReferences.isEmpty
     }

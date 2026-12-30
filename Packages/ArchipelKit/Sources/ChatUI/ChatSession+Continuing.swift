@@ -499,7 +499,7 @@ extension ChatSession {
     }
 
     /// Files by name, as the composer shows them.
-    private static func bubble(for prompt: [ContentBlock]) -> [ContentBlock] {
+    static func bubble(for prompt: [ContentBlock]) -> [ContentBlock] {
         prompt.map { block in
             let address: String? = switch block {
             case let .image(_, _, uri): uri

@@ -183,7 +183,7 @@ struct ComposerKeysTests {
                 $0.isCompletionVisible = true
                 $0.canAllowPermission = true
                 $0.canRejectPermission = true
-                $0.isTurnRunning = true
+                $0.isAgentReplying = true
             }
             #expect(result == .passThrough)
         }
@@ -208,22 +208,22 @@ struct ComposerKeysTests {
     }
 
     @Test func escapeGoesToThePermissionCardBeforeTheTurn() {
-        #expect(action(.escape) { $0.canRejectPermission = true; $0.isTurnRunning = true } == .rejectPermission)
-        #expect(action(.escape) { $0.isTurnRunning = true } == .cancelTurn)
+        #expect(action(.escape) { $0.canRejectPermission = true; $0.isAgentReplying = true } == .rejectPermission)
+        #expect(action(.escape) { $0.isAgentReplying = true } == .cancelTurn)
         #expect(action(.escape) == .swallow)
     }
 
     @Test func escapeRejectsAPermissionOnlyWithNothingTyped() {
         #expect(action(.escape) { $0.canRejectPermission = true; $0.isDraftEmpty = false } == .swallow)
         // Nor does it stop the turn that is waiting on the answer.
-        #expect(action(.escape) { $0.canRejectPermission = true; $0.isDraftEmpty = false; $0.isTurnRunning = true } == .swallow)
+        #expect(action(.escape) { $0.canRejectPermission = true; $0.isDraftEmpty = false; $0.isAgentReplying = true } == .swallow)
         // The completion list still closes first.
         #expect(action(.escape) { $0.canRejectPermission = true; $0.isDraftEmpty = false; $0.isCompletionVisible = true } == .dismissCompletion)
     }
 
     @Test func escapeClosesFindBeforeItAnswersACardOrStopsTheTurn() {
         #expect(action(.escape) { $0.isFindVisible = true } == .dismissFind)
-        #expect(action(.escape) { $0.isFindVisible = true; $0.isTurnRunning = true } == .dismissFind)
+        #expect(action(.escape) { $0.isFindVisible = true; $0.isAgentReplying = true } == .dismissFind)
         #expect(action(.escape) { $0.isFindVisible = true; $0.canRejectPermission = true } == .dismissFind)
         // The list above the composer was opened after Find, so it goes first.
         #expect(action(.escape) { $0.isFindVisible = true; $0.isCompletionVisible = true } == .dismissCompletion)
@@ -589,7 +589,7 @@ struct ToolCallPresentationTests {
     @Test func editRowsCountLinesAndNameTheFile() throws {
         let titled = ChatPreviewSamples.editCall
         let edit = try #require(titled.diffs.first)
-        #expect(LineDiff.analysis(old: edit.oldText, new: edit.newText).stats == LineDiff.Stats(added: 1, removed: 1))
+        #expect(LineDiff.analysis(of: edit).stats == LineDiff.Stats(added: 1, removed: 1))
         #expect(titled.diffFileNameMissingFromTitle == nil)
         let untitled = ToolCall(
             toolCallId: "1", title: "Edit file", kind: .edit,

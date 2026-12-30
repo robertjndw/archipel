@@ -148,7 +148,7 @@ import TestSupport
     }
 
     @Test func aFreshOrHeldKeyDoesNotAnswerAPermission() {
-        var context = ComposerKeyContext(isTurnRunning: true, canAllowPermission: true, canRejectPermission: true, isAskSettled: false)
+        var context = ComposerKeyContext(isAgentReplying: true, canAllowPermission: true, canRejectPermission: true, isAskSettled: false)
         #expect(ComposerKeys.action(for: .newline(modified: false), in: context) == .swallow)
         #expect(ComposerKeys.action(for: .escape, in: context) == .swallow)
         context.isAskSettled = true

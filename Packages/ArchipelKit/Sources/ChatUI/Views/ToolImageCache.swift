@@ -1,3 +1,4 @@
+import ACPKit
 import AppKit
 import CoreGraphics
 import Foundation
@@ -10,9 +11,20 @@ import UniformTypeIdentifiers
 /// An image a tool call returned, as the agent sent it.
 struct ToolCallImage: Hashable, Sendable {
     /// Base64, as on the wire.
-    var data: String
+    var data: HeldText
     var mimeType: String
     var uri: String?
+
+    /// The image file's bytes.
+    var bytes: Data? {
+        data.load().flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+    }
+}
+
+extension ToolCallImage {
+    init(data: String, mimeType: String, uri: String? = nil) {
+        self.init(data: .whole(data), mimeType: mimeType, uri: uri)
+    }
 }
 
 /// A decoded image, small enough to draw as a thumbnail.
@@ -84,13 +96,19 @@ final class ToolImageCache {
         return entry
     }
 
+    /// Lets go of an image's data once it is on disk. A view that shows it goes on with what is
+    /// already decoded.
+    func rename(_ old: Key, to new: Key) {
+        if let entry = entries.removeValue(forKey: old) { entries[new] = entry }
+    }
+
     var count: Int { entries.count }
 
     /// For views that are shown without a chat, such as a lone tool call in a preview.
     static let fallback = ToolImageCache()
 
     nonisolated static func thumbnail(of image: ToolCallImage) -> ToolImageThumbnail? {
-        guard let data = Data(base64Encoded: image.data, options: .ignoreUnknownCharacters),
+        guard let data = image.bytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -132,7 +150,7 @@ final class ToolImageCache {
         if !isRemote, let uri = image.uri, let url = URL(string: uri), isImageFile(url) {
             return url
         }
-        guard let data = Data(base64Encoded: image.data, options: .ignoreUnknownCharacters) else { return nil }
+        guard let data = image.bytes else { return nil }
         // The agent names the type and the file, and the system decides by them what opens it.
         let type = UTType(mimeType: image.mimeType).flatMap { $0.conforms(to: .image) ? $0 : nil }
         let ext = type?.preferredFilenameExtension ?? "png"

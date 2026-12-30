@@ -17,6 +17,8 @@ public final class ChatSession {
     public internal(set) var phase: Phase
     public internal(set) var transcript: ChatTranscript
     public internal(set) var isTurnRunning = false
+    /// The agent replies without a prompt, to a background task that ended, or is about to.
+    public internal(set) var isReplyingUnprompted = false
     /// Set by `cancel()` until the turn has ended, so the stop button can show it is stopping.
     public internal(set) var isCancelling = false
     /// Set when the agent went on with the turn for a while after `cancel()`. Stop works again
@@ -86,6 +88,13 @@ public final class ChatSession {
     @ObservationIgnored let diffCache = DiffCache()
     /// The images in this chat's tool calls, decoded once each, off the main actor.
     @ObservationIgnored let imageCache = ToolImageCache()
+    /// Where large contents of old tool calls are, once there are any.
+    @ObservationIgnored var contentStore: ContentStore?
+    @ObservationIgnored var isStoringContents = false
+    /// About how much all tool calls weigh.
+    @ObservationIgnored var toolCallWeight = 0
+    /// The weight at which older contents go to disk next.
+    @ObservationIgnored var nextStoringWeight = ChatSession.toolCallBudget
     /// What the views keep with the session so that it outlives them: the turn's clock and Find.
     @ObservationIgnored let viewState = ChatViewState()
     /// Links the file paths in replies. One per session, so its lookups are shared by every reply
@@ -132,7 +141,15 @@ public final class ChatSession {
     @ObservationIgnored var turnCount = 0
     /// Set while the agent replies to a background task that ended. Reports a finished turn once the
     /// reply is over.
-    @ObservationIgnored var followUpTask: Task<Void, Never>?
+    @ObservationIgnored var followUpTask: Task<Void, Never>? {
+        didSet {
+            guard isReplyingUnprompted != (followUpTask != nil) else { return }
+            if followUpTask != nil { followUpCount += 1 }
+            isReplyingUnprompted = followUpTask != nil
+        }
+    }
+    /// Counts replies without a prompt, to tell them apart.
+    @ObservationIgnored var followUpCount = 0
     /// What `followUpTask` waits for.
     @ObservationIgnored var followUpWait = FollowUpWait.reply
     /// A task ended during this turn and there was no tool call since, so the agent hasn't seen it.
@@ -221,6 +238,9 @@ public final class ChatSession {
 
     var clientLimits: ACPLimits { configuration?.folder.isRemote == true ? .remote : .local }
 
+    /// Bytes of tool calls kept in memory. Most chats never have that much.
+    nonisolated static let toolCallBudget = 32 << 20
+
     /// The newest notices are the ones that matter; an agent that keeps sending them must not
     /// bury the chat.
     static let maximumAgentNotices = 5
@@ -268,6 +288,9 @@ public final class ChatSession {
     }
 
     // MARK: Derived state
+
+    /// Whether the agent is at work on a reply, asked for or not. `cancel()` stops either.
+    public var isAgentReplying: Bool { isTurnRunning || isReplyingUnprompted }
 
     /// Whether `send()` would send now.
     public var canSend: Bool {
