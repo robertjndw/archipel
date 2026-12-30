@@ -188,3 +188,25 @@ struct AttentionLineSanitizerTests {
         #expect(SuggestionSanitizer.attentionLine("**") == nil)
     }
 }
+
+struct ReplyOpeningTests {
+    @Test func anOpeningBeforeTheAnswerIsSkipped() {
+        #expect(SuggestionSanitizer.commitMessage("Here is a commit message for this change:\n\nfix: keep the draft") == "fix: keep the draft")
+        #expect(SuggestionSanitizer.commitMessage("Sure! Here's a commit subject:\n```\nfix: keep the draft\n```") == "fix: keep the draft")
+        #expect(SuggestionSanitizer.commitMessage("**Commit message:**\nfix: keep the draft") == "fix: keep the draft")
+        #expect(SuggestionSanitizer.branchName("Here's a branch name:\nkeep-draft") == "keep-draft")
+        #expect(SuggestionSanitizer.sessionTitle("Here's a title:\nKeep the draft") == "Keep the draft")
+        #expect(SuggestionSanitizer.attentionLine("Here is a one-sentence summary:\nKept the draft.") == "Kept the draft.")
+    }
+
+    @Test func thinkingIsSkipped() {
+        #expect(SuggestionSanitizer.commitMessage("<think>\nThe user wants a subject.\n</think>\n\nfix: keep the draft") == "fix: keep the draft")
+        #expect(SuggestionSanitizer.commitMessage("<think>short</think>fix: keep the draft") == "fix: keep the draft")
+        #expect(SuggestionSanitizer.commitMessage("<thinking>\nIt never came to an") == nil)
+        #expect(SuggestionSanitizer.commitMessage("fix: strip <think> from replies") == "fix: strip <think> from replies")
+    }
+
+    @Test func anExplanationAfterTheAnswerStillEndsIt() {
+        #expect(SuggestionSanitizer.commitMessage("fix: keep the draft\nThis does the following:\n- a") == "fix: keep the draft")
+    }
+}

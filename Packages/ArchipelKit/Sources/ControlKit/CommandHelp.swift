@@ -26,9 +26,9 @@ public enum CommandHelp {
           skill install             Install the Archipel skill for Claude, Codex or OpenCode
 
         Options:
-          --json                    Print the result as JSON
+          --json                    Print the result as JSON, for every command but guide
           -h, --help                Show help for a command, e.g. archipel worktree create --help
-          --version                 Print the version
+          --version                 Print the version of the app and of its control protocol
 
         The working directory decides which project and worktree a command applies to.
         Commands leave the user's selection alone; --focus is for when the user asks for it.
@@ -39,7 +39,8 @@ public enum CommandHelp {
         Usage: archipel status [--json]
 
         Shows the app version, the project and worktree the working directory is in, how many
-        sessions are working or waiting, and the agents (with their presets) that can be started.
+        sessions are working, waiting or failed, and the agents (with their presets) that can be
+        started.
         """,
         "worktree": """
         Usage: archipel worktree <list|create|remove> [options]
@@ -84,7 +85,8 @@ public enum CommandHelp {
 
         Removes a worktree's folder and keeps its branch. It never removes a project's main checkout
         or the worktree the command is run from. Without --force it also refuses a worktree with
-        uncommitted changes, unsaved editor buffers, or sessions with work in flight.
+        uncommitted changes, unsaved editor buffers, sessions with work in flight, commands still
+        running in a terminal, such as a dev server, or an orchestrator run that is not over.
 
           <worktree>        A worktree's id, path, branch or name
           --delete-branch   Delete the branch too, unless it has unmerged commits
@@ -104,7 +106,8 @@ public enum CommandHelp {
         Lists the sessions of the current worktree, of the one named by --worktree, or of every
         worktree with --all, with each one's state: not-started, starting, working, needs-input,
         failed, idle or exited. A session is failed when its last turn or its process ended in an
-        error, and working for as long as something it started still runs in the background.
+        error, and working for as long as something it started still runs in the background. One that
+        didn't start or exited with an error says why.
 
           --worktree <worktree>   A worktree's id, path, branch or name
           --all                   Every worktree (not together with --worktree)
@@ -121,7 +124,8 @@ public enum CommandHelp {
           --prompt <text>         The agent's first message; '-' reads it from standard input
           --focus                 Select the session in the app (only when the user asks)
 
-        Prints the session's worktree path and id.
+        Prints the session's worktree path and id. Waits a few seconds for the session to start and
+        fails (exit 1) with the reason when it doesn't.
         """,
         "open": """
         Usage: archipel open <path[:line[:column]]|url> [--worktree <worktree>] [--focus] [--json]
@@ -180,7 +184,7 @@ public enum CommandHelp {
     archipel open <path[:line[:col]]|url> [--worktree W] [--focus]
     ```
 
-    Add `--json` to any command for the result as JSON; errors then come as `{"error":{"message":...,"candidates":[...]}}` on stdout. Examples:
+    Add `--json` to any of these commands for the result as JSON; errors then come as `{"error":{"message":...,"candidates":[...]}}` on stdout. Examples:
 
     ```
     archipel status                                   # app version, current worktree, agents and presets
@@ -208,11 +212,11 @@ public enum CommandHelp {
     EOF
     ```
 
-    Use `archipel session start` for another agent in a worktree that already exists. `--preset` picks one of the user's presets; `archipel status` lists the agents and their presets. A prompt can be up to 128 KB and cannot contain NUL bytes. The new agent may stop to ask the user for permission or to trust the folder, so it can sit waiting until the user answers.
+    Use `archipel session start` for another agent in a worktree that already exists. `--preset` picks one of the user's presets; `archipel status` lists the agents and their presets. A prompt can be up to 128 KB and cannot contain NUL bytes. If the agent doesn't start, `session start` fails with the reason, and `worktree create` keeps the worktree and warns on stderr. The new agent may stop to ask the user for permission or to trust the folder, so it can sit waiting until the user answers.
 
     ## Removing
 
-    `worktree remove` deletes the worktree's folder and keeps its branch unless you pass `--delete-branch` (a branch with unmerged commits is kept anyway). It always refuses a main checkout and the worktree you are running in. Without `--force` it also refuses uncommitted changes, unsaved editor buffers and sessions with work in flight. If it refuses, tell the user what it found. Use `--force` only when the user said to.
+    `worktree remove` deletes the worktree's folder and keeps its branch unless you pass `--delete-branch` (a branch with unmerged commits is kept anyway). It always refuses a main checkout and the worktree you are running in. Without `--force` it also refuses uncommitted changes, unsaved editor buffers, sessions with work in flight, commands still running in a terminal (such as a dev server) and orchestrator runs that are not over. If it refuses, tell the user what it found. Use `--force` only when the user said to.
 
     ## Output and exit codes
 

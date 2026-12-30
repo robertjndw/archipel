@@ -32,7 +32,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .pullRequestFixes:
             String(localized: "When a pull request's checks fail or it conflicts with its base branch, one click sends an agent the failing logs and review comments, or the conflicting files and how to update the branch.")
         case .worktreeBoundaries:
-            String(localized: "Agents, shells and scripts can be limited to changing files in their own worktree, for a whole island or a single project. Once this is on, choose it when editing an island or in a project's settings. Experimental, expect bugs.")
+            String(localized: "Agents, shells and scripts can be limited to changing files in their own worktree, for a whole island or a single project. Once this is on, choose it when editing an island or in a project's settings. Common package managers can still install, but other tools that write to your home folder may fail. Experimental, expect bugs.")
         case .remoteMachines:
             String(localized: "Keep projects on other Macs and Linux machines you reach over ssh. Terminals, agents and chats run there and go on while this Mac sleeps, and dev servers open here. Experimental, expect bugs.")
         }

@@ -19,8 +19,7 @@ extension AppModel {
     /// feature is off and the question does not arise.
     func suggestionsUnavailableReason() async -> String? {
         guard settings.suggestionsEnabled else { return nil }
-        if case .unavailable(let reason) = await suggestionGenerator.availability { return reason }
-        return nil
+        return await suggestionGenerator.availability.reason
     }
 
     /// Nil unless the feature, the switch of `kind` and the chosen provider all allow it.

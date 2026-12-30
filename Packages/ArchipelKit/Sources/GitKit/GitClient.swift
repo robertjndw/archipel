@@ -354,6 +354,14 @@ public struct GitClient: Sendable {
         (1...100).lazy.map { $0 == 1 ? base : "\(base)-\($0)" }
     }
 
+    /// `suggested`, numbered if it has to be, so that the branch `name` makes of it is free. Nil when
+    /// no number helps, as below a branch called like its prefix.
+    public static func freeBranchName(_ suggested: String, existing: Set<String>, name: (String) -> String?) -> String? {
+        numberedBranchNames(suggested).first { candidate in
+            name(candidate).map { !branchNameConflicts($0, with: existing) } ?? false
+        }
+    }
+
     /// Without `force` git refuses a worktree with uncommitted or untracked changes. Locked worktrees
     /// stay protected either way: git wants `--force` twice for those, and we never send that.
     public func removeWorktree(repository: URL, path: URL, force: Bool = false) async throws {

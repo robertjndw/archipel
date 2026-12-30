@@ -48,7 +48,7 @@ private func context(_ environment: [String: String] = [:]) -> SandboxContext {
 struct BoundedLaunchTests {
     private let profile = URL(filePath: "/support/profiles/session.sb")
 
-    @Test func rulesStartWithTheWorktreeRulesThenTheAdaptersThenExtra() throws {
+    @Test func rulesStartWithTheWorktreeRulesThenTheAdaptersThenPackageManagersThenExtra() throws {
         let git = URL(filePath: "/repo/.git")
         let extra = SandboxRules(writable: [.literal("/extra/file")])
         let rules = try BoundedLaunch.rules(
@@ -60,7 +60,8 @@ struct BoundedLaunchTests {
 
         let base = SandboxProfile.worktreeRules(worktree: URL(filePath: "/work/tree"), gitDirectory: git).writable
         #expect(Array(rules.writable.prefix(base.count)) == base)
-        #expect(Array(rules.writable.dropFirst(base.count)) == [.subpath("/stub/fixed"), .subpath("/cfg/stub"), .literal("/extra/file")])
+        #expect(Array(rules.writable.dropFirst(base.count)) == [.subpath("/stub/fixed"), .subpath("/cfg/stub")]
+            + PackageCaches.rules(for: context()).writable + [.literal("/extra/file")])
     }
 
     @Test func deniedSocketsAreResolvedLikeTheWritableRules() throws {
@@ -106,7 +107,7 @@ struct BoundedLaunchTests {
         for adapter in adapters {
             #expect(
                 try BoundedLaunch.rules(adapter: adapter, context: context(), gitDirectory: nil)
-                    == base.merging(adapter.sandboxRules(for: context())),
+                    == base.merging(adapter.sandboxRules(for: context())).merging(PackageCaches.rules(for: context())),
                 "\(adapter.id)"
             )
         }
@@ -254,6 +255,25 @@ final class BoundedLaunchSandboxTests {
         let url = root.appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+
+    @Test func aBoundedShellSavesItsHistoryButNotItsStartupFile() async throws {
+        let home = try folder("home")
+        let context = SandboxContext(worktree: try folder("worktree"), homeDirectory: home, environment: [:])
+        let rules = SandboxProfile.worktreeRules(worktree: context.worktree, gitDirectory: nil, temporaryDirectories: [])
+            .merging(ShellAdapter().sandboxRules(for: context))
+        let profile = try BoundedLaunch.writeProfile(rules, to: try folder("profiles"), name: "session")
+        // -f reads no startup files, so the path is set the way /etc/zshrc does.
+        let script = "HISTFILE=$HOME/.zsh_history; HISTSIZE=10; SAVEHIST=10; print -s remembered; fc -W; echo x > $HOME/.zshrc"
+        let command = try BoundedLaunch.wrap(LaunchCommand(executable: "/bin/zsh", arguments: ["-f", "-i", "-c", script], environment: [:]), profile: profile)
+
+        let output = try await runProcess(
+            URL(filePath: command.executable), command.arguments, in: context.worktree, environment: ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        )
+
+        #expect(output.status != 0)
+        #expect(try String(contentsOf: home.appending(path: ".zsh_history"), encoding: .utf8) == "remembered\n")
+        #expect(!FileManager.default.fileExists(atPath: home.appending(path: ".zshrc").path))
     }
 
     @Test func aWrappedCommandWritesInTheWorktreeButNotOutsideIt() async throws {

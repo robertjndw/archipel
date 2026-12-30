@@ -210,6 +210,8 @@ extension AppModel {
             case .turnFinished, .turnFailed, .turnInterrupted: if !isRemote { refreshUsage(of: session.agent.adapter) }
             default: break
             }
+            // An answer proves the agent is signed in.
+            if !isRemote, case .turnFinished = event { agentSuggestions.needSignIn.remove(session.agent.rawValue) }
             if event == .sessionStarted, let chat = chats[id], let prompt = initialPrompts.removeValue(forKey: id) {
                 // Taken first, so no later start can send it again. A chat that cannot take it now,
                 // such as one a review comment just began a turn in, gets it as its draft instead.

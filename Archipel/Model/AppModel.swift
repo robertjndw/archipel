@@ -2149,18 +2149,38 @@ final class AppModel {
         return sources
     }
 
-    /// One walk over the workspace rather than two lookups per terminal, since this runs on every scan.
+    /// One walk over the workspace rather than two lookups per tab, since this runs on every scan.
     private func resourceSources() -> [Session.ID: ResourceMonitor.Source] {
         var sources: [Session.ID: ResourceMonitor.Source] = [:]
         for worktree in workspace.islands.lazy.flatMap(\.projects).flatMap(\.worktrees) {
             for session in worktree.sessions {
+                let program: ResourceMonitor.Source.Program
+                let launch: AnyHashable
                 // Of a remote one there is only the relay here, which says nothing about the program.
-                guard let terminal = terminals[session.id], !terminal.isRemote else { continue }
+                if let terminal = terminals[session.id], !terminal.isRemote {
+                    (program, launch) = (.terminal(terminal), terminal.id)
+                } else if let chat = chats[session.id], !worktree.path.isRemote {
+                    (program, launch) = (.chat(agent: chat.agentProcessID), ObjectIdentifier(chat))
+                } else {
+                    continue
+                }
                 sources[session.id] = .init(
-                    terminal: terminal,
+                    program: program,
+                    launch: launch,
                     worktreeID: worktree.id,
                     worktreeName: worktree.displayName,
                     origin: "\(worktree.displayName) · \(session.displayTitle)"
+                )
+            }
+            guard !worktree.path.isRemote else { continue }
+            for run in worktree.orchestratorRunIDs {
+                guard let runtime = orchestrator.entry(for: run)?.runtime else { continue }
+                sources[run] = .init(
+                    program: .run(agents: runtime.chats.values.compactMap(\.agentProcessID)),
+                    launch: ObjectIdentifier(runtime),
+                    worktreeID: worktree.id,
+                    worktreeName: worktree.displayName,
+                    origin: "\(worktree.displayName) · \(runTitle(run))"
                 )
             }
         }

@@ -76,7 +76,7 @@ public struct Suggester: Sendable {
         sanitize: (String) -> String?
     ) async -> String? {
         guard let prompt, !Task.isCancelled, await generator.availability.isAvailable else { return nil }
-        guard let reply = try? await generator.generate(instructions: instructions, prompt: prompt) else {
+        guard let reply = try? await generator.generate(instructions: instructions, prompt: LikelySecrets.redacted(prompt)) else {
             return nil
         }
         // A reply that arrives after the caller gave up describes a state the caller has moved past.

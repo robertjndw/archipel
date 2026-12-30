@@ -74,8 +74,9 @@ public enum BoundedLaunchError: Error, Equatable, Sendable, LocalizedError {
 /// what its agent declares. Pure apart from writing the profile, so the app's launch paths only
 /// decide whether to call it.
 public enum BoundedLaunch {
-    /// Every bounded process's rules (`SandboxProfile.worktreeRules`), then the adapter's, then
-    /// `extra`. Order only matters for reading the profile; any matching rule allows the write.
+    /// Every bounded process's rules (`SandboxProfile.worktreeRules`), then the adapter's, then what
+    /// package managers need (`PackageCaches`), then `extra`. Order only matters for reading the
+    /// profile; any matching rule allows the write.
     /// `deniedSockets` are Unix sockets the process may not connect to, given by any spelling of
     /// their path.
     public static func rules(
@@ -93,6 +94,7 @@ public enum BoundedLaunch {
         return SandboxProfile.worktreeRules(worktree: context.worktree, gitDirectory: gitDirectory)
             .merging(adapter.sandboxRules(for: context))
             .merging(SandboxRules(deniedSockets: deniedSockets.map { .literal(resolving: $0) }))
+            .merging(PackageCaches.rules(for: context))
             .merging(extra)
     }
 

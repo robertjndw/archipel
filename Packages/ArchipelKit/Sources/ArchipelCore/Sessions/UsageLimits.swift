@@ -94,3 +94,20 @@ public struct ProviderUsage: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 }
+
+/// When the user signed out of each subscription. A reading names no account, so its age is all that
+/// tells whether it is about the one before.
+public struct UsageSignOuts: Codable, Equatable, Sendable {
+    /// By the provider's raw value, since only string keys encode as a plain JSON object.
+    private var dates: [String: Date] = [:]
+
+    public init() {}
+
+    public mutating func signedOut(of provider: UsageProvider, at date: Date) {
+        dates[provider.rawValue] = date
+    }
+
+    public func accepts(_ reading: ProviderUsage) -> Bool {
+        dates[reading.provider.rawValue].map { reading.updatedAt > $0 } ?? true
+    }
+}

@@ -472,7 +472,11 @@ extension ChatSession {
     /// loaded later. For a chat that is going away, such as a closed tab; not for a restart, which
     /// reopens the same conversation right after. The agent gets at most a second for it, and at
     /// most half of `limit`.
-    public func shutDown(exitWithin limit: Duration? = nil, closingSession: Bool = false) async {
+    ///
+    /// `deletingConversation` also has the agent forget the conversation, when it offers that, for
+    /// one nobody will ever look for. After the close, since an agent may still write to a
+    /// conversation it has open. It gets as long as the close.
+    public func shutDown(exitWithin limit: Duration? = nil, closingSession: Bool = false, deletingConversation: Bool = false) async {
         guard !isShuttingDown else { return }
         isShuttingDown = true
         let client = self.client
@@ -481,6 +485,7 @@ extension ChatSession {
         let closableSession = closingSession && agentCapabilities.sessionCapabilities.close && closeReason == nil
             ? openAgentSessionID
             : nil
+        let unwantedConversation = deletingConversation && canDeleteSessions ? openAgentSessionID : nil
         startTask?.cancel()
         agentProcesses.markEnding(connection)
         endContinuation()
@@ -490,15 +495,18 @@ extension ChatSession {
         // until it notices; Claude's adapter takes seconds to.
         if let runningSession { await client.cancel(sessionId: runningSession) }
         let started = ContinuousClock.now
+        let bound = min(Self.sessionCloseLimit, (limit ?? Self.sessionCloseLimit * 2) / (unwantedConversation == nil ? 2 : 3))
         if let closableSession {
-            let bound = min(Self.sessionCloseLimit, (limit ?? Self.sessionCloseLimit * 2) / 2)
             _ = await runBounded(bound) { try await client.closeSession(id: closableSession) }
+        }
+        if let unwantedConversation {
+            _ = await runBounded(bound) { try await client.deleteSession(id: unwantedConversation) }
         }
         guard let limit, let connection else {
             await client.shutdown()
             return
         }
-        // The close came out of the same budget: the caller is waiting on `limit` as a whole.
+        // Both came out of the same budget: the caller is waiting on `limit` as a whole.
         await connection.stop(client, exitWithin: max(.zero, limit - (ContinuousClock.now - started)))
     }
 

@@ -31,22 +31,28 @@ public struct ProcessEntry: Equatable, Sendable {
     }
 }
 
-/// Decides which processes belong to which terminal.
+/// Decides which processes belong to which tab.
 ///
 /// Ghostty starts every terminal in a Unix session of its own, so anything sharing that session id
 /// is the terminal's. That misses processes that detach into a session of their own (Node's
 /// `detached: true`, `setsid`), which is how agents usually start background servers. Those are
 /// still caught as descendants, and once seen they stay members for as long as they live: when
 /// their parent exits they are reparented to launchd and the tree no longer leads to them.
+///
+/// A chat has no terminal, but its agent is started in a Unix session of its own as well, which has
+/// the agent's pid for its id.
 public enum ProcessAttribution {
     public struct Owner<Key: Hashable>: Sendable where Key: Sendable {
         public var key: Key
         public var unixSessionID: Int32?
+        /// Agents started without a terminal, each the leader of its Unix session.
+        public var agents: Set<Int32>
         public var members: Set<ProcessIdentity>
 
-        public init(key: Key, unixSessionID: Int32?, members: Set<ProcessIdentity>) {
+        public init(key: Key, unixSessionID: Int32?, agents: Set<Int32> = [], members: Set<ProcessIdentity>) {
             self.key = key
             self.unixSessionID = unixSessionID
+            self.agents = agents
             self.members = members
         }
     }
@@ -68,6 +74,9 @@ public enum ProcessAttribution {
             if let sid = owner.unixSessionID, sid > 1 {
                 queue += processes.filter { $0.unixSessionID == sid }
             }
+            if !owner.agents.isEmpty {
+                queue += processes.filter { owner.agents.contains($0.pid) || owner.agents.contains($0.unixSessionID) }
+            }
             if !owner.members.isEmpty {
                 queue += processes.filter { owner.members.contains($0.identity) }
             }
@@ -81,6 +90,38 @@ public enum ProcessAttribution {
             result[owner.key] = found
         }
         return result
+    }
+}
+
+/// What a process is to the tab it runs in, which is what quitting it does to the tab.
+public enum ProcessRole: Equatable, Sendable {
+    /// What the tab was opened for: its agent, its shell or its script. The tab ends with it.
+    case program
+    /// Works for the program in the same process group, such as a server an agent talks to.
+    case helper
+    /// What a shell runs in the foreground. The shell goes on without it.
+    case command
+    case background
+
+    /// `programs` are the pids of what the tab was opened for, `foregroundGroups` the process groups
+    /// it has in the foreground.
+    public init(of process: ProcessEntry, programs: [ProcessEntry], foregroundGroups: Set<Int32>) {
+        if !foregroundGroups.contains(process.processGroupID) {
+            self = .background
+        } else if programs.contains(where: { $0.pid == process.pid }) {
+            self = .program
+        } else if programs.contains(where: { $0.processGroupID == process.processGroupID }) {
+            self = .helper
+        } else {
+            self = .command
+        }
+    }
+
+    /// What a terminal was opened for. Ghostty starts `login`, which leads the Unix session, and
+    /// that a wrapper, which runs the program and waits for it.
+    public static func programs(ofUnixSession sessionID: Int32, among processes: some Sequence<ProcessEntry>) -> [ProcessEntry] {
+        let wrappers = Set(processes.lazy.filter { $0.parentPID == sessionID }.map(\.pid))
+        return processes.filter { wrappers.contains($0.parentPID) }
     }
 }
 

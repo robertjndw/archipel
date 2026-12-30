@@ -23,6 +23,7 @@ struct BranchNameSheet: View {
     /// A name a model wrote for the work in the worktree, offered in the footer. Never typed in by
     /// itself: the field stays what the user made it, so Return cannot accept a name unseen.
     @State private var suggestion: String?
+    @State private var isSuggesting = false
     /// Previews have no model to ask, so they set it up front.
     private var asksForSuggestion = true
     /// Off only for previews, which have no repository to ask.
@@ -54,6 +55,7 @@ struct BranchNameSheet: View {
             }
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: suggestion)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: isSuggesting)
         .formStyle(.grouped)
         .scrollDisabled(true)
         .sheetTitle(purpose == .publish ? "Publish Branch" : "Rename Branch")
@@ -79,7 +81,10 @@ struct BranchNameSheet: View {
         .interactiveDismissDisabled(isWorking)
         .task {
             guard asksForSuggestion, worktree.isOnPlaceholderBranch, model.suggester(for: .branchNames) != nil else { return }
-            suggestion = await model.suggestBranchName(for: worktree.id)
+            isSuggesting = true
+            defer { isSuggesting = false }
+            guard let written = await model.suggestBranchName(for: worktree.id) else { return }
+            suggestion = await freeName(for: written)
         }
     }
 
@@ -96,8 +101,17 @@ struct BranchNameSheet: View {
             } else {
                 Text("The branch hasn't been published, so only the name here changes.")
             }
-            if purpose == .publish || offeredSuggestion != nil {
+            if purpose == .publish || offeredSuggestion != nil || isSuggesting {
                 Spacer(minLength: 0)
+            }
+            if isSuggesting {
+                OrbitIndicator()
+                    .controlSize(.small)
+                    // It has no text to line up by, and would hang below the line and make it taller.
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                    .help("Writing a name for the branch")
+                    .accessibilityLabel("Writing a name for the branch")
+                    .transition(.opacity)
             }
             if let name = offeredSuggestion, let suggestion {
                 Button("Use \(name)") { typed = suggestion }
@@ -177,11 +191,23 @@ struct BranchNameSheet: View {
             problem = .invalid
             return
         }
-        // A list that cannot be read leaves the check to git, which refuses a taken name anyway.
-        var taken = (try? await model.takenBranchNames(in: project)) ?? []
+        let taken = await otherBranchNames(in: project)
         guard !Task.isCancelled else { return }
-        taken.remove(currentBranch)
         problem = GitClient.branchNameConflicts(name, with: taken) ? .taken(name) : nil
+    }
+
+    /// A list that cannot be read leaves the check to git, which refuses a taken name anyway.
+    private func otherBranchNames(in project: Project) async -> Set<String> {
+        var taken = (try? await model.takenBranchNames(in: project)) ?? []
+        taken.remove(currentBranch)
+        return taken
+    }
+
+    /// The suggestion with a number after it when its branch exists already, as after two worktrees
+    /// on the same problem.
+    private func freeName(for written: String) async -> String? {
+        guard let project = model.project(ofWorktree: worktree.id) else { return nil }
+        return GitClient.freeBranchName(written, existing: await otherBranchNames(in: project)) { model.newBranchName(fromTyped: $0) }
     }
 
     private func confirm() async {
@@ -212,11 +238,12 @@ struct BranchNameSheet: View {
 
 #if DEBUG
 extension BranchNameSheet {
-    fileprivate init(previewing worktree: Worktree, purpose: BranchNameRequest.Purpose, typed: String? = nil, suggestion: String? = nil) {
+    fileprivate init(previewing worktree: Worktree, purpose: BranchNameRequest.Purpose, typed: String? = nil, suggestion: String? = nil, isSuggesting: Bool = false) {
         self.init(worktree: worktree, purpose: purpose)
         asksGit = false
         asksForSuggestion = false
         _suggestion = State(initialValue: suggestion)
+        _isSuggesting = State(initialValue: isSuggesting)
         if let typed { _typed = State(initialValue: typed) }
     }
 }
@@ -234,6 +261,11 @@ private let previewPlaceholder = Worktree(
 
 #Preview("Publish, suggestion") {
     BranchNameSheet(previewing: previewPlaceholder, purpose: .publish, suggestion: "fix-login-crash")
+        .environment(AppModel.preview())
+}
+
+#Preview("Publish, writing a suggestion") {
+    BranchNameSheet(previewing: previewPlaceholder, purpose: .publish, isSuggesting: true)
         .environment(AppModel.preview())
 }
 

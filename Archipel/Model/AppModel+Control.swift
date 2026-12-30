@@ -34,7 +34,7 @@ extension AppModel {
         case .createWorktree(let command): return await createWorktree(command, resolver)
         case .removeWorktree(let command): return await removeWorktree(command, resolver)
         case .listSessions(let command): return listSessions(command, resolver)
-        case .startSession(let command): return startSession(command, resolver)
+        case .startSession(let command): return await startSession(command, resolver)
         case .open(let command): return open(command, resolver)
         }
     }
@@ -138,7 +138,7 @@ extension AppModel {
         if let launch = command.agent {
             // Asked again: the settings can have changed while git worked.
             do throws(ControlError) {
-                session = try startAgent(agentStart(for: launch, on: project.folderURL.machineID), in: creation.worktreeID, focus: command.focus)
+                session = try await startAgent(agentStart(for: launch, on: project.folderURL.machineID), in: creation.worktreeID, focus: command.focus)
             } catch {
                 warnings.append("The worktree was created, but the agent wasn't started. \(error.message)")
             }
@@ -316,10 +316,10 @@ extension AppModel {
 
     // MARK: Sessions
 
-    private func startSession(_ command: ControlCommand.StartSession, _ resolver: ControlResolver) -> ControlResponse {
+    private func startSession(_ command: ControlCommand.StartSession, _ resolver: ControlResolver) async -> ControlResponse {
         do throws(ControlError) {
             let worktree = try resolver.worktree(command.worktree)
-            let session = try startAgent(agentStart(for: command.agent, on: worktree.path.machineID), in: worktree.id, focus: command.focus)
+            let session = try await startAgent(agentStart(for: command.agent, on: worktree.path.machineID), in: worktree.id, focus: command.focus)
             return ControlResponse(result: ControlResult(session: session))
         } catch {
             return ControlResponse(error: error)
@@ -386,14 +386,50 @@ extension AppModel {
         return AgentStart(adapter: adapter, preset: preset, prompt: prompt)
     }
 
-    /// A preset makes it a terminal, as it does for New Session with Preset.
-    private func startAgent(_ start: AgentStart, in worktreeID: Worktree.ID, focus: Bool) throws(ControlError) -> ControlResult.SessionInfo {
+    /// A preset makes it a terminal, as it does for New Session with Preset. Throws when the session
+    /// is known not to have started, so that nobody reports a task as handed over that nobody has.
+    private func startAgent(_ start: AgentStart, in worktreeID: Worktree.ID, focus: Bool) async throws(ControlError) -> ControlResult.SessionInfo {
         let target = controlWindow(for: worktreeID)
-        guard let id = newSession(in: worktreeID, agent: start.adapter, preset: start.preset, initialPrompt: start.prompt, select: focus, window: target.id),
-              let session = workspace.session(id: id), let worktree = workspace.worktree(id: worktreeID)
+        guard let id = newSession(in: worktreeID, agent: start.adapter, preset: start.preset, initialPrompt: start.prompt, select: focus, window: target.id)
         else { throw ControlError("The worktree is no longer in Archipel.") }
         if focus { target.bringForward() }
-        return sessionInfo(session, in: worktree)
+        await waitForStart(of: id)
+        guard let session = workspace.session(id: id), let worktree = workspace.worktree(id: worktreeID)
+        else { throw ControlError("The session was closed in Archipel while it started.") }
+        let info = sessionInfo(session, in: worktree)
+        if let error = SessionStart(info).error { throw error }
+        return info
+    }
+
+    /// Returns once the session runs, failed to, or is taking longer than whoever ran the command
+    /// should wait, as when a chat's agent is being installed. It then counts as starting.
+    private func waitForStart(of id: Session.ID) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while workspace.session(id: id) != nil, isStillStarting(id), ContinuousClock.now < deadline {
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+        }
+    }
+
+    private func isStillStarting(_ id: Session.ID) -> Bool {
+        if launchFailures[id] != nil || isWaitingForMachine(id) { return false }
+        // A remote session has its terminal here before anything runs on the machine.
+        if let remote = remoteSessions[id], !remote.isChat { return remote.stage == .connecting }
+        if terminals[id] != nil { return false }
+        guard let chat = chats[id] else { return true }
+        if case .starting = chat.phase { return true }
+        return false
+    }
+
+    /// Why a session is not running, nil while it runs or when it simply ended.
+    private func problem(of id: Session.ID) -> String? {
+        if let failure = launchFailures[id] { return failure }
+        switch chats[id]?.phase {
+        case .failed(let failure): return failure.message
+        case .ended(let ending) where !ending.isClean: return ending.message
+        case .starting, .ready, .ended, nil: break
+        }
+        if case .exited(let code) = activity(for: id).status, code != 0 { return "Exited with code \(code)." }
+        return nil
     }
 
     /// Same pick as a jump from a notification: the window showing the worktree, then one on its
@@ -484,7 +520,8 @@ extension AppModel {
             worktree: worktree.id,
             worktreePath: worktree.path.pathOnItsMachine,
             machine: worktree.path.machineID.map(machineName),
-            state: ControlResult.SessionInfo.State(activity(for: session.id))
+            state: ControlResult.SessionInfo.State(activity(for: session.id)),
+            detail: problem(of: session.id)
         )
     }
 }

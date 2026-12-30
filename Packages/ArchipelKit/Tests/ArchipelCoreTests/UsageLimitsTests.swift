@@ -58,3 +58,20 @@ struct ProviderUsageArchiveTests {
         #expect(try JSONDecoder().decode(ProviderUsage.self, from: Data(json.utf8)).provider.rawValue == "gemini")
     }
 }
+
+struct UsageSignOutTests {
+    private func reading(_ provider: String, at seconds: TimeInterval) -> ProviderUsage {
+        ProviderUsage(provider: UsageProvider(rawValue: provider), windows: [], updatedAt: Date(timeIntervalSince1970: seconds))
+    }
+
+    @Test func onlyReadingsFromAfterTheSignOutCount() throws {
+        var signOuts = UsageSignOuts()
+        #expect(signOuts.accepts(reading("codex", at: 100)))
+        signOuts.signedOut(of: UsageProvider(rawValue: "codex"), at: Date(timeIntervalSince1970: 200))
+        let restored = try JSONDecoder().decode(UsageSignOuts.self, from: JSONEncoder().encode(signOuts))
+        #expect(restored == signOuts)
+        #expect(!restored.accepts(reading("codex", at: 200)))
+        #expect(restored.accepts(reading("codex", at: 201)))
+        #expect(restored.accepts(reading("claude", at: 100)))
+    }
+}

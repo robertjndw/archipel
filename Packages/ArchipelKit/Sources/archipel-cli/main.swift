@@ -27,6 +27,19 @@ func write(_ text: String, to descriptor: Int32) {
     }
 }
 
+/// The version of the app this command sits in. By way of the real path, since what is on the PATH is
+/// usually a link.
+func appVersion() -> String? {
+    var folder = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent()
+    while let current = folder, current.path != "/" {
+        if current.pathExtension == "app" {
+            return Bundle(url: current)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        }
+        folder = current.deletingLastPathComponent()
+    }
+    return nil
+}
+
 #if UITESTS
 let supportFolder = "Archipel UI Tests"
 #elseif DEBUG
@@ -43,6 +56,7 @@ let outcome = CommandRunner.run(CommandRunEnvironment(
     homeDirectory: environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? FileManager.default.homeDirectoryForCurrentUser.path,
     environment: environment,
     supportFolder: supportFolder,
+    appVersion: appVersion(),
     readStandardInput: {
         if isatty(STDIN_FILENO) != 0 {
             throw UsageError("--prompt - reads standard input, but it is a terminal. Pipe the prompt in or use a heredoc.")

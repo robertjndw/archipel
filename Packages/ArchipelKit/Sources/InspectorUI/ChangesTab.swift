@@ -388,6 +388,8 @@ final class ChangesModel {
     /// Bumped when a suggestion is put into the field, so the field can reveal it. Typing and
     /// restoring a draft set `message` too, and must not look like this.
     private(set) var suggestionArrivals = 0
+    /// What the last suggestion replaced in the field, and with what.
+    @ObservationIgnored private var replacement: (draft: String, suggestion: String)?
     /// Tells a running suggestion from one that was cancelled or replaced: cancelling the task does
     /// not stop a host closure that ignores it, so its late answer is dropped by this instead.
     @ObservationIgnored private var suggestionGeneration = 0
@@ -419,9 +421,18 @@ final class ChangesModel {
                 suggestionMisses += 1
                 return
             }
+            replacement = (text, clean)
             message = clean
             suggestionArrivals += 1
         }
+    }
+
+    /// Makes Undo bring back the draft the last suggestion replaced. The field only records what is
+    /// typed into it, not text set from here.
+    func registerSuggestionUndo(with undoManager: UndoManager?) {
+        guard let undoManager, let replacement, !replacement.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        CommitMessageDrafts.shared.registerUndo(to: replacement.draft, from: replacement.suggestion, for: root, with: undoManager)
+        undoManager.setActionName(String(localized: "Suggestion", comment: "Undo menu item: Undo Suggestion"))
     }
 
     /// For typing in the field: a suggestion that lands after the user has started on their own
@@ -647,6 +658,11 @@ final class CommitMessageDrafts {
     private var drafts: [String: String] = [:]
     /// The prepared messages that were put into the field, by worktree.
     @ObservationIgnored private var offers: [String: String] = [:]
+    /// What undo steps are registered on, one per worktree so that each can be cleared alone. Never
+    /// dropped, since an undo manager doesn't retain its targets.
+    @ObservationIgnored private var undoTargets: [String: UndoTarget] = [:]
+
+    private final class UndoTarget {}
 
     func draft(for root: URL) -> String {
         drafts[root.pathKey] ?? ""
@@ -656,6 +672,25 @@ final class CommitMessageDrafts {
         let message = message.isEmpty ? nil : message
         // Called on every keystroke, and an equal write would still redraw the field.
         if drafts[root.pathKey] != message { drafts[root.pathKey] = message }
+    }
+
+    /// The undo does nothing when the field holds something else by then, such as a message typed
+    /// since.
+    func registerUndo(to old: String, from new: String, for root: URL, with undoManager: UndoManager) {
+        let target = undoTargets[root.pathKey] ?? UndoTarget()
+        undoTargets[root.pathKey] = target
+        undoManager.registerUndo(withTarget: target) { [weak self, weak undoManager] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.draft(for: root) == new else { return }
+                self.set(old, for: root)
+                if let undoManager { self.registerUndo(to: new, from: old, for: root, with: undoManager) }
+            }
+        }
+    }
+
+    func removeUndo(for root: URL, from undoManager: UndoManager?) {
+        guard let target = undoTargets[root.pathKey] else { return }
+        undoManager?.removeAllActions(withTarget: target)
     }
 
     /// Fills an empty field with a message git prepared, once, so that clearing the field sticks.

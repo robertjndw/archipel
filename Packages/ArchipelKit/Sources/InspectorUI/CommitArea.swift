@@ -225,6 +225,7 @@ struct CommitArea: View {
     /// Nil opens web pages in the default browser.
     var openURL: ((URL) -> Void)? = nil
     @FocusState private var messageFocused: Bool
+    @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Push and pull get their flying arrow; a commit gets a brief checkmark in place of the spinner.
     @State private var showsCommitDone = false
@@ -304,7 +305,9 @@ struct CommitArea: View {
             // The view outlives its model: switching worktrees hands it a new one whose count starts
             // over, which would set off the reveal on a restored draft if the count were the trigger.
             .onChange(of: SuggestionArrival(model: ObjectIdentifier(model), count: model.suggestionArrivals)) { old, new in
-                if old.model == new.model, new.count > old.count { suggestionReveals += 1 }
+                guard old.model == new.model, new.count > old.count else { return }
+                suggestionReveals += 1
+                model.registerSuggestionUndo(with: undoManager)
             }
 
             if let transfer = model.state.transfer, transfer.operation == .commit || transfer.output != nil {
@@ -406,6 +409,9 @@ struct CommitArea: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: action)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: model.state.transfer)
         .onChange(of: model.commitCompletions) {
+            // The draft belonged to what is committed now, so Undo should reach past it. The count also
+            // changes with the worktree, whose draft is then still there.
+            if model.message.isEmpty { CommitMessageDrafts.shared.removeUndo(for: model.root, from: undoManager) }
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { showsCommitDone = true }
         }
         // Keyed on the count, so a second commit while the mark is up restarts the wait.

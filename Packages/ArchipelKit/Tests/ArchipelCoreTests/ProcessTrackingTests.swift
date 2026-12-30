@@ -3,8 +3,8 @@ import Testing
 @testable import ArchipelCore
 
 struct ProcessAttributionTests {
-    private func process(_ pid: Int32, parent: Int32, sid: Int32, start: UInt64 = 1) -> ProcessEntry {
-        ProcessEntry(identity: ProcessIdentity(pid: pid, startTime: start), parentPID: parent, unixSessionID: sid)
+    private func process(_ pid: Int32, parent: Int32, sid: Int32, group: Int32 = 0, start: UInt64 = 1) -> ProcessEntry {
+        ProcessEntry(identity: ProcessIdentity(pid: pid, startTime: start), parentPID: parent, unixSessionID: sid, processGroupID: group)
     }
 
     private func pids(_ identities: Set<ProcessIdentity>?) -> Set<Int32> {
@@ -48,6 +48,44 @@ struct ProcessAttributionTests {
             among: [shared])
         #expect(pids(result["a"]) == [102])
         #expect(result["b"]?.isEmpty == true)
+    }
+
+    @Test func aChatsAgentBringsItsUnixSessionAndDescendantsButNotTheAppsOthers() {
+        let table = [
+            process(10, parent: 1, sid: 10, group: 10),      // Archipel
+            process(100, parent: 10, sid: 100, group: 100),  // the chat's adapter
+            process(101, parent: 100, sid: 100, group: 100), // its agent
+            process(102, parent: 101, sid: 102, group: 102), // tests in a session of their own
+            process(103, parent: 1, sid: 100, group: 103),   // a server whose shell is gone
+            process(200, parent: 10, sid: 200, group: 200),  // another chat's adapter
+        ]
+        let result = ProcessAttribution.attribute(
+            [.init(key: "chat", unixSessionID: nil, agents: [100], members: [])], among: table)
+        #expect(pids(result["chat"]) == [100, 101, 102, 103])
+    }
+
+    @Test func onlyAShellOutlivesWhatIsQuitInItsTab() {
+        // login, the wrapper, zsh, and npm with its node in a job of zsh's.
+        let shellTab = [
+            process(100, parent: 1, sid: 100, group: 100), process(101, parent: 100, sid: 100, group: 101),
+            process(102, parent: 101, sid: 100, group: 102), process(103, parent: 102, sid: 100, group: 103),
+            process(104, parent: 103, sid: 100, group: 103),
+        ]
+        let shell = ProcessRole.programs(ofUnixSession: 100, among: shellTab)
+        #expect(shell.map(\.pid) == [102])
+        func roles(_ table: [ProcessEntry], _ programs: [ProcessEntry], foreground: Int32) -> [ProcessRole] {
+            table.map { ProcessRole(of: $0, programs: programs, foregroundGroups: [foreground]) }
+        }
+        #expect(roles(shellTab, shell, foreground: 103)[2...] == [.background, .command, .command])
+        // At its prompt the shell is what the tab runs.
+        #expect(roles(shellTab, shell, foreground: 102)[2] == .program)
+
+        let agentTab = [
+            process(100, parent: 1, sid: 100, group: 100), process(101, parent: 100, sid: 100, group: 101),
+            process(102, parent: 101, sid: 100, group: 101), process(103, parent: 102, sid: 100, group: 101),
+        ]
+        let agent = ProcessRole.programs(ofUnixSession: 100, among: agentTab)
+        #expect(roles(agentTab, agent, foreground: 101)[2...] == [.program, .helper])
     }
 
     @Test func neverSweepsInLaunchdsSession() {

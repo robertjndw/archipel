@@ -56,14 +56,18 @@ enum SuggestionSanitizer {
 
     // MARK: Shared steps
 
-    /// The first non-empty line outside code fence markers, trimmed.
+    /// The first line that can be the answer, trimmed: not empty, not a code fence marker, no
+    /// thinking a model put into its reply, and no "Here is a commit message:" with more after it.
     static func firstLine(_ raw: String) -> String? {
-        for line in raw.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("```") { continue }
-            return trimmed
-        }
-        return nil
+        let answer = raw.replacing(/^\s*<think(ing)?>.*?(<\/think(ing)?>|\z)/.dotMatchesNewlines().ignoresCase(), with: "")
+        let lines = answer.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("```") }
+        return lines.dropLast().first { !introducesNextLine($0) } ?? lines.last
+    }
+
+    private static func introducesNextLine(_ line: String) -> Bool {
+        trimmingTrailing(line, from: "*_").hasSuffix(":")
     }
 
     private static let refusalOpenings = [

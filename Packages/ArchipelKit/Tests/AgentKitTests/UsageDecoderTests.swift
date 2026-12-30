@@ -122,6 +122,38 @@ struct CodexUsageRefreshTests {
         #expect(usage.windows.first?.usedPercent == 7)
     }
 
+    /// The limits line of a log, dated `written`, in a file last written `modified`.
+    private func write(_ percent: Int, written: Date? = nil, modified: Date, to path: String, in home: URL) throws {
+        let url = home.appending(path: "sessions").appending(path: path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let timestamp = written.map { #""timestamp":"\#($0.formatted(.iso8601))","# } ?? ""
+        try Data((#"{\#(timestamp)"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":\#(percent),"window_minutes":300,"resets_at":1800001000}}}}"# + "\n").utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+    }
+
+    @Test func aConversationFromAnEarlierDayThatIsStillGoingWins() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "codex-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(92, modified: now, to: "2026/11/27/rollout-a.jsonl", in: home)
+        try write(15, modified: now.addingTimeInterval(-6 * 3600), to: "2026/11/28/rollout-b.jsonl", in: home)
+
+        let usage = try #require(try read(codexHome: home))
+        #expect(usage.windows.first?.usedPercent == 92)
+        #expect(usage.updatedAt == now)
+    }
+
+    @Test func aLogThatWasOnlyOpenedAgainDoesNotBringItsOldLimitsBack() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "codex-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let reply = now.addingTimeInterval(-600)
+        try write(15, written: now.addingTimeInterval(-86_400), modified: now, to: "2026/11/27/rollout-a.jsonl", in: home)
+        try write(92, written: reply, modified: reply, to: "2026/11/28/rollout-b.jsonl", in: home)
+
+        let usage = try #require(try read(codexHome: home))
+        #expect(usage.windows.first?.usedPercent == 92)
+        #expect(usage.updatedAt == reply)
+    }
+
     @Test func missingFolder() throws {
         #expect(try read(codexHome: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)")) == nil)
     }

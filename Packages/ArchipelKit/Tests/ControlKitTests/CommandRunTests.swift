@@ -124,6 +124,14 @@ private let noSocket = "/tmp/archipel-cli-test-\(UUID().uuidString.prefix(8)).so
         ))
     }
 
+    @Test func versionNamesTheAppItCameWith() {
+        let run = CommandRunner.run(CommandRunEnvironment(
+            arguments: ["--version"], workingDirectory: "/", homeDirectory: "/Users/me", environment: [:], supportFolder: "Archipel",
+            appVersion: "1.4.2", readStandardInput: { "" }, pathKind: { _ in .missing }, send: { _, _ in throw ControlClientError.unreachable }
+        ))
+        #expect(run.stdout == "archipel 1.4.2 (control protocol \(ControlProtocol.version))\n")
+    }
+
     @Test func socketLookupOrder() {
         let home = "/Users/me"
         #expect(CommandRunner.socketPath(environment: [ControlProtocol.socketVariable: "/a.sock", "ARCHIPEL_SUPPORT_DIR": "/s"], homeDirectory: home, supportFolder: "Archipel") == "/a.sock")
@@ -228,6 +236,13 @@ private final class LockedBox<Value>: @unchecked Sendable {
             #expect(guide.contains(needle), "\(needle)")
         }
         #expect(guide.contains("cannot send a message to"))
+        // Every reason `WorktreeRemovalCheck` refuses for, in both places that promise the list.
+        for text in [guide, CommandHelp.text(for: "worktree remove") ?? ""] {
+            let words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            for reason in ["uncommitted changes", "unsaved editor buffers", "work in flight", "still running in a terminal", "orchestrator run"] {
+                #expect(words.contains(reason), "\(reason)")
+            }
+        }
     }
 
     @Test func noPageUsesLongDashes() {
