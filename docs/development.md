@@ -64,11 +64,18 @@ Only one copy at a time can use a support folder. The running one holds a lock o
   through the HighlighterSwift package), `RemoteFolderKit` (URLs for folders on another
   machine and commands run there), `RemoteKit` (the ssh connection to one and its
   terminals), `RemoteClaudeKit` (Claude on this Mac with tools that act on another
-  machine), `UISupport` (view helpers those two share) and the `archipel-hook` and
-  `archipel-cli` helpers, which agents and terminals call. Run `swift test` here. `editor-demo` opens an editor or diff
+  machine), `UISupport` (view helpers shared by the inspector, the editor, the chat and the app)
+  and `SandboxKit` (the sandbox profiles behind Worktree Boundaries). It also builds the
+  programs inside the app: `archipel-hook` and `archipel-cli`, which agents and terminals
+  call, `archipel-askpass`, which ssh starts to ask for a password or a host key, and
+  `archipel-relay`, which runs in the terminal that shows a session on another machine. Run
+  `swift test` here. `editor-demo` opens an editor or diff
   in a window of its own.
 - `ArchipelTests/` - unit tests of the app target, such as `AppModel`. Run them with
   `./scripts/app-tests.sh`; see [CONTRIBUTING.md](../CONTRIBUTING.md#tests).
+- `ArchipelLiveActivity/` - the widget extension that draws the Live Activity.
+  `ArchipelLiveActivityShared/` has its Allow and Deny actions, which are compiled into
+  the app and the extension.
 - `ArchipelUITests/` - end-to-end tests that drive the real app against a
   throwaway workspace and fixture git repositories. Run them with
   `./scripts/ui-tests.sh`; see [CONTRIBUTING.md](../CONTRIBUTING.md#ui-tests).
@@ -78,6 +85,7 @@ Only one copy at a time can use a support folder. The running one holds a lock o
 - `RemoteHelper/` - `archipel-remote`, a Zig program that keeps terminals and agents
   running on a remote machine. See its [README](../RemoteHelper/README.md).
 - `scripts/` - `build-ghostty.sh`, `install.sh`, `app-tests.sh`, `ui-tests.sh`,
+  `embed-remote-helper.sh`, a build phase that copies `archipel-remote` into the app,
   `render-app-icons.sh` for the alternate app icons, and `build-dmg.sh`,
   `notarize.sh` and `build-appcast.py`, which the release workflows use.
   Releases and in-app updates (beta and stable channels) are described in

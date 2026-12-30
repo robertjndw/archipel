@@ -59,6 +59,12 @@ until its machine is connected.
 What runs in a shell on another machine can't be seen from here, so closing or restarting one
 asks first once you have pressed Return in it or it was there before Archipel started.
 
+Neither the processes nor the transcript of an agent there can be looked at. A background
+command counts as a server as soon as its name looks like one. Other background work holds the
+result back until the agent reports its end, or until nothing was heard of it for 10 minutes
+while the machine was connected. The session then shows as finished, although the work may
+still be running.
+
 ## When a request counts as answered
 
 No agent reports that you approved something. Its next report comes when the command has

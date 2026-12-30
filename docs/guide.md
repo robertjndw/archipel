@@ -9,6 +9,7 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - [Reviewing and committing](#reviewing-and-committing)
 - [Status bar](#status-bar)
 - [Optional features](#optional-features)
+- [Remote machines](#remote-machines)
 - [Command line](#command-line)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Updates](#updates)
@@ -66,12 +67,13 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   worktree's folder.
 - Presets start an agent with extra arguments. They are in File > New Session with
   Preset, and the first nine are on <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>1</kbd> to <kbd>9</kbd>.
-- After a relaunch, agents resume the conversation they were in. Conversation History
+- After a relaunch, agents resume the conversation they were in. History
   (<kbd>⌘</kbd><kbd>Y</kbd>) reopens an older one.
 - Press <kbd>Space</kbd> in the sidebar to peek at the session under the pointer
   without switching to it. The arrow keys go through the worktrees and leave the keyboard in
   the sidebar; <kbd>Return</kbd> moves it to the one you picked.
-- Drop files onto a session to paste their paths.
+- Drop files onto a session to paste their paths. A terminal on another machine doesn't take
+  them, since the files aren't there.
 - When an agent starts a dev server, its URL shows up as a link on the tab, in a terminal
   and in a chat. On a narrow tab it is in the tab's context menu.
 - Web links open in your browser, or in a tab if you choose that under Settings > General.
@@ -104,8 +106,10 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - A worktree row lights up when its agent finishes or asks for input.
 - Notifications have Allow, Deny and Reply buttons, so you can answer an agent
   without switching to Archipel. They are held back while you share your screen.
-- The Dock icon gets a badge, and the menu bar icon lists every session, the ones
-  waiting for you first. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>U</kbd> jumps to the next one.
+- The Dock icon gets a badge, and the menu bar icon lists the sessions that wait
+  for you, stopped with an error, are working or have finished something you haven't seen, in
+  that order. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>U</kbd> jumps to the next one
+  that needs you.
 - On macOS 27.3 and later, a Live Activity appears in the menu bar while agents are working,
   waiting for you or have finished something you haven't seen, and disappears once there is
   nothing left to show. Open it to see the most pressing sessions, click one to jump to it, or
@@ -143,18 +147,22 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - The focused session's model and how full its context is.
 - Your Claude and Codex usage limits.
 - Stay Awake, which keeps the Mac (and optionally the display) from sleeping while agents work.
+  What goes on without this Mac, such as an agent on another machine, doesn't keep it awake.
 - CPU and memory per tab, chats and orchestrator runs included, along with processes that
-  kept running after their tab was closed.
+  kept running after their tab was closed. What runs on another machine isn't counted.
 
 ## Optional features
 
-All are off until you turn them on under Settings > Features.
+Turn them on or off under Settings > Features. Only Pull Request Fixes is on from the start.
 
 - **Smart Suggestions.** Branches get real names, commits a message, sessions a
   title and notifications a plain sentence, written on your Mac by Apple
   Intelligence or by a model of one of your agents. With an agent's model, what the text is
   written from goes to that agent's provider, without the contents of files like `.env` and
   private keys. The settings list what each suggestion sends.
+- **Pull Request Fixes.** When a pull request's checks fail or it conflicts with its base
+  branch, one click sends an agent the failing logs and review comments, or the conflicting
+  files and how to update the branch. You can add instructions of your own to these prompts.
 - **Orchestrator** (experimental). Give it a goal and a planner splits it into
   tasks, agents work through them and a reviewer checks their work. Start a run
   with <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd>.
@@ -167,6 +175,44 @@ All are off until you turn them on under Settings > Features.
   that limited sessions share, so they download a package again the first time. Cargo adds to
   the downloads in your `~/.cargo`. Anything else that writes to your home folder, such as a
   global install, is refused.
+- **Remote Machines** (experimental). Keep projects on other Macs and Linux machines you reach
+  over ssh. See [Remote machines](#remote-machines).
+
+## Remote machines
+
+Turn on Remote Machines under Settings > Features and add a machine there, as `user@host` or
+by its name in your ssh config. Then choose File > Add Remote Project… and pick a folder on it.
+
+- The machine needs macOS or Linux on an arm64 or x86_64 processor, git, and the agents you want
+  to use, each signed in there. Archipel connects with your ssh keys and settings, and doesn't
+  save a password you type.
+- Archipel puts a small helper in `~/.archipel-remote` on the machine, and the adapters for chats
+  next to it.
+- Terminals, agents and chats run on the machine. They go on while this Mac sleeps or is offline
+  and after you quit Archipel, and show up again once it connects. If one ends in the meantime,
+  you can still see how it ended for 24 hours.
+- The Orchestrator directs its runs from this Mac, so they wait while it sleeps or is offline.
+  Quitting Archipel interrupts them until you resume them.
+- Restarting the machine ends its sessions. Start one again and the agent resumes its
+  conversation.
+- Claude can run on this Mac instead, which you choose for each machine. Your Claude login then
+  stays here, and Claude reads, edits and runs commands only on the machine. It pauses when this
+  Mac sleeps, stops when you quit Archipel, and works in terminals only, not in chats or
+  orchestrator runs.
+- Push, pull, fetch and pull requests go through this Mac and use its logins, which the machine
+  never gets. Before Archipel signs in at a repository's address for the first time, or after the
+  address has changed, it asks you to approve it. Approved Addresses… in the machine's menu in
+  Settings takes that back. Commits are made and hooks run on the machine.
+- `localhost` links open the machine's dev servers on this Mac.
+- Disconnect leaves the sessions running. Remove… also ends the ones this Mac started and deletes
+  the helper. Your projects' folders stay on the machine.
+
+These don't work there: archiving a worktree, Worktree Boundaries, MCP servers from Settings,
+opening a project in another editor or in Finder, cloning a repository, project icons found in
+the repository or on GitHub, and the `archipel` command inside a session.
+
+How the status of a session is shown while its machine is away is described in
+[How agent status works](agent-status.md#sessions-on-another-machine).
 
 ## Command line
 
@@ -180,7 +226,7 @@ archipel session start --worktree fix/login --agent codex
 archipel open Sources/App/Login.swift:42
 ```
 
-Every session Archipel starts has the command already, and `archipel guide` prints a
+Every session Archipel starts on this Mac has the command already, and `archipel guide` prints a
 guide for agents. For other terminals, Settings > General can link it into
 `~/.local/bin` and install a short skill that points Claude, Codex and OpenCode at the
 guide. Commands leave your selection alone unless you pass `--focus`.
@@ -204,7 +250,7 @@ Settings > General.
 | New session with a preset | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>1</kbd>...<kbd>9</kbd> |
 | New orchestrator run | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>T</kbd> |
 | Switch session between chat and terminal | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>C</kbd> |
-| Conversation history | <kbd>⌘</kbd><kbd>Y</kbd> |
+| History | <kbd>⌘</kbd><kbd>Y</kbd> |
 | Next / previous tab | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>]</kbd> / <kbd>⇧</kbd><kbd>⌘</kbd><kbd>[</kbd> |
 | Tab 1 to 8 / last tab | <kbd>⌘</kbd><kbd>1</kbd>...<kbd>8</kbd> / <kbd>⌘</kbd><kbd>9</kbd> |
 | Split right | <kbd>⌘</kbd><kbd>\\</kbd> |
@@ -219,6 +265,7 @@ Settings > General.
 | Add project | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd> |
 | Clone repository | <kbd>⌥</kbd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>O</kbd> |
 | Run project, or reload the page in a web tab | <kbd>⌘</kbd><kbd>R</kbd> |
+| Archive worktree | <kbd>Ctrl</kbd><kbd>⌘</kbd><kbd>A</kbd> |
 | Commit | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>C</kbd> |
 | Save all files | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd> |
 | Show Files / Changes / Pull Request / toggle inspector | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>0</kbd> |
