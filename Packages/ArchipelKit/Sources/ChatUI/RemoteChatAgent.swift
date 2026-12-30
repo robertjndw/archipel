@@ -232,7 +232,7 @@ public final class RemoteChatAgent {
             transport: transport,
             stderrText: { transport.stderrText },
             readStderr: { await transport.readStderr() },
-            terminateNow: { Task { await transport.close() } },
+            terminateNow: { Task { await transport.terminate() } },
             waitForExit: { await transport.waitUntilClosed(for: $0) },
             hasExited: { transport.isOver }
         )

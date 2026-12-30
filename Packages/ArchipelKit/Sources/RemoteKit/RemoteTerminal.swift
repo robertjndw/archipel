@@ -1,7 +1,8 @@
 import Foundation
 
 /// A terminal on another machine that a window is attached to. Stays the same object across
-/// reconnects: after one, the session draws its whole screen again and output goes on from there.
+/// reconnects: after one, output goes on where it broke off. When too much was missed for that, or
+/// the size changed, the session draws its whole screen again first.
 /// Keys typed in the meantime arrive once and in order.
 ///
 /// Attached until `detach()`, the end of the session, or another window attaching to it.

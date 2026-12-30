@@ -27,7 +27,7 @@ struct SSH: Sendable {
         "BatchMode=no",
         // QUIET in the config would hide why it failed, and VERBOSE would bury it.
         "LogLevel=ERROR",
-        // After a reconnect every terminal gets its scrollback again, close to a megabyte each.
+        // A terminal that is opened, or missed much, gets its scrollback again, close to a megabyte each.
         "Compression=yes",
         "ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=3",
     ]

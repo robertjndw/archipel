@@ -11,6 +11,9 @@ struct HelperSetup: Sendable {
     /// Instead of `~/.archipel-remote`. Only tests set it.
     var folder: String?
 
+    /// Of the helpers that come with this app, as in `RemoteHelper/build.zig.zon`.
+    static let version = "0.0.2"
+
     static let marker = Data("\u{1}archipel-setup\u{1}\n".utf8)
     /// The script's last line. What follows comes from the helper.
     static let running = "running"
@@ -47,6 +50,9 @@ struct HelperSetup: Sendable {
         printf '\\001archipel-setup\\001\\n'
         echo "system $(uname -s) $(uname -m)"
         echo "have $(sum "$b")"
+        v=
+        [ -x "$b" ] && v=$("$b" version </dev/null 2>/dev/null | head -c 100 | head -n 1)
+        printf 'version %s\\n' "${v:-none}"
         read -r verb size || exit 1
         if [ "$verb" = upload ]; then
           t=${d:?}/upload-$$
@@ -72,7 +78,8 @@ struct HelperSetup: Sendable {
         let platform = try Self.platform(try await Self.value("system", from: link))
         let binary = try await load(platform)
         let installed = try await Self.value("have", from: link)
-        if try binary.matches(installed) {
+        let theirs = try await Self.value("version", from: link)
+        if try binary.matches(installed) || Self.isNewer(theirs) {
             link.sendRaw(Data("run\n".utf8))
         } else {
             await onInstall()
@@ -83,6 +90,18 @@ struct HelperSetup: Sendable {
             }
         }
         guard try await link.setupLine() == Self.running else { throw RemoteError.brokenProtocol("setup") }
+    }
+
+    /// Whether the helper there, going by what it says about itself, comes from a newer Archipel and
+    /// can still talk to us. Another Mac put it there then, or another copy of the app on this one, and
+    /// replacing it would have the two take turns in copying theirs. An equal version with other
+    /// content is replaced: it is a build of someone who works on the helper, or a damaged one.
+    static func isNewer(_ answer: String) -> Bool {
+        let words = answer.split(separator: " ")
+        guard words.count == 3, words[1] == "protocol", words[2] == "\(Wording.version)" else { return false }
+        func numbers(_ version: some StringProtocol) -> [Int] { version.split(separator: ".").compactMap { Int($0) } }
+        let theirs = numbers(words[0])
+        return theirs.count == 3 && numbers(version).lexicographicallyPrecedes(theirs)
     }
 
     private func install(_ binary: Binary, on link: Link) async throws {

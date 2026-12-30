@@ -1,4 +1,7 @@
+import ACPKit
+@testable import ChatUI
 import Foundation
+import RemoteFolderKit
 import Synchronization
 import TestSupport
 import Testing
@@ -16,16 +19,23 @@ import Testing
         #endif
     }()
 
+    /// Where these tests have to run, a helper that was not built is a failure.
+    nonisolated static let isExpected = ProcessInfo.processInfo.environment["ARCHIPEL_EXPECTS_HELPER"] != nil
+
     let folder: ShortFolder
     let machine: RemoteMachine
-    final class WireSlot: Sendable { let wire = Mutex<ProcessWire?>(nil) }
+    final class WireSlot: Sendable {
+        let wire = Mutex<ProcessWire?>(nil)
+        let isHeld = Mutex(false)
+    }
     private let slot: WireSlot
 
     /// `uplink` is how many bytes a second get from here to the helper, and otherwise as many as can.
     init(uplink: Int? = nil) throws {
+        let program = try #require(LocalHelper.program, "Build it with `zig build release`")
         folder = try ShortFolder()
         try FileManager.default.createDirectory(at: folder.url.appending(path: "bin"), withIntermediateDirectories: false)
-        try FileManager.default.copyItem(at: LocalHelper.program!, to: folder.url.appending(path: "bin/archipel-remote"))
+        try FileManager.default.copyItem(at: program, to: folder.url.appending(path: "bin/archipel-remote"))
         try FileManager.default.createSymbolicLink(atPath: folder.path + "/bin/archipel-hook", withDestinationPath: "archipel-remote")
         let folder = folder.path
         let slot = WireSlot()
@@ -35,6 +45,7 @@ import Testing
             timing: .init(delays: [.milliseconds(1)]), helperFolder: folder + "/helper",
             onQuestion: { _ in nil }
         ) { _, _ in
+            guard !slot.isHeld.withLock({ $0 }) else { throw RemoteError.unreachable("held") }
             let wire = ProcessWire(Launch(
                 executable: folder + "/bin/archipel-remote", arguments: ["bridge", "--dir", folder + "/run"],
                 environment: ["HOME": folder, "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh", "MACHINE_ONLY": "yes"]
@@ -65,10 +76,15 @@ import Testing
         for await phase in Observations({ self.machine.phase }) where phase.isConnected { return }
     }
 
-    /// Kills the connection the hard way and waits for the next one.
-    func cut() async throws {
+    /// Kills the connection the hard way and waits for the next one, which comes after `meanwhile`.
+    func cut(_ meanwhile: () async throws -> Void = {}) async throws {
         let old = slot.wire.withLock { $0?.pid }
+        slot.isHeld.withLock { $0 = true }
         if let old { kill(old, SIGKILL) }
+        let result: Result<Void, any Error>
+        do { result = .success(try await meanwhile()) } catch { result = .failure(error) }
+        slot.isHeld.withLock { $0 = false }
+        try result.get()
         let slot = slot
         try await eventually("a new connection") { slot.wire.withLock { $0?.pid } != old }
         try await connected()
@@ -122,7 +138,7 @@ private final class Reader: Sendable {
 }
 
 @MainActor @Suite(
-    .enabled(if: LocalHelper.program != nil, "RemoteHelper/zig-out/release/macos-aarch64/archipel-remote is missing, or this Mac cannot run it. Build it with `zig build release`."),
+    .enabled(if: LocalHelper.program != nil || LocalHelper.isExpected, "RemoteHelper/zig-out/release/macos-aarch64/archipel-remote is missing, or this Mac cannot run it. Build it with `zig build release`."),
     .timeLimit(.minutes(2))
 )
 struct HelperTests {
@@ -222,6 +238,170 @@ struct HelperTests {
             #expect(await output.value == .exited(.exited(0)))
             await reader.value
             #expect(taken.withLock { $0 } == Array(0..<count))
+        }
+    }
+
+    /// The window keeps what it has, and gets what the program wrote in the meantime. Questions in
+    /// there were answered by the session, so what the terminal says to them goes nowhere.
+    @Test func aTerminalGoesOnAfterABreak() async throws {
+        try await LocalHelper.run { helper in
+            let script = """
+            stty raw -echo; echo first; read x; while [ ! -e "$1" ]; do sleep 0.01; done
+            printf 'second\\033[6n'; head -c 7 >"$2.part"; mv "$2.part" "$2"; head -c 4 >"$3"
+            while [ ! -e "$1.on" ]; do sleep 0.01; done; printf third; >"$2.on"; exec cat
+            """
+            try await helper.machine.createSession(.init(id: "g", kind: .terminal, argv: ["sh", "-c", script, "sh", helper.file("go"), helper.file("answer"), helper.file("typed")]))
+            let terminal = try await helper.machine.attachTerminal("g", size: TerminalSize(columns: 80, rows: 24))
+            let output = Mutex("")
+            let reader = Task {
+                while let next = await terminal.next() {
+                    output.withLock { $0 += next.bytes.text }
+                    if let question = next.question { try? terminal.answer(question, with: Data("\u{1B}[9;9R".utf8)) }
+                }
+            }
+            defer { reader.cancel() }
+            try await eventually("it runs") { output.withLock { $0.contains("first") } }
+            try terminal.send(Data("\n".utf8))
+            #expect(await terminal.channel.delivered())
+            try await helper.cut {
+                try helper.folder.write("", to: "go")
+                let answer = helper.file("answer")
+                try await eventually("the session answered") { FileManager.default.fileExists(atPath: answer) }
+            }
+            try await eventually("the rest came") { output.withLock { $0.contains("second") } }
+            let shown = output.withLock { $0 }
+            #expect(shown.components(separatedBy: "\u{1B}c").count == 2, "\(shown.debugDescription)")
+            #expect(shown.components(separatedBy: "first").count == 2 && shown.hasSuffix("second\u{1B}[6n"))
+            try terminal.send(Data("keys".utf8))
+            let typed = helper.file("typed")
+            try await eventually("the keys arrive") { (try? String(contentsOfFile: typed, encoding: .utf8).hasSuffix("keys")) == true }
+            #expect(try String(contentsOfFile: typed, encoding: .utf8) == "keys")
+
+            // Another size needs everything drawn for it.
+            try await helper.cut {
+                terminal.resize(to: TerminalSize(columns: 60, rows: 24))
+                try helper.folder.write("", to: "go.on")
+                let done = helper.file("answer.on")
+                try await eventually("the program went on") { FileManager.default.fileExists(atPath: done) }
+            }
+            try await eventually("the screen is drawn again") { output.withLock { $0.components(separatedBy: "\u{1B}c").count == 3 && $0.contains("third") } }
+        }
+    }
+
+    /// The end of the first frame falls between a question and what was written along with it.
+    @Test func aQuestionAtTheEndOfAFrameIsNotAnsweredTwice() async throws {
+        try await LocalHelper.run { helper in
+            let script = """
+            stty raw -echo; printf first; while [ ! -e "$1" ]; do sleep 0.01; done
+            printf '%16284s' ' '; sleep 0.3; printf '\\033[6n%700s' ' '
+            IFS= read -r -d R answer; : >"$2"; head -c 4 >"$3"
+            """
+            try await helper.machine.createSession(.init(id: "f", kind: .terminal, argv: ["/bin/bash", "-c", script, "sh", helper.file("go"), helper.file("answered"), helper.file("typed")]))
+            let terminal = try await helper.machine.attachTerminal("f", size: TerminalSize(columns: 80, rows: 24))
+            let output = Mutex("")
+            let reader = Task {
+                while let next = await terminal.next() {
+                    let text = next.bytes.text
+                    // As the relay does it: without a question it takes this for something typed.
+                    if text.contains("\u{1B}[6n"), output.withLock({ $0.contains("first") }) {
+                        let answer = Data("\u{1B}[9;9R".utf8)
+                        if let question = next.question { try? terminal.answer(question, with: answer) } else { try? terminal.send(answer) }
+                    }
+                    output.withLock { $0 += text }
+                }
+            }
+            defer { reader.cancel() }
+            try await eventually("it runs") { output.withLock { $0.contains("first") } }
+            try await helper.cut {
+                try helper.folder.write("", to: "go")
+                let answered = helper.file("answered")
+                try await eventually("the session answered") { FileManager.default.fileExists(atPath: answered) }
+            }
+            try await eventually("the rest came") { output.withLock { $0.hasSuffix("\u{1B}[6n" + String(repeating: " ", count: 700)) } }
+            try terminal.send(Data("keys".utf8))
+            let typed = helper.file("typed")
+            try await eventually("the keys arrive") { (try? Data(contentsOf: URL(filePath: typed)).count) == 4 }
+            #expect(try String(contentsOfFile: typed, encoding: .utf8) == "keys")
+        }
+    }
+
+    /// The program goes on asking through 20 breaks. It would hang without an answer, and finds one that
+    /// came twice at the end.
+    @Test func aTerminalLosesAndRepeatsNothing() async throws {
+        try await LocalHelper.run { helper in
+            let count = 600
+            let script = """
+            stty raw -echo; read go; i=0
+            while [ $i -lt \(count) ]; do printf "n $i\\n\\033[6n"; IFS= read -r -d R answer; i=$((i+1)); done
+            IFS= read -r -t 1 -n 1 more && printf 'too many'
+            """
+            try await helper.machine.createSession(.init(id: "n", kind: .terminal, argv: ["/bin/bash", "-c", script]))
+            let terminal = try await helper.machine.attachTerminal("n", size: TerminalSize(columns: 80, rows: 24))
+            let output = Mutex("")
+            let reader = Task {
+                while let next = await terminal.next() {
+                    output.withLock { $0 += next.bytes.text }
+                    if let question = next.question { try? terminal.answer(question, with: Data("\u{1B}[9;9R".utf8)) }
+                }
+            }
+            try terminal.send(Data("\n".utf8))
+            for cut in 1...20 {
+                try await eventually("it goes on") { output.withLock { $0.contains("n \(cut * count / 25)\n") } }
+                try await helper.cut { try await Task.sleep(for: .milliseconds(.random(in: 0...10))) }
+            }
+            await reader.value
+            #expect(terminal.end == .exited(.exited(1)))
+            let shown = output.withLock { $0 }
+            #expect(shown.components(separatedBy: "\u{1B}c").count == 2)
+            let first = try #require(shown.firstRange(of: "n 0\n"))
+            #expect(shown[first.lowerBound...] == (0..<count).map { "n \($0)\n\u{1B}[6n" }.joined())
+        }
+    }
+
+    /// An agent gets to clean up once its input ends, and what it leaves behind goes with it, even if
+    /// that ignores being asked.
+    @Test func endingAnAgentTakesAlongWhatItStarted() async throws {
+        try await LocalHelper.run { helper in
+            let script = "(trap '' TERM; echo ready; while :; do sleep 0.1; done) & echo $! >\"$1\"; trap 'echo cut >>\"$1\"; exit 1' TERM; cat >/dev/null; sleep 0.5; echo cleaned >>\"$1\""
+            try await helper.machine.createSession(.init(id: "e", kind: .stdio, argv: ["sh", "-c", script, "sh", helper.file("log")]))
+            let stdio = try await helper.machine.attachStdio("e")
+            #expect(await stdio.next()?.text == "ready\n")
+            let child = try #require(pid_t(helper.lines(of: "log")[0]))
+            try await helper.machine.endSession("e")
+            #expect(stdio.end == .exited(.exited(0)))
+            #expect(try helper.lines(of: "log").dropFirst() == ["cleaned"])
+            try await eventually("nothing is left") { kill(child, 0) != 0 }
+        }
+    }
+
+    /// A chat gives its agent less time than the session does, and what comes next, such as removing the
+    /// folder it works in, counts on it being gone.
+    @Test func stoppingAChatEndsAnAgentThatIgnoresTheEndOfItsInput() async throws {
+        try await LocalHelper.run { helper in
+            let id = helper.machine.machine.id
+            let launch = ChatLaunch(
+                executable: RemotePath(machine: id, absolutePath: "/bin/sh")!.url(isDirectory: false),
+                arguments: ["-c", "echo ready; while :; do sleep 0.05; done"], place: ChatLaunchPlace(machine: id)
+            )
+            let folder = RemotePath(machine: id, absolutePath: helper.folder.path)!.url(isDirectory: true).path
+            let connection = try await RemoteChatAgent.errand(on: helper.machine)(launch, folder)
+            let client = ACPClient(transport: connection.transport)
+            await connection.stop(client, exitWithin: .milliseconds(300))
+            // `stop` allows it one second, which a busy Mac can exceed. The session's own limit would
+            // take five.
+            #expect(await connection.waitForExit(.seconds(2)))
+            #expect(try await helper.machine.sessions().isEmpty)
+        }
+    }
+
+    /// Quitting the app doesn't wait for that.
+    @Test func quittingEndsAnAgentAtOnce() async throws {
+        try await LocalHelper.run { helper in
+            try await helper.machine.createSession(.init(id: "w", kind: .stdio, argv: ["sh", "-c", "echo ready; while :; do sleep 0.05; done"]))
+            let stdio = try await helper.machine.attachStdio("w")
+            #expect(await stdio.next()?.text == "ready\n")
+            helper.machine.endSessionsBlocking(["w"], limit: .seconds(4))
+            #expect(try await helper.machine.sessions().isEmpty)
         }
     }
 

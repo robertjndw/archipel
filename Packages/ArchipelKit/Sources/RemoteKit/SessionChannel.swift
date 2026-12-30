@@ -58,6 +58,10 @@ final class SessionChannel: LinkChannel {
         var wake: Promise<Void>?
         /// Terminal: bytes since the attach. Stdio: number of the next byte.
         var position: UInt64
+        /// Terminal: number of the next byte in all the program wrote. Zero while it isn't known.
+        var place: UInt64 = 0
+        /// Terminal: what is still to come of the screen before the output goes on.
+        var screenLeft: UInt64 = 0
         /// Stdio: everything below this was taken by the consumer.
         var consumed: UInt64
 
@@ -127,16 +131,17 @@ final class SessionChannel: LinkChannel {
                 state.reports.restart()
                 state.credit = Credit()
                 if kind == .terminal {
-                    // The whole screen comes again, so what was not shown yet has no use any more.
-                    state.inbox.removeAll()
-                    state.held = state.taken?.bytes.count ?? 0
                     state.position = 0
+                    // Half a screen is no place to go on from.
+                    if state.screenLeft > 0 { (state.place, state.screenLeft) = (0, 0) }
+                    if state.place == 0 { dropUnshown(&state) }
                 }
                 state.window = ReceiveWindow(size: windowSize, held: state.held)
                 var request = AttachRequest(id: id, window: UInt32(state.window.open))
                 if kind == .terminal {
                     request.size = state.size
                     request.theme = state.theme
+                    request.resume_from = state.place
                 } else {
                     request.resume_from = state.position
                 }
@@ -250,6 +255,11 @@ final class SessionChannel: LinkChannel {
                 }
                 try state.outbox.resume(at: reply.in_next)
                 state.credit.grant(reply.window)
+                if kind == .terminal, reply.screen != 0 {
+                    grant(dropUnshown(&state), &state)
+                    // Without a number it never becomes known.
+                    (state.screenLeft, state.place) = (reply.screen ?? .max, reply.out_end ?? 0)
+                }
                 state.isAttached = true
                 state.wasAttached = true
                 state.sentEOF = false
@@ -264,6 +274,9 @@ final class SessionChannel: LinkChannel {
             case .data where kind == .terminal && state.isAttached:
                 try state.window.receive(frame.payload.count)
                 state.position &+= UInt64(frame.payload.count)
+                let drawn = min(state.screenLeft, UInt64(frame.payload.count))
+                state.screenLeft -= drawn
+                state.place &+= UInt64(frame.payload.count) - drawn
                 let asks = frame.flags & 1 != 0
                 let question = asks ? TerminalQuestion(attachment: state.attachment, position: state.position) : nil
                 deliver(Chunk(bytes: frame.payload, question: question), &state)
@@ -328,6 +341,18 @@ final class SessionChannel: LinkChannel {
         if isReady { ready.settle() }
         if let ended { finish(ended) }
         if let retry { attachAgain(to: link, after: retry) }
+    }
+
+    /// The whole screen comes again, so what was not shown yet has no use any more. Returns how much
+    /// that was.
+    @discardableResult
+    private func dropUnshown(_ state: inout State) -> Int {
+        let taken = state.taken?.bytes.count ?? 0
+        defer {
+            state.inbox.removeAll()
+            state.held = taken
+        }
+        return state.held - taken
     }
 
     private func attachAgain(to link: Link, after pause: Duration) {

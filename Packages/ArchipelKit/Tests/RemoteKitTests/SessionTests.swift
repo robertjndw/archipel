@@ -49,6 +49,59 @@ private extension FakeHelper {
         #expect(session.end == nil)
     }
 
+    /// Clearing it would lose where it is scrolled to and what is selected.
+    @Test func aTerminalGoesOnWhereItWas() async throws {
+        let session = terminal(window: 32 * 1024)
+        func attach(_ reply: String) async throws -> (link: Link, helper: FakeHelper, channel: UInt32, from: Int?, window: Int?) {
+            let (link, helper) = try await FakeHelper.link()
+            session.attach(to: link)
+            let frame = try await helper.next(.attach)
+            helper.send(.attachOK, frame.channel, json: #"{"kind":"terminal","window":1000,"in_next":0,\#(reply)}"#)
+            try await helper.settled()
+            let request = try #require(try JSONSerialization.jsonObject(with: frame.payload) as? [String: Any])
+            return (link, helper, frame.channel, request["resume_from"] as? Int, request["window"] as? Int)
+        }
+        let one = try await attach(#""screen":6,"out_end":100"#)
+        #expect(one.from == 0)
+        one.helper.send(.data, one.channel, Data("screen".utf8))
+        one.helper.send(.data, one.channel, Data("abc".utf8))
+        #expect(await session.next()?.bytes.text == "screen")
+        try await one.helper.settled()
+        one.link.close(.disconnected(""))
+
+        // What was not shown yet is still good, and counts against the window.
+        let two = try await attach(#""screen":0,"out_end":103"#)
+        #expect(two.from == 103 && two.window == 32 * 1024 - 9)
+        two.helper.send(.data, two.channel, Data("d?".utf8), flags: 1)
+        #expect(await session.next()?.bytes.text == "abc")
+        #expect(await session.next()?.question?.position == 2)
+        two.helper.send(.data, two.channel, Data("late".utf8))
+        try await two.helper.settled()
+        two.link.close(.disconnected(""))
+
+        // Missed too much. The rest goes, as the new screen has it, and its share of the window is given back.
+        let three = try await attach(#""screen":4,"out_end":5000"#)
+        #expect(three.from == 109)
+        three.helper.send(.data, three.channel, Data("SCRE".utf8))
+        #expect(await session.next()?.bytes.text == "SCRE")
+        three.link.close(.disconnected(""))
+
+        // Cut off in the middle of its screen.
+        let four = try await attach(#""screen":8,"out_end":6000"#)
+        #expect(four.from == 5000)
+        four.helper.send(.data, four.channel, Data("half".utf8))
+        #expect(await session.next()?.bytes.text == "half")
+        four.link.close(.disconnected(""))
+
+        // An older helper says nothing about it and starts over each time.
+        let five = try await attach(#""out_end":0"#)
+        #expect(five.from == 0)
+        five.helper.send(.data, five.channel, Data("old".utf8))
+        #expect(await session.next()?.bytes.text == "old")
+        five.link.close(.disconnected(""))
+        #expect(try await attach(#""out_end":0"#).from == 0)
+    }
+
     @Test func aHoleInTheOutputEndsTheConnection() async throws {
         let (link, helper) = try await FakeHelper.link()
         let session = stdio()
@@ -348,7 +401,7 @@ private extension FakeHelper {
         let (link, helper) = try await FakeHelper.link()
         let stdio = RemoteStdio(id: "s", from: 0, window: 32 * 1024)
         let hasEnded = Mutex(false)
-        let transport = RemoteStdioTransport(stdio) { hasEnded.withLock { $0 = true } }
+        let transport = RemoteStdioTransport(stdio) { _ in hasEnded.withLock { $0 = true } }
         stdio.channel.attach(to: link)
         let (channel, _) = try await helper.accept("stdio")
         try await transport.send(Data("{}".utf8))
@@ -370,7 +423,7 @@ private extension FakeHelper {
         let journal = try ACPJournal.create(at: url, agent: "s")
         let (link, helper) = try await FakeHelper.link()
         let stdio = RemoteStdio(id: "s", from: 0, window: 32 * 1024)
-        let transport = RemoteStdioTransport(stdio, journal: journal) {}
+        let transport = RemoteStdioTransport(stdio, journal: journal) { _ in }
         stdio.channel.attach(to: link)
         let (channel, _) = try await helper.accept("stdio")
         let seen = Mutex<[String]>([])
@@ -408,7 +461,7 @@ private extension FakeHelper {
             let (link, helper) = try await FakeHelper.link()
             let stdio = RemoteStdio(id: "s", from: 0, window: 32 * 1024)
             let hasEnded = Mutex(false)
-            let transport = RemoteStdioTransport(stdio) { hasEnded.withLock { $0 = true } }
+            let transport = RemoteStdioTransport(stdio) { _ in hasEnded.withLock { $0 = true } }
             stdio.channel.attach(to: link)
             let (channel, _) = try await helper.accept("stdio")
             if isTaken { helper.send(.detached, channel, json: #"{"reason":"taken"}"#) } else { transport.detach() }
