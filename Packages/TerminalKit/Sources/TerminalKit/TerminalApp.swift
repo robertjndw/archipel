@@ -468,6 +468,7 @@ extension TerminalApp {
             return
         }
         guard let link = TerminalLink(string, relativeTo: session?.linkBaseDirectory, isRemote: session?.isRemote ?? false) else {
+            if let session, session.isRemote, let path = TerminalLink.remotePath(in: string) { return session.emit(.openRemotePath(path)) }
             logger.info("refusing to open untrusted link target")
             return
         }

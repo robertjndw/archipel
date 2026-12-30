@@ -9,6 +9,8 @@ struct RemoveMachineSheet: View {
     let machine: Machine
     /// How many projects in the sidebar are on it.
     var projectCount = 0
+    /// How many are in archived islands.
+    var archivedProjectCount = 0
     /// The names of the sessions whose Claude runs on this Mac. The helper does not know of them.
     var claudesHere: () -> [String] = { [] }
     @Environment(\.dismiss) private var dismiss
@@ -121,6 +123,18 @@ struct RemoveMachineSheet: View {
 
     /// Nothing if there are none.
     private var projectsLeft: [String] {
+        inSidebar + inArchive
+    }
+
+    private var inArchive: [String] {
+        switch archivedProjectCount {
+        case 0: []
+        case 1: [String(localized: "Its project in an archived island can't be opened until you add \(machine.destination.text) again.")]
+        default: [String(localized: "Its \(archivedProjectCount) projects in archived islands can't be opened until you add \(machine.destination.text) again.")]
+        }
+    }
+
+    private var inSidebar: [String] {
         switch projectCount {
         case 0: []
         case 1: [String(localized: "Its project stays in the sidebar, but can't be opened until you add \(machine.destination.text) again.")]
@@ -188,11 +202,12 @@ struct RemoveMachineSheet: View {
 #if DEBUG
 extension RemoveMachineSheet {
     fileprivate init(
-        previewing step: Step, sessions: MachineConnection.RunningSessions? = nil, projectCount: Int = 0, claudes: [String] = []
+        previewing step: Step, sessions: MachineConnection.RunningSessions? = nil, projectCount: Int = 0, archivedProjectCount: Int = 0, claudes: [String] = []
     ) {
         let connection = MachineConnection(.preview("Studio", "alex@studio.local"), preview: .connecting)
         self.init(
-            store: RemoteMachineStore(preview: [connection]), machine: connection.machine, projectCount: projectCount, claudesHere: { claudes }
+            store: RemoteMachineStore(preview: [connection]), machine: connection.machine, projectCount: projectCount,
+            archivedProjectCount: archivedProjectCount, claudesHere: { claudes }
         )
         _step = State(initialValue: step)
         _sessions = State(initialValue: sessions)
@@ -210,6 +225,10 @@ extension RemoveMachineSheet {
 
 #Preview("Remove, Claude on this Mac") {
     RemoveMachineSheet(previewing: .confirming, sessions: .init(ours: 2), claudes: ["Fix the login", "Look into slow tests"])
+}
+
+#Preview("Remove, archived projects") {
+    RemoveMachineSheet(previewing: .confirming, projectCount: 1, archivedProjectCount: 2)
 }
 
 #Preview("Removing") {

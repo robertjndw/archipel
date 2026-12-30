@@ -179,12 +179,16 @@ extension AppModel {
 
     /// True for a worktree whose branch was merged, so it is likely done with. Its row then
     /// offers Archive next to New Session.
-    func suggestsArchiving(_ worktree: Worktree) -> Bool {
-        guard let lookup = gitState(for: worktree.id)?.pullRequestLookup, lookup.branch == worktree.branch,
-              lookup.pullRequest?.state == .merged
-        else { return false }
-        return canArchive(worktree)
+    func suggestsArchiving(_ worktree: Worktree) -> Bool { isMerged(worktree) && canArchive(worktree) }
+
+    func isMerged(_ worktree: Worktree) -> Bool {
+        guard let lookup = gitState(for: worktree.id)?.pullRequestLookup, lookup.branch == worktree.branch else { return false }
+        return lookup.pullRequest?.state == .merged
     }
+
+    /// In the menus where Archive would be. It never can be there, so a dimmed Archive would only have
+    /// the user try again later.
+    static var noArchiveOnOtherMachines: String { String(localized: "Worktrees on Other Machines Can't Be Archived") }
 
     /// Archiving deletes the folder, so it needs git, a folder, and a workspace that can be saved:
     /// the entry on disk is the only thing that knows how to bring the folder back.
@@ -568,6 +572,8 @@ extension AppModel {
         handOverUnsentPrompts(of: entry.island.projects.flatMap(\.worktrees).flatMap(\.sessions))
         // What was kept per project went while the island was hidden.
         for project in entry.island.projects { loadIcon(of: project) }
+        // Nobody needed their machines while it was archived.
+        connectMachinesInUse()
         refreshBranches()
         refreshWorktreeDiscovery()
         refreshGitStatus(lookingUpPullRequests: true)
@@ -665,7 +671,9 @@ extension AppModel {
     /// Forgets the island. Its folders stay, and so do the refs of archived worktrees in it.
     func deleteArchivedIsland(_ id: Island.ID) {
         dropArchiveNotice(about: .island(id))
+        let projects = workspace.archivedIslands.first { $0.id == id }?.island.projects ?? []
         mutate { _ = $0.deleteArchivedIsland(id: id) }
+        projects.forEach(forgetRelay)
     }
 
     private func isBusyInArchive(_ id: Worktree.ID) -> Bool {

@@ -286,7 +286,7 @@ struct SessionPeekView: View {
         let place = model.workspace.worktree(id: target.worktreeID)?.displayName ?? ""
         guard let activity else { return Text(place).foregroundStyle(.secondary) }
         let status = Text(activity.label)
-            .foregroundStyle(activity.needsUser ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            .foregroundStyle(activity.attention == .needsUser ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         guard !place.isEmpty else { return status }
         let rest = Text(verbatim: " · \(place)").foregroundStyle(.secondary)
         return Text("\(status)\(rest)")

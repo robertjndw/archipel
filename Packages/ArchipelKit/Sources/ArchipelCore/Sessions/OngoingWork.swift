@@ -7,7 +7,7 @@ public struct OngoingWork: Equatable, Sendable {
         case agent
         /// By the name to show for it, see `UnreportedWork`.
         case command(String)
-        /// Last seen working on a machine that can't be asked now.
+        /// On another machine, and maybe at work: last seen so before that was lost, or a shell that was used.
         case unseen
     }
 
@@ -31,7 +31,7 @@ public struct OngoingWork: Equatable, Sendable {
         titled title: String, activity: SessionActivity, foregroundCommand: () -> String?, isUnseenAtWork: () -> Bool
     ) {
         if activity.hasWorkInFlight {
-            sessions.append((title, .agent))
+            sessions.append((title, activity.isOutOfTouch ? .unseen : .agent))
         } else if let command = foregroundCommand() {
             sessions.append((title, .command(command)))
         } else if isUnseenAtWork() {

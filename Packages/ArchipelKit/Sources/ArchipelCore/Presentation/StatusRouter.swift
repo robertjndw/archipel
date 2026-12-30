@@ -59,6 +59,10 @@ public struct StatusRouter: Equatable, Sendable {
 
     public mutating func route(_ change: Change) -> Effects {
         let before = change.before, after = change.after
+        let isNews = after.status != before.status || after.asksSomethingNew(since: before)
+        // A chat that goes on from its journal can ask what nobody can answer before its machine is back.
+        guard !after.isLastKnown else { return Effects(outdatesNotification: isNews) }
+
         let siblings = (change.worktree?.attentionIDs ?? []).filter { $0 != change.id }
         let releasesSibling = siblings.contains { unglowed.contains($0) && change.activities[$0]?.completedTurn == true }
         let glow = StatusPulse.kind(
@@ -80,7 +84,6 @@ public struct StatusRouter: Equatable, Sendable {
             if let glow, !change.isAppActive { awaited[worktree, default: []].insert(glow) }
         }
 
-        let isNews = after.status != before.status || after.asksSomethingNew(since: before)
         return Effects(
             glow: change.isAppActive ? glow : nil,
             // Something on screen stays unread, but a banner about what the user is looking at is noise.

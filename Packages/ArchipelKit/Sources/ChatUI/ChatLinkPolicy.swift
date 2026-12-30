@@ -36,11 +36,24 @@ public enum ChatLinkPolicy {
         guard folder.isRemote, url.isFileURL || url.scheme == nil, ["", "localhost"].contains(url.host() ?? "") else { return nil }
         var path = url.path(percentEncoded: false)
         var position = url.fragment(percentEncoded: false).flatMap(MarkdownFilePosition.init(fragment:))
-        if let match = path.firstMatch(of: /:([0-9]{1,9})(?::([0-9]{1,9}))?$/), let line = Int(match.1), line > 0 {
-            path = String(path[..<match.range.lowerBound])
-            position = MarkdownFilePosition(line: line, column: match.2.flatMap { Int($0) })
-        }
+        if let split = splitPosition(path) { (path, position) = (split.path, split.position) }
         return folder.url(ofAgentPath: path).map { ($0, position) }
+    }
+
+    /// What a program on the folder's machine may mean by `text`, best guess first: a file of exactly that
+    /// name, then the one before a `:line` or `:line:column`. A relative path is taken from the folder,
+    /// since nobody here knows where the program is by now.
+    public static func remoteFiles(named text: String, in folder: ChatFolder) -> [(url: URL, position: MarkdownFilePosition?)] {
+        guard folder.isRemote else { return [] }
+        var files: [(url: URL, position: MarkdownFilePosition?)] = []
+        if let url = folder.url(ofAgentPath: text) { files.append((url, nil)) }
+        if let (path, position) = splitPosition(text), let url = folder.url(ofAgentPath: path) { files.append((url, position)) }
+        return files
+    }
+
+    private static func splitPosition(_ path: String) -> (path: String, position: MarkdownFilePosition)? {
+        guard let match = path.firstMatch(of: /:([0-9]{1,9})(?::([0-9]{1,9}))?$/), let line = Int(match.1), line > 0 else { return nil }
+        return (String(path[..<match.range.lowerBound]), MarkdownFilePosition(line: line, column: match.2.flatMap { Int($0) }))
     }
 
     /// Where `url` goes, or nil when it goes nowhere: an unknown scheme, a web link without a

@@ -7,6 +7,7 @@ import EditorUI
 import GitKit
 import Observation
 import RemoteFolderKit
+import RemoteKit
 import SuggestionKit
 import TerminalKit
 import UISupport
@@ -125,6 +126,10 @@ final class AppModel {
     @ObservationIgnored var sweptMachines: Set<UUID> = []
     /// Machines whose left over runs were removed since the app started.
     @ObservationIgnored var sweptRunMachines: Set<UUID> = []
+    /// The machines whose sessions report here now, see `isOutOfTouch(_:doing:)`.
+    @ObservationIgnored var heardMachines = HeardMachines()
+    /// The last look at which agents each machine has.
+    @ObservationIgnored var programLooks: [UUID: MachineProgramLook] = [:]
     /// Set while a look at what an agent there did is planned. Not part of `remoteSessions`, which every
     /// visible pane observes: an agent reports several times a second.
     @ObservationIgnored var remoteLooks: [Session.ID: Task<Void, Never>] = [:]
@@ -477,10 +482,11 @@ final class AppModel {
         refreshGitStatus(lookingUpPullRequests: true)
         startGitWatching()
         remoteMachines.isEnabled = { [settings] in settings.remoteMachinesEnabled }
-        remoteMachines.isInUse = { [weak self] in self?.projectCount(on: $0) ?? 0 > 0 }
+        remoteMachines.isInUse = { [weak self] in self?.isInUse($0) ?? false }
         remoteMachines.onConnected = { [weak self] in self?.machineConnected($0) }
         remoteMachines.onMoved = { [weak self] in self?.machineMoved($0) }
         remoteMachines.onRemoved = { [weak self] in self?.machineRemoved($0) }
+        followMachines()
         GitClient.relay(through: gitRelay) { [weak self] in await self?.askAboutAddress($0) }
         webPages.machineBehind = { [weak self] in self?.machineBehind($0) }
         webPages.openLink = { [weak self] in self?.openLink($0, fromWebTab: $1) }
@@ -625,7 +631,10 @@ final class AppModel {
     /// Turns the experimental Remote Machines on or off. Off hangs up everywhere and keeps the list.
     func setRemoteMachines(enabled: Bool) {
         settings.remoteMachinesEnabled = enabled
-        guard !enabled else { return connectMachinesInUse() }
+        guard !enabled else {
+            connectMachinesInUse()
+            return startWaitingSessions()
+        }
         remoteMachines.disconnectAll()
         // Has nothing left to connect to, and takes its own attempt with it.
         for window in windowModels { window.remoteProjectRequest = nil }
@@ -826,6 +835,7 @@ final class AppModel {
         // An editor or an agent may have been installed while the user was away.
         refreshInstalledEditors()
         refreshAgentAvailability()
+        refreshAgentAvailabilityOnMachines()
         if !isGitAvailable { lookForGitAgain() }
         refreshBranches()
         refreshWorktreeDiscovery()
@@ -913,9 +923,8 @@ final class AppModel {
     }
 
     /// Looks for each agent's executable once the login PATH is known. A missing agent is otherwise
-    /// only found out when a session fails to start.
+    /// only found out when a session fails to start. Only on this Mac, where it costs next to nothing.
     func refreshAgentAvailability() {
-        for machine in remoteMachines.machines where remoteMachines.connections[machine.id]?.system != nil { refreshAgentAvailability(on: machine.id) }
         agentAvailabilityGeneration += 1
         let generation = agentAvailabilityGeneration
         Task { [weak self] in
@@ -1086,7 +1095,9 @@ final class AppModel {
     }
 
     func removeIsland(_ id: Island.ID) {
+        let projects = workspace.island(id: id)?.projects ?? []
         changingSelection { _ = $0.removeIsland(id: id) }
+        projects.forEach(forgetRelay)
     }
 
     // MARK: Projects
@@ -1784,7 +1795,8 @@ final class AppModel {
             interface: .forNewSession(
                 of: agent,
                 preferred: interface ?? settings.interface(for: agent.id),
-                usesPreset: preset != nil
+                usesPreset: preset != nil,
+                onlyInTerminal: !canChat(with: agent, on: worktree.path.machineID)
             ),
             boundary: SessionBoundaryFloor.current
         )
@@ -2021,7 +2033,9 @@ final class AppModel {
         guard let session = workspace.session(id: id) else { return nil }
         let activity = activities[id] ?? SessionActivity()
         let state: String
-        if activity.needsUser {
+        if activity.isLastKnown {
+            state = activity.needsUser ? String(localized: "it may be waiting for you") : String(localized: "it may still be working")
+        } else if activity.needsUser {
             state = String(localized: "it is waiting for you")
         } else if activity.isBusy {
             state = String(localized: "it is working")
@@ -2051,6 +2065,8 @@ final class AppModel {
                 String(localized: "The agent will be stopped. Its conversation is kept, and you can reopen it from History.")
             } else if isAgent {
                 String(localized: "The agent will be stopped. History doesn't list its conversations, so only Undo Close Tab brings this one back.")
+            } else if mayRunCommand(session) {
+                String(localized: "Anything that is running in it will be stopped.")
             } else {
                 String(localized: "The running command will be stopped.")
             }
@@ -2058,6 +2074,8 @@ final class AppModel {
             title = String(localized: "Restart \"\(session.displayTitle)\" while \(state)?")
             message = if agent.isDetected {
                 String(localized: "\(agent.adapter.displayName) will be stopped and the shell starts again.")
+            } else if mayRunCommand(session) {
+                String(localized: "Anything that is running in it will be stopped and the shell starts again.")
             } else if isPlainShell(session) {
                 // Restarting a shell brings back its prompt, not what was typed at it.
                 String(localized: "The running command will be stopped and the shell starts again.")
@@ -2374,6 +2392,8 @@ final class AppModel {
                     self.checkForInterruptionSoon(id)
                 case .openLink(let link, let alternate):
                     self.openSessionLink(link, alternate: alternate, from: id)
+                case .openRemotePath(let path):
+                    self.openRemoteTerminalPath(path, from: id)
                 case .workingDirectoryChanged, .closeRequested:
                     break
                 }
@@ -2555,7 +2575,8 @@ final class AppModel {
         let statusChanged = activity.status != before.status
         let worktree = worktree(of: subject)
         let effects = statusRouter.route(StatusRouter.Change(
-            id: id, from: before, to: activity, in: worktree, activities: activities,
+            // As stored, which also says whether its machine can be reached.
+            id: id, from: before, to: activities[id] ?? activity, in: worktree, activities: activities,
             isViewed: viewed, isAppActive: NSApp.isActive, isOver: isOver
         ))
         if let glow = effects.glow, let worktreeID = worktree?.id {
@@ -2573,6 +2594,9 @@ final class AppModel {
     /// What every change of a session's activity needs, whether an agent reported it or the app
     /// brought it about.
     private func store(_ activity: SessionActivity, replacing before: SessionActivity, of id: Session.ID) {
+        var activity = activity
+        // A chat goes on from its journal without the machine, and brings back a turn that may be long over.
+        activity.isOutOfTouch = isOutOfTouch(id, doing: activity)
         activities[id] = activity
         noteRemoteStatus(activity, of: id)
         // Before `notify`, which looks for the line this starts.
@@ -2603,6 +2627,14 @@ final class AppModel {
     func restoreEnded(_ id: UUID, as activity: SessionActivity) {
         // One brought back while the app runs may still hold a result nobody has seen.
         if activities[id]?.completedTurn != true { activities[id] = activity }
+    }
+
+    /// The machine of a session or run was lost or is back. Not through `commit`: nothing has happened that anyone
+    /// should hear of.
+    func contactChanged(of id: Session.ID) {
+        guard let activity = activities[id] else { return }
+        let isOutOfTouch = isOutOfTouch(id, doing: activity)
+        if activity.isOutOfTouch != isOutOfTouch { activities[id]?.isOutOfTouch = isOutOfTouch }
     }
 
     /// For a session whose activity is no longer this Mac's to follow.
@@ -2794,6 +2826,8 @@ final class AppModel {
     /// An agent whose hooks do not report its turns never says that one began. What the user sends
     /// it is the only sign of one, and what closing its tab goes by; see `UnreportedWork`.
     private func noteSubmittedInput(to id: Session.ID) {
+        // Once, since every write renders the panes of remote sessions.
+        if remoteSessions[id]?.shell.hasInput == false { remoteSessions[id]?.shell.hasInput = true }
         guard let session = workspace.session(id: id), session.agent != .shell, scriptSessions[id] == nil,
               !effectiveAgent(for: session).reportsLifecycleThroughHooks,
               // Written once per turn, since every write re-renders what reads `activities`.
@@ -2808,7 +2842,7 @@ final class AppModel {
         let sessionsBefore = workspace.allSessionIDs
         let filesBefore = openFileURLs
         let remoteBefore = workspace.allWorktrees.filter(\.path.isRemote).flatMap { worktree in
-            worktree.sessions.map { (id: $0.id, remoteID: $0.remoteID, machine: worktree.path.machineID) }
+            worktree.sessions.map { (id: $0.id, remoteID: $0.remoteID, machine: worktree.path.machineID, isShell: $0.agent == .shell) }
         }
         change(&workspace)
         syncWindowModels()
@@ -2817,6 +2851,10 @@ final class AppModel {
         let gone = sessionsBefore.subtracting(workspace.allSessionIDs)
         // Closing the terminal of a program on another machine only looks away from it.
         for session in remoteBefore where gone.contains(session.id) {
+            // An agent may have been installed in it.
+            if session.isShell, let machine = session.machine, remoteMachines.connections[machine]?.system != nil {
+                refreshAgentAvailability(on: machine)
+            }
             endRemoteSession(session.id, remoteID: session.remoteID, on: session.machine)
         }
         for id in gone { tearDown(id) }

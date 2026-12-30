@@ -20,7 +20,7 @@ final class RemoteMachineStore {
     private(set) var homes: [Machine.ID: URL] = [:]
     /// Nothing connects while this is false, whoever wants it to.
     @ObservationIgnored var isEnabled: () -> Bool = { true }
-    /// Whether the sidebar has projects on the machine.
+    /// Whether there are projects on the machine, archived ones included.
     @ObservationIgnored var isInUse: (Machine.ID) -> Bool = { _ in false }
     /// Runs with every new connection, once commands can be run on the machine.
     @ObservationIgnored var onConnected: (Machine.ID) -> Void = { _ in }
@@ -179,6 +179,11 @@ final class RemoteMachineStore {
     // MARK: Connections
 
     func phase(of id: Machine.ID) -> RemoteMachine.Phase { connections[id]?.phase ?? .idle }
+
+    /// Of every machine in the list.
+    var reaches: [Machine.ID: MachineReach] {
+        Dictionary(uniqueKeysWithValues: machines.map { ($0.id, reach(of: $0.id)) })
+    }
 
     func reach(of id: Machine.ID) -> MachineReach { connections[id]?.reach ?? .disconnected(nil) }
 

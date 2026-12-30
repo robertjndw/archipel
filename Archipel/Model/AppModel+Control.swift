@@ -15,13 +15,12 @@ extension AppModel {
     /// `bounded` for a request that came in on the bounded socket, which only sessions bounded to
     /// their worktree are given and whose sandboxes deny them the other one. Such a request is
     /// handled like any other, except that every session it starts, setup scripts included, is
-    /// bounded whatever its worktree allows, and that what would have the app delete things
-    /// outside the caller's reach is refused.
+    /// bounded whatever its worktree allows, and that `ControlResolver.refusal(ofBounded:)` turns
+    /// away what the app can't keep inside a boundary.
     func respond(to request: ControlRequest, bounded: Bool) async -> ControlResponse {
         guard bounded else { return await respond(to: request) }
-        if case .removeWorktree = request.command {
-            return ControlResponse(error: ControlError("This session can only write to its worktree, so it can't have Archipel remove worktrees or delete branches. Ask the user to do it in Archipel."))
-        }
+        let resolver = ControlResolver(workspace: workspace, workingDirectory: request.workingDirectory)
+        if let refusal = resolver.refusal(ofBounded: request.command) { return ControlResponse(error: refusal) }
         return await SessionBoundaryFloor.$current.withValue(.worktreeOnly) {
             await respond(to: request)
         }
@@ -44,7 +43,8 @@ extension AppModel {
 
     private func status(_ resolver: ControlResolver) -> ControlResponse {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-        let states = workspace.allAttentionIDs.map { ControlResult.SessionInfo.State(activity(for: $0)) }
+        // Counts what goes on now, as the menu bar does, so what was last seen of a machine that is away is left out.
+        let states = workspace.allAttentionIDs.map { activity(for: $0) }.filter { !$0.isLastKnown }.map(ControlResult.SessionInfo.State.init)
         let defaultID = defaultAgent.id
         let agents = enabledAgents.filter { isInstalled($0) }.map { agent in
             ControlResult.AgentInfo(
@@ -302,10 +302,10 @@ extension AppModel {
         check.unsavedFiles = documents.dirtyURLs.filter { Self.resolvedKey($0).hasPrefix(root) }.map(\.pathOnItsMachine).sorted()
         let work = ongoingWork(in: worktree)
         for session in work.sessions {
-            if case .command(let command) = session.kind {
-                check.runningCommands.append((session: session.title, command: command))
-            } else {
-                check.busySessions.append(session.title)
+            switch session.kind {
+            case .agent: check.busySessions.append(session.title)
+            case .command(let command): check.runningCommands.append((session: session.title, command: command))
+            case .unseen: check.unseenSessions.append(session.title)
             }
         }
         // A session still starting may be about to take its first prompt.

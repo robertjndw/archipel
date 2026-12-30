@@ -19,6 +19,9 @@ public enum TerminalEvent: Sendable, Equatable {
     /// decides where it opens; `TerminalLink.openExternally()` is the fallback.
     /// `alternate` is true for ⌘⌥-click, which flips the host's usual choice.
     case openLink(TerminalLink, alternate: Bool)
+    /// The same for what may be a file on the machine a remote session runs on: the path as it was
+    /// printed, with a `:line` or `:line:column` if it had one. Nobody has looked for it.
+    case openRemotePath(String)
 }
 
 /// A link from terminal output. Terminal output is untrusted, so only these
@@ -81,6 +84,17 @@ public enum TerminalLink: Sendable, Equatable {
         }
         let allowing = base.map { [SafeLookup.standardized($0.path(percentEncoded: false))] } ?? []
         self.init(string, relativeTo: base) { SafeLookup.exists($0, allowing: allowing) }
+    }
+
+    /// The path in a link that a program on another machine printed. Nil for an address of any kind but
+    /// `file:`, whose host is what that machine calls itself.
+    static func remotePath(in string: String) -> String? {
+        guard let url = URL(string: string), let scheme = url.scheme,
+              string.hasPrefix("\(scheme)://") || ["mailto", "file"].contains(scheme.lowercased())
+        else { return string.isEmpty ? nil : string }
+        guard scheme.lowercased() == "file" else { return nil }
+        let path = url.path(percentEncoded: false)
+        return path.hasPrefix("/") ? path : nil
     }
 
     init?(_ string: String, relativeTo base: URL?, fileExists: (String) -> Bool) {

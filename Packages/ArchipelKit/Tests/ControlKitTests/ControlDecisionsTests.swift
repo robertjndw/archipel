@@ -55,6 +55,7 @@ import Testing
             changes: .changed(files: 3),
             unsavedFiles: ["/w/a.swift"],
             busySessions: ["Claude Code", "Codex 2"],
+            unseenSessions: ["Shell"],
             runningCommands: [(session: "Run", command: "npm run dev")],
             activeRuns: 2
         )
@@ -65,6 +66,7 @@ import Testing
             "3 files with uncommitted changes",
             "unsaved edits in 1 file: /w/a.swift",
             "sessions with work in flight: Claude Code, Codex 2",
+            "sessions that may still be running something on another machine: Shell",
             "npm run dev is running in Run",
             "2 orchestrator runs that are still going",
         ])

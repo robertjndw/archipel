@@ -30,7 +30,7 @@ struct MCPSettingsView: View {
             } header: {
                 Text("Servers")
             } footer: {
-                Text("Archipel passes these servers to chats of every agent. Servers from an agent's own configuration keep working and don't need to be added here. Changes apply to chats started or restarted afterwards. Terminal sessions use the agent's own configuration.")
+                Text(footer)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -48,6 +48,13 @@ struct MCPSettingsView: View {
         } message: { _ in
             Text("Its values are deleted from your Keychain. Chats started afterwards no longer get this server.")
         }
+    }
+
+    private var footer: String {
+        let chats = model.settings.remoteMachinesEnabled
+            ? String(localized: "Archipel passes these servers to chats of every agent, except in projects on another machine.")
+            : String(localized: "Archipel passes these servers to chats of every agent.")
+        return chats + " " + String(localized: "Servers from an agent's own configuration keep working and don't need to be added here. Changes apply to chats started or restarted afterwards. Terminal sessions use the agent's own configuration.")
     }
 
     private func row(

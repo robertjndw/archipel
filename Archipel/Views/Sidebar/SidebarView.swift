@@ -463,10 +463,9 @@ enum NewSessionButtons {
             ) {
                 model.newSession(in: worktree, agent: agent, pane: pane)
             }
-            guard agent.acp != nil else { return .button(item) }
+            guard let other = model.alternateInterface(for: agent, on: machine) else { return .button(item) }
             // For those who never hold Option, File > New Session In starts one the other way and a
             // tab's context menu moves a running session over.
-            let other = model.defaultInterface(for: agent).other
             let alternate = SidebarMenuButton(
                 title: String(localized: "New \(agent.displayName) Session in \(other.title)"), symbol: agent.symbolName, isEnabled: canStart
             ) {

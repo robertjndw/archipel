@@ -334,6 +334,10 @@ struct RootView: View {
         if model.suggestsArchiving(worktree) {
             archive = { [model, window] in model.requestArchive(of: [worktree], in: window) }
         }
+        var remove: (@MainActor () -> Void)?
+        if worktree.path.isRemote, model.isMerged(worktree), !worktree.isMain {
+            remove = { [window] in window.requestRemoval(of: [worktree]) }
+        }
         var resolveConflicts: (@MainActor (PullRequestSendTarget) -> Void)?
         if model.settings.pullRequestFixesEnabled {
             resolveConflicts = { [model] target in model.resolveConflicts(in: worktreeID, to: destination(target)) }
@@ -355,6 +359,7 @@ struct RootView: View {
                 model.openFile(url, in: worktreeID, preview: false)
             },
             archive: archive,
+            remove: remove,
             sendsChecks: model.settings.pullRequestFixesEnabled,
             resolveConflicts: resolveConflicts
         )

@@ -36,6 +36,29 @@ relaunch.
 Chat sessions don't use hooks. Archipel talks to the agent over ACP, and turns,
 questions and permission requests come in through that connection.
 
+## Sessions on another machine
+
+An agent on another machine goes on while this Mac can't reach it, so its status is what it
+was last seen doing. A connection that is right back changes nothing. After about 15 seconds
+without one, or at once when only you can connect again, a session that was at work or waiting
+for you shows a gray, still symbol and "Last seen working" or "Last seen waiting for you". It
+no longer counts as working or waiting in the menu bar, the status bar, the Dock badge, the
+Live Activity or the list of what needs you, since nobody knows whether it still is and a
+request can't be answered from here. Results and errors that had arrived stay. When the
+machine is back, the session shows its last status again until it reports something new.
+
+A run of the Orchestrator that was at work shows the same. What it asks you, such as to approve
+its plan, is answered on this Mac and still counts.
+
+The same goes for turning Remote Machines off. When a machine is removed, its sessions become
+idle. A session that has yet to be shown again, for example after a relaunch, has no status
+until its machine is connected.
+
+`archipel session list` still names the last known state. `archipel status` does not count it.
+
+What runs in a shell on another machine can't be seen from here, so closing or restarting one
+asks first once you have pressed Return in it or it was there before Archipel started.
+
 ## When a request counts as answered
 
 No agent reports that you approved something. Its next report comes when the command has

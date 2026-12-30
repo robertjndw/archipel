@@ -195,6 +195,8 @@ struct PullRequestOverviewTests {
         #expect(PullRequestBottomBar(state: .merged, step: nil, menu: nil, canArchive: true) == .archive)
         #expect(PullRequestBottomBar(state: .merged, step: nil, menu: nil, canArchive: false) == nil)
         #expect(PullRequestBottomBar(state: .closed, step: nil, menu: nil, canArchive: true) == nil)
+        #expect(PullRequestBottomBar(state: .merged, step: nil, menu: nil, canArchive: false, canRemove: true) == .remove)
+        #expect(PullRequestBottomBar(state: .open, step: nil, menu: nil, canArchive: false, canRemove: true) == nil)
     }
 
     @Test func aChangedCountKeepsTheBarsKind() {

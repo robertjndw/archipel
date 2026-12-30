@@ -345,6 +345,7 @@ struct AppActions {
 
     var archiveWorktreesTitle: String {
         let count = archivableWorktrees.count
+        if count == 0, !removableWorktrees.isEmpty, removableWorktrees.allSatisfy(\.path.isRemote) { return AppModel.noArchiveOnOtherMachines }
         return count > 1 ? String(localized: "Archive \(count) Worktrees") : String(localized: "Archive Worktree")
     }
 
@@ -533,15 +534,17 @@ private struct NewSessionInMenu: View {
     let worktree: Worktree.ID?
 
     var body: some View {
-        let agents = model.agentsInMenuOrder.filter { $0.acp != nil }
+        let machine = model.machineID(ofWorktree: worktree)
+        let agents = model.agentsInMenuOrder.compactMap { agent in
+            model.alternateInterface(for: agent, on: machine).map { (agent: agent, other: $0) }
+        }
         if !agents.isEmpty {
             Menu("New Session In", systemImage: "rectangle.on.rectangle") {
-                ForEach(agents, id: \.id) { agent in
-                    let other = model.defaultInterface(for: agent).other
+                ForEach(agents, id: \.agent.id) { agent, other in
                     Button(String(localized: "\(agent.displayName) in \(other.title)"), symbol: agent.symbolName) {
                         if let worktree { actions.inMainWindow { model.newSession(in: worktree, agent: agent, interface: other) } }
                     }
-                    .disabled(worktree == nil || !model.canStartSession(with: agent, on: model.machineID(ofWorktree: worktree)))
+                    .disabled(worktree == nil || !model.canStartSession(with: agent, on: machine))
                 }
             }
         }

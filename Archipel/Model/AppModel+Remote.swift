@@ -26,8 +26,17 @@ struct RemoteSessionState {
     var terminal: RemoteTerminal?
     var launch: Task<Void, Never>?
     var reports: Task<Void, Never>?
+    /// What may be running in a shell. Only this Mac's processes can be asked.
+    var shell = RemoteShellUse()
     /// Set when Claude runs on this Mac. It ends with its terminal, unlike everything else here.
     var claude: (server: RemoteToolServer, launch: RemoteClaudeLaunch)?
+}
+
+/// A look at which agents a machine has.
+struct MachineProgramLook {
+    let date: ContinuousClock.Instant
+    /// Nil once it is done.
+    var task: Task<MachinePrograms?, Never>?
 }
 
 extension AppModel {
@@ -43,6 +52,15 @@ extension AppModel {
 
     func projectCount(on machine: Machine.ID) -> Int {
         workspace.islands.flatMap(\.projects).count { $0.folderURL.machineID == machine }
+    }
+
+    func isInUse(_ machine: Machine.ID) -> Bool {
+        workspace.projectsOfAllIslands.contains { $0.folderURL.machineID == machine }
+    }
+
+    /// Those that come back with an archived island.
+    func archivedProjectCount(on machine: Machine.ID) -> Int {
+        workspace.archivedIslands.flatMap(\.island.projects).count { $0.folderURL.machineID == machine }
     }
 
     /// What keeps this Mac from the machine. Nil while they are connected.
@@ -61,6 +79,8 @@ extension AppModel {
         machineHasChats(id)
         if sweptRunMachines.insert(id).inserted { removeOrphanedRuns(in: .machine(id)) }
         reopenPorts(of: id)
+        // One that is still out went over the connection before this.
+        programLooks[id] = nil
         refreshAgentAvailability(on: id)
         guard let remote = remoteMachines.connections[id]?.remote else { return }
         Task {
@@ -73,15 +93,58 @@ extension AppModel {
         }
     }
 
+    /// Keeps up with which machines are heard from, for as long as the app runs.
+    func followMachines() {
+        Task { [weak self, remoteMachines] in
+            for await reaches in Observations({ remoteMachines.reaches }) {
+                guard let self else { return }
+                var heard = heardMachines
+                heard.follow(reaches)
+                guard heard != heardMachines else { continue }
+                heardMachines = heard
+                for id in activities.keys { contactChanged(of: id) }
+            }
+        }
+    }
+
+    /// Whether what is known of the session or run comes from before its machine was lost, removed or turned off.
+    func isOutOfTouch(_ id: UUID, doing activity: SessionActivity) -> Bool {
+        if let machine = orchestrator.engine(for: id)?.run.workspaceRoot?.machineID {
+            // What a run asks is answered on this Mac, so it still waits for the user.
+            return !activity.needsUser && !heardMachines.contains(machine)
+        }
+        // A Claude on this Mac reports here whatever becomes of the machine.
+        guard let state = remoteSessions[id], state.claude == nil else { return false }
+        return !heardMachines.contains(state.machine)
+    }
+
     /// Asks the machine which agents it has. Without an answer the last one stays.
     func refreshAgentAvailability(on id: Machine.ID) {
         Task { await askForPrograms(on: id) }
     }
 
+    /// For when agents may have been installed while the user was away. A look starts an interactive login
+    /// shell over there, with everything that loads, so it is not for a timer.
+    func refreshAgentAvailabilityOnMachines() {
+        for (id, connection) in remoteMachines.connections where connection.system != nil {
+            if let last = programLooks[id]?.date, last.duration(to: .now) < Self.programLookAge { continue }
+            refreshAgentAvailability(on: id)
+        }
+    }
+
+    private static let programLookAge = Duration.seconds(300)
+
+    /// Whoever asks while the machine is being asked gets that answer.
     @discardableResult
     private func askForPrograms(on id: Machine.ID) async -> MachinePrograms? {
-        guard let programs = try? await agentRegistry.programs(on: id) else { return nil }
-        if agentAvailability.onMachines[id] != programs { agentAvailability.onMachines[id] = programs }
+        if let running = programLooks[id]?.task { return await running.value }
+        let task = Task { [agentRegistry] in try? await agentRegistry.programs(on: id) }
+        programLooks[id] = MachineProgramLook(date: .now, task: task)
+        let programs = await task.value
+        // Another machine may have taken its place meanwhile.
+        guard programLooks[id]?.task == task else { return programs }
+        programLooks[id]?.task = nil
+        if let programs, agentAvailability.onMachines[id] != programs { agentAvailability.onMachines[id] = programs }
         return programs
     }
 
@@ -93,7 +156,8 @@ extension AppModel {
         sweptMachines.remove(id)
         // It may be another one altogether.
         agentAvailability.onMachines[id] = nil
-        // Some may have failed only because the machine wasn't in the list.
+        programLooks[id] = nil
+        // Some may have failed only because of what was at the old address.
         let failed = workspace.allWorktrees.filter { $0.path.machineID == id }.flatMap(\.sessions).map(\.id)
             .filter { launchFailures[$0] != nil && remoteSessions[$0] == nil }
         for session in failed {
@@ -132,13 +196,17 @@ extension AppModel {
     }
 
     func machineRemoved(_ id: Machine.ID) {
-        // Without its machine a Claude on this Mac has nothing to work on, and one that waits for the
-        // connection would wait forever. A chat stays, with what was said in it still to be read.
-        for (session, state) in remoteSessions
-        where state.machine == id && !state.isChat && (state.claude != nil || state.stage == .connecting) {
-            letGoOfRemoteSession(session)
-            failRemotely(session, String(localized: "The machine of this project is no longer in Settings."))
+        for (session, state) in remoteSessions where state.machine == id {
+            if !state.isChat, state.claude != nil || state.stage == .connecting {
+                // Without its machine a Claude on this Mac has nothing to work on.
+                letGoOfRemoteSession(session)
+                waitForMachine(session, on: id)
+            } else if let activity = activities[session], activity.status == .starting || activity.isUnfinished || activity.needsUser {
+                // What was last seen of it stays saved, for when the machine is added again.
+                setIdle(session)
+            }
         }
+        programLooks[id] = nil
         Task {
             try? await gitRelay.remove(machine: id)
             remoteMachines.setApprovedAddresses(gitRelay.approvals)
@@ -147,9 +215,9 @@ extension AppModel {
         reopenRuns(on: id)
     }
 
-    /// Nothing else uses the commits kept here for a project, unless it is in the sidebar twice.
+    /// Nothing else uses the commits kept here for a project, unless another island has it as well.
     func forgetRelay(of project: Project) {
-        guard project.folderURL.isRemote, !workspace.islands.flatMap(\.projects).contains(where: { $0.folderURL == project.folderURL }) else { return }
+        guard project.folderURL.isRemote, !workspace.projectsOfAllIslands.contains(where: { $0.folderURL == project.folderURL }) else { return }
         Task {
             try? await gitRelay.remove(repository: project.folderURL)
             remoteMachines.setApprovedAddresses(gitRelay.approvals)
@@ -198,11 +266,8 @@ extension AppModel {
     /// for this session, or starts one.
     func launchRemotely(_ id: Session.ID, in worktree: Worktree, launch: Int?) {
         guard let place = RemotePath(worktree.path), let session = workspace.session(id: id) else { return }
-        guard settings.remoteMachinesEnabled else {
-            return failRemotely(id, String(localized: "Remote Machines is turned off in Settings."))
-        }
-        guard let machine = remoteMachines.machine(place.machine) else {
-            return failRemotely(id, String(localized: "The machine of this project is no longer in Settings."))
+        guard settings.remoteMachinesEnabled, let machine = remoteMachines.machine(place.machine) else {
+            return waitForMachine(id, on: place.machine)
         }
         if session.effectiveInterface == .acp { return launchRemoteChat(id, on: machine, in: worktree, launch: launch) }
         guard let terminalApp else {
@@ -233,6 +298,26 @@ extension AppModel {
         }
         remoteSessions[id] = state
         remoteMachines.connect(machine, asking: false)
+    }
+
+    /// While the feature is off or the machine isn't in the list. Nothing has failed: the pane says what is
+    /// in the way, see `obstacle(on:)`, and the session starts once it is gone.
+    private func waitForMachine(_ id: Session.ID, on machine: Machine.ID) {
+        forgetActivity(of: id)
+        remoteSessions[id] = RemoteSessionState(machine: machine)
+    }
+
+    private func isWaitingForMachine(_ id: Session.ID) -> Bool {
+        guard let state = remoteSessions[id] else { return false }
+        return state.stage == .connecting && state.launch == nil && !state.isChat
+    }
+
+    /// Starts what was asked for while the feature was off.
+    func startWaitingSessions() {
+        for id in remoteSessions.keys where isWaitingForMachine(id) {
+            remoteSessions[id] = nil
+            ensureRunning(id)
+        }
     }
 
     func failRemotely(_ id: Session.ID, _ message: String) {
@@ -279,6 +364,8 @@ extension AppModel {
         guard let session = workspace.session(id: id) else { throw CancellationError() }
         if let known = session.remoteID, !remoteMachines.isEnding(known), try await remote.session(known)?.isOurs == true {
             let last = remoteMachines.lastSeen(known)
+            // Nobody here knows what was typed into a shell before.
+            remoteSessions[id]?.shell.isResumed = true
             apply(.launched, to: id)
             apply(.sessionStarted, to: id)
             if let reason = last?.asks {
@@ -369,7 +456,7 @@ extension AppModel {
 
     // MARK: Claude on this Mac
 
-    private static var remoteClaudeFolder: URL { supportDirectory.appending(path: "remote-claude", directoryHint: .isDirectory) }
+    static var remoteClaudeFolder: URL { supportDirectory.appending(path: "remote-claude", directoryHint: .isDirectory) }
 
     /// Before anything runs, so every folder there is of a Claude that ended without this app: after
     /// a crash. They hold the key to its tools. Unless another Archipel is running with this support
@@ -395,6 +482,11 @@ extension AppModel {
     func home(of agent: any AgentAdapter, workingOn machine: Machine.ID?) -> Machine.ID? {
         guard agent.id == AgentKind.claude.adapter.id, let machine, remoteMachines.machine(machine)?.claudeRunsOn == .thisMac else { return machine }
         return nil
+    }
+
+    /// Whether a new session of `agent` on the machine would run Claude on this Mac.
+    func keepsClaudeHere(_ agent: any AgentAdapter, on machine: Machine.ID?) -> Bool {
+        machine != nil && home(of: agent, workingOn: machine) == nil
     }
 
     private func runsClaudeHere(_ session: Session, on machine: Machine) -> Bool {
@@ -516,13 +608,24 @@ extension AppModel {
         return workspace.worktree(containing: id)?.path.isRemote == true && workspace.session(id: id)?.runsOnThisMac != true
     }
 
-    /// What the program of a session that isn't shown was last seen doing. Nobody knows whether it
-    /// still is, so ending it should ask.
+    /// What the program of a session that isn't shown was last seen doing, or what may run in a shell on
+    /// another machine. Nobody knows whether it still is, so ending it should ask.
     func unseenWork(of session: Session) -> String? {
+        if mayRunCommand(session) { return String(localized: "a command may still be running") }
         guard remoteSessions[session.id]?.stage != .shown, let last = session.remoteID.flatMap(remoteMachines.lastSeen) else { return nil }
         if last.asks != nil { return String(localized: "it may be waiting for you") }
         if last.isWorking { return String(localized: "it may still be working") }
         return last.background == nil ? nil : String(localized: "it may still be running background tasks")
+    }
+
+    /// Whether something the user started may run in a shell on another machine, as far as that can be told
+    /// from here.
+    func mayRunCommand(_ session: Session) -> Bool {
+        guard isPlainShell(session), scriptSessions[session.id] == nil, session.remoteID != nil else { return false }
+        if case .exited? = activities[session.id]?.status { return false }
+        guard let state = remoteSessions[session.id], state.stage == .shown else { return true }
+        // False as well with `confirm-close-surface = false`, as for a shell on this Mac.
+        return state.shell.mayRunCommand && terminals[session.id]?.needsCloseConfirmation == true
     }
 
     /// Another Mac hears what the session does from here on, and how that ends. Kept, it would hold this
@@ -597,7 +700,8 @@ extension AppModel {
     /// False when there is nothing to look for, or the user wants to start over.
     func showAgain(_ id: Session.ID, fresh: Bool) -> Bool {
         let hasProgram = workspace.session(id: id)?.remoteID != nil
-        guard RemoteRetry(hasProgram: hasProgram, failed: launchFailures[id] != nil, fresh: fresh) == .showAgain else { return false }
+        let isNotShown = launchFailures[id] != nil || isWaitingForMachine(id)
+        guard RemoteRetry(hasProgram: hasProgram, failed: isNotShown, fresh: fresh) == .showAgain else { return false }
         tearDown(id, restarting: true)
         ensureRunning(id)
         return true

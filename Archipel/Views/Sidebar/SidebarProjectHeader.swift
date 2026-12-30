@@ -60,8 +60,8 @@ struct SidebarProjectHeader: View {
                     .imageScale(.small)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
-                    .help(Boundary.boundedDescription)
-                    .accessibilityLabel(Boundary.boundedDescription)
+                    .help(Boundary.projectDescription)
+                    .accessibilityLabel(Boundary.projectDescription)
                     .accessibilityIdentifier("sidebar.project.boundary")
             }
             Spacer(minLength: 4)
@@ -127,6 +127,8 @@ struct SidebarProjectHeader: View {
 
     private var machineDescription: String {
         guard let machine else { return String(localized: "The machine of this project isn't in Archipel anymore. Add it again to open the project.") }
+        // Before the connection: it is why there is none, and why there is no Connect in the menu.
+        guard model.settings.remoteMachinesEnabled else { return String(localized: "On \(machine.name). Remote Machines is turned off in Settings.", comment: "The machine a project is on") }
         guard isAway else { return String(localized: "On \(machine.name)", comment: "The machine a project is on") }
         let state = String(localized: "\(machine.name) isn't connected", comment: "The machine a project is on")
         guard let error = model.remoteMachines.reach(of: machine.id).error else { return state }

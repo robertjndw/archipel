@@ -102,7 +102,7 @@ let package = Package(
         .testTarget(name: "ACPKitTests", dependencies: ["ACPKit", "RemoteFolderKit", "TestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "RemoteFolderKitTests", dependencies: ["RemoteFolderKit", "TestSupport"]),
         // The executables are dependencies so that they are built before the tests that run them.
-        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "ChatUI", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "ArchipelCore", "ChatUI", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
         // The executable is a dependency so that it is built before the tests that run it.
         .testTarget(name: "RemoteClaudeKitTests", dependencies: ["RemoteClaudeKit", "ACPKit", "AgentKit", "RemoteFolderKit", "SandboxKit", "archipel-hook", "TestSupport"]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),

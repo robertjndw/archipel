@@ -246,4 +246,57 @@ struct AttentionTests {
         #expect(nextSessionNeedingAttention(after: a.id, in: ws, activities: activities) == run)
         #expect(ws.allAttentionIDs == [a.id, quietRun, run])
     }
+
+    // MARK: Machines that are away
+
+    private func lost(_ activity: SessionActivity) -> SessionActivity {
+        var activity = activity
+        activity.isOutOfTouch = true
+        return activity
+    }
+
+    @Test(arguments: [SessionStatus.starting, .working, .needsAttention(.permission), .needsAttention(.question)])
+    func whatNobodyHearsOfIsNeitherWorkingNorWaiting(_ status: SessionStatus) {
+        let activity = lost(SessionActivity(status: status, unread: status.needsUser))
+        #expect(activity.isLastKnown && !activity.showsProgress && !activity.needsMe)
+        #expect(attentionSummary(of: [a], activities: [a.id: activity]) == .zero)
+        #expect(nextSessionNeedingAttention(after: nil, in: workspace(), activities: [a.id: activity]) == nil)
+        // Closing it still has to ask.
+        #expect(activity.hasWorkInFlight == (status != .starting))
+        var back = activity
+        back.isOutOfTouch = false
+        #expect(back.attention == (status.needsUser ? .needsUser : .working))
+    }
+
+    @Test func aTurnThatOnlyWaitsForItsTasksIsLastKnownAsWell() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.turnFinished(message: "Started it.", tasks: [BackgroundTask(id: "1")]), isBeingViewed: false)
+        #expect(activity.attention == .working)
+        #expect(lost(activity).isLastKnown && lost(activity).attention == nil)
+    }
+
+    @Test func whatHadArrivedBeforeStays() {
+        let result = lost(SessionActivity(status: .finished, unread: true, completedTurn: true))
+        #expect(!result.isLastKnown && result.attention == .unread)
+        var failed = SessionActivity(status: .working)
+        failed.apply(.turnFailed(message: "Rate limit"), isBeingViewed: false)
+        #expect(lost(failed).attention == .failed)
+        #expect(!lost(SessionActivity(status: .finished)).isLastKnown)
+    }
+
+    @Test func aRowStandsForALostSessionOnlyWithoutAnotherToShow() {
+        var acts = [a.id: lost(SessionActivity(status: .working)), b.id: SessionActivity(status: .finished, completedTurn: true)]
+        #expect(mostPressing(of: [b.id, a.id], activities: acts) == a.id)
+        acts[b.id]?.unread = true
+        #expect(mostPressing(of: [a.id, b.id], activities: acts) == b.id)
+    }
+
+    @Test func aLostRequestIsNotInTheRowsText() {
+        let worktree = Worktree(path: URL(filePath: "/w"), branch: "b", sessions: [a])
+        let asks = SessionActivity(status: .needsAttention(.permission), unread: true, lastMessage: "Run make?")
+        #expect(WorktreeRowContent(worktree: worktree, activity: asks, git: nil).isUnread)
+        let content = WorktreeRowContent(worktree: worktree, activity: lost(asks), git: nil)
+        #expect(!content.isUnread && content.trailing == .status(lost(asks)))
+        if case .message = content.detail { Issue.record("The request can't be answered.") }
+    }
 }

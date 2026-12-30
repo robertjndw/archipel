@@ -48,6 +48,9 @@ public struct SessionActivity: Equatable, Sendable {
     /// an agent whose hooks say nothing about its turns this is the one sign that a turn may be
     /// running: such an agent only ever reports the end of one.
     public private(set) var awaitsTurnEnd = false
+    /// The session runs on a machine that nothing comes from at the moment. What is known of it is what
+    /// it was last seen doing, and by now it may have finished, asked something or be gone.
+    public var isOutOfTouch = false
 
     public init(status: SessionStatus = .notStarted, unread: Bool = false, lastMessage: String? = nil, completedTurn: Bool = false) {
         self.status = status
@@ -58,6 +61,12 @@ public struct SessionActivity: Equatable, Sendable {
     }
 
     public var needsUser: Bool { status.needsUser }
+
+    /// It was at work, or waiting for the user, when its machine was lost. Neither shows as going on:
+    /// nobody knows whether it does, and a request can't be answered from here.
+    public var isLastKnown: Bool {
+        isOutOfTouch && (status == .starting || isUnfinished || needsUser) && !(failedTurn && unread)
+    }
 
     /// One thing the agent asked the user, as far as its hooks described it.
     public struct PendingRequest: Equatable, Sendable {
@@ -185,9 +194,9 @@ public struct SessionActivity: Equatable, Sendable {
 
     /// Drives the spinner. Unlike `isUnfinished` it includes `.starting`. A pending request wins
     /// over running subagents, so that session shows and counts as waiting, not working. An unseen
-    /// error wins as well.
+    /// error wins as well. Never on for a session nobody hears of, see `isLastKnown`.
     public var showsProgress: Bool {
-        status == .starting || (isUnfinished && !needsUser && !(failedTurn && unread))
+        !isOutOfTouch && (status == .starting || (isUnfinished && !needsUser && !(failedTurn && unread)))
     }
 
     /// What no longer holds the result of a session on another machine back. Neither its processes nor

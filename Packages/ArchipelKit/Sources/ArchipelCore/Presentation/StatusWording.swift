@@ -16,8 +16,12 @@ extension SessionStatus {
 }
 
 extension SessionActivity {
-    /// Like `status.label`, but a finished turn can also have failed or still have work running.
+    /// Like `status.label`, but a finished turn can also have failed or still have work running, and a
+    /// session on a machine that is away only has what it was last seen doing.
     public var label: String {
+        if isLastKnown {
+            return needsUser ? String(localized: "Last seen waiting for you") : String(localized: "Last seen working")
+        }
         guard status == .finished else { return status.label }
         if failedTurn, !showsProgress { return String(localized: "Stopped by an error") }
         return showsProgress ? SessionStatus.working.label : status.label
@@ -26,6 +30,7 @@ extension SessionActivity {
     /// What the status glyph says, in words: its tooltip, and what VoiceOver reads wherever a session
     /// is listed. Nil where there is no glyph, for a session that never ran or sits at its first prompt.
     public var statusDescription: String? {
+        if isLastKnown { return label }
         switch status {
         case .notStarted:
             return nil

@@ -426,14 +426,14 @@ private struct PaneView: View {
                         HStack(spacing: 8) {
                             ForEach(model.enabledAgents, id: \.id) { agent in
                                 let canStart = model.canStartSession(with: agent, on: worktree.path.machineID)
+                                let other = model.alternateInterface(for: agent, on: worktree.path.machineID)
                                 Button(agent.displayName, symbol: agent.symbolName) {
                                     // ⌥-click opens the other interface, the way ⌥ flips where a link opens.
-                                    let flips = agent.acp != nil && NSEvent.modifierFlags.contains(.option)
-                                    let interface = flips ? model.defaultInterface(for: agent).other : nil
-                                    model.newSession(in: worktree.id, agent: agent, pane: pane.id, interface: interface)
+                                    let flips = NSEvent.modifierFlags.contains(.option)
+                                    model.newSession(in: worktree.id, agent: agent, pane: pane.id, interface: flips ? other : nil)
                                 }
                                 .disabled(!canStart)
-                                .help(canStart ? startHelp(for: agent) : model.missingCommandHint(for: agent, on: worktree.path.machineID))
+                                .help(canStart ? startHelp(alternate: other) : model.missingCommandHint(for: agent, on: worktree.path.machineID))
                             }
                         }
                     }
@@ -454,9 +454,8 @@ private struct PaneView: View {
     }
 
     /// Only agents that can run either way have an Option-click to mention.
-    private func startHelp(for agent: any AgentAdapter) -> String {
-        guard agent.acp != nil else { return "" }
-        return String(localized: "Option-click to open in \(model.defaultInterface(for: agent).other.title)")
+    private func startHelp(alternate: SessionInterface?) -> String {
+        alternate.map { String(localized: "Option-click to open in \($0.title)") } ?? ""
     }
 }
 
@@ -565,16 +564,30 @@ private struct SessionContent: View {
                 } description: {
                     Text(failure)
                 } actions: {
-                    Button("Try Again") { window.restartSession(sessionID) }
-                        .buttonStyle(.glassProminent)
+                    if model.needsTerminal(sessionID), model.canSwitchInterface(sessionID) {
+                        Button("Switch to Terminal") { window.requestInterfaceSwitch(.terminal, for: sessionID) }
+                            .buttonStyle(.glassProminent)
+                            .controlSize(.large)
+                            .accessibilityIdentifier("session.switchToTerminal")
+                        Button("Machine Settings…") {
+                            SettingsView.select(.features)
+                            openSettings()
+                        }
+                        .buttonStyle(.glass)
+                        .untinted()
                         .controlSize(.large)
-                    Button("Agent Settings…") {
-                        SettingsView.select(.agents)
-                        openSettings()
+                    } else {
+                        Button("Try Again") { window.restartSession(sessionID) }
+                            .buttonStyle(.glassProminent)
+                            .controlSize(.large)
+                        Button("Agent Settings…") {
+                            SettingsView.select(.agents)
+                            openSettings()
+                        }
+                        .buttonStyle(.glass)
+                        .untinted()
+                        .controlSize(.large)
                     }
-                    .buttonStyle(.glass)
-                    .untinted()
-                    .controlSize(.large)
                 }
             } else if let remote = model.remoteSessions[sessionID] {
                 RemoteSessionLayer(sessionID: sessionID, state: remote)

@@ -1,8 +1,22 @@
+import ArchipelCore
 import Foundation
+import RemoteFolderKit
 import Testing
 @testable import RemoteKit
 
 @Suite struct RetiredMachinesTests {
+    @Test func projectsInAnArchivedIslandGetTheirMachineBack() throws {
+        let machine = Machine(name: "Studio", destination: try #require(SSHDestination("alex@studio.local")))
+        let folder = try #require(RemotePath(machine: machine.id, absolutePath: "/home/alex/orbit")).url(isDirectory: true)
+        var workspace = Workspace(islands: [Island(name: "Home"), Island(name: "Work", projects: [Project(name: "Orbit", folderURL: folder)])])
+        workspace.archiveIsland(id: workspace.islands[1].id)
+        #expect(workspace.islands.flatMap(\.projects).isEmpty)
+        func isInUse(_ id: UUID) -> Bool { workspace.projectsOfAllIslands.contains { RemotePath($0.folderURL)?.machine == id } }
+        var retired = RetiredMachines()
+        retired.retire(machine, isInUse: isInUse)
+        #expect(retired.id(at: machine.destination, isInUse: isInUse) == machine.id)
+    }
+
     @Test func aMachineAddedAgainGetsItsProjectsBack() throws {
         let machine = Machine(name: "Studio", destination: try #require(SSHDestination("alex@studio.local")))
         let spare = Machine(name: "Spare", destination: try #require(SSHDestination("spare")))

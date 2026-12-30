@@ -1056,10 +1056,9 @@ private struct NewSessionMenu: View {
             }
             if !canStart { item.toolTip = model.missingCommandHint(for: agent, on: machine) }
             menu.addItem(item)
-            if agent.acp != nil {
+            if let other = model.alternateInterface(for: agent, on: machine) {
                 // Shown in place of the item above while Option is held, like Option in the
                 // Finder's File menu.
-                let other = model.defaultInterface(for: agent).other
                 let alternate = actions.item(String(localized: "New \(agent.displayName) Session in \(other.title)"), enabled: canStart) {
                     model.newSession(in: worktree, agent: agent, pane: pane, interface: other)
                 }
