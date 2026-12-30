@@ -33,6 +33,12 @@ struct ChatAgentSources {
     }
 }
 
+struct ChatAdapterPlace: Hashable {
+    var agentID: String
+    /// Nil for this Mac.
+    var machine: UUID?
+}
+
 /// Sessions shown as a chat over the Agent Client Protocol instead of in a terminal. The chat reports
 /// the same `AgentEvent`s hooks do, so status, notifications and attention need nothing of their own.
 extension AppModel {
@@ -135,6 +141,16 @@ extension AppModel {
     /// not in any worktree, so there is no boundary to read for them and they start unbounded.
     func chatLauncher(for adapter: any AgentAdapter, forSession: Bool = false) async -> ChatLauncher? {
         chatLauncher(for: adapter, inPATH: await loginPATH.value, exported: await LoginEnvironment.exported.value ?? [:], forSession: forSession)
+    }
+
+    /// The state of the agent's adapter on this Mac, or on `machine`. Kept here and not in the row
+    /// that shows it, so what was started there goes on without it.
+    func chatAdapterStatus(for agentID: String, on machine: UUID? = nil) -> ChatAdapterStatus {
+        let place = ChatAdapterPlace(agentID: agentID, machine: machine)
+        if let status = chatAdapterStatuses[place] { return status }
+        let status = ChatAdapterStatus()
+        chatAdapterStatuses[place] = status
+        return status
     }
 
     /// Synchronous once the PATH and the shell's exports are known, so `launchChat` can build it

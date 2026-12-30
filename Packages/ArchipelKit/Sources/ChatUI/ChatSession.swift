@@ -64,7 +64,7 @@ public final class ChatSession {
     /// The agent's id for this conversation, once a session is open.
     public internal(set) var agentSessionID: String?
     /// The chat waits for the agent's machine, which is offline or not attached to yet. Everything
-    /// can still be used; what is sent goes out when the machine is back.
+    /// but the agent's settings can still be used; what is sent goes out when the machine is back.
     public var isWaitingForMachine: Bool { !isMachineReachable || isAttaching }
     var isMachineReachable = true
     /// Going on with an agent from an earlier run and not connected to it yet.

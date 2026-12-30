@@ -144,6 +144,17 @@ struct ChatComposer: View {
                     },
                     setToggle: { id, isOn in Task { await session.setControl(id, isOn: isOn) } }
                 )
+                // A choice would show no effect and reach the agent whenever the machine is back, when
+                // letting it work without asking may no longer be what the user wants.
+                .disabled(session.isWaitingForMachine)
+                .overlay {
+                    if session.isWaitingForMachine {
+                        Color.clear
+                            .contentShape(.rect)
+                            .help(Self.settingsNeedMachine)
+                            .accessibilityHidden(true)
+                    }
+                }
                 // The mode's tip opens over the text, so like the composer's own two it waits
                 // for an empty draft.
                 .environment(\.composerHasRoomForTips, session.draft.isEmpty && !session.isAwaitingUser && suggestion == nil)
@@ -287,6 +298,8 @@ struct ChatComposer: View {
         (session.transcript.usage?.size ?? 0) > 0
     }
 
+    private static let settingsNeedMachine = String(localized: "You can change this once the agent's machine is back.")
+
     private var modeControl: ChatControl? {
         session.controls.first { $0.category == .mode }
     }
@@ -359,7 +372,9 @@ struct ChatComposer: View {
                 if older { ChatTips.promptRecalled() }
             }
         case .cycleMode:
-            if let control = modeControl, let next = control.nextChoice(after: pendingMode) {
+            if session.isWaitingForMachine {
+                if modeControl != nil { session.showHostNotice(Self.settingsNeedMachine) }
+            } else if let control = modeControl, let next = control.nextChoice(after: pendingMode) {
                 actions.userInteracted()
                 ChatTips.modeCycled()
                 pendingMode = next.value

@@ -25,8 +25,8 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
     case npmTimedOut(minutes: Int)
     /// The registry points a download at a file on this Mac, which only a local test registry may.
     case localArchiveRejected
-    /// Asked for an existing install only, and there is none to return.
-    case notInstalled
+    /// The disk of this Mac.
+    case diskFull
     /// The disk of the machine it was to be installed on, or the user's share of it.
     case machineFull
     case machineFolderNotWritable(String)
@@ -44,7 +44,7 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
         case .invalidPackageSpec(let spec):
             String(localized: "The registry's package \"\(spec)\" isn't a plain npm package with an exact version, so it was rejected.")
         case .npmFailed(let stderr):
-            String(localized: "npm couldn't install the agent: \(stderr.isEmpty ? String(localized: "no details") : stderr)")
+            String(localized: "npm couldn't install the agent: \(NpmOutput.reason(in: stderr) ?? String(localized: "no details"))")
         case .noRunnableBin(let package, let reason):
             String(localized: "The package \"\(package)\" has no program Archipel can run: \(reason)")
         case .toolMissing(let path):
@@ -75,8 +75,8 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
             String(localized: "npm didn't finish within \(minutes) minutes, so it was stopped. Check your internet connection and try again.")
         case .localArchiveRejected:
             String(localized: "The registry lists a download on this Mac instead of on the web, so it was rejected.")
-        case .notInstalled:
-            String(localized: "This agent's chat adapter isn't installed.")
+        case .diskFull:
+            String(localized: "There is no space left on this Mac.")
         case .machineFull:
             String(localized: "There is no space left on the machine.")
         case .machineFolderNotWritable(let detail):
@@ -86,6 +86,12 @@ public enum ACPInstallError: Error, Equatable, LocalizedError {
         case .machineForbidsPrograms:
             String(localized: "The machine doesn't allow programs to run from your home folder.")
         }
+    }
+
+    /// All a tool said, when that is more than fits in a sentence.
+    public var details: String? {
+        guard case .npmFailed(let stderr) = self, stderr.contains(where: \.isNewline) else { return nil }
+        return stderr
     }
 }
 
@@ -156,7 +162,7 @@ public actor ACPInstaller {
     private let npmTimeout: Duration
     private let installs = SharedWork<ACPInstalledAgent>()
     /// Versions handed out for a launch in this run, by agent. A chat may be starting or running
-    /// one of them, so `removeOtherVersions` leaves them for a later cleanup.
+    /// one of them, so `removeOtherVersions` leaves them for the next launch.
     private var launchedVersions: [String: Set<String>] = [:]
 
     /// `npmTimeout` is generous because a slow connection can take minutes for a large package.
@@ -187,7 +193,7 @@ public actor ACPInstaller {
 
     /// Deletes every version of `agentID` except `version`, including half-finished leftovers.
     /// Versions installed or returned with `forLaunch` in this run stay, since a chat may be using
-    /// one; a later update removes them.
+    /// one; `removeOldVersions` gets them when the app starts next.
     public func removeOtherVersions(of agentID: String, keeping version: String) {
         guard ACPInstallRules.isSafeComponent(agentID) else { return }
         let directory = root.appendingPathComponent(agentID)
@@ -196,6 +202,45 @@ public actor ACPInstaller {
         for name in names where name != version && !name.hasPrefix(".") && !launched.contains(name) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
+    }
+
+    /// Leaves each agent only the newest version, as `newest` picks it, and drops what a crash left of
+    /// an install. Only for launch, before a chat runs any of them.
+    public func removeOldVersions(newest: @Sendable ([String]) -> String?) {
+        for agentID in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where ACPInstallRules.isSafeComponent(agentID) {
+            let directory = root.appendingPathComponent(agentID)
+            sweepStaleStaging(in: directory)
+            // An older one may be all that works.
+            guard let version = newest(installedVersions(of: agentID)), isComplete(directory.appendingPathComponent(version)) else { continue }
+            removeOtherVersions(of: agentID, keeping: version)
+        }
+    }
+
+    /// The install of `version` that is on disk, nil when there is none that can run. It goes by its
+    /// own record, because the registry may offer the agent in another form by now. `listed` only
+    /// fills in what older installs didn't record. An npm package needs `node`. `forLaunch` as for
+    /// `install`.
+    public func existing(
+        agentID: String, version: String, listed: ACPDistribution? = nil, node: URL? = nil, forLaunch: Bool = false
+    ) -> ACPInstalledAgent? {
+        guard ACPInstallRules.isSafeComponent(agentID), ACPInstallRules.isSafeComponent(version) else { return nil }
+        let directory = root.appendingPathComponent(agentID).appendingPathComponent(version, isDirectory: true)
+        guard let marker = readMarker(in: directory) else { return nil }
+        let found: ACPInstalledAgent?
+        if let package = marker.package {
+            guard let node, let name = ACPInstallRules.packageName(ofSpec: package) else { return nil }
+            var (args, env): ([String], [String: String]) = ([], [:])
+            if case .npx(_, let listedArgs, let listedEnv)? = listed { (args, env) = (listedArgs, listedEnv) }
+            found = installedPackage(at: directory, version: version, package: package, name: name, args: args, env: env, node: node)
+        } else if case .binary(_, let cmd, let args, let env, _)? = listed {
+            found = installed(at: directory, version: version, cmd: cmd, args: args, env: env)
+        } else if let cmd = marker.cmd {
+            found = installed(at: directory, version: version, cmd: cmd, args: [], env: [:])
+        } else {
+            found = nil
+        }
+        if found != nil, forLaunch { noteLaunch(of: agentID, version: version) }
+        return found
     }
 
     /// How a completed install of `version` came about, nil when there is none.
@@ -218,15 +263,13 @@ public actor ACPInstaller {
     /// `allowsFileArchives` lets the archive be a `file://` URL. Only for an index that was itself
     /// read from a file, as test registries are; a real registry pointing at a file on this Mac is
     /// refused. `forLaunch` keeps this version through `removeOtherVersions` for the rest of the
-    /// run, because a chat is about to start it. `existingOnly` throws `.notInstalled` instead of
-    /// downloading anything.
+    /// run, because a chat is about to start it.
     public func install(
         agentID: String,
         version: String,
         distribution: ACPDistribution,
         allowsFileArchives: Bool = false,
         forLaunch: Bool = false,
-        existingOnly: Bool = false,
         progress: ProgressHandler? = nil
     ) async throws -> ACPInstalledAgent {
         guard case .binary(let archive, let cmd, let args, let env, let sha256) = distribution else {
@@ -241,8 +284,6 @@ public actor ACPInstaller {
             if forLaunch { noteLaunch(of: agentID, version: version) }
             return existing
         }
-        guard !existingOnly else { throw ACPInstallError.notInstalled }
-
         try checkSource(archive, allowsFiles: allowsFileArchives)
 
         let installed = try await installs.value(for: "\(agentID)/\(version)", progress: progress) { report in
@@ -399,7 +440,6 @@ public actor ACPInstaller {
         distribution: ACPDistribution,
         tools: ACPNodeTools,
         forLaunch: Bool = false,
-        existingOnly: Bool = false,
         progress: ProgressHandler? = nil
     ) async throws -> ACPInstalledAgent {
         guard case .npx(let package, let args, let env) = distribution else {
@@ -417,7 +457,6 @@ public actor ACPInstaller {
             if forLaunch { noteLaunch(of: agentID, version: version) }
             return existing
         }
-        guard !existingOnly else { throw ACPInstallError.notInstalled }
         for tool in [tools.npm, tools.node] where !FileManager.default.isExecutableFile(atPath: tool.path) {
             throw ACPInstallError.toolMissing(tool.path)
         }
@@ -463,7 +502,8 @@ public actor ACPInstaller {
         do {
             result = try await Self.runProcess(
                 tools.npm.path,
-                ["install", "--prefix", prefix.path, "--no-audit", "--no-fund", "--loglevel=error", package],
+                // By default npm waits over a minute between tries before it admits to being offline.
+                ["install", "--prefix", prefix.path, "--fetch-retry-mintimeout=1000", "--fetch-retry-maxtimeout=5000", "--no-audit", "--no-fund", "--loglevel=error", package],
                 environment: environment,
                 timeout: timeout
             )
@@ -472,7 +512,7 @@ public actor ACPInstaller {
         } catch {
             throw ACPInstallError.npmFailed(stderr: error.localizedDescription)
         }
-        guard result.status == 0 else { throw ACPInstallError.npmFailed(stderr: result.stderr) }
+        guard result.status == 0 else { throw NpmOutput.failure(result.stderr) }
 
         // Checked before the move so a package that cannot run never reaches the install directory.
         _ = try resolveBin(in: prefix, name: name)
@@ -525,19 +565,33 @@ public actor ACPInstaller {
         return resolved
     }
 
-    /// Moves a staged install into place and marks it complete.
+    /// Whether the program of the install in `directory` is there, as far as its marker tells.
+    private func isComplete(_ directory: URL) -> Bool {
+        guard let marker = readMarker(in: directory) else { return false }
+        if let package = marker.package {
+            return ACPInstallRules.packageName(ofSpec: package).map { (try? resolveBin(in: directory, name: $0)) != nil } ?? false
+        }
+        return marker.cmd.map { (try? resolveExecutable(in: directory, cmd: $0)) != nil } ?? true
+    }
+
+    /// Marks a staged install complete and moves it into place. One that is there already stays until
+    /// then, and comes back when the move fails.
     private func commit(_ content: URL, to finalDirectory: URL, marker: Marker) throws {
         let fileManager = FileManager.default
+        let replaced = finalDirectory.deletingLastPathComponent().appendingPathComponent(".staging-\(UUID().uuidString)")
         do {
-            if fileManager.fileExists(atPath: finalDirectory.path) {
-                try fileManager.removeItem(at: finalDirectory)
+            // While it is still staged, so a version folder is never there without its marker.
+            try JSONEncoder().encode(marker).write(to: content.appendingPathComponent(Self.markerName), options: .atomic)
+            let isReplacing = fileManager.fileExists(atPath: finalDirectory.path)
+            if isReplacing { try fileManager.moveItem(at: finalDirectory, to: replaced) }
+            do {
+                try fileManager.moveItem(at: content, to: finalDirectory)
+            } catch {
+                if isReplacing { try? fileManager.moveItem(at: replaced, to: finalDirectory) }
+                throw error
             }
-            try fileManager.moveItem(at: content, to: finalDirectory)
-            // Written last: a crash before this line leaves a directory that never counts as installed.
-            let data = try JSONEncoder().encode(marker)
-            try data.write(to: finalDirectory.appendingPathComponent(Self.markerName), options: .atomic)
+            try? fileManager.removeItem(at: replaced)
         } catch {
-            try? fileManager.removeItem(at: finalDirectory)
             throw ACPInstallError.installFailed(error.localizedDescription)
         }
     }

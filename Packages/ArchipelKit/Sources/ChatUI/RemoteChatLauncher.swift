@@ -240,7 +240,7 @@ public struct RemoteChatLauncher: ChatLaunching {
         } catch let error as CancellationError {
             throw error
         } catch let error as ACPInstallError {
-            throw ChatLaunchError.installFailed(agentName: agentName, reason: error.localizedDescription, machine: place.name)
+            throw ChatLaunchError.installFailed(agentName: agentName, reason: error.localizedDescription, machine: place.name, details: error.details)
         } catch {
             try Task.checkCancellation()
             throw ChatLaunchError.machineFailed(machine: place.name, reason: error.localizedDescription)

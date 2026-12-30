@@ -117,8 +117,8 @@ private struct RecentConversationRow: View {
                     .truncationMode(.tail)
                     .layoutPriority(1)
                 Spacer(minLength: 0)
-                if entry.isOpenElsewhere {
-                    Text("Open")
+                if entry.isInRun || entry.isOpenElsewhere {
+                    Text(entry.isInRun ? "In a run" : "Open")
                         .foregroundStyle(.tertiary)
                 }
                 Text(verbatim: time)
@@ -130,7 +130,7 @@ private struct RecentConversationRow: View {
         .help(entry.title)
         .accessibilityLabel(entry.title)
         .accessibilityValue(ConversationAccessibility.value(time: time, entry: entry))
-        .accessibilityHint(entry.isOpenElsewhere ? "Shows the tab it is open in" : "Opens the conversation")
+        .accessibilityHint(entry.isInRun ? "Shows the run" : entry.isOpenElsewhere ? "Shows the tab it is open in" : "Opens the conversation")
     }
 }
 
@@ -172,7 +172,11 @@ enum ConversationAccessibility {
         var parts: [String] = []
         if !time.isEmpty { parts.append(time) }
         if entry.isCurrent { parts.append(String(localized: "open in this chat")) }
-        if entry.isOpenElsewhere { parts.append(String(localized: "open in another tab")) }
+        if entry.isInRun {
+            parts.append(String(localized: "used by a run"))
+        } else if entry.isOpenElsewhere {
+            parts.append(String(localized: "open in another tab"))
+        }
         return parts.joined(separator: ", ")
     }
 }
@@ -475,7 +479,7 @@ struct ConversationHistoryPanel: View {
 }
 
 /// One conversation in the panel: a checkmark for the tab's own, the title, "Open" for one in
-/// another tab, when it last changed, and a trash button on the selected row.
+/// another tab or "In a run", when it last changed, and a trash button on the selected row.
 private struct HistoryRow: View {
     let entry: ChatHistory.Entry
     let isSelected: Bool
@@ -505,8 +509,8 @@ private struct HistoryRow: View {
                         .truncationMode(.tail)
                         .layoutPriority(1)
                     Spacer(minLength: 10)
-                    if entry.isOpenElsewhere {
-                        Text("Open")
+                    if entry.isInRun || entry.isOpenElsewhere {
+                        Text(entry.isInRun ? "In a run" : "Open")
                             .foregroundStyle(.tertiary)
                             .padding(.trailing, 4)
                     }
@@ -763,6 +767,7 @@ extension ChatHistory {
             history.receive(records, hasMore: hasMore, replacing: true, at: .now)
         }
         history.openConversations = open
+        history.runConversations = ["c5"]
         if let pendingDeletion { history.delete(pendingDeletion) }
         switch phase {
         case .loading?: history.beginLoading()

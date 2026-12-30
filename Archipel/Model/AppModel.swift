@@ -47,7 +47,9 @@ final class AppModel {
     /// See AppModel+Chat.
     @ObservationIgnored var stoppingChats: [Session.ID: Task<Void, Never>] = [:]
     /// The agents' earlier conversations, per agent and worktree. See AppModel+History.
-    @ObservationIgnored let chatHistories = ChatHistories()
+    @ObservationIgnored let chatHistories: ChatHistories
+    /// The agents' chat adapters as Settings shows them; see `chatAdapterStatus(for:on:)`.
+    @ObservationIgnored var chatAdapterStatuses: [ChatAdapterPlace: ChatAdapterStatus] = [:]
     /// A chat's terminal sign-in, shown in the chat's place until it ends. See AppModel+SignIn.
     var signIns: [Session.ID: SignInRun] = [:]
     @ObservationIgnored var signInWatches: [Session.ID: Task<Void, Never>] = [:]
@@ -372,6 +374,7 @@ final class AppModel {
         settings = AppSettings()
         modelCatalogs = AgentModelCatalogStore(defaults: .standard)
         chatFacts = AgentChatFacts(defaults: .standard)
+        chatHistories = ChatHistories(defaults: .standard)
         mcpServers = MCPServerStore(defaults: .standard, secrets: SecretStoreFactory.live(supportDirectory: support))
         remoteMachines = RemoteMachineStore(defaults: .standard)
         gitRelay = GitRelay(
@@ -470,6 +473,10 @@ final class AppModel {
         }
         refreshAttention()
         removeStaleClaudeSessions()
+        // Never the newest version, so it need not be done before a chat starts one.
+        if let installer = chatAgents?.installer {
+            Task(priority: .utility) { await installer.removeOldVersions(newest: ChatLauncher.newest) }
+        }
         for id in sessionIDsOnScreen { ensureRunning(id) }
         openVisibleWebPages()
         loadOrchestratorRuns()
@@ -549,6 +556,7 @@ final class AppModel {
         settings = AppSettings(defaults: defaults)
         modelCatalogs = AgentModelCatalogStore(defaults: nil, catalogs: AgentModelCatalog.previews)
         chatFacts = AgentChatFacts(defaults: nil)
+        chatHistories = ChatHistories(defaults: nil)
         mcpServers = MCPServerStore(defaults: defaults, secrets: MemorySecretStore())
         remoteMachines = RemoteMachineStore(defaults: defaults)
         gitRelay = GitRelay(root: scratch.appending(path: "remote-git"))

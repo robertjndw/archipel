@@ -926,6 +926,30 @@ final class CommandPaletteModel {
         }
     }
 
+    /// What History's list ends with when it is not all there is.
+    enum HistoryRest: Equatable {
+        /// Fetched once the end of the list is on screen.
+        case more
+        /// Only a chat of the agent can fetch it.
+        case cut(agentName: String)
+    }
+
+    var historyRest: HistoryRest? {
+        if historySources.contains(where: { $0.model.hasMore && !$0.model.hasFailed }) { return .more }
+        return historySources.first { $0.model.isCut }.map { .cut(agentName: $0.agent.displayName) }
+    }
+
+    var isLoadingMoreHistory: Bool {
+        historySources.contains { $0.model.hasMore && $0.model.phase == .loading }
+    }
+
+    func loadMoreHistory() {
+        guard let app, let worktree = historyWorktreeID.flatMap({ app.workspace.worktree(id: $0) }) else { return }
+        for source in historySources where source.model.hasMore && !source.model.hasFailed {
+            app.loadMoreHistory(for: source.key, in: worktree)
+        }
+    }
+
     private func historyRows(matching text: String) -> [PaletteRow] {
         guard let app, let worktreeID = historyWorktreeID else { return [] }
         let lists = historySources.map { source in
@@ -961,7 +985,7 @@ final class CommandPaletteModel {
         }
         var delete: (@MainActor () -> Void)?
         if model.canDelete, !entry.isOpen {
-            delete = { model.delete(entry.id) }
+            delete = { [weak self] in model.delete(entry.id, among: self?.historySources.map(\.model) ?? []) }
         }
         return PaletteRow(
             id: "history:\(agent.id):\(entry.id)",
@@ -972,7 +996,7 @@ final class CommandPaletteModel {
             subtitleMatches: [],
             activity: nil,
             shortcutHint: nil,
-            trailingText: entry.isOpen ? String(localized: "Open") : HistoryTime.text(for: entry.updatedAt),
+            trailingText: entry.isInRun ? String(localized: "In a run") : entry.isOpen ? String(localized: "Open") : HistoryTime.text(for: entry.updatedAt),
             accessibilityIdentifier: "palette.history.row.\(entry.id)",
             alternatePerform: openAlternate,
             alternateTitle: alternate?.title,
@@ -1067,6 +1091,22 @@ final class CommandPaletteModel {
             .priority: NSAccessibilityPriorityLevel.high.rawValue,
         ])
     }
+
+    #if DEBUG
+    /// History over lists filled in by hand, for previews, which have no agent to ask.
+    func previewHistory(_ lists: [(agent: any AgentAdapter, model: ChatHistory)], in window: WindowModel, query: String = "") {
+        app = window.app
+        self.window = window
+        mode = .history
+        isPresented = true
+        historyWorktreeID = window.openWorktree?.id
+        historySources = lists.map {
+            AppModel.HistorySource(agent: $0.agent, key: ChatHistories.Key(agentID: $0.agent.id, path: "/"), model: $0.model)
+        }
+        self.query = query
+        rebuildHistoryRows(keepingSelection: false)
+    }
+    #endif
 
     // MARK: Branches
 

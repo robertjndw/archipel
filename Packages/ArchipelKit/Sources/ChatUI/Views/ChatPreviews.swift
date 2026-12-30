@@ -53,6 +53,12 @@ private func chatPreview(
     return chatPreview(session)
 }
 
+#Preview("Waiting for Its Machine") {
+    let session = ChatSession.preview(.finished)
+    session.isMachineReachable = false
+    return chatPreview(session)
+}
+
 #Preview("Replying on Its Own") {
     chatPreview(ChatPreviewScenes.unpromptedReply)
 }

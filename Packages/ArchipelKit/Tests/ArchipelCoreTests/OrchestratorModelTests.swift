@@ -20,6 +20,20 @@ struct OrchestratorModelTests {
         try decoder().decode(type, from: Data(json.utf8))
     }
 
+    @Test func aRunHoldsItsConversationsUntilItIsOver() {
+        var run = OrchestratorRun(goal: "g")
+        run.phase = .executing
+        run.agentSessions = [
+            RunAgentSession(role: .planner, agent: .claude, agentSessionID: "plan", endedAt: orchestratorEpoch),
+            RunAgentSession(role: .worker, agent: .codex, agentSessionID: "work"),
+            RunAgentSession(role: .reviewer, agent: .claude),
+        ]
+        #expect(run.conversationsInUse(by: .claude) == ["plan"])
+        #expect(run.conversationsInUse(by: .codex) == ["work"])
+        run.phase = .completed
+        #expect(run.conversationsInUse(by: .claude).isEmpty)
+    }
+
     @Test func fullRunRoundTrips() throws {
         let run = makeFullRun()
         let back = try decoder().decode(OrchestratorRun.self, from: encoder().encode(run))

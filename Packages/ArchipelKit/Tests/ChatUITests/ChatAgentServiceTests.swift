@@ -122,12 +122,14 @@ struct ChatAgentServiceTests {
         let limited = ServiceHarness(script: endless)
         #expect(try await limited.service.sessions(in: nil, pageLimit: 2).map(\.id) == ["a", "b"])
         #expect(try limited.agent().requests(ACPMethod.sessionList).map(\.params) == [[:], ["cursor": "c1"]])
+        #expect(try await limited.service.listing(in: nil, pageLimit: 2).isCut)
 
         var stuck = Self.script(list: true)
         stuck.list = [Self.page(["a"], next: "same")]
         let repeating = ServiceHarness(script: stuck)
         #expect(try await repeating.service.sessions(in: nil).map(\.id) == ["a"])
         #expect(try repeating.agent().requests(ACPMethod.sessionList).count == 2)
+        #expect(try await !repeating.service.listing(in: nil, pageLimit: 5).isCut)
     }
 
     @Test func anAgentWithoutTheMethodIsUnsupported() async throws {

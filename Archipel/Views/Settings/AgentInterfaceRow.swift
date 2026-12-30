@@ -2,6 +2,7 @@ import ACPKit
 import AgentKit
 import ArchipelCore
 import ChatUI
+import RemoteKit
 import SwiftUI
 
 /// Whether a new session of the agent opens in a terminal or as a chat, and the program the chat
@@ -28,6 +29,10 @@ struct AgentInterfaceSection: View {
             }
             if case .registry = agent.acp?.launch {
                 ChatAdapterRow(agent: agent)
+                // Each machine has an adapter of its own.
+                ForEach(machines) { machine in
+                    ChatAdapterRow(agent: agent, machine: machine)
+                }
             }
             // Known only once a chat of the agent has started and said so.
             if model.chatFacts.facts[agent.id]?.canLogOut == true {
@@ -36,6 +41,11 @@ struct AgentInterfaceSection: View {
         } footer: {
             Text("Chat shows the conversation as messages instead of a terminal, and talks to the agent over the Agent Client Protocol. Presets always open in a terminal. A session can switch later from the Session menu.")
         }
+    }
+
+    /// The machines the agent runs on.
+    private var machines: [Machine] {
+        model.settings.remoteMachinesEnabled ? model.remoteMachines.machines.filter { !model.keepsClaudeHere(agent, on: $0.id) } : []
     }
 
     private var interface: Binding<SessionInterface> {
@@ -49,8 +59,8 @@ struct AgentInterfaceSection: View {
 /// Signs the agent out of its account, for whoever wants to switch accounts or leave the Mac
 /// signed out. Asks first: every chat of the agent will want a sign-in again.
 ///
-/// The work is not cancelled when the pane goes away, unlike the adapter row's: a sign-out cut
-/// off halfway would leave the user unsure whether it happened.
+/// The work is not cancelled when the pane goes away: a sign-out cut off halfway would leave the
+/// user unsure whether it happened.
 private struct AgentAccountRow: View {
     enum Status: Equatable {
         case idle
@@ -117,54 +127,72 @@ private struct AgentAccountRow: View {
     }
 }
 
-/// The adapter program a chat of this agent runs, downloaded from the ACP registry. A chat installs
-/// it on first start by itself; this row shows which version is there and installs or updates it
-/// ahead of time, so the user does not wait in the chat.
-///
-/// Everything here talks to the network or npm, so it runs in one task the row owns: a second click
-/// finds it busy, and leaving the pane cancels it.
+/// The adapter program a chat of this agent runs, downloaded from the ACP registry, on this Mac or on
+/// a machine. A chat installs it on first start by itself; this row shows which version is there and
+/// installs or updates it ahead of time, so the user does not wait in the chat.
 private struct ChatAdapterRow: View {
     @Environment(AppModel.self) private var model
     let agent: any AgentAdapter
+    var machine: Machine?
+    /// For previews, which have no adapter to look at.
+    var preview: ChatAdapterStatus?
 
-    @State private var launcher: ChatLauncher?
-    @State private var isLoaded = false
-    @State private var installedVersion: String?
-    /// A downloaded adapter the registry gave no checksum for, so nothing confirmed it is the
-    /// file the registry meant.
-    @State private var isUnverified = false
-    /// The last answer from the registry, nil until the user checks or installs.
-    @State private var latest: ChatAgentUpdateCheck?
-    /// The adapter is an npm package and Node.js is not on the login PATH, so installing would only fail.
-    @State private var needsNode = false
-    @State private var work: Task<Void, Never>?
-    @State private var progress: ChatLauncher.Progress?
-    @State private var failure: String?
+    @State private var launcher: (any ChatAdapterInstalling)?
 
     var body: some View {
+        let status = preview ?? model.chatAdapterStatus(for: agent.id, on: machine?.id)
         LabeledContent {
-            if !needsNode {
-                Button(actionTitle, action: primaryAction)
-                    .disabled(!isLoaded || launcher == nil || work != nil)
-                    .accessibilityIdentifier("settings.agents.\(agent.id).chatAdapter.update")
+            if status.isInstalling {
+                Button("Cancel", systemImage: "xmark.circle.fill") { status.cancel() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Cancel")
+                    .accessibilityIdentifier("\(identifier).cancel")
+            } else if !status.needsNode, isReachable {
+                Button(actionTitle(status)) { if let launcher { status.act(with: launcher) } }
+                    .disabled((!status.isLoaded && status.failure == nil) || (launcher == nil && preview == nil) || status.progress != nil)
+                    .accessibilityIdentifier("\(identifier).update")
             }
         } label: {
-            Text("Chat support")
-            Text(status)
-            if isUnverified {
+            if let machine {
+                Text("Chat support on \(machine.name)")
+            } else {
+                Text("Chat support")
+            }
+            if let line = line(status) {
+                Text(line)
+            }
+            if status.installed?.isUnverifiedDownload == true {
                 Text("Not verified: the download came without a checksum.")
             }
-            if let failure {
+            if let failure = status.failure {
                 Text(failure)
             }
         }
-        .accessibilityIdentifier("settings.agents.\(agent.id).chatAdapter")
-        .task { await load() }
-        .onDisappear { work?.cancel() }
+        .accessibilityIdentifier(identifier)
+        .task(id: isReachable) {
+            guard preview == nil, isReachable else { return }
+            if let machine {
+                launcher = model.remoteChatLauncher(for: agent, on: machine)
+            } else {
+                launcher = await model.chatLauncher(for: agent)
+            }
+            if let launcher { await status.load(launcher) }
+        }
     }
 
-    private var status: String {
-        if let progress {
+    private var identifier: String {
+        "settings.agents.\(agent.id).chatAdapter" + (machine.map { ".\($0.name)" } ?? "")
+    }
+
+    /// Settings connects to no machine by itself.
+    private var isReachable: Bool {
+        machine.map { model.remoteMachines.connections[$0.id]?.system != nil } ?? true
+    }
+
+    private func line(_ status: ChatAdapterStatus) -> String? {
+        if let progress = status.progress {
             return switch progress {
             case .checkingRegistry: String(localized: "Checking…")
             case .downloading(let fraction): String(localized: "Downloading… \(fraction.formatted(.percent.precision(.fractionLength(0))))")
@@ -172,82 +200,21 @@ private struct ChatAdapterRow: View {
             case .installingPackages, .done: String(localized: "Installing…")
             }
         }
-        if !isLoaded { return String(localized: "Checking…") }
-        if needsNode { return ChatLaunchError.nodeMissing(agentName: agent.displayName).localizedDescription }
-        guard let installedVersion else { return String(localized: "Not installed. Downloaded the first time a chat starts.") }
-        if let latest, !latest.isUpdateAvailable { return String(localized: "Version \(installedVersion), up to date") }
-        return String(localized: "Version \(installedVersion)")
+        if !isReachable { return String(localized: "Not connected") }
+        // Couldn't be looked at, which the failure below says.
+        if !status.isLoaded { return status.failure == nil ? String(localized: "Checking…") : nil }
+        if status.needsNode { return ChatLaunchError.nodeMissing(agentName: agent.displayName).localizedDescription }
+        guard let version = status.installed?.version else { return String(localized: "Not installed. Downloaded the first time a chat starts.") }
+        guard let latest = status.latest else { return String(localized: "Version \(version)") }
+        if latest.isUpdateAvailable { return String(localized: "Version \(version). New chats will use the update.") }
+        return String(localized: "Version \(version), up to date")
     }
 
-    private var actionTitle: String {
-        if installedVersion == nil { return String(localized: "Install Now") }
-        if let latest, latest.isUpdateAvailable { return String(localized: "Update to \(latest.latestVersion)") }
+    private func actionTitle(_ status: ChatAdapterStatus) -> String {
+        if !status.isLoaded, status.failure != nil { return String(localized: "Try Again") }
+        if status.installed == nil { return String(localized: "Install Now") }
+        if let latest = status.latest, latest.isUpdateAvailable { return String(localized: "Update to \(latest.latestVersion)") }
         return String(localized: "Check for Update")
-    }
-
-    private func primaryAction() {
-        if installedVersion == nil || latest?.isUpdateAvailable == true {
-            perform { launcher, report in
-                let version = try await launcher.update(progress: report)
-                installedVersion = version ?? installedVersion
-                latest = version.map { ChatAgentUpdateCheck(installedVersion: $0, latestVersion: $0) }
-                isUnverified = await launcher.installedAdapter()?.isUnverifiedDownload == true
-            }
-        } else {
-            perform { launcher, report in
-                // The check reports no progress of its own.
-                report(.checkingRegistry)
-                let check = try await launcher.checkForUpdate()
-                latest = check
-                installedVersion = check?.installedVersion ?? installedVersion
-            }
-        }
-    }
-
-    private func load() async {
-        guard let launcher = await model.chatLauncher(for: agent) else {
-            isLoaded = true
-            return
-        }
-        self.launcher = launcher
-        let installed = await launcher.installedAdapter()
-        installedVersion = installed?.version
-        isUnverified = installed?.isUnverifiedDownload == true
-        needsNode = await Self.needsNode(launcher)
-        isLoaded = true
-    }
-
-    /// Read from the registry copy on disk, so the row can say so before anything is downloaded.
-    private static func needsNode(_ launcher: ChatLauncher) async -> Bool {
-        let entry = await launcher.registry.offlineIndex().index.agent(id: launcher.support.registryID)
-        guard case .npx? = entry?.distribution(for: launcher.platform) else { return false }
-        return launcher.locate("node") == nil || launcher.locate("npm") == nil
-    }
-
-    /// Progress goes through a stream rather than straight into the state: the launcher reports from
-    /// whatever thread it is on, and hopping each report over separately could land a late
-    /// "Downloading" after the row has already finished.
-    private func perform(
-        _ operation: @escaping @MainActor (ChatLauncher, @escaping @Sendable (ChatLauncher.Progress) -> Void) async throws -> Void
-    ) {
-        guard work == nil, let launcher else { return }
-        failure = nil
-        let (updates, continuation) = AsyncStream.makeStream(of: ChatLauncher.Progress.self, bufferingPolicy: .bufferingNewest(1))
-        work = Task {
-            let watcher = Task {
-                for await step in updates { progress = step }
-            }
-            do {
-                try await operation(launcher) { continuation.yield($0) }
-            } catch {
-                // Leaving the pane cancels the work, which is not worth an error on the way out.
-                if !Task.isCancelled { failure = error.localizedDescription }
-            }
-            continuation.finish()
-            await watcher.value
-            progress = nil
-            work = nil
-        }
     }
 }
 
@@ -259,6 +226,36 @@ private struct ChatAdapterRow: View {
     .formStyle(.grouped)
     .environment(AppModel.preview())
     .frame(width: 500, height: 260)
+}
+
+#Preview("Chat Support Row States") {
+    let installed = ChatInstalledAdapter(version: "0.119.2", source: .binary, checksumVerified: true)
+    let update = ChatAgentUpdateCheck(installedVersion: "0.119.2", latestVersion: "0.120.1")
+    let model = AppModel.preview()
+    let studio = MachineConnection(.preview("Studio", "alex@studio.local"), preview: .connected(.preview(os: "macos")))
+    let lab = MachineConnection(.preview("Lab", "lab"), preview: .idle)
+    model.remoteMachines = RemoteMachineStore(preview: [studio, lab])
+    return Form {
+        Section {
+            ChatAdapterRow(agent: ClaudeAdapter(), preview: ChatAdapterStatus(isLoaded: true, installed: installed))
+            ChatAdapterRow(agent: ClaudeAdapter(), preview: ChatAdapterStatus(isLoaded: true, installed: installed, latest: update))
+            ChatAdapterRow(
+                agent: ClaudeAdapter(), preview: ChatAdapterStatus(isLoaded: true, installed: installed, latest: update, progress: .downloading(fraction: 0.42))
+            )
+            ChatAdapterRow(
+                agent: ClaudeAdapter(),
+                preview: ChatAdapterStatus(
+                    isLoaded: true, failure: "Couldn't install Claude Code. Couldn't reach the download server. Check your internet connection and try again."
+                )
+            )
+            ChatAdapterRow(agent: ClaudeAdapter(), machine: studio.machine, preview: ChatAdapterStatus(isLoaded: true, installed: installed, latest: update))
+            ChatAdapterRow(agent: ClaudeAdapter(), machine: lab.machine, preview: ChatAdapterStatus())
+            ChatAdapterRow(agent: ClaudeAdapter(), machine: studio.machine, preview: ChatAdapterStatus(failure: "Studio didn't answer in time."))
+        }
+    }
+    .formStyle(.grouped)
+    .environment(model)
+    .frame(width: 500, height: 530)
 }
 
 #Preview("Claude Code, Can Sign Out") {
