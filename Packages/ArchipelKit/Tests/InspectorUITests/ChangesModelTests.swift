@@ -477,6 +477,84 @@ final class ChangesModelTests {
         model.message = ""
     }
 
+    /// Leaves the repository in the middle of a merge with a conflict in a.txt and new.txt staged.
+    private func startMerge() async throws {
+        try await git("commit", "-q", "-am", "ours")
+        try await git("checkout", "-q", "-b", "other", "HEAD~1")
+        try write("a.txt", "theirs\n")
+        try write("new.txt", "new\n")
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", "theirs")
+        try await git("checkout", "-q", "main")
+        try await git("merge", "-q", "other")
+    }
+
+    @Test func unstagingAllDuringAMergeKeepsTheMergeAndItsConflict() async throws {
+        try await startMerge()
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        model.message = "merge"
+        #expect(model.status.staged.map(\.path) == ["new.txt"])
+        model.unstageAll()
+        try await until { model.status.staged.isEmpty }
+        #expect(model.actionError == nil)
+        #expect(model.status.unfinishedOperation == .merge)
+        #expect(model.commitControl.hasConflicts && !model.commitControl.isEnabled)
+        model.message = ""
+    }
+
+    @Test func aMergeResolvedToTheCurrentSideCanBeConcluded() async throws {
+        try await startMerge()
+        try await git("rm", "-q", "-f", "new.txt")
+        try await git("checkout", "-q", "--ours", "a.txt")
+        try await git("add", "a.txt")
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        model.offerMergeMessage()
+        #expect(model.status.changedFiles == 0)
+        #expect(model.message == "Merge branch 'other'")
+        model.commit()
+        try await idle(model)
+        #expect(model.actionError == nil)
+        #expect(try await git("log", "-1", "--format=%s %P").split(separator: " ").count == 5)
+        #expect(model.status.unfinishedOperation == nil)
+        #expect(model.message.isEmpty)
+    }
+
+    @Test func thePreparedMergeMessageIsOfferedOnceAndLeavesWithTheMerge() {
+        let drafts = CommitMessageDrafts()
+        let root = URL(filePath: "/drafts")
+        drafts.offer("Merge branch 'x'", for: root)
+        #expect(drafts.draft(for: root) == "Merge branch 'x'")
+        drafts.offer(nil, for: root)
+        #expect(drafts.draft(for: root).isEmpty)
+
+        drafts.offer("Merge branch 'x'", for: root)
+        drafts.set("", for: root)
+        drafts.offer("Merge branch 'x'", for: root)
+        #expect(drafts.draft(for: root).isEmpty)
+        drafts.offer(nil, for: root)
+
+        drafts.set("my own", for: root)
+        drafts.offer("Merge branch 'x'", for: root)
+        drafts.offer(nil, for: root)
+        #expect(drafts.draft(for: root) == "my own")
+    }
+
+    @Test func aDiscardNoticesANewFileAtTheOldNameOfARename() async throws {
+        try await git("reset", "-q", "--hard")
+        try await git("mv", "a.txt", "moved.txt")
+        let model = ChangesModel(state: state)
+        await model.refresh()
+        let rename = try #require(model.status.staged.first)
+        let seen = model.stamps(of: [rename])
+        try write("a.txt", "new\n")
+        model.discard(rename, staged: true, seen: seen)
+        #expect(model.actionError?.hasPrefix("Nothing was discarded: moved.txt changed") == true)
+        model.actionError = nil
+        #expect(try String(contentsOf: repo.appending(path: "a.txt"), encoding: .utf8) == "new\n")
+    }
+
     @Test func aPushFromTheMenuHoldsTheTabsControlsAndTheOtherWayRound() async throws {
         let model = ChangesModel(state: state)
         await model.refresh()

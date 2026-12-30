@@ -12,20 +12,28 @@ struct CommitControl: Equatable {
     /// git refuses to commit with unmerged paths, and "Commit All" would get around that by staging
     /// the files with their conflict markers still in them.
     var hasConflicts: Bool
+    /// Whether the commit concludes a merge. It can do that without any change, when the merge was
+    /// resolved to what the branch already had.
+    var concludesMerge: Bool
     var isEnabled: Bool
 
     init(status: GitStatus, message: String, isBusy: Bool) {
-        // Commit All leaves nested repositories and linked worktrees alone, see
-        // `ChangesModel.pathsToStageAll`, so with only those listed there is nothing to commit.
-        hasChanges = !status.staged.isEmpty || status.unstaged.contains { !$0.isDirectory }
+        // With only entries listed that Commit All leaves alone there is nothing to commit.
+        hasChanges = !status.staged.isEmpty || status.unstaged.contains(where: \.isStagedWithAll)
+        concludesMerge = status.unfinishedOperation == .merge
         hasConflicts = status.unstaged.contains { $0.kind == .conflicted } || status.staged.contains { $0.kind == .conflicted }
         // With nothing staged, "Commit All" is the only thing a commit can mean.
         mode = status.staged.isEmpty && hasChanges ? .commitAll : .commit
         let hasMessage = !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        isEnabled = hasChanges && hasMessage && !isBusy && !hasConflicts
+        isEnabled = (hasChanges || concludesMerge) && hasMessage && !isBusy && !hasConflicts
     }
 
-    var title: LocalizedStringKey { mode == .commit ? "Commit" : "Commit All" }
+    var title: LocalizedStringKey {
+        switch mode {
+        case .commit: concludesMerge ? "Commit Merge" : "Commit"
+        case .commitAll: "Commit All"
+        }
+    }
 }
 
 /// The Changes tab's view of the one sync rule, see `GitSyncState`.
@@ -89,7 +97,7 @@ enum PrimaryAction: Equatable {
     case publish(isEnabled: Bool)
 
     init(commit: CommitControl, sync: SyncState) {
-        if commit.hasChanges {
+        if commit.hasChanges || commit.concludesMerge {
             self = .commit(commit)
         } else if sync.needsPull {
             // Pull before push: git rejects a push to an upstream that has moved on.
@@ -388,6 +396,8 @@ struct CommitArea: View {
     private func help(for action: PrimaryAction) -> LocalizedStringKey {
         switch action {
         case .commit(let control) where control.hasConflicts: "Resolve the merge conflicts and stage the files before committing."
+        case .commit(let control) where control.concludesMerge:
+            control.mode == .commitAll ? "Stages all changes, then concludes the merge with them." : "Concludes the merge."
         case .commit(let control): control.mode == .commitAll ? "Stages all changes, then commits them." : "Commits the staged changes."
         case .pull(let behind, let ahead, _) where ahead > 0:
             "The branch has diverged from \(model.syncState.upstream ?? "its upstream") (\(behind) behind, \(ahead) ahead) and can't be fast-forwarded. Rebase or merge in a terminal."

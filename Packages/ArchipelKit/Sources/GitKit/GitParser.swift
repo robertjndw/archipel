@@ -40,7 +40,10 @@ enum GitParser {
                 for (code, isStaged) in zip(columns[1], [true, false]) where code != "." {
                     guard let kind = kind(for: code) else { continue }
                     let carriesOrigin = kind == .renamed || kind == .copied
-                    let change = GitFileChange(path: path, originalPath: carriesOrigin ? original : nil, kind: kind)
+                    let change = GitFileChange(
+                        path: path, originalPath: carriesOrigin ? original : nil, kind: kind,
+                        submodule: submodule(columns[2], kind: kind, isStaged: isStaged)
+                    )
                     if isStaged { result.staged.append(change) } else { result.unstaged.append(change) }
                 }
             case "u":
@@ -130,6 +133,13 @@ enum GitParser {
         }
         flush()
         return entries
+    }
+
+    /// Parses `N...`, or `S` and what is new in the submodule's folder: `C` its commit, `M` and `U`
+    /// files. The index only ever holds a commit.
+    private static func submodule(_ column: Scalars, kind: GitChangeKind, isStaged: Bool) -> GitSubmoduleChange? {
+        guard column.first == "S", kind == .modified || kind == .deleted else { return nil }
+        return isStaged || kind == .deleted || column.contains("C") ? .commit : .content
     }
 
     private static func kind(for code: Unicode.Scalar) -> GitChangeKind? {

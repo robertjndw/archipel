@@ -184,15 +184,15 @@ final class ChangesModel {
         }
     }
 
-    /// What Stage All and Commit All stage: every unstaged entry except two kinds that
-    /// `git add -A` would get wrong. An unmerged file would be marked resolved with its conflict
-    /// markers still in it, which is what `CommitControl` keeps Commit All from doing. A folder
-    /// is a nested repository or linked worktree (see `isDiscardable`), and would go in as an
-    /// embedded repository that clones cannot check out. Staging either stays a deliberate click
-    /// on its own row.
+    /// What Stage All and Commit All stage: every unstaged entry except submodules `git add` takes
+    /// nothing from, and two kinds that `git add -A` would get wrong. An unmerged file would be
+    /// marked resolved with its conflict markers still in it, which is what `CommitControl` keeps
+    /// Commit All from doing. A folder is a nested repository or linked worktree (see
+    /// `isDiscardable`), and would go in as an embedded repository that clones cannot check out.
+    /// Staging either stays a deliberate click on its own row.
     nonisolated static func pathsToStageAll(_ unstaged: [GitFileChange]) -> [String] {
         unstaged
-            .filter { $0.kind != .conflicted && !$0.isDirectory }
+            .filter { $0.kind != .conflicted && $0.isStagedWithAll }
             .flatMap { [$0.path] + [$0.originalPath].compactMap(\.self) }
     }
 
@@ -203,13 +203,14 @@ final class ChangesModel {
     /// What the files of some changes look like on disk right now, to hand back to `discard` or
     /// `discardAll` once the user has answered.
     func stamps(of changes: [GitFileChange]) -> [String: FileStamp] {
-        Dictionary(changes.map { ($0.path, FileStamp(of: root.appending(path: $0.path))) }) { first, _ in first }
+        Dictionary(changes.flatMap(\.discardedPaths).map { ($0, FileStamp(of: root.appending(path: $0))) }) { first, _ in first }
     }
 
     /// The same for a worktree on another machine, which has to be asked.
     func remoteStamps(of changes: [GitFileChange]) async throws -> [String: FileStamp] {
-        let stamps = try await RemoteFiles.stamps(of: Array(Set(changes.map(url(for:)))))
-        return Dictionary(changes.compactMap { change in stamps[url(for: change)].map { (change.path, FileStamp($0)) } }) { first, _ in first }
+        let paths = Set(changes.flatMap(\.discardedPaths))
+        let stamps = try await RemoteFiles.stamps(of: paths.map { root.appending(path: $0) })
+        return Dictionary(uniqueKeysWithValues: paths.compactMap { path in stamps[root.appending(path: path)].map { (path, FileStamp($0)) } })
     }
 
     /// `discard` or `discardAll` for a worktree on another machine. `seen` was asked for when the
@@ -232,8 +233,10 @@ final class ChangesModel {
     /// all, and what it wrote was never agreed to. `now` is what another machine said just before.
     private func isUntouched(_ change: GitFileChange, since seen: [String: FileStamp]?, now: [String: FileStamp]?) -> Bool {
         guard let seen else { return true }
-        if root.isRemote { return seen[change.path] != nil && seen[change.path] == now?[change.path] }
-        return seen[change.path] == FileStamp(of: root.appending(path: change.path))
+        return change.discardedPaths.allSatisfy { path in
+            if root.isRemote { return seen[path] != nil && seen[path] == now?[path] }
+            return seen[path] == FileStamp(of: root.appending(path: path))
+        }
     }
 
     func discard(_ change: GitFileChange, staged: Bool, seen: [String: FileStamp]? = nil, now: [String: FileStamp]? = nil) {
@@ -338,7 +341,8 @@ final class ChangesModel {
             // And the other way round from the stage click above: the button said Commit for what
             // was staged, the agent has since committed or reset it, and staging everything now
             // would commit files the user never offered, untracked ones included.
-            guard fresh.isEnabled, !(offered == .commit && fresh.mode == .commitAll) else {
+            // The same goes for a merge that began or ended meanwhile, since the commit would conclude it.
+            guard fresh.isEnabled, fresh.concludesMerge == control.concludesMerge, !(offered == .commit && fresh.mode == .commitAll) else {
                 throw GitError(message: String(localized: "The changes are no longer what the list showed, so nothing was committed. Look at them again before you commit."))
             }
             let stagesFirst = fresh.mode == .commitAll
@@ -356,6 +360,13 @@ final class ChangesModel {
             // The user may have kept typing while git ran.
             if message == text { message = "" }
         }
+    }
+
+    /// Puts the message git prepared for a merge into the field and takes it back out when the merge is
+    /// over, see `CommitMessageDrafts.offer`. Called whenever the status changes.
+    func offerMergeMessage() {
+        guard let status = state.status else { return }
+        CommitMessageDrafts.shared.offer(status.mergeMessage, for: root)
     }
 
     /// True from the press of the suggest button until its answer is in or it is cancelled.
@@ -609,6 +620,8 @@ final class CommitMessageDrafts {
     static let shared = CommitMessageDrafts()
 
     private var drafts: [String: String] = [:]
+    /// The prepared messages that were put into the field, by worktree.
+    @ObservationIgnored private var offers: [String: String] = [:]
 
     func draft(for root: URL) -> String {
         drafts[root.pathKey] ?? ""
@@ -620,10 +633,20 @@ final class CommitMessageDrafts {
         if drafts[root.pathKey] != message { drafts[root.pathKey] = message }
     }
 
+    /// Fills an empty field with a message git prepared, once, so that clearing the field sticks.
+    /// Nil when there is none any more: a message nobody edited then goes too.
+    func offer(_ message: String?, for root: URL) {
+        let previous = offers[root.pathKey]
+        guard message != previous else { return }
+        offers[root.pathKey] = message
+        if draft(for: root) == previous ?? "" { set(message ?? "", for: root) }
+    }
+
     /// A message half written for a removed worktree is not a draft for the next one at its path.
     func forget(except roots: Set<String>) {
         // Only written when something goes: this is observed by the message field.
         if !drafts.keys.allSatisfy(roots.contains) { drafts = drafts.filter { roots.contains($0.key) } }
+        offers = offers.filter { roots.contains($0.key) }
     }
 
     var isEmpty: Bool { drafts.isEmpty }
@@ -632,8 +655,18 @@ final class CommitMessageDrafts {
 extension GitFileChange {
     /// Conflicts need resolving, and discarding one would silently pick a side. A folder is a
     /// nested repository or a linked worktree, which can have agents working in it: it is not one
-    /// change, it does not count towards Discard All, and removing it is up to the user.
-    var isDiscardable: Bool { kind != .conflicted && !isDirectory }
+    /// change, it does not count towards Discard All, and removing it is up to the user. The same
+    /// goes for what changed in a submodule.
+    var isDiscardable: Bool { kind != .conflicted && !isDirectory && !isModifiedSubmodule }
+
+    /// False where `git add` takes nothing.
+    var isStageable: Bool { submodule != .content }
+
+    /// Whether Stage All and Commit All take it, see `ChangesModel.pathsToStageAll`.
+    var isStagedWithAll: Bool { !isDirectory && isStageable }
+
+    /// Every path a discard writes to.
+    fileprivate var discardedPaths: [String] { [path] + [originalPath].compactMap(\.self) }
 }
 
 /// Enough of a file's state on disk to notice that it was written to. A missing file has neither.
@@ -704,6 +737,56 @@ enum DiscardRequest: Equatable {
     }
 }
 
+extension GitUnfinishedOperation {
+    var title: LocalizedStringKey {
+        switch self {
+        case .rebase: "Rebase in Progress"
+        case .merge: "Merge in Progress"
+        case .cherryPick: "Cherry-Pick in Progress"
+        case .revert: "Revert in Progress"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .merge: "arrow.triangle.merge"
+        case .rebase: "arrow.triangle.swap"
+        case .cherryPick: "arrow.triangle.pull"
+        case .revert: "arrow.uturn.backward"
+        }
+    }
+
+    var help: LocalizedStringKey {
+        switch self {
+        case .rebase: "Continue or abort the rebase in a terminal."
+        case .merge: "Commit to conclude the merge, or abort it in a terminal."
+        case .cherryPick: "Continue or abort the cherry-pick in a terminal."
+        case .revert: "Continue or abort the revert in a terminal."
+        }
+    }
+
+    /// Instead of saying that the working tree is clean, which sounds as if nothing were left to do.
+    var cleanTreeNote: LocalizedStringKey {
+        self == .merge ? "The merge changes no files. Commit to conclude it." : help
+    }
+}
+
+/// Under the branch, while git waits for something to be finished.
+private struct UnfinishedOperationLine: View {
+    let operation: GitUnfinishedOperation
+
+    var body: some View {
+        Label(operation.title, systemImage: operation.symbol)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
+            .help(operation.help)
+            .accessibilityIdentifier("changes.unfinishedOperation")
+    }
+}
+
 struct ChangesTab: View {
     @Bindable var model: ChangesModel
     let actions: InspectorActions
@@ -725,6 +808,10 @@ struct ChangesTab: View {
             } accessory: {
                 if model.phase == .ready { SyncMenu(model: model, publishBranch: actions.publishBranch) }
             }
+            if model.phase == .ready, let operation = model.status.unfinishedOperation {
+                UnfinishedOperationLine(operation: operation)
+                    .transition(.disclosure)
+            }
             if let message = bannerMessage {
                 ErrorBanner(message: message, dismiss: model.actionError == nil ? nil : { model.actionError = nil })
                     .transition(.disclosure)
@@ -740,6 +827,7 @@ struct ChangesTab: View {
         }
         // The banner pushes the list down, so its arrival only animates without Reduce Motion.
         .animation(reduceMotion ? nil : Motion.disclosure, value: bannerMessage != nil)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: model.status.unfinishedOperation)
         .refreshing(every: .seconds(3)) { await model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
             if RemoteFiles.isAbout(change, model.root) { refresh() }
@@ -748,6 +836,8 @@ struct ChangesTab: View {
         .onChange(of: model.status.branch) { refreshRemoteInfo() }
         .onChange(of: model.status.upstream) { refreshRemoteInfo() }
         .onChange(of: model.status) { model.dropSelectionIfUnlisted() }
+        // With the root, since two worktrees can be merging the same branch.
+        .onChange(of: [model.root.pathKey, model.status.mergeMessage], initial: true) { model.offerMergeMessage() }
         .onAppActivation(perform: refreshRemoteInfo)
         .confirmationDialog(
             discardRequest?.title ?? "",
@@ -847,7 +937,7 @@ struct ChangesTab: View {
             ContentUnavailableView(
                 "No Changes",
                 systemImage: "checkmark.circle",
-                description: Text("The working tree is clean.")
+                description: Text(model.status.unfinishedOperation?.cleanTreeNote ?? "The working tree is clean.")
             )
         case .ready:
             let listing = ChangeListMotion.listing(of: model.status)
@@ -994,7 +1084,7 @@ private struct ChangeRow: View {
         let directory = (change.path as NSString).deletingLastPathComponent
 
         HStack(spacing: 6) {
-            Image(systemName: change.isDirectory ? FileIcon.folder : FileIcon.symbol(for: name))
+            Image(systemName: change.isDirectory || change.submodule != nil ? FileIcon.folder : FileIcon.symbol(for: name))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Text(name)
@@ -1016,10 +1106,12 @@ private struct ChangeRow: View {
                         .buttonStyle(.borderless)
                         .help("Discard Changes")
                 }
-                Button(staged ? "Unstage Changes" : "Stage Changes", systemImage: staged ? "minus" : "plus", action: toggleStage)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help(staged ? "Unstage Changes" : "Stage Changes")
+                if change.isStageable {
+                    Button(staged ? "Unstage Changes" : "Stage Changes", systemImage: staged ? "minus" : "plus", action: toggleStage)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help(staged ? "Unstage Changes" : "Stage Changes")
+                }
             }
             .foregroundStyle(.secondary)
             .opacity(isHovered ? 1 : 0)
@@ -1038,8 +1130,10 @@ private struct ChangeRow: View {
         .help(help)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(staged ? "changes.staged" : "changes.unstaged")
-        .accessibilityAction(named: staged ? "Unstage" : "Stage", toggleStage)
         .accessibilityActions {
+            if change.isStageable {
+                Button(staged ? "Unstage" : "Stage", action: toggleStage)
+            }
             if change.isDiscardable {
                 Button("Discard", action: requestDiscard)
             }
@@ -1050,6 +1144,12 @@ private struct ChangeRow: View {
         if change.isDirectory {
             // Says why this row has no Discard button, which every other untracked row has.
             return "\(change.path) is a Git repository or worktree of its own. Discard leaves it alone; remove the folder yourself if it should go."
+        }
+        if change.submodule == .content {
+            return "\(change.path) is a submodule with changes of its own. Commit or discard them in its own folder."
+        }
+        if change.isModifiedSubmodule {
+            return "\(change.path) is a submodule with another commit checked out. Discard leaves it alone; check out the old commit in its own folder to go back."
         }
         return change.originalPath.map { "\(change.path), renamed from \($0)" } ?? change.path
     }
@@ -1087,6 +1187,7 @@ private struct ChangeContextMenu: View {
         Button(staged ? "Unstage Changes" : "Stage Changes", systemImage: staged ? "minus" : "plus") {
             staged ? model.unstage(change) : model.stage(change)
         }
+        .disabled(!change.isStageable)
         if change.isDiscardable {
             Button("Discard Changes…", systemImage: "arrow.uturn.backward", role: .destructive, action: requestDiscard)
         }
@@ -1316,5 +1417,41 @@ private func previewChanges(_ model: ChangesModel) -> some View {
         ],
         upstream: "origin/main"
     )))
+}
+
+#Preview("Submodules") {
+    previewChanges(.previewSample(GitStatus(
+        branch: "main",
+        staged: [],
+        unstaged: [
+            GitFileChange(path: "Vendor/ghostty", kind: .modified, submodule: .content),
+            GitFileChange(path: "Vendor/sparkle", kind: .modified, submodule: .commit),
+        ],
+        upstream: "origin/main"
+    )))
+}
+
+#Preview("Merging") {
+    previewChanges(.previewSample(
+        GitStatus(
+            branch: "feat/inspector-previews",
+            staged: [GitFileChange(path: "Sources/App/AppModel.swift", kind: .modified)],
+            unstaged: [GitFileChange(path: "Package.resolved", kind: .conflicted)],
+            upstream: "origin/feat/inspector-previews",
+            unfinishedOperation: .merge
+        ),
+        message: "Merge branch 'main' into feat/inspector-previews"
+    ))
+}
+
+#Preview("Merging, No Changes") {
+    previewChanges(.previewSample(
+        GitStatus(branch: "feat/inspector-previews", staged: [], unstaged: [], upstream: "origin/feat/inspector-previews", unfinishedOperation: .merge),
+        message: "Merge branch 'main' into feat/inspector-previews"
+    ))
+}
+
+#Preview("Rebasing, Detached HEAD") {
+    previewChanges(.previewSample(GitStatus(branch: nil, staged: [], unstaged: [], unfinishedOperation: .rebase)))
 }
 #endif

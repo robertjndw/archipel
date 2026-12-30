@@ -321,6 +321,7 @@ public final class GitWorktreeState {
         var read: GitStatus?
         var failure: String?
         var isRepository = true
+        var hasAnswer = true
         let isFresh = diffStatCheckedAt.map { $0.duration(to: .now) < Self.diffStatInterval } ?? false
         // On another machine every question costs a round trip, so they all go in one. The lines are
         // counted along when they would be due anyway, going by what was there last time.
@@ -338,7 +339,7 @@ public final class GitWorktreeState {
             if countsAlong { diffStatCheckedAt = .now }
             // A folder that is not a repository, or has vanished, throws as well as a repository
             // git could not read for a moment. A machine that can't be asked says neither.
-            isRepository = (try? await git.checkIsRepository(root)) ?? true
+            do { isRepository = try await git.checkIsRepository(root) } catch { hasAnswer = error is GitError }
             failure = error.localizedDescription
         }
 
@@ -377,8 +378,10 @@ public final class GitWorktreeState {
             if status != nil { status = nil }
             if self.isRepository != false { self.isRepository = false }
             if refreshError != nil { refreshError = nil }
-        } else if refreshError != failure {
-            refreshError = failure
+        } else {
+            // The folder is back, and why it can't be read must not stay hidden behind the old answer.
+            if hasAnswer, self.isRepository == false { self.isRepository = nil }
+            if refreshError != failure { refreshError = failure }
         }
         if self.diffStat != diffStat { self.diffStat = diffStat }
         if let remotes, self.remotes != remotes { self.remotes = remotes }
