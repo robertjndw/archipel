@@ -34,7 +34,7 @@ archive="$work/Archipel.xcarchive"
 dmg="$out/Archipel-$version.dmg"
 
 # Check before archiving, which takes a few minutes.
-if ! command -v uvx >/dev/null; then
+if ! command -v uv >/dev/null; then
   echo "error: uv is missing. Install it with: brew install uv" >&2
   exit 1
 fi
@@ -140,8 +140,11 @@ echo "Building the DMG..." >&2
 mkdir -p "$out"
 rm -f "$dmg"
 # dmgbuild writes the window layout into the .DS_Store itself. Tools that
-# script Finder for it tend to hang on CI. Pinned so an update can't move things.
-uvx --from dmgbuild==2.0.0 dmgbuild \
+# script Finder for it tend to hang on CI. Pinned with everything it
+# needs, since a release runs it next to the signing key.
+uv venv --quiet "$work/dmgbuild" >&2
+uv pip install --quiet --python "$work/dmgbuild" --require-hashes -r "$root/scripts/dmg/requirements.txt" >&2
+"$work/dmgbuild/bin/dmgbuild" \
   -s "$root/scripts/dmg/settings.py" \
   -D app="$app" \
   -D background="$root/scripts/dmg/background.tiff" \

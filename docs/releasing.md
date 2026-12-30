@@ -2,10 +2,12 @@
 
 Publishing a GitHub release runs `.github/workflows/release.yml`, which runs
 the UI tests, then builds Archipel and attaches `Archipel-<version>.dmg` to the
-release. CI already runs the UI tests on every push to `main`, so if they
-passed on the tagged commit the release skips them and is done in a few
-minutes. If CI is still running them, the release waits. If the tests fail,
-no DMG is built and the appcast is left alone.
+release. CI also runs the UI tests on `main`, so if they passed on the tagged
+commit the release skips them and is done in a few minutes. If CI is still
+running them, the release waits. If the tests fail, no DMG is built and the
+appcast is left alone. The same goes for CI's `test` job, which has to have
+passed on the commit. If it hasn't, run it for the tag
+(`gh workflow run ci.yml --ref <tag>`), then run the release workflow again.
 When the signing secrets below are set, the DMG is signed with Developer ID,
 notarized, and added to the [Sparkle](https://sparkle-project.org) appcast at
 `https://<owner>.github.io/<repo>/appcast.xml`, so installed copies update
@@ -63,9 +65,11 @@ enough that the copy offers to update to the latest release. Pass a higher
 number as the second argument to try a copy that is newer than the releases.
 
 This needs [uv](https://docs.astral.sh/uv/) (`brew install uv`) for
-`dmgbuild`. The window layout is in `scripts/dmg/settings.py`, and the
-background is drawn by `scripts/dmg/make-background.swift`. If you change one,
-check the icon positions still match the other, then regenerate the background:
+`dmgbuild`, which is pinned with what it needs in
+`scripts/dmg/requirements.txt`. The window layout is in
+`scripts/dmg/settings.py`, and the background is drawn by
+`scripts/dmg/make-background.swift`. If you change one, check the icon
+positions still match the other, then regenerate the background:
 
 ```sh
 swift scripts/dmg/make-background.swift scripts/dmg/background.tiff

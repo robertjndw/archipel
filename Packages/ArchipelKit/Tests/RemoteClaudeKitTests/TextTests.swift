@@ -1,4 +1,5 @@
 import Foundation
+import TestSupport
 import Testing
 @testable import RemoteClaudeKit
 
@@ -42,11 +43,12 @@ struct TextTests {
 
     @Test func `no pattern and no name takes long to match`() {
         let name = String(repeating: "a", count: 3000)
-        let start = ContinuousClock.now
-        #expect(Glob(String(repeating: "*a", count: 40) + "b")?.matches(name) == false)
-        #expect(Glob(String(repeating: "**/", count: 100) + "b")?.matches(Array(repeating: "a", count: 2000).joined(separator: "/")) == false)
-        #expect(Glob(String(repeating: "{a,b}", count: 30)) == nil)
-        #expect(ContinuousClock.now - start < .seconds(5))
+        let elapsed = processorTime {
+            #expect(Glob(String(repeating: "*a", count: 40) + "b")?.matches(name) == false)
+            #expect(Glob(String(repeating: "**/", count: 100) + "b")?.matches(Array(repeating: "a", count: 2000).joined(separator: "/")) == false)
+            #expect(Glob(String(repeating: "{a,b}", count: 30)) == nil)
+        }
+        #expect(elapsed < .seconds(5))
     }
 
     @Test(arguments: [

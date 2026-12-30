@@ -67,14 +67,17 @@ Only one copy at a time can use a support folder. The running one holds a lock o
   machine), `UISupport` (view helpers those two share) and the `archipel-hook` and
   `archipel-cli` helpers, which agents and terminals call. Run `swift test` here. `editor-demo` opens an editor or diff
   in a window of its own.
+- `ArchipelTests/` - unit tests of the app target, such as `AppModel`. Run them with
+  `./scripts/app-tests.sh`; see [CONTRIBUTING.md](../CONTRIBUTING.md#tests).
 - `ArchipelUITests/` - end-to-end tests that drive the real app against a
   throwaway workspace and fixture git repositories. Run them with
   `./scripts/ui-tests.sh`; see [CONTRIBUTING.md](../CONTRIBUTING.md#ui-tests).
 - `Packages/TerminalKit` - the only code that talks to Ghostty. Includes
-  `terminal-demo`, a one-window harness for testing a surface in isolation.
+  `terminal-demo`, a one-window harness for testing a surface in isolation. Run
+  `swift test` here too.
 - `RemoteHelper/` - `archipel-remote`, a Zig program that keeps terminals and agents
   running on a remote machine. See its [README](../RemoteHelper/README.md).
-- `scripts/` - `build-ghostty.sh`, `install.sh`, `ui-tests.sh`,
+- `scripts/` - `build-ghostty.sh`, `install.sh`, `app-tests.sh`, `ui-tests.sh`,
   `render-app-icons.sh` for the alternate app icons, and `build-dmg.sh`,
   `notarize.sh` and `build-appcast.py`, which the release workflows use.
   Releases and in-app updates (beta and stable channels) are described in

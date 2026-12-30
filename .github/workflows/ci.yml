@@ -4,18 +4,20 @@ on:
   pull_request:
   push:
     branches: [main]
-  # Runs the ui-tests job for a branch, which pull requests skip.
+  # Runs the ui-tests job for a branch, which pull requests skip. ui-tests-on-label.yml does it for one
+  # with the label.
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   test:
+    # A new push takes the place of the last one, except on main, where every commit gets its own
+    # result: a release needs one.
+    concurrency:
+      group: ci-test-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: true
     # Same image as the release workflow; the macos-26 images can't build for macOS 27.
     runs-on: xcode-27
     timeout-minutes: 60
@@ -25,14 +27,14 @@ jobs:
     env:
       XCODE_APP: /Applications/Xcode_27.3.app
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Select Xcode
         run: |
           sudo xcode-select -s "$XCODE_APP"
           xcodebuild -version
 
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
 
@@ -51,7 +53,7 @@ jobs:
       # Shares its key with the release workflow, so a release usually starts with a warm cache.
       - name: Cache GhosttyKit
         id: ghostty-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             Packages/TerminalKit/Frameworks
@@ -65,6 +67,10 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
           ./scripts/build-ghostty.sh
 
+      - name: Test TerminalKit
+        working-directory: Packages/TerminalKit
+        run: swift test
+
       # Configs/Signing.xcconfig signs ad-hoc by default, so this needs no secrets and works for forks.
       - name: Build the app
         run: |
@@ -76,8 +82,16 @@ jobs:
             -derivedDataPath .build/ci-derived \
             -quiet
 
+      - name: Test the app
+        run: ./scripts/app-tests.sh
+
   # Too slow to hold up every pull request, so they run once a change has landed on main. They can
-  # also be started by hand from the Actions tab for a branch that touches the flows they cover.
+  # also be started for a branch that touches the flows they cover, see CONTRIBUTING.md.
   ui-tests:
     if: github.event_name != 'pull_request'
+    # On main a run is left to finish, or none would while merges come in faster than it takes. The
+    # newest commit waits behind it, and takes the place of one that was waiting already.
+    concurrency:
+      group: ci-ui-tests-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     uses: ./.github/workflows/ui-tests.yml

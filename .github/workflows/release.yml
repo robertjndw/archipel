@@ -1,10 +1,10 @@
 name: Release
 
-# Publishing a GitHub release (or prerelease) runs the UI tests unless they
-# already passed on its commit, then builds Archipel and attaches
-# Archipel-<version>.dmg to it. Running the workflow by
-# hand builds a DMG as a workflow artifact instead, without touching any
-# release.
+# Publishing a GitHub release (or prerelease) needs CI's `test` job to have
+# passed on its commit, runs the UI tests unless they already passed there,
+# then builds Archipel and attaches Archipel-<version>.dmg to it. Running the
+# workflow by hand builds a DMG as a workflow artifact instead, without
+# touching any release.
 #
 # Signing is optional: with the Developer ID secrets set the DMG is signed and
 # notarized, without them it is signed ad-hoc. Only a notarized DMG is added to
@@ -39,7 +39,7 @@ jobs:
     outputs:
       passed: ${{ steps.check.outputs.passed }}
     steps:
-      - name: Look for passed UI tests on this commit
+      - name: Look for passed tests on this commit
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,8 +48,8 @@ jobs:
           THIS_RUN: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          # One line per ui-tests job on this commit: success, failure, cancelled or pending.
-          # The job is called "ui-tests / ui-tests" in both ci.yml and release.yml.
+          # One line per run of the job on this commit: success, failure, cancelled or pending. The
+          # UI tests are called "ui-tests / ui-tests" in both ci.yml and release.yml.
           statuses() {
             gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
               --jq ".workflow_runs[]
@@ -58,14 +58,26 @@ jobs:
                     | .id" |
             while read -r run; do
               gh api "repos/$REPO/actions/runs/$run/jobs" \
-                --jq '.jobs[] | select(.name == "ui-tests / ui-tests")
-                      | if .status == "completed" then .conclusion else "pending" end'
+                --jq ".jobs[] | select(.name == \"$1\")
+                      | if .status == \"completed\" then .conclusion else \"pending\" end"
             done
           }
 
           deadline=$(( $(date +%s) + 70 * 60 ))
+          # These take minutes and aren't repeated here. A flaky failure can be run again in CI.
           while :; do
-            found=$(statuses)
+            found=$(statuses test)
+            if grep -qx success <<<"$found"; then break; fi
+            if ! grep -qx pending <<<"$found" || (( $(date +%s) > deadline )); then
+              echo "::error::CI's test job has not passed on $SHA. Run it for this tag (gh workflow run ci.yml --ref <tag>) or run the failed one again, then run this workflow again."
+              exit 1
+            fi
+            echo "The tests on $SHA are still running, waiting."
+            sleep 30
+          done
+
+          while :; do
+            found=$(statuses "ui-tests / ui-tests")
             if grep -qx success <<<"$found"; then
               echo "UI tests already passed on $SHA, skipping them."
               echo "passed=true" >> "$GITHUB_OUTPUT"
@@ -118,7 +130,11 @@ jobs:
       # to a Mac that can't run it.
       MINIMUM_SYSTEM_VERSION: "27.0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Everything that runs from here on could read the token from the checkout. The steps that
+          # need it get it by themselves.
+          persist-credentials: false
 
       - name: Work out the version
         id: version
@@ -174,13 +190,13 @@ jobs:
           sudo xcode-select -s "$XCODE_APP"
           xcodebuild -version
 
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
 
       - name: Cache GhosttyKit
         id: ghostty-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             Packages/TerminalKit/Frameworks
@@ -240,8 +256,8 @@ jobs:
             echo "NOTARY_ISSUER_ID=$NOTARY_ISSUER_ID"
           } >> "$GITHUB_ENV"
 
-      # build-dmg.sh runs dmgbuild through uvx.
-      - uses: astral-sh/setup-uv@v7
+      # build-dmg.sh installs dmgbuild with uv.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
 
       - name: Build the DMG
         id: build
@@ -303,7 +319,7 @@ jobs:
 
       - name: Upload the DMG as an artifact
         if: github.event_name != 'release'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Archipel-${{ env.VERSION }}
           path: ${{ env.DMG }}
@@ -374,7 +390,7 @@ jobs:
           fi
           echo "update=$update" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.policy.outputs.update == 'true'
         with:
           repository: robertjndw/homebrew-tap

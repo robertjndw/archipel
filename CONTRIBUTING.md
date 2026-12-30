@@ -26,12 +26,20 @@ copy.
 ## Tests
 
 ```sh
-cd Packages/ArchipelKit && swift test
+(cd Packages/ArchipelKit && swift test)
+(cd Packages/TerminalKit && swift test)    # needs GhosttyKit
+./scripts/app-tests.sh                     # what only the app has, such as AppModel
 ```
 
 CI runs these and a Debug build of the app on every pull request. Most logic
 lives in `Packages/ArchipelKit` so it can be tested without the app; new
 behavior there should come with tests.
+
+`ArchipelTests/` is for what can't move there. Its tests run inside the app, which
+then starts nothing by itself, and make their model with `AppModel(preview:)`.
+Such a model has no terminals, sockets or notifications, and only saves if the
+test passes a folder for it. Add suites as extensions of `AppTests`, so they run
+one after the other.
 
 ### UI tests
 
@@ -78,9 +86,15 @@ A few things to know when writing one:
   test and wrap the failing expectation in `XCTExpectFailure` with a comment
   that describes the bug.
 
-CI does not run the UI tests on pull requests. They run on every push to
-`main`, and before a release is built unless they already passed on that
-commit. To run them for a branch, start the CI workflow by hand: `gh workflow run ci.yml --ref <branch>`.
+CI does not run the UI tests on pull requests by itself, because they are slow. If
+yours touches the flows they cover, ask for the `ui-tests` label, or add it if you
+can. They then run for the pull request, and again for every push to it.
+Without a pull request, start the CI workflow for the branch:
+`gh workflow run ci.yml --ref <branch>`.
+
+They also run on `main`, one run at a time: commits that land during a run are
+tested together after it. A release runs them unless they already passed on its
+commit.
 
 ## Pull requests
 

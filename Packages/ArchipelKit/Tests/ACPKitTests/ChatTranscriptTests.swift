@@ -1,5 +1,6 @@
 @testable import ACPKit
 import Foundation
+import TestSupport
 import Testing
 
 struct ChatTranscriptTests {
@@ -417,8 +418,7 @@ struct ChatTranscriptTests {
 
     @Test func longStreamStaysFast() {
         var transcript = ChatTranscript()
-        let clock = ContinuousClock()
-        let elapsed = clock.measure {
+        let elapsed = processorTime {
             for index in 0..<40000 {
                 transcript.apply(agent("chunk \(index) "))
             }

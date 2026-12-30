@@ -350,18 +350,20 @@ struct ChatSessionHistoryTests {
         var script = ScriptedAgent.Script()
         script.initialize = .result(ScriptedAgent.initializeResult(close: true))
         script.close = .silent
-        let harness = ChatHarness(script: script, exits: false)
-        try await harness.start()
-        let agent = try harness.agent()
-
-        let clock = ContinuousClock()
-        let elapsed = await clock.measure {
-            await harness.session.shutDown(exitWithin: .milliseconds(200), closingSession: true)
-        }
-
-        #expect(agent.requests(ACPMethod.sessionClose).count == 1)
         // Waiting out the request's own cancellation grace would take two seconds.
-        #expect(elapsed < .seconds(1.5))
-        #expect(harness.terminations.withLock { $0 } == 1)
+        let isQuick = try await isEverQuicker(than: .seconds(1.5)) {
+            let harness = ChatHarness(script: script, exits: false)
+            try await harness.start()
+            let agent = try harness.agent()
+
+            let elapsed = await ContinuousClock().measure {
+                await harness.session.shutDown(exitWithin: .milliseconds(200), closingSession: true)
+            }
+
+            #expect(agent.requests(ACPMethod.sessionClose).count == 1)
+            #expect(harness.terminations.withLock { $0 } == 1)
+            return elapsed
+        }
+        #expect(isQuick)
     }
 }

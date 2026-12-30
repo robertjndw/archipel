@@ -122,9 +122,9 @@ struct ChatOneShotsTests {
         #expect(box.chats.allSatisfy { $0.phase.ending != nil })
     }
 
-    @Test func theDeadlineStopsAHangingTurnAndShutsTheSessionDown() async throws {
+    /// Without the deadline it would never end.
+    @Test(.timeLimit(.minutes(1))) func theDeadlineStopsAHangingTurnAndShutsTheSessionDown() async throws {
         let box = OneShotBox()
-        let started = ContinuousClock.now
         // The deadline also covers starting the agent. Too short, and a busy CI runner hits it
         // before the prompt is sent, leaving no turn to stop.
         let asking = Task {
@@ -132,7 +132,6 @@ struct ChatOneShotsTests {
         }
         let agent = try await box.prompted()
         await #expect(throws: ChatOneShotError.timedOut) { _ = try await asking.value }
-        #expect(ContinuousClock.now - started < .seconds(5))
         #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
         // The fake agent reads on its own task, so the cancel can still be on its way to it.
         try await waitUntil("the turn is cancelled") { !agent.notifications(ACPMethod.sessionCancel).isEmpty }

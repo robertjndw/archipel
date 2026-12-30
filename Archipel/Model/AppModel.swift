@@ -311,7 +311,7 @@ final class AppModel {
     /// Hooks in the user's own config of each agent that offers them, for that agent started by hand
     /// in a shell tab. In registry order.
     let userSettingsHooks: [UserSettingsHooksController]
-    let notifier = AttentionNotifier()
+    let notifier: AttentionNotifier
     /// Inert unless `startLiveActivity()` is called, which only the real init does.
     let liveActivity = LiveActivityController()
     /// Most recently focused tabs first, for Ctrl-Tab. Not observed: nothing on screen draws from it
@@ -395,6 +395,7 @@ final class AppModel {
         // comments file must never be a reason to quarantine the workspace.
         reviewComments = ReviewCommentStore(fileURL: support.appending(path: "review-comments.json"))
         hookServer = HookServer(socketURL: support.appending(path: "hook.sock"))
+        notifier = AttentionNotifier(center: .current())
         hookExecutableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-hook")
         let helperLink = HelperLink(supportDirectory: support, bundledHelper: hookExecutableURL)
         // Before any session starts, so the first launch of an agent that trusts hooks by command
@@ -540,17 +541,20 @@ final class AppModel {
     }
 
     #if DEBUG
-    /// For SwiftUI previews. Starts no terminal engine, hook socket, notifier, monitors or git
-    /// refreshes and never saves, so a preview can't touch the real workspace file or take the socket
-    /// from a running Archipel. Use `showGitForPreview`, set `usage` etc. on the result when a preview needs them.
+    /// For SwiftUI previews and unit tests. Starts no terminal engine, hook socket, notifier, monitors
+    /// or git refreshes and saves only into `folder`, if given one, so it can't touch the real workspace file or
+    /// take the socket from a running Archipel. Use `showGitForPreview`, set `usage` etc. on the result when a
+    /// preview needs them.
     init(
         preview workspace: Workspace,
         activities: [Session.ID: SessionActivity] = [:],
-        launchFailures: [Session.ID: String] = [:]
+        launchFailures: [Session.ID: String] = [:],
+        savingIn folder: URL? = nil
     ) {
-        let scratch = URL.temporaryDirectory.appending(path: "ArchipelPreview-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let scratch = folder ?? URL.temporaryDirectory.appending(path: "ArchipelPreview-\(UUID().uuidString)", directoryHint: .isDirectory)
         store = WorkspaceStore(fileURL: scratch.appending(path: "workspace.json"))
         hookServer = HookServer(socketURL: scratch.appending(path: "hook.sock"))
+        notifier = AttentionNotifier(center: nil)
         hookExecutableURL = scratch.appending(path: "archipel-hook")
         commandLineExecutableURL = scratch.appending(path: "archipel-cli")
         commandLineLink = nil
@@ -558,7 +562,7 @@ final class AppModel {
         terminalApp = nil
         chatAgents = nil
         loginPATH = Task { "/usr/bin:/bin" }
-        canSave = false
+        canSave = folder != nil
         // Its own suite, so flipping a toggle in the canvas never reaches the Debug app's defaults.
         // Cleared first so every preview starts from the default settings.
         let defaults = UserDefaults(suiteName: "ArchipelPreview")!

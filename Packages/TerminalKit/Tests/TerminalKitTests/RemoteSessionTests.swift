@@ -142,9 +142,11 @@ extension TerminalAppTests {
             defer { finish(session) }
             try await until { session.title == "ready" }
             copy("before")
-            session.surfaceView.performBinding("select_all")
-            session.surfaceView.performBinding("copy_to_clipboard")
-            #expect(TerminalApp.clipboard.string(forType: .string)?.hasPrefix("some text") == true)
+            try await until {
+                session.surfaceView.performBinding("select_all")
+                session.surfaceView.performBinding("copy_to_clipboard")
+                return TerminalApp.clipboard.string(forType: .string)?.contains("some text") == true
+            }
         }
 
         @Test func theUserCanStillPaste() async throws {

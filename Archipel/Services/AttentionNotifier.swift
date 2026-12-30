@@ -33,7 +33,8 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     var held = HeldNotifications()
     var holdWatch: Task<Void, Never>?
 
-    private let center = UNUserNotificationCenter.current()
+    /// Nil in previews and unit tests, which must not reach the user's Notification Center.
+    private let center: UNUserNotificationCenter?
     private nonisolated static let sessionKey = "sessionID"
     private nonisolated static let statusKey = "status"
     private nonisolated static let tokenKey = "token"
@@ -42,7 +43,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// The token of each session's newest notification, with the request that notification
     /// described. Anything else, or anything posted before the session's state or request last
     /// changed, is stale and must not be answered on the agent's behalf.
-    private var tokens: [Session.ID: (token: String, request: SessionActivity.PendingRequest?)] = [:]
+    private(set) var tokens: [Session.ID: (token: String, request: SessionActivity.PendingRequest?)] = [:]
     /// Moves on with every post, clear and invalidation of a session. A banner that waited for its
     /// text checks it to know that nothing has spoken for the session since; `tokens` cannot tell,
     /// as a session that never had a banner has no token either way.
@@ -54,7 +55,12 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// The sessions the summary notification speaks for, while it may still be around.
     private var summaryCoverage = SummaryCoverage()
 
+    init(center: UNUserNotificationCenter?) {
+        self.center = center
+    }
+
     func start() {
+        guard let center else { return }
         center.delegate = self
         center.setNotificationCategories(Self.categories)
         // Banners of the previous run are still there, and looking at their session has to clear them too.
@@ -72,7 +78,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
         // The system's permission dialog would come up on the machine running the UI tests, and
         // its answer would stick to the test build.
         #if !UITESTS
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        center?.requestAuthorization(options: [.alert, .sound]) { _, _ in }
         #endif
     }
 
@@ -81,7 +87,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     func requestAuthorization() async {
         hasRequestedAuthorization = true
         #if !UITESTS
-        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        _ = try? await center?.requestAuthorization(options: [.alert, .sound])
         #endif
     }
 
@@ -149,7 +155,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
         // One notification per session: a newer state replaces the older one
         // instead of stacking up in Notification Center.
         let request = UNNotificationRequest(identifier: sessionID.uuidString, content: content, trigger: nil)
-        center.add(request)
+        center?.add(request)
     }
 
     /// The one notification that stands in for everything held back while the user was busy.
@@ -162,7 +168,7 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
         if playsSound { content.sound = .default }
         content.userInfo = [Self.sessionKey: sessionID.uuidString]
         summaryCoverage = SummaryCoverage(covering.union([sessionID]))
-        center.add(UNNotificationRequest(identifier: Self.summaryIdentifier, content: content, trigger: nil))
+        center?.add(UNNotificationRequest(identifier: Self.summaryIdentifier, content: content, trigger: nil))
     }
 
     func clear(sessionID: Session.ID) {
@@ -171,10 +177,10 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
         // The summary counts several sessions, so it is only out of date once the user has dealt
         // with the last of them.
         if summaryCoverage.clear(sessionID) {
-            center.removeDeliveredNotifications(withIdentifiers: [Self.summaryIdentifier])
+            center?.removeDeliveredNotifications(withIdentifiers: [Self.summaryIdentifier])
         }
         guard delivered.remove(sessionID) != nil else { return }
-        center.removeDeliveredNotifications(withIdentifiers: [sessionID.uuidString])
+        center?.removeDeliveredNotifications(withIdentifiers: [sessionID.uuidString])
     }
 
     /// Keeps the notification on screen but stops its buttons from acting: what it asked about is over.

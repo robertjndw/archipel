@@ -1,4 +1,5 @@
 import Foundation
+import TestSupport
 import Testing
 @testable import EditorUI
 
@@ -173,12 +174,12 @@ struct HTMLSanitizerTests {
     func unterminatedTagsCostOnePass(_ start: String, _ unit: String) {
         let input = start + String(repeating: unit, count: 400 * 1024 / unit.utf8.count)
         var output = ""
-        let elapsed = ContinuousClock().measure { output = clean(input) }
+        let elapsed = processorTime { output = clean(input) }
         #expect(elapsed < .seconds(5), "\(unit.debugDescription) took \(elapsed)")
         #expect(!output.contains("<a"))
 
         var open = HTMLSanitizer.OpenElements()
-        let tracked = ContinuousClock().measure { _ = HTMLSanitizer.sanitize(input, open: &open) }
+        let tracked = processorTime { _ = HTMLSanitizer.sanitize(input, open: &open) }
         #expect(tracked < .seconds(5), "\(unit.debugDescription) took \(tracked) with open elements")
     }
 
