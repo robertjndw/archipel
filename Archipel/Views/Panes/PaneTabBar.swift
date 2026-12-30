@@ -183,6 +183,12 @@ struct PaneTabBar: View {
                         // the whole row's frame, and a click on its center lands on another tab.
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Tabs")
+                        // Left-aligns the tabs and makes the empty area a drop target for appending. Has to come
+                        // before the containers.
+                        .frame(minWidth: max(0, rowWidth - Self.rowInset.leading - Self.rowInset.trailing), alignment: .leading)
+                        // The empty area needs a shape to take a drop. Only during a tab drag, so it never gets in the
+                        // way of moving the window by it.
+                        .background { if model.tabDrag != nil { Color.clear.contentShape(.rect) } }
                         .reorderContainer(for: ArchipelCore.Tab.self, isEnabled: acceptsTabs) { difference in
                             insertion.slot = nil
                             Self.move(difference.sources, to: difference.destination.position, in: pane, of: model)
@@ -216,8 +222,6 @@ struct PaneTabBar: View {
                             if case .active = session.phase, insertion.slot != nil, slot != nil { Haptics.alignment() }
                             insertion.slot = slot
                         }
-                        // Left-aligns the tabs and makes the empty area a drop target for appending.
-                        .frame(minWidth: max(0, rowWidth - Self.rowInset.leading - Self.rowInset.trailing), alignment: .leading)
                         .backgroundPreferenceValue(TabFrames.self) { frames in
                             GeometryReader { geometry in
                                 if let id = pane.selectedTab?.id, let anchor = frames[id] {
