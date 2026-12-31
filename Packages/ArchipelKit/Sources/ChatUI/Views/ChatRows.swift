@@ -367,10 +367,19 @@ enum ScrollFollowing {
     /// Following stops only when the reader moves up, and starts again at the bottom. Growth alone
     /// never stops it: new content moves the end away without the offset changing, and that is
     /// exactly when the view should follow rather than conclude the reader left.
-    static func isFollowing(was: Bool, old: ScrollMetrics, new: ScrollMetrics) -> Bool {
-        if new.distanceFromBottom <= threshold { return true }
-        let movedUp = new.offset < old.offset - 1
+    ///
+    /// With `byReader`, while the reader is scrolling, even a few points up count. Otherwise every new
+    /// line would pull someone who scrolls slowly back to the end.
+    static func isFollowing(was: Bool, old: ScrollMetrics, new: ScrollMetrics, byReader: Bool = false) -> Bool {
         let contentShrank = new.contentHeight < old.contentHeight - 1
+        // The offset also goes down as the view springs back from past its end.
+        let isPastBounce = new.distanceFromBottom > 2
+        if byReader, new.offset < old.offset, isPastBounce, !contentShrank { return false }
+        if new.distanceFromBottom <= threshold {
+            // After scrolling away, only moving down or reaching the very end starts it again.
+            return was || new.offset > old.offset || !isPastBounce
+        }
+        let movedUp = new.offset < old.offset - 1
         if movedUp, !contentShrank { return false }
         return was
     }

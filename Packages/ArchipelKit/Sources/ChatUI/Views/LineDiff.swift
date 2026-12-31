@@ -39,6 +39,9 @@ enum LineDiff {
     /// one removal and one addition. The difference is quadratic in the worst case, and an agent
     /// rewriting a generated file must not stall the transcript.
     static let maximumLines = 4000
+    /// The search gives up above this many changed lines, since its memory grows with their square: 32 MB
+    /// at this number. A diff that large isn't worth reading anyway.
+    static let maximumChanges = 4000
 
     /// The unified diff from `old` to `new`, keeping `context` unchanged lines around each change.
     /// A nil `old` is a new file.
@@ -85,14 +88,21 @@ enum LineDiff {
             return (oldLines.map { Change(kind: .removed, text: $0) } + newLines.map { Change(kind: .added, text: $0) }, true)
         }
 
-        var removed = Set<Int>()
-        var inserted = Set<Int>()
-        for change in newLines.difference(from: oldLines) {
-            switch change {
-            case let .remove(offset, _, _): removed.insert(offset)
-            case let .insert(offset, _, _): inserted.insert(offset)
-            }
+        // Numbers are faster to compare than lines.
+        var numbers: [Substring: Int32] = [:]
+        func number(_ line: Substring) -> Int32 {
+            if let known = numbers[line] { return known }
+            let next = Int32(numbers.count)
+            numbers[line] = next
+            return next
         }
+        let (oldNumbers, newNumbers) = (oldLines.map(number), newLines.map(number))
+        // Most edits touch one place in the file, so skip what is equal at both ends.
+        let start = zip(oldNumbers, newNumbers).prefix { $0 == $1 }.count
+        let end = zip(oldNumbers[start...].reversed(), newNumbers[start...].reversed()).prefix { $0 == $1 }.count
+        let (oldMiddle, newMiddle) = (start..<oldLines.count - end, start..<newLines.count - end)
+        let found = changedLines(from: oldNumbers[oldMiddle], to: newNumbers[newMiddle])
+        let (removed, inserted) = found ?? (Set(oldMiddle), Set(newMiddle))
 
         var result: [Change] = []
         result.reserveCapacity(max(oldLines.count, newLines.count) + removed.count)
@@ -113,7 +123,54 @@ enum LineDiff {
                 break
             }
         }
-        return (result, false)
+        return (result, found == nil)
+    }
+
+    /// The indices of the lines to remove and insert, as few as possible (Myers' algorithm). Nil above
+    /// `maximumChanges`. The standard library's `difference(from:)` has no such limit and takes 256 MB for
+    /// two files of `maximumLines` with nothing in common.
+    private static func changedLines(from old: ArraySlice<Int32>, to new: ArraySlice<Int32>) -> (removed: Set<Int>, inserted: Set<Int>)? {
+        let (oldCount, newCount) = (old.count, new.count)
+        guard oldCount > 0, newCount > 0 else { return (Set(old.indices), Set(new.indices)) }
+        guard abs(oldCount - newCount) <= maximumChanges else { return nil }
+        let limit = min(oldCount + newCount, maximumChanges)
+        /// How far into `old` each diagonal has got. Diagonal `k` is at index `limit + 1 + k` and has the
+        /// pairs where the line in `old` is `k` further down than the one in `new`.
+        var reached = [Int32](repeating: 0, count: 2 * limit + 3)
+        /// `reached` before each step, to trace the path back. A step only looks at every other diagonal, so
+        /// step `n` saves `n` values.
+        var history: [Int32] = []
+        func historyIndex(step: Int, diagonal: Int) -> Int { step * (step - 1) / 2 + (diagonal + step - 1) / 2 }
+
+        var steps: Int?
+        search: for step in 0...limit {
+            for diagonal in stride(from: -step + 1, through: step - 1, by: 2) { history.append(reached[limit + 1 + diagonal]) }
+            for diagonal in stride(from: -step, through: step, by: 2) {
+                let isInsertion = diagonal == -step || (diagonal != step && reached[limit + diagonal] < reached[limit + 2 + diagonal])
+                var x = Int(isInsertion ? reached[limit + 2 + diagonal] : reached[limit + diagonal] + 1)
+                while x < oldCount, x - diagonal < newCount, old[old.startIndex + x] == new[new.startIndex + x - diagonal] { x += 1 }
+                reached[limit + 1 + diagonal] = Int32(x)
+                if x >= oldCount, x - diagonal >= newCount {
+                    steps = step
+                    break search
+                }
+            }
+        }
+        guard let steps else { return nil }
+
+        var (removed, inserted) = (Set<Int>(), Set<Int>())
+        var diagonal = oldCount - newCount
+        for step in stride(from: steps, to: 0, by: -1) {
+            func before(_ diagonal: Int) -> Int { Int(history[historyIndex(step: step, diagonal: diagonal)]) }
+            if diagonal == -step || (diagonal != step && before(diagonal - 1) < before(diagonal + 1)) {
+                diagonal += 1
+                inserted.insert(new.startIndex + before(diagonal) - diagonal)
+            } else {
+                diagonal -= 1
+                removed.insert(old.startIndex + before(diagonal))
+            }
+        }
+        return (removed, inserted)
     }
 
     /// More of a line than this is of no use to a reader, and one can be a whole minified file.

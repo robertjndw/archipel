@@ -13,8 +13,8 @@ struct ChatTranscriptView: View {
     @Environment(\.contentZoom) private var zoom
     @State private var position: ScrollPosition
     @State private var isFollowing: Bool
-    /// Follows `isFollowing`, except that it waits for an opened row to settle: following is off
-    /// for that long even when the end never leaves the pane, and the button would only flash.
+    /// Whether the end is out of view. Waits for an opened row to settle: following is off for that
+    /// long even when the end never leaves the pane, and the button would only flash.
     @State private var showsJumpButton: Bool
     /// Room kept free above the first row while the find bar floats there.
     @State private var topInset: CGFloat = 0
@@ -30,6 +30,7 @@ struct ChatTranscriptView: View {
     /// The rows Find opened to show a hit. They close again when the search moves on, so a
     /// search does not leave the transcript longer than it found it.
     @State private var openedByFind: Set<String>
+    @State private var selectionDelay = TextSelectionDelay()
 
     private nonisolated static let contentSpace = "chat.transcript.content"
 
@@ -141,8 +142,11 @@ struct ChatTranscriptView: View {
                 // While a toggled row settles, the reported heights are intermediate and say
                 // nothing about where the reader is. `toggle` decides once they are final.
                 guard !scrolled.isRestoring else { return }
-                let follows = scrolled.togglesInFlight > 0 ? isFollowing : ScrollFollowing.isFollowing(was: isFollowing, old: old, new: new)
+                let follows = scrolled.togglesInFlight > 0 ? isFollowing : ScrollFollowing.isFollowing(
+                    was: isFollowing, old: old, new: new, byReader: scrolled.isReaderScrolling
+                )
                 if follows != isFollowing { isFollowing = follows }
+                updateJumpButton()
                 noteReadingPlace()
                 // Content grew or the pane changed size (a permission card opening takes room from
                 // below): stay on the last line. Without animation, or it would lag behind the text.
@@ -162,6 +166,9 @@ struct ChatTranscriptView: View {
                     }
                 }
             }
+            // Not while momentum plays out: a flick to the end springs back up from past it, and a line that
+            // arrives just then would make that look like the reader leaving.
+            .onScrollPhaseChange { _, phase in scrolled.isReaderScrolling = phase == .tracking || phase == .interacting }
             // The initial anchor alone leaves a transcript that is only a little taller than the pane
             // at its top (seen on macOS 27.2), so the first position is set by hand as well. Never
             // animated, even when the transcript arrives inside an animated change such as the
@@ -174,7 +181,7 @@ struct ChatTranscriptView: View {
                 }
             }
             .onChange(of: isFollowing) {
-                if isFollowing || scrolled.togglesInFlight == 0 { showsJumpButton = !isFollowing }
+                updateJumpButton()
                 noteReadingPlace()
             }
             .onChange(of: expanded) { session.viewState.reading.expanded = expanded }
@@ -246,6 +253,7 @@ struct ChatTranscriptView: View {
             }
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: find.isPresented)
+        .environment(\.textSelectionDelay, selectionDelay)
     }
 
     /// Keeps the first rows clear of the find bar. Scrolled all the way up, or in a conversation
@@ -409,8 +417,15 @@ struct ChatTranscriptView: View {
                 if stillFor == 0 { withTransaction(instant) { position.scrollTo(y: offset) } }
             }
             scrolled.isRestoring = false
+            updateJumpButton()
             noteReadingPlace()
         }
+    }
+
+    private func updateJumpButton() {
+        guard isFollowing || scrolled.togglesInFlight == 0 else { return }
+        let shows = !isFollowing && scrolled.metrics.map { $0.distanceFromBottom > ScrollFollowing.threshold } ?? true
+        if shows != showsJumpButton { showsJumpButton = shows }
     }
 
     private func followEndOnceSettled() {
@@ -470,7 +485,7 @@ struct ChatTranscriptView: View {
             scrolled.togglesInFlight -= 1
             guard scrolled.togglesInFlight == 0 else { return }
             if let metrics = scrolled.metrics, metrics.distanceFromBottom <= ScrollFollowing.threshold { isFollowing = true }
-            showsJumpButton = !isFollowing
+            updateJumpButton()
             guard isFollowing, let metrics = scrolled.metrics, metrics.distanceFromBottom > 0 else { return }
             withAnimation(reduceMotion ? nil : Motion.disclosure) {
                 position.scrollTo(edge: .bottom)
@@ -522,6 +537,8 @@ private final class ScrollState {
     var revealsInFlight = 0
     /// Rows the reader opened or closed that are still animating.
     var togglesInFlight = 0
+    /// The reader is scrolling by hand, momentum not included.
+    var isReaderScrolling = false
     /// Until the transcript is back where the reader left it.
     var isRestoring: Bool
     /// See `followEndOnceSettled()`.

@@ -95,9 +95,11 @@ struct SuggestionVisibility: Equatable {
             && !hasCommandHint && !isHistoryVisible && !isFindVisible && !hasHostPlaceholder
     }
 
-    /// The suggestion the composer shows now, if any.
+    /// The one of `suggestions` the composer shows now, if any.
     @MainActor
-    static func shown(in session: ChatSession, presentation: ChatPresentation, hasCommandHint: Bool) -> ChatPromptSuggestion? {
+    static func shown(
+        _ suggestions: [ChatPromptSuggestion], in session: ChatSession, presentation: ChatPresentation, hasCommandHint: Bool
+    ) -> ChatPromptSuggestion? {
         let visibility = SuggestionVisibility(
             isReady: session.phase.isReady,
             isComposerEmpty: session.draft.isEmpty && session.attachments.isEmpty,
@@ -109,7 +111,7 @@ struct SuggestionVisibility: Equatable {
             isFindVisible: session.viewState.find.isPresented,
             hasHostPlaceholder: presentation.composerPlaceholder != nil
         )
-        return visibility.allowsSuggestion ? session.promptSuggestions.first : nil
+        return visibility.allowsSuggestion ? suggestions.first : nil
     }
 }
 

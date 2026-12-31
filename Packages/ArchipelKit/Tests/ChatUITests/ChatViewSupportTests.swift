@@ -534,6 +534,24 @@ struct ChatRowTests {
     }
 }
 
+@MainActor
+@Suite
+struct DockFactsTests {
+    @Test func aStreamedReplyLeavesTheDockAlone() {
+        let session = ChatSession.preview(.streaming)
+        session.transcript.apply(.agentMessageChunk(ContentChunk(content: .text("One "), messageId: "reply")))
+        let facts = DockFacts(session)
+        session.transcript.apply(.agentMessageChunk(ContentChunk(content: .text("and more"), messageId: "reply")))
+        #expect(DockFacts(session) == facts)
+        session.transcript.apply(.usage(UsageUpdate(used: 10, size: 100)))
+        #expect(DockFacts(session) != facts)
+        session.transcript.apply(.unknown(kind: "prompt_suggestions_update", raw: [
+            "sessionUpdate": "prompt_suggestions_update", "suggestions": [["prompt": [["type": "text", "text": "Go on"]]]],
+        ]))
+        #expect(DockFacts(session).suggestions.map(\.text) == ["Go on"])
+    }
+}
+
 @Suite
 struct ScrollFollowingTests {
     private func metrics(offset: CGFloat, content: CGFloat, viewport: CGFloat = 500) -> ScrollMetrics {
@@ -558,6 +576,26 @@ struct ScrollFollowingTests {
         let old = metrics(offset: 300, content: 1000)
         let new = metrics(offset: 470, content: 1000)
         #expect(ScrollFollowing.isFollowing(was: false, old: old, new: new))
+    }
+
+    @Test func aSlowScrollUpStopsFollowingAtOnce() {
+        let end = metrics(offset: 500, content: 1000)
+        let up = metrics(offset: 495, content: 1000)
+        #expect(!ScrollFollowing.isFollowing(was: true, old: end, new: up, byReader: true))
+        // Without the reader, it's only a small layout correction.
+        #expect(ScrollFollowing.isFollowing(was: true, old: end, new: up))
+        // A new line doesn't pull the reader back, during the scroll or after it.
+        let line = metrics(offset: 495, content: 1020)
+        #expect(!ScrollFollowing.isFollowing(was: false, old: up, new: line, byReader: true))
+        #expect(!ScrollFollowing.isFollowing(was: false, old: up, new: line))
+        // Scrolling down does.
+        #expect(ScrollFollowing.isFollowing(was: false, old: line, new: metrics(offset: 500, content: 1020), byReader: true))
+    }
+
+    @Test func springingBackFromPastTheEndKeepsFollowing() {
+        let past = metrics(offset: 530, content: 1000)
+        #expect(ScrollFollowing.isFollowing(was: true, old: past, new: metrics(offset: 512, content: 1000), byReader: true))
+        #expect(ScrollFollowing.isFollowing(was: true, old: past, new: metrics(offset: 500, content: 1000), byReader: true))
     }
 
     @Test func roomAboveTheFirstRowLeavesTheTextBeingReadWhereItIs() {

@@ -175,23 +175,24 @@ struct DiffStatsBadge: View, Equatable {
     }
 
     var body: some View {
-        let cache = cache ?? .fallback
-        let analyses = diffs.map { cache.entry(for: $0.texts).analysis }
-        if !analyses.isEmpty, analyses.allSatisfy({ $0 != nil }) {
-            let ready = analyses.compactMap(\.self)
-            if ready.contains(where: \.isApproximate) {
+        if let total {
+            if total.isApproximate {
                 Text("Large change")
                     .zoomedFont(.caption)
                     .foregroundStyle(.tertiary)
                     .transition(.fadeIn)
             } else {
-                DiffStatsLabel(stats: ready.reduce(into: LineDiff.Stats(added: 0, removed: 0)) { total, analysis in
-                    total.added += analysis.stats.added
-                    total.removed += analysis.stats.removed
-                })
-                .transition(.fadeIn)
+                DiffStatsLabel(stats: total.stats)
+                    .transition(.fadeIn)
             }
         }
+    }
+
+    private var total: DiffTotal? {
+        let cache = cache ?? .fallback
+        // A single edit uses the full entry, which its diff needs anyway once the row is opened.
+        if diffs.count == 1 { return cache.entry(for: diffs[0].texts).analysis.map(DiffTotal.init) }
+        return diffs.isEmpty ? nil : cache.total(of: diffs.map(\.texts)).value
     }
 }
 

@@ -53,7 +53,9 @@ struct GrowingCodeTests {
             case 2 where step > 100: code = String(code.prefix(code.count / 2))
             default: code += chunks.randomElement(using: &generator)!
             }
-            let parts = growing.update(code, highlighted: colors)
+            // As it comes from the highlighter, which splits its text already.
+            let split = colors.map { HighlightedCode(code: $0.code, text: $0.text, parts: GrowingCode.split($0.text, firstID: 0)) }
+            let parts = growing.update(code, highlighted: step.isMultiple(of: 2) ? split : colors)
             var fresh = GrowingCode()
             #expect(parts == fresh.update(code, highlighted: colors))
             #expect(parts.map(\.id) == Array(parts.indices))

@@ -232,12 +232,10 @@ struct WorkingStatusLine: View {
     /// When the turn's working time began; nil leaves the time out.
     let anchor: Date?
 
-    /// How long a phrase has to hold before it is shown. A run of quick tool calls would
-    /// otherwise flicker through five phrases in a second.
-    static let settleTime: Duration = .milliseconds(350)
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: String
+    /// A run of quick tool calls would otherwise flicker through five phrases in a second.
+    @State private var settling = SettlingText()
 
     init(phrase: String, anchor: Date?) {
         self.phrase = phrase
@@ -262,13 +260,13 @@ struct WorkingStatusLine: View {
         // A spring, since a phrase of another length moves the time beside it.
         .animation(reduceMotion ? nil : Motion.change, value: shown)
         .task(id: phrase) {
-            guard phrase != shown else { return }
             // Stopping is the answer to a click, so it shows at once.
-            if phrase != WorkingStatus.stopping {
-                try? await Task.sleep(for: Self.settleTime)
+            if phrase != shown, phrase != WorkingStatus.stopping {
+                try? await Task.sleep(for: settling.wait())
                 guard !Task.isCancelled else { return }
             }
             shown = phrase
+            settling.settle()
         }
         .accessibilityElement(children: .combine)
         // The time changes by itself; VoiceOver reads it when asked instead of every second.
