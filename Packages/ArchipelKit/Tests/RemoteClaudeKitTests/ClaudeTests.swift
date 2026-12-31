@@ -8,8 +8,12 @@ import TestSupport
 @testable import RemoteClaudeKit
 
 /// The real Claude Code, always as a session starts it, with a home folder and a key made up for the
-/// test and a stand-in for the API. Skipped where it is not installed.
+/// test and a stand-in for the API. Skipped where it is not installed. claude-tests.yml runs them in CI.
 enum RealClaude {
+    /// Set where a missing Claude or sandbox should fail these tests instead of skipping them.
+    static let isExpected = ProcessInfo.processInfo.environment["ARCHIPEL_EXPECTS_CLAUDE"] != nil
+    static let isSandboxExpected = ProcessInfo.processInfo.environment["ARCHIPEL_EXPECTS_SANDBOX"] != nil
+
     static let url = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude", NSHomeDirectory() + "/.local/bin/claude"]
         .first(where: FileManager.default.isExecutableFile).map { URL(filePath: $0) }
 
@@ -68,7 +72,7 @@ final class Stage: Sendable {
 
     func launch(prompt: String? = nil, print: Bool = true, arguments: [String] = [], conversation: RemoteClaudeRequest.Conversation? = nil) throws -> RemoteClaudeLaunch {
         let request = RemoteClaudeRequest(
-            claude: VerifiedClaude(untested: SandboxPath.resolvedPath(RealClaude.url!)), project: server.project, endpoint: endpoint,
+            claude: VerifiedClaude(untested: SandboxPath.resolvedPath(try #require(RealClaude.url))), project: server.project, endpoint: endpoint,
             conversation: conversation ?? .new(id: UUID().uuidString.lowercased()), userArguments: arguments, prompt: prompt,
             hook: Products.hook.map { .init(program: $0, socket: URL(filePath: hooks.path), archipelSessionID: UUID()) },
             supportFolder: root.url.appending(path: "support"), environment: ["TERM": "xterm-256color", "AWS_SECRET_ACCESS_KEY": Self.secret],
@@ -123,7 +127,7 @@ func use(_ tool: String, _ input: JSONValue) -> JSONValue {
 
 func say(_ text: String) -> [JSONValue] { [["type": "text", "text": .string(text)]] }
 
-@Suite(.enabled("needs Claude Code, and sandbox-exec to work here") { await RealClaude.isUsable.value })
+@Suite(.enabled("needs Claude Code, and sandbox-exec to work here") { RealClaude.isExpected ? true : await RealClaude.isUsable.value })
 struct ClaudeTests {
     static let ours = Set(RemoteTool.allCases.map(\.fullName))
 

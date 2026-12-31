@@ -56,6 +56,7 @@ private final class Surface: Sendable {
         }
         if isReading { startReading() }
         let child = pid
+        Leftovers.watch(group: child)
         Thread { [state] in
             var status: Int32 = 0
             while waitpid(child, &status, 0) < 0, errno == EINTR {}
@@ -102,6 +103,7 @@ private final class Surface: Sendable {
     deinit {
         hangUp()
         if status == nil { kill(pid, SIGKILL) }
+        Leftovers.forget(group: pid)
     }
 
     func startReading() {

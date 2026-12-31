@@ -204,6 +204,7 @@ struct ServerTests {
     }
 
     @Test func `hanging up, a cancel message and the end of the session all stop the command`() async throws {
+        defer { server.stop() }
         func begin(_ name: String) async throws -> (RawClient, pid_t) {
             let client = try RawClient(port: endpoint.port)
             let body = try JSONEncoder().encode(["jsonrpc": "2.0", "id": .string(name), "method": "tools/call", "params": ["name": "Bash", "arguments": ["command": .string("echo $$ >\(name); sleep 300")]]] as JSONValue)
@@ -233,9 +234,10 @@ struct ServerTests {
     }
 
     @Test func `a long command reports its last line`() async throws {
+        defer { server.stop() }
         let client = try RawClient(port: endpoint.port)
         var answer = try await post(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": [
-            "name": "Bash", "arguments": ["command": "echo step one; until [ -e go ]; do sleep 0.02; done"], "_meta": ["progressToken": "t"],
+            "name": "Bash", "arguments": ["command": .string("echo step one; \(untilGo)")], "_meta": ["progressToken": "t"],
         ]], on: client, until: "step one")
         answer += try await client.receive(until: "\n\n")
         #expect(answer.contains("step one") && answer.contains(#"notifications\/progress"#) && answer.contains(#""progressToken":"t""#))

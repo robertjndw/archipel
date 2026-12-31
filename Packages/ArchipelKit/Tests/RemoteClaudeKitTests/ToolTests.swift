@@ -223,7 +223,8 @@ struct ToolTests {
     }
 
     @Test func `background commands can be watched and stopped, and end with the session`() async throws {
-        let started = try await call("Bash", ["command": "echo one; until [ -e go ]; do sleep 0.02; done; echo two; exit 3", "run_in_background": true])
+        defer { tools.stop() }
+        let started = try await call("Bash", ["command": .string("echo one; \(untilGo); echo two; exit 3"), "run_in_background": true])
         #expect(started.text.contains("bash_1"))
         #expect(try await call("TaskOutput", ["task_id": "bash_1", "timeout": 50]).text.hasPrefix("Still running."))
         try folder.write("", to: "go")
@@ -242,10 +243,11 @@ struct ToolTests {
     }
 
     @Test func `what runs in the background is reported until it ends`() async throws {
+        defer { tools.stop() }
         var reports = tools.backgroundCommands.makeAsyncIterator()
         _ = try await call("Bash", ["command": "sleep 300", "run_in_background": true])
         #expect(await reports.next() == ["bash_1"])
-        _ = try await call("Bash", ["command": "until [ -e go ]; do sleep 0.02; done", "run_in_background": true])
+        _ = try await call("Bash", ["command": .string(untilGo), "run_in_background": true])
         #expect(await reports.next() == ["bash_1", "bash_2"])
         try folder.write("", to: "go")
         #expect(await reports.next() == ["bash_1"])
@@ -269,9 +271,9 @@ struct ToolTests {
     }
 
     @Test func `there is a limit to background commands`() async throws {
+        defer { tools.stop() }
         for _ in 0..<16 { #expect(try await !call("Bash", ["command": "sleep 300", "run_in_background": true]).isError) }
         #expect(try await call("Bash", ["command": "sleep 300", "run_in_background": true]).isError)
-        tools.stop()
     }
 
     @Test func `wrong arguments are explained`() async throws {

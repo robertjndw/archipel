@@ -31,7 +31,8 @@ copy.
 ./scripts/app-tests.sh                     # what only the app has, such as AppModel
 ```
 
-CI runs these and a Debug build of the app on every pull request. Most logic
+CI runs these and a Debug build of the app on every pull request. The tests that need Claude
+Code installed run for changes to `RemoteClaudeKit` or its sandbox, and once a week. Most logic
 lives in `Packages/ArchipelKit` so it can be tested without the app; new
 behavior there should come with tests.
 

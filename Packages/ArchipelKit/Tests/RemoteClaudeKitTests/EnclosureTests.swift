@@ -7,7 +7,7 @@ import TestSupport
 
 /// The sandbox by itself, with simple programs in the place of Claude: what it holds when nothing
 /// else does.
-@Suite(.enabled("sandbox-exec cannot apply a profile here") { await RealClaude.canSandbox.value })
+@Suite(.enabled("sandbox-exec cannot apply a profile here") { RealClaude.isSandboxExpected ? true : await RealClaude.canSandbox.value })
 struct EnclosureTests {
     let root: Folder
     let hooks: HookListener
