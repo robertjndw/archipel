@@ -183,7 +183,9 @@ extension AppModel {
     func suggestsArchiving(_ worktree: Worktree) -> Bool { isMerged(worktree) && canArchive(worktree) }
 
     func isMerged(_ worktree: Worktree) -> Bool {
-        guard let lookup = gitState(for: worktree.id)?.pullRequestLookup, lookup.branch == worktree.branch else { return false }
+        // Every row calls this. Not `gitState(for:)`, which looks the worktree up and would redraw them
+        // all for any change to the workspace.
+        guard let lookup = gitStates.existingState(for: worktree.id)?.pullRequestLookup, lookup.branch == worktree.branch else { return false }
         return lookup.pullRequest?.state == .merged
     }
 

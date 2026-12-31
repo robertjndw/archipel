@@ -63,13 +63,13 @@ struct IslandSwitcher: View {
         ViewThatFits(in: .horizontal) {
             row(islands, selectedID: drawnID, summaries: summaries, showsName: showsName)
                 .background {
-                    if isSwitching { highlight(islands, selectedID: drawnID, summaries: summaries, showsName: showsName) }
+                    if isSwitching { highlight(islands, selectedID: drawnID, showsName: showsName) }
                 }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     row(islands, selectedID: drawnID, summaries: summaries, showsName: false)
                         .background(alignment: .leading) {
-                            if isSwitching { highlight(islands, selectedID: drawnID, summaries: summaries, showsName: false) }
+                            if isSwitching { highlight(islands, selectedID: drawnID, showsName: false) }
                         }
                 }
                 // .hidden still shows a scroller when the system is set to always show them.
@@ -91,7 +91,7 @@ struct IslandSwitcher: View {
         .glassEffect(isSwitching ? .regular : .identity, in: .capsule)
         .background {
             // The row as it would be with the longest name, laid out on its own and never shown.
-            row(islands, selectedID: drawnID, summaries: summaries, showsName: true, isTemplate: true, sizingNames: Set(islands.map(\.name)).sorted())
+            outline(of: islands, selectedID: drawnID, showsName: true, sizingNames: Set(islands.map(\.name)).sorted())
                 .fixedSize()
                 .hidden()
                 .accessibilityHidden(true)
@@ -146,36 +146,28 @@ struct IslandSwitcher: View {
         if showsName != widths.fitsName { showsName = widths.fitsName }
     }
 
-    private func row(_ islands: [Island], selectedID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool, isTemplate: Bool = false, sizingNames: [String] = []) -> some View {
+    private func row(_ islands: [Island], selectedID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(Array(islands.enumerated()), id: \.element.id) { index, island in
-                let button = IslandButton(
-                    island: island,
+                IslandButton(
+                    id: island.id,
+                    name: island.name,
+                    symbol: island.symbol,
+                    tint: island.tint.color,
                     isSelected: island.id == selectedID,
                     showsName: showsName,
-                    sizingNames: sizingNames,
                     summary: summaries[island.id] ?? .zero,
-                    pulse: isTemplate ? nil : model.islandPulses[island.id],
+                    pulse: model.islandPulses[island.id],
                     shortcutIndex: index < 9 ? index + 1 : nil
-                ) {
-                    // Felt here, not on every switch: shortcuts and jumps are not under the trackpad,
-                    // and a swipe has its own tick at halfway.
-                    if island.id != selectedID { Haptics.levelChange() }
-                    window.select(island: island.id, holdingPane: true)
-                }
-                if isTemplate {
-                    button
-                } else {
-                    button
-                        .id(island.id)
-                        .contextMenu { menu(for: island) }
-                        .accessibilityActions { orderActions(for: island) }
-                        // A deleted one goes at once. It would keep drawing where it was, under the
-                        // neighbours that close up over it.
-                        .motionTransition(
-                            .asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity), removal: .identity), reduced: .fadeIn
-                        )
-                }
+                )
+                .id(island.id)
+                .contextMenu { IslandMenu(island: island, editor: $editor, deleting: $deleting) }
+                .accessibilityActions { orderActions(for: island) }
+                // A deleted one goes at once. It would keep drawing where it was, under the
+                // neighbours that close up over it.
+                .motionTransition(
+                    .asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity), removal: .identity), reduced: .fadeIn
+                )
             }
             // Dragging an island along the strip reorders it, which is also what ⌃1 to ⌃9 follow.
             .reorderable()
@@ -184,8 +176,7 @@ struct IslandSwitcher: View {
         // frame of the whole strip, and a click on its center hits another island.
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Islands")
-        // The stand-in rows only measure and place the highlight; they never take a drag.
-        .reorderContainer(for: Island.self, isEnabled: !isTemplate && islands.count > 1) { difference in
+        .reorderContainer(for: Island.self, isEnabled: islands.count > 1) { difference in
             for id in difference.sources {
                 switch difference.destination.position {
                 case .before(let target): model.moveIsland(id, before: target)
@@ -196,17 +187,26 @@ struct IslandSwitcher: View {
         // Same setup as the tab row. Without these two the sidebar's folder drop gets the drag
         // and rejects it. The destination is empty because the reorder container does the move.
         .dragContainer(for: IslandDragItem.self) { ids in ids.map(IslandDragItem.init) }
-        .dropDestination(for: IslandDragItem.self, isEnabled: !isTemplate) { _, _ in }
+        .dropDestination(for: IslandDragItem.self) { _, _ in }
         .padding(2)
     }
 
-    /// Dragging does the same; these work without a pointer.
-    @ViewBuilder
-    private func orderButtons(for island: Island) -> some View {
-        Button("Move Left", systemImage: "arrow.left") { model.moveIsland(island.id, by: -1) }
-            .disabled(!model.canMoveIsland(island.id, by: -1))
-        Button("Move Right", systemImage: "arrow.right") { model.moveIsland(island.id, by: 1) }
-            .disabled(!model.canMoveIsland(island.id, by: 1))
+    /// An invisible copy of the row, with only what decides the width of its buttons. The switcher
+    /// lays it out to learn how much room the row needs and where a button comes to rest. With real
+    /// buttons, everything else they show would be built again for each copy.
+    private func outline(of islands: [Island], selectedID: Island.ID?, showsName: Bool, sizingNames: [String] = []) -> some View {
+        HStack(spacing: 2) {
+            ForEach(islands) { island in
+                let isSelected = island.id == selectedID
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: IslandButton.iconWidth)
+                    IslandName(name: island.name, sizingNames: sizingNames, isShown: isSelected && showsName)
+                }
+                .islandButtonFrame(isNamed: isSelected && showsName)
+                .anchorPreference(key: SelectedIslandBounds.self, value: .bounds) { isSelected ? $0 : nil }
+            }
+        }
+        .padding(2)
     }
 
     /// Only the moves that can happen; a disabled action is just noise in the rotor.
@@ -224,15 +224,15 @@ struct IslandSwitcher: View {
     ///
     /// It needs to know where that island's button ends up, and the row cannot say: its buttons
     /// change width over the animation, so their frames arrive a frame at a time. So the row is
-    /// laid out a second time, invisibly, as it will be once the switch is done and without any
+    /// laid out a second time, as an outline, as it will be once the switch is done and without any
     /// animation, and the fill is placed on the selected button of that one. Both rows are laid
     /// out the same way in the same place, so that is where the visible button comes to rest.
     ///
     /// One fill behind the whole row rather than a matchedGeometryEffect, which would be declared
     /// twice here, once in each ViewThatFits variant, with the two sources fighting over the frame.
-    private func highlight(_ islands: [Island], selectedID: Island.ID?, summaries: [Island.ID: AttentionSummary], showsName: Bool) -> some View {
+    private func highlight(_ islands: [Island], selectedID: Island.ID?, showsName: Bool) -> some View {
         let tint = islands.first { $0.id == selectedID }?.tint.color
-        return row(islands, selectedID: selectedID, summaries: summaries, showsName: showsName, isTemplate: true)
+        return outline(of: islands, selectedID: selectedID, showsName: showsName)
             .opacity(0)
             .backgroundPreferenceValue(SelectedIslandBounds.self) { anchor in
                 GeometryReader { proxy in
@@ -250,16 +250,29 @@ struct IslandSwitcher: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
+}
 
-    @ViewBuilder
-    private func menu(for island: Island) -> some View {
+/// An island's context menu. A separate view, so that what only the menu needs isn't read for every
+/// island each time the workspace changes.
+private struct IslandMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    let island: Island
+    @Binding var editor: IslandEditor.Mode?
+    @Binding var deleting: Island?
+
+    var body: some View {
         Button("Open in New Window", systemImage: "macwindow.badge.plus") { model.openNewWindow(on: island.id) }
         Divider()
         Button("Edit Island…", systemImage: "pencil") { editor = .edit(island) }
         Button("New Island…", systemImage: "plus") { editor = .create }
         if model.workspace.islands.count > 1 {
             Divider()
-            orderButtons(for: island)
+            // Dragging does the same; these work without a pointer.
+            Button("Move Left", systemImage: "arrow.left") { model.moveIsland(island.id, by: -1) }
+                .disabled(!model.canMoveIsland(island.id, by: -1))
+            Button("Move Right", systemImage: "arrow.right") { model.moveIsland(island.id, by: 1) }
+                .disabled(!model.canMoveIsland(island.id, by: 1))
         }
         Divider()
         Button("Archive Island", systemImage: "archivebox") { model.requestArchive(of: island, in: window) }
@@ -277,27 +290,36 @@ struct IslandSwitcher: View {
     }
 }
 
+/// Takes only what it draws. The `Island` changes with every tab in it, and a closure with every
+/// update of the switcher, so either would draw all the buttons again each time.
 private struct IslandButton: View {
-    let island: Island
+    static let iconWidth: CGFloat = 16
+
+    let id: Island.ID
+    let name: String
+    let symbol: String
+    let tint: Color
     let isSelected: Bool
     /// Off when the switcher is too narrow for it; the island is then marked by the fill alone.
     let showsName: Bool
-    /// Only set in the row that measures. Makes the name as wide as the longest of these.
-    var sizingNames: [String] = []
     let summary: AttentionSummary
     /// The glows of the island's worktrees while it is not the one on screen.
     let pulse: StatusPulseCount?
     let shortcutIndex: Int?
-    let action: () -> Void
+    @Environment(WindowModel.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
     /// Only bumped on selection. Keying the bounce on isSelected would also bounce the island you leave.
     @State private var arrivals = 0
 
     var body: some View {
-        let tint = island.tint.color
         let isNamed = isSelected && showsName
-        Button(action: action) {
+        Button {
+            // Felt here, not on every switch: shortcuts and jumps are not under the trackpad,
+            // and a swipe has its own tick at halfway.
+            if !isSelected { Haptics.levelChange() }
+            window.select(island: id, holdingPane: true)
+        } label: {
             HStack(spacing: 0) {
                 // Two images faded against each other instead of switching symbolVariant. Swapping
                 // the variant leaves the old glyph drawn at its old position while the row reflows.
@@ -306,14 +328,14 @@ private struct IslandButton: View {
                     // hosts the image in a view of its own, which animations from out here do not
                     // reach: so the bounce is inside, the fade outside, and the color, which would
                     // jump on a switch, is the one it has whenever it shows.
-                    Image(systemName: island.symbol)
+                    Image(systemName: symbol)
                         .foregroundStyle(.secondary)
                         .bounceOnArrival(of: summary.needsAttention)
                         .breathing(isActive: summary.working > 0 && !isSelected && appearsActive)
                         // The button names the island. A hosted view would add its symbol to that.
                         .accessibilityHidden(true)
                         .opacity(isSelected ? 0 : 1)
-                    Image(systemName: island.symbol)
+                    Image(systemName: symbol)
                         .symbolVariant(.fill)
                         .bounceOnArrival(of: summary.needsAttention)
                         .opacity(isSelected ? 1 : 0)
@@ -327,40 +349,19 @@ private struct IslandButton: View {
                     SpringKeyframe(0.88, duration: 0.1, spring: .snappy)
                     SpringKeyframe(1.0, duration: 0.3, spring: .snappy(extraBounce: 0.1))
                 }
-                .frame(width: 16)
+                .frame(width: Self.iconWidth)
                 .statusSpot(pulse, diameter: 26)
                 .overlay(alignment: .topTrailing) {
                     StatusDot(summary: summary)
                         .offset(x: 3, y: -2)
                 }
-                // Always in the tree and unrolled by width instead of inserted with a transition: a
-                // removed view keeps drawing at its old spot while the stack closes up, so the
-                // outgoing name would slide over its neighbours' icons.
-                ZStack {
-                    Text(island.name)
-                    ForEach(sizingNames, id: \.self) { Text($0).hidden() }
-                }
-                .lineLimit(1)
-                .truncationMode(.tail)
-                // Capped, but never wider than the name: a bare maxWidth would take all 96pt.
-                .frame(maxWidth: 96)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.leading, 4)
-                .opacity(isNamed ? 1 : 0)
-                .blur(radius: isNamed ? 0 : 3)
-                .modifier(HorizontalReveal(progress: isNamed ? 1 : 0))
-                .accessibilityHidden(true)
+                IslandName(name: name, isShown: isNamed)
             }
-            .font(.subheadline.weight(.semibold))
             .foregroundStyle(isSelected ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
-            .padding(.horizontal, isNamed ? 8 : 5)
+            .islandButtonFrame(isNamed: isNamed)
             // Needed on top of the switcher's animation. On a mouse click the clicked button
             // otherwise skips it, so its name pops open at once and the next island slides over it.
             .animation(reduceMotion ? nil : Motion.page, value: isSelected)
-            // Inside the row's 2pt inset, so the capsule is a small control: the strip under the
-            // cards has no room for more.
-            .frame(height: Chrome.bottomControlHeight - 4)
-            .anchorPreference(key: SelectedIslandBounds.self, value: .bounds) { isSelected ? $0 : nil }
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
@@ -369,7 +370,7 @@ private struct IslandButton: View {
             if isSelected && !reduceMotion { arrivals += 1 }
         }
         .help(help)
-        .accessibilityLabel(island.name)
+        .accessibilityLabel(name)
         .accessibilityValue(summary.accessibilityDescription)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -377,7 +378,47 @@ private struct IslandButton: View {
     private var help: String {
         let shortcut = shortcutIndex.map { " (⌃\($0))" } ?? ""
         let state = summary.accessibilityDescription
-        return state.isEmpty ? island.name + shortcut : "\(island.name)\(shortcut): \(state)"
+        return state.isEmpty ? name + shortcut : "\(name)\(shortcut): \(state)"
+    }
+}
+
+/// An island's name beside its icon.
+///
+/// Always in the tree and unrolled by width instead of inserted with a transition: a removed view keeps
+/// drawing at its old spot while the stack closes up, so the outgoing name would slide over its
+/// neighbours' icons.
+private struct IslandName: View {
+    let name: String
+    /// Only set in the outline that measures. Makes the name as wide as the longest of these.
+    var sizingNames: [String] = []
+    let isShown: Bool
+
+    var body: some View {
+        ZStack {
+            Text(name)
+            ForEach(sizingNames, id: \.self) { Text($0).hidden() }
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        // Capped, but never wider than the name: a bare maxWidth would take all 96pt.
+        .frame(maxWidth: 96)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.leading, 4)
+        .opacity(isShown ? 1 : 0)
+        .blur(radius: isShown ? 0 : 3)
+        .modifier(HorizontalReveal(progress: isShown ? 1 : 0))
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Shared by an island's button and its outline, so that both come out the same size.
+    fileprivate func islandButtonFrame(isNamed: Bool) -> some View {
+        font(.subheadline.weight(.semibold))
+            .padding(.horizontal, isNamed ? 8 : 5)
+            // Inside the row's 2pt inset, so the capsule is a small control: the strip under the
+            // cards has no room for more.
+            .frame(height: Chrome.bottomControlHeight - 4)
     }
 }
 

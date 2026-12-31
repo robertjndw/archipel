@@ -164,15 +164,17 @@ extension AppModel {
     }
 
     func rowContent(for worktree: Worktree) -> WorktreeRowContent {
-        let state = gitState(for: worktree.id)
-        let git = state?.summary.map {
+        // Not `gitState(for:)`, which looks the worktree up: every row would then be redrawn for any
+        // change to the workspace.
+        let state = gitStates.state(for: worktree.id, root: worktree.path)
+        let git = state.summary.map {
             WorktreeGitState(
                 changedFiles: $0.changedFiles,
                 ahead: $0.ahead,
                 behind: $0.behind,
                 insertions: $0.diffStat?.insertions ?? 0,
                 deletions: $0.diffStat?.deletions ?? 0,
-                pullRequest: state?.pullRequest.map(Self.badge(for:))
+                pullRequest: state.pullRequest.map(Self.badge(for:))
             )
         }
         let options = WorktreeRowContent.Options(

@@ -11,7 +11,9 @@ public enum Motion {
     public static let hoverDuration: TimeInterval = 0.15
     /// One view handing its place to another, such as the sidebar's list when the Needs Me filter
     /// turns on.
-    public static let crossfade = Animation.easeInOut(duration: 0.2)
+    public static let crossfade = Animation.easeInOut(duration: crossfadeDuration)
+    /// For what has to wait until the old view is gone.
+    public static let crossfadeDuration: TimeInterval = 0.2
     /// The island switcher's labels. Matches the spring the sidebar strip uses for a shortcut or a
     /// click (same response and damping), so the labels and the lists arrive together.
     public static let page = Animation.spring(duration: 0.25, bounce: 0.1)

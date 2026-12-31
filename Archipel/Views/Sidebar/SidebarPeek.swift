@@ -158,10 +158,11 @@ final class SidebarPeekModel {
         target = nil
     }
 
-    /// Drives the popover on one worktree row.
-    func isPresented(for worktree: Worktree.ID) -> Binding<Bool> {
+    /// Drives the popover on one worktree row. A worktree can have a row in both of the sidebar's lists,
+    /// and only the one in the list that shows may open it.
+    func isPresented(for worktree: Worktree.ID, isListShown: @escaping () -> Bool) -> Binding<Bool> {
         Binding(
-            get: { self.target?.worktreeID == worktree },
+            get: { self.target?.worktreeID == worktree && isListShown() },
             set: { shown in
                 // A popover being dismissed because the peek moved to another row
                 // must not close the peek that replaced it.
@@ -227,9 +228,9 @@ extension AppModel {
 
 extension View {
     /// Attaches the peek's popover to a worktree row and reports hover for it.
-    func sidebarPeek(_ peek: SidebarPeekModel, worktree: Worktree.ID) -> some View {
+    func sidebarPeek(_ peek: SidebarPeekModel, worktree: Worktree.ID, isListShown: @escaping () -> Bool) -> some View {
         onHover { peek.hover(worktree: worktree, $0) }
-            .popover(isPresented: peek.isPresented(for: worktree), arrowEdge: .trailing) {
+            .popover(isPresented: peek.isPresented(for: worktree, isListShown: isListShown), arrowEdge: .trailing) {
                 if let target = peek.target {
                     SessionPeekView(target: target)
                         .background { PeekSnapshotSource(peek: peek, worktree: worktree) }

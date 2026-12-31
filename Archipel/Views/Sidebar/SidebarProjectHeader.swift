@@ -89,7 +89,7 @@ struct SidebarProjectHeader: View {
         // Gone at once on a press: a fade would still be in the picture a drag takes.
         .animation(reduceMotion || isPressed ? nil : Motion.hover, value: showsHoverControls)
         .animation(reduceMotion ? nil : Motion.status, value: summary)
-        .contextMenu { menu }
+        .contextMenu { SidebarProjectMenu(project: project, renaming: $renaming) }
         // The menu is built before it opens, so the remote has to be known by then. Projects
         // already read are skipped, so calling this from every header is cheap.
         .task(id: project.id) { model.refreshProjectRemotes() }
@@ -102,20 +102,11 @@ struct SidebarProjectHeader: View {
             if canAddWorktree {
                 Button("Add Worktree") { window.addWorktreeProjectID = project.id }
             }
-            // Only the moves that can happen; a disabled action is just noise in the rotor.
-            if model.canMoveProject(project.id, by: -1) {
-                Button("Move Up") { model.moveProject(project.id, by: -1) }
-            }
-            if model.canMoveProject(project.id, by: 1) {
-                Button("Move Down") { model.moveProject(project.id, by: 1) }
-            }
+            ProjectOrderActions(project: project.id)
         }
     }
 
-    private var machine: Machine? {
-        guard let id = project.folderURL.machineID else { return nil }
-        return model.remoteMachines.machines.first { $0.id == id }
-    }
+    private var machine: Machine? { model.machine(of: project) }
 
     private var isAway: Bool { window.machinePresence.isAway(project.folderURL.machineID) }
 
@@ -127,15 +118,6 @@ struct SidebarProjectHeader: View {
         let state = String(localized: "\(machine.name) isn't connected", comment: "The machine a project is on")
         guard let error = model.remoteMachines.reach(of: machine.id).error else { return state }
         return state + ". " + error.localizedDescription
-    }
-
-    /// Nil while there is nothing to do about the connection.
-    private var connectableMachine: Machine? {
-        guard model.settings.remoteMachinesEnabled, let machine else { return nil }
-        switch model.remoteMachines.reach(of: machine.id) {
-        case .retrying, .disconnected: return machine
-        case .connecting, .connected: return nil
-        }
     }
 
     private var showsHoverControls: Bool { isHovered && !isPressed }
@@ -155,14 +137,9 @@ struct SidebarProjectHeader: View {
         }
     }
 
-    /// The sheet needs git and the repository's folder; without either it could only fail.
-    private var canAddWorktree: Bool {
-        model.isGitAvailable && !model.isPrimaryCheckoutMissing(of: project)
-    }
+    private var canAddWorktree: Bool { model.canAddWorktree(to: project) }
 
-    private var isCreatingWorktree: Bool {
-        model.placeholderCreations.contains(project.id)
-    }
+    private var isCreatingWorktree: Bool { model.placeholderCreations.contains(project.id) }
 
     /// The "Needs Me" list ignores collapsing and lists the project's waiting rows right below this
     /// header, so a summary of hidden rows would only repeat them.
@@ -224,32 +201,40 @@ struct SidebarProjectHeader: View {
             }
         }
     }
+}
 
-    static func openRepositoryTitle(on forge: Forge) -> String {
-        if let name = forge.name {
-            String(localized: "Open Repository on \(name)", comment: "Project menu item; the name is a site such as GitHub or GitLab")
-        } else {
-            String(localized: "Open Repository Website", comment: "Project menu item for a host the app doesn't recognize")
+/// Only the moves that can happen; a disabled action is just noise in the rotor. A view of its own for
+/// the same reason as the menu below.
+private struct ProjectOrderActions: View {
+    @Environment(AppModel.self) private var model
+    let project: Project.ID
+
+    var body: some View {
+        if model.canMoveProject(project, by: -1) {
+            Button("Move Up") { model.moveProject(project, by: -1) }
+        }
+        if model.canMoveProject(project, by: 1) {
+            Button("Move Down") { model.moveProject(project, by: 1) }
         }
     }
+}
 
-    /// Dragging a header in the sidebar does the same; these work without a pointer.
-    @ViewBuilder
-    private var orderButtons: some View {
-        Button("Move Up", systemImage: "arrow.up") { model.moveProject(project.id, by: -1) }
-            .disabled(!model.canMoveProject(project.id, by: -1))
-        Button("Move Down", systemImage: "arrow.down") { model.moveProject(project.id, by: 1) }
-            .disabled(!model.canMoveProject(project.id, by: 1))
-    }
+/// A project's context menu. A view of its own, so that the header isn't drawn again for things only
+/// the menu reads, such as the other islands.
+private struct SidebarProjectMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    let project: Project
+    @Binding var renaming: RenameTarget?
 
-    @ViewBuilder
-    private var menu: some View {
+    var body: some View {
+        let canAddWorktree = model.canAddWorktree(to: project)
         if let machine = connectableMachine {
             Button("Connect", systemImage: RemoteMachinesFeaturePreview.symbolName) { window.connect(to: machine) }
             Divider()
         }
         Button("New Worktree", systemImage: "plus.square.dashed") { model.startPlaceholderWorktree(in: project, window: window.id) }
-            .disabled(!canAddWorktree || isCreatingWorktree)
+            .disabled(!canAddWorktree || model.placeholderCreations.contains(project.id))
         Button("Add Worktree…", systemImage: "plus") { window.addWorktreeProjectID = project.id }
             .disabled(!canAddWorktree)
         if !project.dismissedWorktreePaths.isEmpty {
@@ -272,7 +257,7 @@ struct SidebarProjectHeader: View {
         }
         FolderActions(folder: project.folderURL, isMissing: missingMain != nil)
         if let remote = model.projectRemotes[project.id], let url = remote.webURL {
-            Button(Self.openRepositoryTitle(on: remote.forge), systemImage: "globe") {
+            Button(SidebarProjectHeader.openRepositoryTitle(on: remote.forge), systemImage: "globe") {
                 model.openWebLink(url, in: project.worktrees.first(where: \.isMain)?.id)
             }
         }
@@ -297,6 +282,46 @@ struct SidebarProjectHeader: View {
             // redraw, and that looks up the processes of all the project's sessions.
             window.projectAwaitingRemoval = project
         }
+    }
+
+    /// Dragging a header in the sidebar does the same; these work without a pointer.
+    @ViewBuilder
+    private var orderButtons: some View {
+        Button("Move Up", systemImage: "arrow.up") { model.moveProject(project.id, by: -1) }
+            .disabled(!model.canMoveProject(project.id, by: -1))
+        Button("Move Down", systemImage: "arrow.down") { model.moveProject(project.id, by: 1) }
+            .disabled(!model.canMoveProject(project.id, by: 1))
+    }
+
+    /// Nil while there is nothing to do about the connection.
+    private var connectableMachine: Machine? {
+        guard model.settings.remoteMachinesEnabled, let machine = model.machine(of: project) else { return nil }
+        switch model.remoteMachines.reach(of: machine.id) {
+        case .retrying, .disconnected: return machine
+        case .connecting, .connected: return nil
+        }
+    }
+}
+
+extension SidebarProjectHeader {
+    static func openRepositoryTitle(on forge: Forge) -> String {
+        if let name = forge.name {
+            String(localized: "Open Repository on \(name)", comment: "Project menu item; the name is a site such as GitHub or GitLab")
+        } else {
+            String(localized: "Open Repository Website", comment: "Project menu item for a host the app doesn't recognize")
+        }
+    }
+}
+
+private extension AppModel {
+    func machine(of project: Project) -> Machine? {
+        guard let id = project.folderURL.machineID else { return nil }
+        return remoteMachines.machines.first { $0.id == id }
+    }
+
+    /// The sheet needs git and the repository's folder; without either it could only fail.
+    func canAddWorktree(to project: Project) -> Bool {
+        isGitAvailable && !isPrimaryCheckoutMissing(of: project)
     }
 }
 
