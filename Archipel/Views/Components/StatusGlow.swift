@@ -277,6 +277,12 @@ private struct BacklightHost: NSViewRepresentable {
         probe.show(Lap(plays: plays, kind: kind, still: still, isDark: context.environment.colorScheme == .dark))
     }
 
+    /// Fills the row. Without this, SwiftUI sizes the view through Auto Layout for every row, each time
+    /// the list measures its rows.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Probe, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
     static func dismantleNSView(_ probe: Probe, coordinator: ()) {
         probe.removeLight()
     }
@@ -287,6 +293,10 @@ private struct BacklightHost: NSViewRepresentable {
         private var lap: Lap?
         private var removal: Task<Void, Never>?
         private var rowMoves: NSObjectProtocol?
+        private var rowSelection: NSKeyValueObservation?
+        /// The selection card the light is placed at, while the row has one.
+        private weak var card: NSView?
+        private var cardMoves: NSObjectProtocol?
 
         func show(_ lap: Lap) {
             let last = self.lap
@@ -313,8 +323,11 @@ private struct BacklightHost: NSViewRepresentable {
 
         func removeLight() {
             removal?.cancel()
-            if let rowMoves { NotificationCenter.default.removeObserver(rowMoves) }
+            for observer in [rowMoves, cardMoves].compactMap(\.self) { NotificationCenter.default.removeObserver(observer) }
             rowMoves = nil
+            cardMoves = nil
+            card = nil
+            rowSelection = nil
             light?.removeFromSuperview()
             light = nil
         }
@@ -330,24 +343,38 @@ private struct BacklightHost: NSViewRepresentable {
         }
 
         private func place() {
-            guard
-                let light,
-                let row = sequence(first: superview, next: { $0?.superview }).first(where: { $0 is NSTableRowView }) ?? nil,
-                let table = row.superview
-            else { return }
+            var ancestor = superview
+            while let view = ancestor, !(view is NSTableRowView) { ancestor = view.superview }
+            guard let light, let row = ancestor as? NSTableRowView, let table = row.superview else { return }
             if light.superview !== table {
                 // Below every row view, so the card and the row's content stay on top of the light.
                 table.addSubview(light, positioned: .below, relativeTo: nil)
                 // The list moves a row without laying out what is in it.
                 if let rowMoves { NotificationCenter.default.removeObserver(rowMoves) }
-                row.postsFrameChangedNotifications = true
-                rowMoves = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: row, queue: nil) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.place() }
+                rowMoves = follow(row)
+                // The card is added and removed slightly after `isSelected` changes.
+                rowSelection = row.observe(\.isSelected) { [weak self] _, _ in
+                    DispatchQueue.main.async { self?.place() }
                 }
             }
-            let selection = row.subviews.first { $0 is NSVisualEffectView }
-            let card = table.convert(selection?.frame ?? row.bounds.insetBy(dx: Self.cardInset, dy: 0), from: row)
-            light.frame = card.insetBy(dx: -Backlight.spill.width, dy: -Backlight.spill.height)
+            let card = row.subviews.first { $0 is NSVisualEffectView }
+            if card !== self.card {
+                if let cardMoves { NotificationCenter.default.removeObserver(cardMoves) }
+                // When the row's height changes, its notification comes before the card has resized.
+                cardMoves = card.map(follow)
+                self.card = card
+            }
+            let place = table.convert(card?.frame ?? row.bounds.insetBy(dx: Self.cardInset, dy: 0), from: row)
+                .insetBy(dx: -Backlight.spill.width, dy: -Backlight.spill.height)
+            if light.frame != place { light.frame = place }
+        }
+
+        /// No queue, so that the light moves in the same pass as the view and with the list's row animation.
+        private func follow(_ view: NSView) -> NSObjectProtocol {
+            view.postsFrameChangedNotifications = true
+            return NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: view, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.place() }
+            }
         }
     }
 }
