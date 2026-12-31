@@ -331,14 +331,16 @@ struct DiffPreview: View {
     let document: DiffDocument
     var presentation = DiffPresentation.sideBySide
     var showsAllLines = false
+    var wrapsLines = false
     var commenting: DiffCommentContext?
     @State private var highlights: DiffHighlights?
 
-    init(_ diff: GitFileDiff, presentation: DiffPresentation = .sideBySide, showsAllLines: Bool = false, commenting: DiffCommentContext? = nil) {
+    init(_ diff: GitFileDiff, presentation: DiffPresentation = .sideBySide, showsAllLines: Bool = false, wrapsLines: Bool = false, commenting: DiffCommentContext? = nil) {
         path = diff.newPath ?? diff.oldPath ?? ""
         document = DiffDocument(diff: diff)
         self.presentation = presentation
         self.showsAllLines = showsAllLines
+        self.wrapsLines = wrapsLines
         self.commenting = commenting
     }
 
@@ -348,6 +350,7 @@ struct DiffPreview: View {
             version: 1,
             presentation: presentation,
             showsAllLines: showsAllLines,
+            wrapsLines: wrapsLines,
             highlights: highlights,
             commenting: commenting,
             path: path

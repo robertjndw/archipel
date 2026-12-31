@@ -109,6 +109,7 @@ private struct DiffViewerContent: View {
     let review: DiffReview?
     let onOpenFile: ((URL) -> Void)?
     @AppStorage("EditorUI.diffPresentation") private var presentation: DiffPresentation = .sideBySide
+    @AppStorage(LineWrapping.key) private var wrapsLines = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -152,6 +153,7 @@ private struct DiffViewerContent: View {
                     version: model.documentVersion,
                     presentation: presentation,
                     showsAllLines: model.showsAllLines,
+                    wrapsLines: wrapsLines,
                     highlights: model.highlights,
                     commenting: commenting,
                     path: model.path,

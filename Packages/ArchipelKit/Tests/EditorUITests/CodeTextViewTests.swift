@@ -210,6 +210,35 @@ struct CodeTextViewTests {
         #expect((view.textView.frame.maxX <= view.contentView.bounds.maxX) == wraps)
     }
 
+    @Test func wrappingCanBeSwitchedWithoutLosingThePlace() throws {
+        let lines = (1...300).map { $0 == 3 ? String(repeating: "word ", count: 400) : "line \($0)" }
+        let buffer = TextBuffer.previewSample(url: URL(filePath: "/tmp/main.swift"), text: lines.joined(separator: "\n"))
+        let view = CodeScrollView(buffer: buffer)
+        defer { view.detach() }
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        view.layoutSubtreeIfNeeded()
+        let layout = try #require(view.textView.layoutManager)
+        let container = try #require(view.textView.textContainer)
+        func topLine() -> Int {
+            let y = view.contentView.documentVisibleRect.minY - view.textView.textContainerOrigin.y
+            return LineIndex(buffer.text).line(containing: layout.characterIndex(for: NSPoint(x: 0, y: y + 1), in: container, fractionOfDistanceBetweenInsertionPoints: nil))
+        }
+        layout.ensureLayout(for: container)
+        view.textView.scroll(NSPoint(x: view.contentView.bounds.minX, y: 100 * EditorMetrics.actualSize.lineHeight + view.textView.textContainerOrigin.y))
+        #expect(topLine() == 100)
+
+        view.wrapsLines = true
+        layout.ensureLayout(for: container)
+        #expect(view.textView.frame.maxX <= view.contentView.bounds.maxX)
+        #expect(!view.hasHorizontalScroller)
+        #expect(topLine() == 100)
+
+        view.wrapsLines = false
+        layout.ensureLayout(for: container)
+        #expect(view.textView.frame.maxX > view.contentView.bounds.maxX)
+        #expect(topLine() == 100)
+    }
+
     /// Replaces highlight.js: marks the whole text as a keyword and records what it was asked for.
     private final class Passes: Sendable {
         private let asked = Mutex<[String]>([])

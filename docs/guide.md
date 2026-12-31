@@ -134,7 +134,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - Split the window into panes, each with tabs for sessions, files and diffs. Split Right moves
   the selected tab to a new pane, or starts a session there when it is the only one. Drag a tab
   to the left or right side of a pane to split it there, or to its middle to move the tab in.
-- Side-by-side diffs and an editor with syntax highlighting.
+- Side-by-side diffs and an editor with syntax highlighting. View > Wrap Lines breaks long lines
+  in both.
 - Leave comments on diff lines and send them to an agent in one go, from the diff or the
   Changes tab.
 - Stage, discard, commit, push and pull from the Changes panel, for one file or several selected
