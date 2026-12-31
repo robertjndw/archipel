@@ -1,0 +1,55 @@
+name: Agent Tests
+
+# Runs the newest Claude Code, Codex and OpenCode the way the app starts them, to notice when an update
+# changes something Archipel relies on. Keys are made up and the APIs are stand-ins, so it needs no login.
+# Weekly, since a failure here comes from an agent's update and shouldn't hold up a pull request. One that
+# changes these tests still runs them.
+on:
+  pull_request:
+    paths:
+      - "Packages/ArchipelKit/Tests/AgentContractTests/**"
+      - ".github/workflows/agent-tests.yml"
+  schedule:
+    - cron: "47 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      XCODE_APP: /Applications/Xcode_27.3.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      # The runner's list of packages is weeks old.
+      - name: Install the agents
+        run: |
+          brew update --quiet
+          brew install --cask claude-code@latest codex
+          brew install anomalyco/tap/opencode-v2
+          claude --version
+          codex --version
+          opencode --version
+
+      # The tests only run with the variable, so that a plain `swift test` never starts an agent.
+      - name: Test the agents
+        working-directory: Packages/ArchipelKit
+        env:
+          ARCHIPEL_EXPECTS_AGENTS: 1
+        run: swift test --filter AgentContractTests

@@ -32,7 +32,9 @@ copy.
 ```
 
 CI runs these and a Debug build of the app on every pull request. The tests that need Claude
-Code installed run for changes to `RemoteClaudeKit` or its sandbox, and once a week. Most logic
+Code installed run for changes to `RemoteClaudeKit` or its sandbox, and once a week. Once a week
+CI also checks the newest Claude Code, Codex and OpenCode against what Archipel expects of them; run
+`ARCHIPEL_EXPECTS_AGENTS=1 swift test --filter AgentContractTests` after changing an adapter. Most logic
 lives in `Packages/ArchipelKit` so it can be tested without the app; new
 behavior there should come with tests.
 

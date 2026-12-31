@@ -105,6 +105,8 @@ let package = Package(
         .testTarget(name: "RemoteKitTests", dependencies: ["RemoteKit", "ACPKit", "ArchipelCore", "ChatUI", "RemoteFolderKit", "archipel-askpass", "archipel-relay", "TestSupport"], resources: [.copy("Fixtures")]),
         // The executable is a dependency so that it is built before the tests that run it.
         .testTarget(name: "RemoteClaudeKitTests", dependencies: ["RemoteClaudeKit", "ACPKit", "AgentKit", "RemoteFolderKit", "SandboxKit", "archipel-hook", "TestSupport"]),
+        // The real agents; see AgentContractTests.swift. RemoteClaudeKit has the server for the stand-in APIs.
+        .testTarget(name: "AgentContractTests", dependencies: ["AgentKit", "ACPKit", "ArchipelCore", "RemoteClaudeKit", "archipel-hook", "TestSupport"]),
         .testTarget(name: "UISupportTests", dependencies: ["TestSupport", "UISupport"]),
         .testTarget(name: "EditorUITests", dependencies: ["EditorUI", "RemoteFolderKit", "TestSupport"]),
         .testTarget(name: "InspectorUITests", dependencies: ["InspectorUI", "RemoteFolderKit", "TestSupport"]),

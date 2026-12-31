@@ -2,6 +2,8 @@ import Testing
 
 public struct TimedOut: Error, CustomStringConvertible {
     public let description: String
+
+    public init(description: String) { self.description = description }
 }
 
 /// Polls `condition` until it holds. Polling is only for waiting; nothing depends on its timing.
