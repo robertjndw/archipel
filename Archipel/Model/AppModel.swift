@@ -3086,6 +3086,7 @@ final class AppModel {
         // Chats already let go of, by a restart, a switch or a closed tab, may still be waiting
         // for their agent to exit.
         ChatSession.terminateAllAgents()
+        endSignInsBeforeQuitting()
         // Those of a run have to end now, and what was asked for above comes too late on a machine.
         RemoteChatAgent.endErrandsBeforeQuitting()
         // Last, or an agent on a machine that is just being ended would never hear of it.

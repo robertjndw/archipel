@@ -4,8 +4,8 @@ import ArchipelCore
 /// Lets one copy of the app run per support folder. A copy that finds the folder taken brings the
 /// other one forward and quits.
 enum SingleInstance {
-    /// Held until the process ends. Nil when the folder can't be locked, which is no reason to keep
-    /// the user out.
+    /// Held until the process ends. Nil when the folder can't be locked and no other copy answers there,
+    /// which is no reason to keep the user out.
     static let lock: InstanceLock? = claim()
 
     private static func claim() -> InstanceLock? {

@@ -65,6 +65,8 @@ public final class UnixSocketListener: @unchecked Sendable {
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw UnixSocketError.system(call: "socket", errno: errno) }
+        // A shell or agent that outlives the app would otherwise keep answering for it.
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         do {
             address.sun_family = sa_family_t(AF_UNIX)
             withUnsafeMutableBytes(of: &address.sun_path) { buffer in
@@ -110,7 +112,10 @@ public final class UnixSocketListener: @unchecked Sendable {
         guard isAnswering else { return nil }
         var process: pid_t = 0
         var size = socklen_t(MemoryLayout<pid_t>.size)
-        return getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &process, &size) == 0 ? process : 0
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &process, &size) == 0, process > 0 else { return 0 }
+        // The process that began listening is gone, so this is only a child that inherited the socket.
+        if kill(process, 0) != 0, errno == ESRCH { return nil }
+        return process
     }
 
     private static func acceptPending(on listener: Int32, accept handOver: (Int32) -> Void) {

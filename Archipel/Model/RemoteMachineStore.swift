@@ -154,7 +154,9 @@ final class RemoteMachineStore {
         dropConnection(id)
         if let machine = machine(id) { retired.retire(machine, isInUse: isInUse) }
         machines.removeAll { $0.id == id }
-        ending[id.uuidString] = nil
+        // A machine with projects can be added again under the same id. Its sessions still have to end then,
+        // as it may not have been reachable so far.
+        ending = ending.filter { key, _ in UUID(uuidString: key).map { machine($0) != nil || isInUse($0) } == true }
         reached.remove(id)
         machinesWithWebsitesToRemove.insert(id)
         onRemoved(id)
@@ -270,10 +272,11 @@ final class RemoteMachineStore {
 
     func isEnding(_ session: String) -> Bool { ending.values.contains { $0.contains(session) } }
 
-    /// Ends a session on the machine, or as soon as there is a connection again.
+    /// Ends a session on the machine, or as soon as there is a connection again, even if the
+    /// machine was removed and added again in between.
     func endSession(_ session: String, on id: Machine.ID) {
         note(nil, for: session)
-        guard machine(id) != nil else { return }
+        guard machine(id) != nil || isInUse(id) else { return }
         let key = id.uuidString
         if !(ending[key] ?? []).contains(session) { ending[key, default: []].append(session) }
         guard let remote = connections[id]?.remote, connections[id]?.system != nil else { return }
