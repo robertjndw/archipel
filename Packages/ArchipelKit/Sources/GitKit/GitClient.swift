@@ -344,7 +344,9 @@ public struct GitClient: Sendable {
             "fetch", "--quiet", "--no-tags", "--", remote, "refs/heads/\(branch)",
         ]
         let environment = await sshEnvironment(batchMode: true, in: repository)
-        let result = try await GitProcess.run(args, in: repository, readOnly: false, environment: environment, lane: .network)
+        let result = try await GitProcess.retryingLostRefRace {
+            try await GitProcess.run(args, in: repository, readOnly: false, environment: environment, lane: .network)
+        }
         guard result.status == 0 else { throw GitError(command: "git fetch", output: result) }
     }
 
@@ -601,10 +603,13 @@ public struct GitClient: Sendable {
         if folder.isRemote {
             return try await Self.relayed(isAttended: userInitiated) { try await $0.fetch(in: folder, userInitiated: userInitiated, progress: progress) }
         }
-        let result = try await GitProcess.run(
-            Self.stallOptions + ["fetch", "--quiet", "--prune"], in: folder, readOnly: false,
-            environment: await sshEnvironment(batchMode: !userInitiated, in: folder), lane: .network
-        )
+        let environment = await sshEnvironment(batchMode: !userInitiated, in: folder)
+        let result = try await GitProcess.retryingLostRefRace {
+            try await GitProcess.run(
+                Self.stallOptions + ["fetch", "--quiet", "--prune"], in: folder, readOnly: false,
+                environment: environment, lane: userInitiated ? .network : .background
+            )
+        }
         guard result.status == 0 else { throw GitError(command: "git fetch", output: result) }
     }
 
@@ -1243,15 +1248,17 @@ enum GitProcess {
     /// Which queue a process waits in. Fetches and pushes can sit on a dead connection for many
     /// seconds; in a lane of their own they cannot use up the slots that status polls and the
     /// user's stage or commit need. Pull request lookups run one per worktree in the background,
-    /// so they get their own lane too and a push never queues behind them.
+    /// so they get their own lane too and a push never queues behind them. The app's own
+    /// fetches have one as well, since there is one per project when the app comes forward.
     enum Lane: Sendable {
-        case local, network, lookup
+        case local, network, lookup, background
 
         fileprivate var limiter: ProcessLimiter {
             switch self {
             case .local: GitProcess.localLimiter
             case .network: GitProcess.networkLimiter
             case .lookup: GitProcess.lookupLimiter
+            case .background: GitProcess.backgroundLimiter
             }
         }
     }
@@ -1267,6 +1274,7 @@ enum GitProcess {
     private static let localLimiter = ProcessLimiter(limit: 8)
     private static let networkLimiter = ProcessLimiter(limit: 4)
     private static let lookupLimiter = ProcessLimiter(limit: 4)
+    private static let backgroundLimiter = ProcessLimiter(limit: 2)
 
     /// See `GitClient.resolveSearchPATH`.
     static let searchPATH = SearchPATH()

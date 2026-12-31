@@ -386,6 +386,47 @@ final class GitClientRemoteTests {
         #expect(FileManager.default.fileExists(atPath: repo.appending(path: "b.txt").path))
     }
 
+    /// The app's own fetch and the user's run at the same time when someone comes back to the app and
+    /// clicks Pull. Both see the old ref, and only one of them can move it.
+    @Test func fetchesAtTheSameTimeAllWork() async throws {
+        let remote = try await makeBareRemote()
+        try await sh("remote", "add", "origin", remote.path)
+        try write("a.txt", "a\n")
+        try await git.stageAll(in: repo)
+        try await git.commit(message: "first", in: repo)
+        try await git.push(in: repo)
+        let other = try await makeOtherClone(of: remote)
+        try await commitInOther(other, "b.txt")
+        let slow = base.appending(path: "slow-upload-pack")
+        try "#!/bin/sh\nsleep 0.3\nexec git-upload-pack \"$@\"\n".write(to: slow, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow.path)
+        try await sh("config", "remote.origin.uploadpack", slow.path)
+
+        let own = Task { [git, repo] in try await git.fetch(in: repo) }
+        let asked = Task { [git, repo] in try await git.fetch(in: repo, userInitiated: true) }
+        try await own.value
+        try await asked.value
+        #expect(try await git.summary(in: repo).behind == 1)
+    }
+
+    @Test func onlyALostRaceForARefIsTriedAgain() async throws {
+        let moved = "error: cannot lock ref 'refs/remotes/origin/main': is at c1cc42b1 but expected 02a48bbd\n"
+        let held = "error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.\n"
+        var answers = [moved, held, ""].map { GitProcess.Output(status: $0.isEmpty ? 0 : 1, stdout: "", stderr: $0) }
+        #expect(try await GitProcess.retryingLostRefRace { answers.removeFirst() }.status == 0)
+        #expect(answers.isEmpty)
+
+        for (message, attempts) in [("fatal: could not read from remote repository\n", 1), (held, 4)] {
+            var count = 0
+            let output = try await GitProcess.retryingLostRefRace {
+                count += 1
+                return GitProcess.Output(status: 128, stdout: "", stderr: message)
+            }
+            #expect(output.status == 128)
+            #expect(count == attempts)
+        }
+    }
+
     @Test func pullRefusesDivergedBranch() async throws {
         let remote = try await makeBareRemote()
         try await sh("remote", "add", "origin", remote.path)

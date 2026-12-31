@@ -14,15 +14,19 @@ extension AppModel {
     /// Catches up on branches and worktrees when the user comes back to the app. Projects with a running
     /// watcher are skipped unless the last full pass is a while ago: with 40 projects a full pass starts
     /// about 90 git processes, and people switch apps all the time.
+    ///
+    /// Projects whose watcher can miss something are always read: another Mac may have written to a network
+    /// volume, or the folder of a worktree git called prunable may have been put back.
     func refreshCheckoutsAfterReturning() {
         if gitWatch.checkoutsReadAt.map({ $0.duration(to: .now) >= Self.checkoutsLifetime }) ?? true {
             gitWatch.checkoutsReadAt = .now
             refreshBranches()
             refreshWorktreeDiscovery()
         } else {
-            let unwatched = Set(workspace.islands.flatMap(\.projects).map(\.id).filter { gitWatch.watchers[$0] == nil })
+            let projects = workspace.islands.flatMap(\.projects).map(\.id)
+            let unwatched = Set(projects.filter { gitWatch.watchers[$0] == nil || gitWatch.onNetworkVolumes.contains($0) })
             refreshBranches(in: unwatched)
-            refreshWorktreeDiscovery(in: unwatched)
+            refreshWorktreeDiscovery(in: unwatched.union(projects.filter { gitWorktrees[$0]?.contains(where: \.isPrunable) == true }))
         }
     }
 
@@ -38,6 +42,7 @@ extension AppModel {
         guard !worktreeDiscoveryInFlight, !worktreeDiscoveryPending.isEmpty else { return }
         worktreeDiscoveryInFlight = true
         Task {
+            var hasNews = false
             while let scope = worktreeDiscoveryPending.take() {
                 for project in workspace.islands.flatMap(\.projects) where scope.contains(project.id) {
                     guard !worktreeDiscoveryPending.contains(project.id) else { continue }
@@ -46,7 +51,10 @@ extension AppModel {
                     guard !worktreeDiscoveryPending.contains(project.id) else { continue }
                     let current = workspace.project(id: project.id) ?? project
                     let aligned = entries.flatMap { Self.aligned($0, to: current) }
-                    if gitWorktrees[project.id] != aligned { gitWorktrees[project.id] = aligned }
+                    if gitWorktrees[project.id] != aligned {
+                        gitWorktrees[project.id] = aligned
+                        hasNews = true
+                    }
                     if aligned != nil, current.rootCommits == nil { await noteRootCommits(of: current) }
                 }
             }
@@ -55,6 +63,8 @@ extension AppModel {
             if !gitWorktrees.keys.allSatisfy(known.contains) {
                 gitWorktrees = gitWorktrees.filter { known.contains($0.key) }
             }
+            // git doesn't report a missing folder when the worktree is locked.
+            if hasNews { refreshMissingWorktrees() }
         }
     }
 
@@ -77,6 +87,9 @@ extension AppModel {
     /// check runs is folded into one more check afterwards instead of queueing behind it.
     ///
     /// Worktrees on another machine are left out: not being on this disk does not make them missing.
+    ///
+    /// Also checks the worktrees the sidebar offers. Deleting one without git writes nothing in the
+    /// repository, so the watcher has nothing to report.
     func refreshMissingWorktrees() {
         guard !missingFolderCheckInFlight else {
             missingFolderCheckRequested = true
@@ -85,10 +98,14 @@ extension AppModel {
         missingFolderCheckInFlight = true
         missingFolderCheckRequested = false
         let worktrees = workspace.allWorktrees.filter { !$0.path.isRemote }.map { (id: $0.id, path: $0.path.path(percentEncoded: false)) }
+        let offered = workspace.islands.flatMap(\.projects).flatMap { Self.untracked(gitWorktrees[$0.id] ?? [], in: $0) }
+            .filter { !$0.path.isRemote }.map { (key: Project.worktreeKey($0.path), path: $0.path.path(percentEncoded: false)) }
         Task { [weak self] in
-            let missing = await withCheckedContinuation { continuation in
+            let (missing, missingOffered) = await withCheckedContinuation { continuation in
                 Self.missingFolderQueue.async {
-                    continuation.resume(returning: Set(worktrees.filter { !FileManager.default.fileExists(atPath: $0.path) }.map(\.id)))
+                    let missing = worktrees.filter { !FileManager.default.fileExists(atPath: $0.path) }.map(\.id)
+                    let missingOffered = offered.filter { !FileManager.default.fileExists(atPath: $0.path) }.map(\.key)
+                    continuation.resume(returning: (Set(missing), Set(missingOffered)))
                 }
             }
             guard let self else { return }
@@ -101,6 +118,7 @@ extension AppModel {
             let tracked = Set(workspace.allWorktrees.map(\.id))
             let updated = missingWorktrees.subtracting(current).union(missing.intersection(current)).intersection(tracked)
             if updated != missingWorktrees { missingWorktrees = updated }
+            if missingOffered != missingSuggestions { missingSuggestions = missingOffered }
         }
     }
 
@@ -171,7 +189,7 @@ extension AppModel {
         Self.untracked(gitWorktrees[project.id] ?? [], in: project)
             .filter {
                 let key = Project.worktreeKey($0.path)
-                return !project.dismissedWorktreePaths.contains(key) && !removingWorktreePaths.contains(key)
+                return !project.dismissedWorktreePaths.contains(key) && !removingWorktreePaths.contains(key) && !missingSuggestions.contains(key)
             }
     }
 
@@ -181,6 +199,8 @@ extension AppModel {
                 workspace.addWorktree(Worktree(path: entry.path, branch: entry.branch), to: project)
             }
         }
+        // The folder may have gone while the list was open.
+        refreshMissingWorktrees()
     }
 
     func dismissSuggestedWorktrees(_ entries: [GitWorktreeEntry], in project: Project.ID) {

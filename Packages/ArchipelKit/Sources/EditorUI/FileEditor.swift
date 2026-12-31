@@ -97,7 +97,7 @@ private struct FileEditorContent: View {
         .onDisappear { buffer.endWatching() }
         // The watch sees edits; the poll covers a file that comes back after being deleted, which
         // no watch can see, and everything about a file on another machine.
-        .refreshing(every: .seconds(2)) { await buffer.poll() }
+        .refreshing(every: .seconds(2), inBackground: .seconds(10)) { await buffer.poll() }
         .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
             if RemoteFiles.isAbout(change, buffer.fileURL) { Task { await buffer.reload() } }
         }

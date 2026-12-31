@@ -227,6 +227,8 @@ final class AppModel {
     var gitWorktrees: [Project.ID: [GitWorktreeEntry]] = [:]
     /// Tracked worktrees whose folder was deleted behind our back.
     var missingWorktrees: Set<Worktree.ID> = []
+    /// The same for untracked ones in `gitWorktrees`, by `Project.worktreeKey`.
+    var missingSuggestions: Set<String> = []
     @ObservationIgnored var worktreeDiscoveryPending = RefreshScope<Project.ID>()
     @ObservationIgnored var worktreeDiscoveryInFlight = false
     @ObservationIgnored var missingFolderCheckInFlight = false
@@ -1031,6 +1033,7 @@ final class AppModel {
             if old != new { window.islandWillSwitch?(old, new) }
         }
         let handover = handover(from: before, to: next)
+        let listed = moved.isEmpty ? [] : Set(gitStatusTargets)
         mutate { $0.inWindow(target, change) }
         if let handover { complete(handover) }
         for window in windowModels {
@@ -1043,7 +1046,7 @@ final class AppModel {
         if windowModels.contains(where: { before.window(id: $0.id)?.selectedWorktreeID != workspace.window(id: $0.id)?.selectedWorktreeID }) {
             SidebarTips.worktreeSwitched()
         }
-        if !moved.isEmpty { refreshGitStatus(lookingUpPullRequests: true) }
+        if !moved.isEmpty { refreshGitStatus(ofWindows: moved, listedBefore: listed) }
         let current = sessionIDsOnScreen
         for id in previous.subtracting(current) {
             terminal(of: id)?.setOccluded(true)
@@ -1804,7 +1807,7 @@ final class AppModel {
         if !projectIcons.keys.allSatisfy(projects.contains) {
             projectIcons = projectIcons.filter { projects.contains($0.key) }
         }
-        gitRefresh.fetchedAt = gitRefresh.fetchedAt.filter { projects.contains($0.key) }
+        gitRefresh.fetches = gitRefresh.fetches.filter { projects.contains($0.key) }
         // Not while the workspace on screen is a stand-in for one that could not be loaded: its
         // worktrees are not gone, and neither should their comments be. That holds for a workspace
         // that is never saved, and for the empty one after a quarantine until the user adds to it.

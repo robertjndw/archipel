@@ -7,7 +7,7 @@ import RemoteFolderKit
 /// Bookkeeping for the status poll and the background fetches. Not observed.
 struct GitRefreshState {
     /// Keyed by project: worktrees share one repository, so one fetch serves them all.
-    var fetchedAt: [Project.ID: ContinuousClock.Instant] = [:]
+    var fetches: [Project.ID: FetchAttempt] = [:]
     var fetchesInFlight: Set<Project.ID> = []
     var timer: Task<Void, Never>?
 }
@@ -17,9 +17,9 @@ extension AppModel {
     /// `gh` is a network call per worktree, so the timer's ticks are capped at one lookup per
     /// interval. "No PR yet" and failures are asked again sooner; see `PullRequestFreshness`.
     static let pullRequestInterval = PullRequestFreshness.foundLifetime
-    /// One network call per repository. Five minutes keeps the behind counts reasonably fresh without
-    /// fetching all the time.
-    static let fetchInterval = Duration.seconds(300)
+    /// How many background fetches run at once. As many as `GitProcess.Lane.background` has room for, so
+    /// none is stuck waiting there while the user starts something in its repository.
+    private static let maxFetches = 2
 
     func makeGitStates() -> GitStateStore<Worktree.ID> {
         let environment = GitStateEnvironment(
@@ -70,10 +70,22 @@ extension AppModel {
     /// Refreshes `gitStatusTargets`. Pull requests are only looked up when asked for, and then only
     /// when the last answer for that branch is older than `minimumPullRequestAge`.
     func refreshGitStatus(lookingUpPullRequests: Bool, minimumPullRequestAge: Duration = pullRequestInterval) {
-        let existing = Set(workspace.allWorktrees.map(\.id))
-        pruneRemovedState(keeping: existing)
-        InspectorView.forgetWorktrees(except: workspace.allWorktrees.lazy.map(\.path))
+        forgetRemovedWorktrees()
         refreshGitStatus(of: gitStatusTargets, lookingUpPullRequests: lookingUpPullRequests, minimumPullRequestAge: minimumPullRequestAge)
+    }
+
+    /// After a window went to another worktree or island. Reads only the worktree it opened and the rows
+    /// that are not in `listed`, the ones shown before. Otherwise going through a long sidebar with the
+    /// arrow keys would read all of it at every step.
+    func refreshGitStatus(ofWindows moved: Set<WindowPlace.ID>, listedBefore listed: Set<Worktree.ID>) {
+        forgetRemovedWorktrees()
+        let opened = Set(windowModels.filter { moved.contains($0.id) }.compactMap { $0.place?.selectedWorktreeID })
+        refreshGitStatus(of: gitStatusTargets.filter { opened.contains($0) || !listed.contains($0) }, lookingUpPullRequests: true)
+    }
+
+    private func forgetRemovedWorktrees() {
+        pruneRemovedState(keeping: Set(workspace.allWorktrees.map(\.id)))
+        InspectorView.forgetWorktrees(except: workspace.allWorktrees.lazy.map(\.path))
     }
 
     func refreshGitStatus(of ids: [Worktree.ID], lookingUpPullRequests: Bool, minimumPullRequestAge: Duration = pullRequestInterval) {
@@ -107,32 +119,47 @@ extension AppModel {
         gitRefresh.timer = nil
     }
 
-    /// Fetches each project of an island a window shows whose last fetch is older than `fetchInterval`, then
-    /// refreshes its worktrees so the behind counts move. Failures are silent: no network, a remote
-    /// that needs a password or a folder without a remote all just mean the counts stay as they were.
+    /// Fetches the projects that are due (see `FetchAttempt`) on the islands the windows show, then
+    /// refreshes their worktrees so the behind counts move. A few at a time, those with an open worktree
+    /// first. Failures are silent: without a network, a password or a remote the counts stay as they were.
     func fetchRemotesIfDue() {
         guard settings.fetchesAutomatically, isGitAvailable else { return }
-        let islands = Set(windowModels.compactMap { $0.place?.selectedIslandID })
-        for project in workspace.islands.filter({ islands.contains($0.id) }).flatMap(\.projects) {
-            if let last = gitRefresh.fetchedAt[project.id], last.duration(to: .now) < Self.fetchInterval { continue }
-            guard !gitRefresh.fetchesInFlight.contains(project.id) else { continue }
-            // Without an upstream anywhere there is nothing a fetch could make "behind".
-            let ids = project.worktrees.map(\.id)
-            // One that is gone or not there yet counts: the fetch is what notices the branch being pushed.
-            guard ids.contains(where: {
-                guard let status = gitStates.existingState(for: $0)?.status else { return false }
+        let places = windowModels.compactMap(\.place)
+        let islands = Set(places.compactMap(\.selectedIslandID))
+        let open = Set(places.compactMap(\.selectedWorktreeID))
+        let projects = workspace.islands.filter { islands.contains($0.id) }.flatMap(\.projects)
+        let opened = projects.filter { $0.worktrees.contains { open.contains($0.id) } }
+        let others = projects.filter { !$0.worktrees.contains { open.contains($0.id) } }
+        for project in opened + others {
+            guard gitRefresh.fetchesInFlight.count < Self.maxFetches else { return }
+            guard gitRefresh.fetches[project.id]?.isDue() ?? true, !gitRefresh.fetchesInFlight.contains(project.id) else { continue }
+            let states = project.worktrees.compactMap { gitStates.existingState(for: $0.id) }
+            // Two git operations at once in one repository get in each other's way. The fetch is still
+            // due afterwards.
+            guard states.allSatisfy({ $0.operation == nil }) else { continue }
+            // Without an upstream anywhere there is nothing a fetch could make "behind". One that is
+            // gone or not there yet counts: the fetch is what notices the branch being pushed.
+            guard states.contains(where: { state in
+                guard let status = state.status else { return false }
                 return status.upstream != nil || status.goneUpstream != nil || status.pendingUpstream != nil
             }) else { continue }
-            gitRefresh.fetchesInFlight.insert(project.id)
-            gitRefresh.fetchedAt[project.id] = .now
-            let git = git
-            let folder = project.folderURL
-            Task { [weak self] in
-                let fetched = (try? await git.fetch(in: folder)) != nil
-                guard let self else { return }
-                self.gitRefresh.fetchesInFlight.remove(project.id)
-                if fetched { self.refreshGitStatus(of: ids, lookingUpPullRequests: false) }
-            }
+            fetchRemote(of: project)
+        }
+    }
+
+    private func fetchRemote(of project: Project) {
+        gitRefresh.fetchesInFlight.insert(project.id)
+        let git = git
+        let folder = project.folderURL
+        Task { [weak self] in
+            let fetched = (try? await git.fetch(in: folder)) != nil
+            guard let self else { return }
+            self.gitRefresh.fetchesInFlight.remove(project.id)
+            guard let project = self.workspace.project(id: project.id) else { return self.fetchRemotesIfDue() }
+            self.gitRefresh.fetches[project.id, default: FetchAttempt()].ended(successfully: fetched)
+            if fetched { self.refreshGitStatus(of: project.worktrees.map(\.id), lookingUpPullRequests: false) }
+            // There is room for the next one.
+            self.fetchRemotesIfDue()
         }
     }
 

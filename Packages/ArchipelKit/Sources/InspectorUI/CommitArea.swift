@@ -121,6 +121,10 @@ enum PrimaryAction: Equatable {
         }
     }
 
+    /// While the button says Committed, a click is probably a late second click on Commit and must not push
+    /// or pull. Another commit is fine, because the user has to type a new message for it first.
+    var runsUnderCommittedMark: Bool { activity == .commit }
+
     /// Nothing to commit, pull or push.
     var isIdle: Bool {
         if case .commit(let control) = self { !control.hasChanges && !control.concludesMerge } else { false }
@@ -368,6 +372,7 @@ struct CommitArea: View {
     private func primaryButton(_ action: PrimaryAction) -> some View {
         let asksForName = model.syncState.asksForBranchName(offered: publishBranch != nil)
         return Button {
+            guard !showsCommitDone || action.runsUnderCommittedMark else { return }
             if case .publish = action, asksForName, let publishBranch {
                 publishBranch()
             } else {

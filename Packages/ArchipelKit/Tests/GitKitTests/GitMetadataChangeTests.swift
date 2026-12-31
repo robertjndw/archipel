@@ -119,10 +119,16 @@ struct GitMetadataChangeTests {
         #expect(response.statusRefreshes.isEmpty)
     }
 
-    @Test func untrackedWorktreeHeadChangesNothing() {
-        let worktrees = [worktree(1, .main, branch: "main")]
+    /// The sidebar offers it under its branch name.
+    @Test func headChangeOfAnUntrackedCheckoutReadsTheList() {
+        let worktrees = [worktree(1, .main, branch: "main"), worktree(2, .linked("feature"), branch: "feature")]
 
-        #expect(GitChangeResponse.plan(for: [.head(worktree: "scratch")], in: worktrees).isEmpty)
+        let response = GitChangeResponse.plan(for: [.head(worktree: "scratch")], in: worktrees)
+        #expect(response.discoversWorktrees)
+        #expect(response.statusRefreshes.isEmpty && response.branchReads.isEmpty)
+        #expect(!GitChangeResponse.plan(for: [.head(worktree: "feature")], in: worktrees).discoversWorktrees)
+        // A project whose own folder is a linked worktree is offered the main checkout.
+        #expect(GitChangeResponse.plan(for: [.head(worktree: nil)], in: [worktrees[1]]).discoversWorktrees)
     }
 
     @Test func branchMoveRefreshesCheckoutsOnScreenWithThatBranch() {

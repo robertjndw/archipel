@@ -161,6 +161,8 @@ public struct GitChangeResponse<ID: Hashable & Sendable>: Equatable, Sendable {
                 // A checkout that could not be tied to its git directory might be the one that
                 // moved, and a branch read is cheap enough to ask it anyway.
                 for worktree in worktrees where worktree.link == link || worktree.link == .unknown { touch(worktree) }
+                // A checkout the sidebar only offers. The offer names its branch, so it has to be read again.
+                if !worktrees.contains(where: { $0.link == link }) { response.discoversWorktrees = true }
             case .localBranch(let branch):
                 // A commit, reset or rebase moves the branch without touching HEAD. The name of a
                 // hidden checkout does not change with it, so only rows on screen are refreshed.

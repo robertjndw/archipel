@@ -314,7 +314,9 @@ public final class GitRelay: Sendable {
         let address = try approvedAddress(of: remote, forPush: false, for: survey, on: place.machine)
         let store = try await store(for: survey, on: place.machine, isAttended: isAttended)
         let followed = survey.followedBranches(of: remote)
-        try await fetchFromServer(address, branches: followed, withTags: true, into: store, isAttended: isAttended, progress: progress)
+        try await fetchFromServer(
+            address, branches: followed, withTags: true, into: store, isAttended: isAttended, lane: isAttended ? .network : .background, progress: progress
+        )
 
         let there = survey.trackingBranches(of: remote).filter { followed?.contains($0.key) != false }
         let here = try await store.branches(at: GitRelayStore.serverBranches(address)).filter { followed?.contains($0.key) != false }
@@ -333,14 +335,14 @@ public final class GitRelay: Sendable {
 
     private func fetchFromServer(
         _ address: GitRelayAddress, branches: Set<GitRelayName>?, withTags: Bool, into store: GitRelayStore, isAttended: Bool,
-        progress: (@Sendable (GitRelayProgress) -> Void)?
+        lane: GitProcess.Lane = .network, progress: (@Sendable (GitRelayProgress) -> Void)?
     ) async throws {
         progress?(.fromServer(nil))
         let prefix = GitRelayStore.serverBranches(address)
         let refspecs = branches.map { $0.map(\.text).sorted().map { "+refs/heads/\($0):\(prefix)\($0)" } } ?? ["+refs/heads/*:\(prefix)*"]
         // As patient as `GitClient` is with each.
         let stall = branches != nil && !withTags ? ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"] : GitClient.stallOptions
-        let output = try await Self.ask(address, from: store, isAttended: isAttended, onStderr: Self.reader(.fetch, progress), showsProgress: progress != nil) {
+        let output = try await Self.ask(address, from: store, isAttended: isAttended, lane: lane, onStderr: Self.reader(.fetch, progress), showsProgress: progress != nil) {
             stall + ["fetch", progress == nil ? "--quiet" : "--progress", "--prune", "--no-write-fetch-head"] + (withTags ? [] : ["--no-tags"]) + ["--", $0] + refspecs
         }
         guard output.status == 0 else { throw GitError(command: "git fetch", output: GitRelayPushProgress.withoutProgress(output)) }
@@ -351,12 +353,12 @@ public final class GitRelay: Sendable {
     /// `GitRelayStore.hardening`, but GitLab sends everyone on who leaves out the `.git`, and that is
     /// the same place on the same server.
     private static func ask(
-        _ address: GitRelayAddress, from store: GitRelayStore, isAttended: Bool, onStderr: (@Sendable (Data) -> Void)?, showsProgress: Bool,
-        _ arguments: (String) -> [String]
+        _ address: GitRelayAddress, from store: GitRelayStore, isAttended: Bool, lane: GitProcess.Lane = .network, onStderr: (@Sendable (Data) -> Void)?,
+        showsProgress: Bool, _ arguments: (String) -> [String]
     ) async throws -> GitProcess.Output {
         let environment = await sshEnvironment(isAttended: isAttended, store).merging(showsProgress ? ["LC_ALL": "C"] : [:]) { $1 }
         for spelling in [address.description, address.withSuffix].compactMap(\.self) {
-            let output = try await store.git(arguments(spelling), environment: environment, lane: .network, onStderr: onStderr)
+            let output = try await store.git(arguments(spelling), environment: environment, lane: lane, onStderr: onStderr)
             guard output.status != 0 else { return output }
             // The second one is only a guess, and that nothing is there says less than the redirect.
             let isGuess = spelling != address.description

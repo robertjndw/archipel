@@ -133,7 +133,8 @@ private struct DiffViewerContent: View {
             guard let review, let document = model.document else { return }
             review.store.follow(document, path: model.path, staged: model.staged, in: model.root)
         }
-        .refreshing(every: .seconds(3)) { await model.refresh() }
+        // In the background as often as the sidebar and the Changes list, or the three would disagree.
+        .refreshing(every: .seconds(3), inBackground: .seconds(10)) { await model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
             if RemoteFiles.isAbout(change, model.root) { Task { await model.refresh() } }
         }

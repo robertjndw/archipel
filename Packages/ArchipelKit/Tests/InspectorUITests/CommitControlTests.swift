@@ -13,6 +13,15 @@ struct CommitControlTests {
         GitStatus(branch: "main", staged: staged, unstaged: unstaged)
     }
 
+    /// While the button still says Committed, its action is already a push or a pull.
+    @Test func underTheCommittedMarkOnlyAnotherCommitRuns() {
+        let commit = PrimaryAction.commit(CommitControl(status: status(unstaged: [modified]), message: "m", isBusy: false))
+        #expect(commit.runsUnderCommittedMark)
+        for action in [PrimaryAction.push(commits: 1, isEnabled: true), .publish(isEnabled: true), .pull(commits: 1, ahead: 1, isEnabled: true)] {
+            #expect(!action.runsUnderCommittedMark)
+        }
+    }
+
     @Test func modeFollowsWhetherAnythingIsStaged() {
         #expect(CommitControl(status: status(unstaged: [modified]), message: "m", isBusy: false).mode == .commitAll)
         #expect(CommitControl(status: status(staged: [modified]), message: "m", isBusy: false).mode == .commit)
