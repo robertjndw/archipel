@@ -24,8 +24,40 @@ public final class FileDocumentStore {
     /// resolved again on each lookup: the answer changes when the file is deleted or a link is
     /// repointed, and a buffer that can no longer be found can be neither saved nor closed.
     @ObservationIgnored private var keys: [URL: URL] = [:]
+    @ObservationIgnored private let recovery: FileRecovery?
 
-    public init() {}
+    /// Without `recovery`, unsaved edits are lost in a crash.
+    public init(recovery: FileRecovery? = nil) {
+        self.recovery = recovery
+    }
+
+    /// Opens the files whose unsaved text an earlier run left behind, each with that text as its unsaved
+    /// edits, and returns their paths. If the file on disk has changed since, that is handled like any
+    /// other change from outside.
+    ///
+    /// A copy that `canShow` rejects stays on disk for a later start. Without a tab the user couldn't look
+    /// at the edits, only save or lose them when quitting.
+    public func restoreUnsaved(where canShow: (URL) -> Bool = { _ in true }) -> [URL] {
+        guard let recovery else { return [] }
+        return recovery.copies().compactMap { copy in
+            let opened = Self.standardized(copy.url)
+            guard buffers[copy.fileURL] == nil, canShow(opened) else { return nil }
+            // Not resolved again: the edits belong to this file, even if the path leads elsewhere by now.
+            keys[opened] = copy.fileURL
+            let buffer = makeBuffer(opened, key: copy.fileURL)
+            buffer.restore(copy)
+            // A file on another machine is read once a tab shows it.
+            if !buffer.isRemote { Task { await buffer.reload() } }
+            return opened
+        }
+    }
+
+    /// For quitting. The user has already been asked about unsaved edits, so the next start must not bring
+    /// back what they chose not to save.
+    public func forgetRecovered() {
+        for buffer in buffers.values { buffer.dropRecoveryCopy() }
+        recovery?.finish()
+    }
 
     public func isDirty(_ url: URL) -> Bool {
         // Read before anything else so an observer is registered even while nothing is dirty.
@@ -136,8 +168,11 @@ public final class FileDocumentStore {
         let opened = Self.standardized(url)
         let key = key(for: opened)
         keys[opened] = key
-        if let buffer = buffers[key] { return buffer }
-        let buffer = TextBuffer(url: opened, fileURL: key) { [weak self] isDirty in
+        return buffers[key] ?? makeBuffer(opened, key: key)
+    }
+
+    private func makeBuffer(_ opened: URL, key: URL) -> TextBuffer {
+        let buffer = TextBuffer(url: opened, fileURL: key, recovery: recovery) { [weak self] isDirty in
             // Looked up rather than captured: `close` moves the buffer to another path when the
             // one it was opened by goes away first.
             guard let self, let shown = buffers[key]?.url else { return }
@@ -223,6 +258,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     /// The machine never said how the last save went, so `saveError` is not about a failure. The next
     /// look at the file tells.
     private(set) var isSaveUnconfirmed = false
+    /// The unsaved edits come from an earlier run of the app, and the user hasn't dealt with them yet.
+    var isRestored = false
     /// Bumped by every save the conflict refuses, so the conflict bar can draw the eye to itself.
     private(set) var refusedSaveCount = 0
     /// Bumped whenever the text or the file changed other than by typing, for views that reload
@@ -266,6 +303,24 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     /// for the one that took its place.
     @ObservationIgnored private var isClosed = false
 
+    @ObservationIgnored private let recovery: FileRecovery?
+    @ObservationIgnored private var recoveryTask: Task<Void, Never>?
+    @ObservationIgnored private var hasRecoveryCopy = false
+    /// Time of the first edit that is missing from the recovery copy.
+    @ObservationIgnored private var unkeptSince: ContinuousClock.Instant?
+    /// Set while the text comes from a recovery copy and the version it was edited from hasn't been read
+    /// from disk. `savedText` is empty then.
+    @ObservationIgnored private var recovered: Recovered?
+
+    private struct Recovered {
+        /// Of the version the edits were made to.
+        var originalDigest: String?
+    }
+
+    /// A copy is written once typing pauses, but no later than `longestRecoveryDelay` after the first edit.
+    static let recoveryPause = Duration.seconds(1)
+    static let longestRecoveryDelay = Duration.seconds(5)
+
     /// What is on the other machine, for a file there. `fingerprint` is then unused.
     @ObservationIgnored private var remoteFingerprint: RemoteFiles.Fingerprint?
     /// What Quick Look shows of a file on another machine.
@@ -284,9 +339,10 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     @ObservationIgnored fileprivate var isPreviewSample = false
 #endif
 
-    init(url: URL, fileURL: URL? = nil, onDirtyChange: @escaping (Bool) -> Void) {
+    init(url: URL, fileURL: URL? = nil, recovery: FileRecovery? = nil, onDirtyChange: @escaping (Bool) -> Void) {
         self.url = url
         self.fileURL = fileURL ?? url
+        self.recovery = recovery
         self.onDirtyChange = onDirtyChange
         grammar = SourceLanguage.grammar(forFileName: url.lastPathComponent)
         super.init()
@@ -336,6 +392,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
 
     fileprivate func close() {
         isClosed = true
+        dropRecoveryCopy()
         highlightRuns = nil
         check.cancel()
         watcher?.stop()
@@ -380,10 +437,11 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
                     confirm(text, format: format)
                     return
                 }
-                if text == savedText {
+                if isOriginal(text) {
                     // Only the line endings, BOM or encoding changed. Taking them is what keeps the
                     // next save from quietly turning an agent's CRLF-to-LF rewrite back.
                     self.format = format
+                    adoptOriginal(text)
                     conflict = nil
                     pendingDiskText = nil
                     differsFromUnknownDisk = false
@@ -411,8 +469,24 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         }
     }
 
+    /// Whether `text` is the version the unsaved edits were made to.
+    private func isOriginal(_ text: String) -> Bool {
+        guard let recovered else { return text == savedText }
+        return recovered.originalDigest == FileRecovery.digest(of: text)
+    }
+
+    /// Takes `text` as the saved version, which the recovered edits can then be compared with.
+    private func adoptOriginal(_ text: String) {
+        guard recovered != nil else { return }
+        recovered = nil
+        savedText = text
+        differsFromUnknownDisk = false
+    }
+
     /// Takes the disk version, throwing away unsaved edits.
     func discardChanges() {
+        // There is nothing to show in their place until the file is read.
+        let isUnseen = recovered != nil && pendingDiskText == nil && conflict != .deleted
         if let pending = pendingDiskText {
             replaceFromDisk(pending.text, format: pending.format)
         } else if conflict == .deleted {
@@ -427,6 +501,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
                 remoteFingerprint = nil
             }
             replaceFromDisk(savedText, format: format)
+            if isUnseen { state = .loading }
         }
         // A failed save was about edits that are gone now.
         saveError = nil
@@ -444,11 +519,13 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     func keepChanges() {
         if let pending = pendingDiskText {
             savedText = pending.text
+            differsFromUnknownDisk = false
         } else if conflict != nil {
             differsFromUnknownDisk = true
         }
         conflict = nil
         pendingDiskText = nil
+        recovered = nil
         updateDirty()
     }
 
@@ -456,6 +533,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         pendingDiskText = nil
         conflict = nil
         differsFromUnknownDisk = false
+        recovered = nil
         self.format = format
         savedText = text
         indentation = IndentationStyle.detect(in: text)
@@ -507,19 +585,21 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             if !overwritesReadOnly, Darwin.access(target.path, F_OK) == 0, Darwin.access(target.path, W_OK) != 0 {
                 throw ReadOnlyFileError(fileName: name)
             }
-            let permissions = try? FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions]
-            // Held open, so the replaced file's tags and access list can still be read afterwards.
-            let replaced = Darwin.open(target.path, O_RDONLY | O_CLOEXEC)
-            defer { if replaced >= 0 { Darwin.close(replaced) } }
-            try data.write(to: target, options: .atomic)
-            if replaced >= 0 { Self.copyMetadata(from: replaced, to: target, dropsEncoding: written.encoding != format.encoding) }
-            if let permissions {
-                try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: target.path)
+            var replacedFile = stat()
+            let hasOtherLinks = stat(target.path, &replacedFile) == 0 && replacedFile.st_nlink > 1
+            // A file with other links is written in place, and a power loss halfway would destroy both
+            // versions. If no copy can be made first, it is replaced, which only costs it its links.
+            if hasOtherLinks, recovery?.keepNow(recoveryCopy(of: text), original: recoveryOriginal) != false {
+                hasRecoveryCopy = recovery != nil
+                try Self.writeOver(target, with: data, permissions: replacedFile.st_mode & 0o7777, dropsEncoding: written.encoding != format.encoding)
+            } else {
+                try Self.replace(target, with: data, dropsEncoding: written.encoding != format.encoding)
             }
             format = written
             savedText = text
             // Recording what we just wrote is what keeps our own watcher from calling it a conflict.
             fingerprint = FileFingerprint(fileURL)
+            recovered = nil
             // A reload that read the file before this write would put the old text back.
             generation += 1
             conflict = nil
@@ -537,6 +617,53 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             saveFailedOnReadOnly = isReadOnly
             throw error
         }
+    }
+
+    private static func replace(_ target: URL, with data: Data, dropsEncoding: Bool) throws {
+        let permissions = try? FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions]
+        // Held open, so the replaced file's tags and access list can still be read afterwards.
+        let replaced = Darwin.open(target.path, O_RDONLY | O_CLOEXEC)
+        defer { if replaced >= 0 { Darwin.close(replaced) } }
+        try data.write(to: target, options: .atomic)
+        if replaced >= 0 { copyMetadata(from: replaced, to: target, dropsEncoding: dropsEncoding) }
+        if let permissions {
+            try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: target.path)
+        }
+    }
+
+    /// For a file with other hard links. Replacing it would leave those with the old text.
+    private static func writeOver(_ target: URL, with data: Data, permissions: mode_t, dropsEncoding: Bool) throws {
+        func failure() -> any Error { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        // Checked up front, because a full disk would only show once the old text is partly overwritten.
+        if let free = try? target.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity, free < data.count {
+            throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSFilePathErrorKey: target.path])
+        }
+        var descriptor = Darwin.open(target.path, O_RDWR | O_CLOEXEC)
+        // Read-only, and the user agreed to overwrite it.
+        if descriptor < 0, errno == EACCES {
+            guard chmod(target.path, permissions | S_IRUSR | S_IWUSR) == 0 else { throw failure() }
+            descriptor = Darwin.open(target.path, O_RDWR | O_CLOEXEC)
+            let error = failure()
+            chmod(target.path, permissions)
+            if descriptor < 0 { throw error }
+        }
+        guard descriptor >= 0 else { throw failure() }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        func write(_ data: Data) throws {
+            try file.seek(toOffset: 0)
+            try file.write(contentsOf: data)
+            try file.truncate(atOffset: UInt64(data.count))
+            try file.synchronize()
+        }
+        let old = try file.readToEnd() ?? Data()
+        do {
+            try write(data)
+        } catch {
+            try? write(old)
+            throw error
+        }
+        if dropsEncoding { fremovexattr(descriptor, "com.apple.TextEncoding", 0) }
     }
 
     /// Finder tags, other extended attributes and the access list stay with the path, not with the
@@ -578,10 +705,11 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             if !current.exists {
                 pendingDiskText = nil
                 conflict = .deleted
-            } else if let disk, disk.text == savedText || disk.text == textStorage.string {
+            } else if let disk, isOriginal(disk.text) || disk.text == textStorage.string {
                 // Touched, or rewritten with the same contents or the same edit: nothing would be lost,
                 // as long as the save keeps whatever line endings or encoding the rewrite chose.
                 format = disk.format
+                adoptOriginal(disk.text)
                 pendingDiskText = nil
                 conflict = nil
             } else {
@@ -679,8 +807,10 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
             remoteFingerprint = fingerprint
             let disk = TextSniffer.decodeWithFormat(data)
             // By bytes: equal strings can still differ in how an accent is written.
-            if let disk, ([savedText] + unconfirmedTexts).contains(where: { $0.utf8.elementsEqual(disk.text.utf8) }) {
+            let known = (recovered == nil ? [savedText] : []) + unconfirmedTexts
+            if let disk, known.contains(where: { $0.utf8.elementsEqual(disk.text.utf8) }) || (recovered != nil && isOriginal(disk.text)) {
                 // Rewritten with the same contents, or an earlier save that did arrive.
+                adoptOriginal(disk.text)
                 savedText = disk.text
                 format = disk.format
                 return
@@ -701,6 +831,7 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     private func confirm(_ text: String, format: TextFileFormat) {
         self.format = format
         savedText = text
+        recovered = nil
         generation += 1
         conflict = nil
         pendingDiskText = nil
@@ -846,6 +977,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         // Runs on every keystroke. Most edits change the length, which settles it without comparing
         // the whole bridged string; utf16.count of the native saved text is cached after the first call.
         let dirty = pendingSaves > 0 || hasEdits
+        if !dirty, isRestored { isRestored = false }
+        updateRecoveryCopy(isDirty: dirty)
         guard dirty != isDirty else { return }
         isDirty = dirty
         if !isClosed { onDirtyChange(dirty) }
@@ -855,6 +988,58 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
         state == .text || state == .loading
             ? differsFromUnknownDisk || textStorage.length != savedText.utf16.count || textStorage.string != savedText
             : false
+    }
+
+    // MARK: Recovery
+
+    /// Takes the text of an earlier run as unsaved edits. The file itself hasn't been read yet.
+    fileprivate func restore(_ copy: FileRecovery.Copy) {
+        state = .text
+        format = copy.format
+        recovered = Recovered(originalDigest: copy.originalDigest)
+        // The file may have changed, so saving has to check it first.
+        differsFromUnknownDisk = true
+        hasRecoveryCopy = true
+        isRestored = true
+        indentation = IndentationStyle.detect(in: copy.text)
+        textStorage.setAttributedString(NSAttributedString(string: copy.text, attributes: metrics.textAttributes))
+        updateDirty()
+    }
+
+    /// Runs with every edit.
+    private func updateRecoveryCopy(isDirty: Bool) {
+        guard recovery != nil, !isClosed else { return }
+        guard isDirty else { return dropRecoveryCopy() }
+        let now = ContinuousClock.now
+        let first = unkeptSince ?? now
+        unkeptSince = first
+        let deadline = min(now + Self.recoveryPause, first + Self.longestRecoveryDelay)
+        recoveryTask?.cancel()
+        recoveryTask = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, let self, self.isDirty else { return }
+            unkeptSince = nil
+            hasRecoveryCopy = true
+            recovery?.keep(recoveryCopy(of: text), original: recoveryOriginal)
+        }
+    }
+
+    fileprivate func dropRecoveryCopy() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        unkeptSince = nil
+        guard hasRecoveryCopy else { return }
+        hasRecoveryCopy = false
+        recovery?.remove(fileURL)
+    }
+
+    private func recoveryCopy(of text: String) -> FileRecovery.Copy {
+        FileRecovery.Copy(url: url, fileURL: fileURL, text: text, originalDigest: recovered?.originalDigest, format: format)
+    }
+
+    /// The version the edits were made to. Nil when only its digest is known, or nothing at all.
+    private var recoveryOriginal: String? {
+        differsFromUnknownDisk ? nil : savedText
     }
 
     // MARK: Disk

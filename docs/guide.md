@@ -136,6 +136,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   to the left or right side of a pane to split it there, or to its middle to move the tab in.
 - Side-by-side diffs and an editor with syntax highlighting. View > Wrap Lines breaks long lines
   in both.
+- Edits you haven't saved come back after a crash. Until you save or discard them, a copy is kept
+  in `~/Library/Application Support/Archipel/unsaved-files`, which only your account can read.
 - Leave comments on diff lines and send them to an agent in one go, from the diff or the
   Changes tab.
 - Stage, discard, commit, push and pull from the Changes panel, for one file or several selected

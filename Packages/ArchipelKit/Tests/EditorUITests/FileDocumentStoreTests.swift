@@ -831,4 +831,51 @@ final class FileDocumentStoreTests {
         #expect(getxattr(url.path, "dev.archipel.test", &value, value.count, 0, 0) == 3)
         #expect(value.prefix(3) == ArraySlice("tag".utf8))
     }
+
+    /// Replacing the file would leave the other name with the old text.
+    @Test(arguments: [0o644, 0o444])
+    func aSaveIsSeenUnderEveryHardLink(permissions: Int) async throws {
+        let url = try file("one.txt", Data("one, and quite a bit longer than what comes\n".utf8))
+        let other = folder.appending(path: "other.txt")
+        try FileManager.default.linkItem(at: url, to: other)
+        #expect(setxattr(url.path, "dev.archipel.test", "tag", 3, 0, 0) == 0)
+        try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+        let buffer = await open(url)
+        for text in ["short\n", "a text that is a good deal longer than the one before it, and the one before that\n"] {
+            buffer.textStorage.replaceCharacters(in: NSRange(location: 0, length: buffer.textStorage.length), with: text)
+            try buffer.save(overwritingReadOnly: true)
+            #expect(!buffer.isDirty)
+            #expect(try String(contentsOf: other, encoding: .utf8) == text)
+        }
+        let attributes = try FileManager.default.attributesOfItem(atPath: other.path)
+        #expect(attributes[.referenceCount] as? Int == 2)
+        #expect(attributes[.posixPermissions] as? Int == permissions)
+        #expect(getxattr(other.path, "dev.archipel.test", nil, 0, 0, 0) == 3)
+        await buffer.reload()
+        #expect(buffer.conflict == nil && !buffer.isDirty)
+    }
+
+    @Test func aFileWithHardLinksIsReplacedWhenNoCopyCanBeKept() async throws {
+        let url = try file("one.txt", Data("one\n".utf8))
+        let other = folder.appending(path: "other.txt")
+        try FileManager.default.linkItem(at: url, to: other)
+        // A file where the folder for the copies should be.
+        let store = FileDocumentStore(recovery: FileRecovery(folder: try file("copies", Data())))
+        let buffer = store.buffer(for: url)
+        await buffer.reload()
+        type("Y", at: 0, in: buffer)
+        try buffer.save()
+        #expect(!buffer.isDirty)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "Yone\n")
+        #expect(try String(contentsOf: other, encoding: .utf8) == "one\n")
+    }
+
+    @Test func aReadOnlyFileWithHardLinksIsNotWrittenUnasked() async throws {
+        let url = try file("one.txt", Data("one\n".utf8), permissions: 0o444)
+        try FileManager.default.linkItem(at: url, to: folder.appending(path: "other.txt"))
+        let buffer = await open(url)
+        type("Y", at: 0, in: buffer)
+        #expect(throws: ReadOnlyFileError(fileName: "one.txt")) { try buffer.save() }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "one\n")
+    }
 }

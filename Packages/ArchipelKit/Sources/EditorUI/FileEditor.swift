@@ -56,6 +56,13 @@ private struct FileEditorContent: View {
                     }
                     .motionTransition(.disclosure, reduced: .fadeIn)
                 }
+                if buffer.isRestored, buffer.conflict == nil {
+                    VStack(spacing: 0) {
+                        RestoredBar(buffer: buffer)
+                        Divider()
+                    }
+                    .motionTransition(.disclosure, reduced: .fadeIn)
+                }
                 if let error = buffer.saveError {
                     VStack(spacing: 0) {
                         SaveErrorBar(
@@ -84,6 +91,7 @@ private struct FileEditorContent: View {
         // view a taller or shorter viewport each frame and no rewrapping. Keyed on the bars being
         // there, not on their text, so a second save error replaces the first in place.
         .animation(reduceMotion ? nil : Motion.disclosure, value: buffer.conflict != nil)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: buffer.isRestored)
         .animation(reduceMotion ? nil : Motion.disclosure, value: buffer.saveError != nil)
         .animation(reduceMotion ? nil : Motion.disclosure, value: showsSaving)
         // A save to another machine is over within a round trip as a rule. Only one that takes longer
@@ -236,6 +244,25 @@ private struct ConflictBar: View {
     }
 }
 
+/// Shown above restored text, which would otherwise look like something the user just typed.
+private struct RestoredBar: View {
+    let buffer: TextBuffer
+
+    var body: some View {
+        InlineBar(systemImage: "clock.arrow.circlepath", tint: .accentColor) {
+            Text("Archipel restored edits you hadn't saved.")
+        } actions: {
+            Button("Discard My Edits") { buffer.discardChanges() }
+                .buttonStyle(.glass)
+                .help("Discard your edits and load the version on disk")
+            Button("Dismiss", systemImage: "xmark") { buffer.isRestored = false }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Dismiss")
+        }
+    }
+}
+
 private struct SavingBar: View {
     var body: some View {
         HStack(spacing: 8) {
@@ -355,6 +382,12 @@ private func previewEditor(_ buffer: TextBuffer) -> some View {
 
 #Preview("Deleted on Disk") {
     previewEditor(.previewSample(url: sampleURL, text: PreviewSamples.swiftSource, edit: "// TODO: pause animation\n", conflict: .deleted))
+}
+
+#Preview("Restored") {
+    let buffer = TextBuffer.previewSample(url: sampleURL, text: PreviewSamples.swiftSource, edit: "// TODO: pause animation\n")
+    buffer.isRestored = true
+    return previewEditor(buffer)
 }
 
 #Preview("Save Failed") {
