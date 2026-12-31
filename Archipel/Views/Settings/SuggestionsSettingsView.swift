@@ -132,7 +132,7 @@ struct SuggestionsSettingsView: View {
     /// Nil for a kind an agent model never writes.
     private func whatIsSent(for kind: AppSettings.SuggestionKind) -> String? {
         switch kind {
-        case .branchNames: String(localized: "Sends the diff, file names, commit subjects and session titles as soon as that sheet opens.")
+        case .branchNames: String(localized: "Sends the diff, file names, commit subjects and session titles when you press Suggest a Name.")
         case .commitMessages: String(localized: "Sends the diff, file names, branch and recent commit subjects.")
         case .sessionTitles: String(localized: "Sends that prompt.")
         case .notificationText: nil

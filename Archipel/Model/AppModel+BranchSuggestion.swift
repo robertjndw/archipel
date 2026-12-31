@@ -4,6 +4,10 @@ import GitKit
 import SuggestionKit
 
 extension AppModel {
+    /// Whether to suggest a name before the user asks for one. Only with Apple Intelligence, where the
+    /// changes it reads stay on this Mac.
+    var suggestsBranchNamesUnasked: Bool { settings.suggestionsProvider == .appleIntelligence }
+
     /// A branch name for the work in a worktree, from what its agents were asked, the files and
     /// diff it has changed and, for work already committed, the commits made on the branch. The
     /// name has no prefix: `newBranchName(fromTyped:)` adds the setting's. Nil without anything to
