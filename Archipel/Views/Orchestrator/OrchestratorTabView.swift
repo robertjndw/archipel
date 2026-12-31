@@ -76,6 +76,7 @@ private struct RunTabContent: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.contentWidthHold) private var widthHold
     @State private var isCompact = false
     @State private var hasMeasuredWidth = false
     /// The outline's width while its divider is dragged; the view state keeps it once let go.
@@ -156,6 +157,7 @@ private struct RunTabContent: View {
                     }(),
                     select: select
                 )
+                .environment(\.contentWidthHold, widthHold.inset(by: showsOutline ? listWidth + Self.dividerWidth : 0))
                 // The detail takes its final width at once and only the outline moves, over the room
                 // that leaves. Animated along, a long chat would rewrap on every frame, often while a
                 // sidebar is resizing the pane as well.

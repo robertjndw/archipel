@@ -19,6 +19,9 @@ struct MarkdownPreview: View {
     @State private var model: MarkdownPreviewModel?
     @Environment(\.contentZoom) private var zoom
 
+    /// The page's article and its padding on both sides, as `MarkdownStyle` sets them.
+    static let columnWidth: CGFloat = 860 + 2 * 32
+
     var body: some View {
         Group {
             if let model {

@@ -38,6 +38,12 @@ final class WindowModel {
         didSet { if inspectorTab != oldValue { layoutChanged(inspectorTab.rawValue, LayoutDefaults.inspectorTab) } }
     }
 
+    /// For the initial state of the window's root view. Not observed: that view is created in its
+    /// parent's body, which would then update the whole window with every toggle.
+    var unobservedColumns: (isSidebarCollapsed: Bool, showsInspector: Bool) {
+        (_isSidebarCollapsed, _showsInspector)
+    }
+
     var layout: WindowLayout {
         WindowLayout(isSidebarCollapsed: isSidebarCollapsed, showsInspector: showsInspector, inspectorTab: inspectorTab.rawValue)
     }

@@ -45,11 +45,12 @@ struct PaneSlotsTests {
         #expect(!ids.contains(after[1]))
     }
 
-    @Test func slotsAreNotReusedForADifferentNumberOfPanes() {
+    @Test func theFirstSlotsAreReusedForADifferentNumberOfPanes() {
         var slots = PaneSlots()
         let one = slots.slots(for: worktree(panes: 1)).map(\.id)
         let two = slots.slots(for: worktree(panes: 2)).map(\.id)
-        #expect(Set(one + two).count == 3)
-        #expect(Set(slots.slots(for: worktree(panes: 1)).map(\.id)).isDisjoint(with: two))
+        #expect(two.first == one.first)
+        #expect(Set(two).count == 2)
+        #expect(slots.slots(for: worktree(panes: 1)).map(\.id) == one)
     }
 }

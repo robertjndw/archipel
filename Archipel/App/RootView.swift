@@ -36,8 +36,9 @@ struct RootView: View {
 
     init(window: WindowModel) {
         _window = Bindable(window)
-        _columnVisibility = State(initialValue: window.isSidebarCollapsed ? .detailOnly : .all)
-        _isInspectorPresented = State(initialValue: window.showsInspector)
+        let columns = window.unobservedColumns
+        _columnVisibility = State(initialValue: columns.isSidebarCollapsed ? .detailOnly : .all)
+        _isInspectorPresented = State(initialValue: columns.showsInspector)
     }
 
     var body: some View {
@@ -163,9 +164,7 @@ struct RootView: View {
         // after it in the group waiting. The sidebar's own appearing and disappearing cannot say
         // this: a collapsed column stays in the view tree. Tips show in the active window only, so
         // only that one speaks for the sidebar.
-        .onChange(of: window.isActive ? !window.isSidebarCollapsed : nil, initial: true) { _, showsSidebar in
-            if let showsSidebar { SidebarTips.sidebarVisibilityChanged(showsSidebar) }
-        }
+        .background { SidebarTipVisibility(window: window) }
         .alert("Archipel ran into a problem", item: problem) { _ in
             Button("OK") {}
         } message: { problem in
@@ -202,7 +201,7 @@ struct RootView: View {
                 }
                 // Every way to toggle the inspector writes the flag: the tab row's button, the
                 // menu bar and the palette.
-                .onChange(of: window.showsInspector) { applyInspectorVisibility() }
+                .background { ColumnFlagFollower { window.showsInspector } onChange: { applyInspectorVisibility() } }
                 .onChange(of: isInspectorPresented) {
                     if !inspectorSplit.isAttached { window.showsInspector = isInspectorPresented }
                 }
@@ -259,12 +258,10 @@ struct RootView: View {
         .splitColumn(sidebarSplit) { isCollapsed in
             if window.isSidebarCollapsed != isCollapsed { window.isSidebarCollapsed = isCollapsed }
         }
-        .overlay {
-            SidebarToggle(split: sidebarSplit, isCollapsed: window.isSidebarCollapsed, action: toggleSidebar)
-        }
+        .overlay { WindowSidebarToggle(window: window, split: sidebarSplit) }
         // Every way to toggle the sidebar ends up here: the buttons, the palette and the menu bar
         // all write the flag.
-        .onChange(of: window.isSidebarCollapsed) { applySidebarVisibility() }
+        .background { ColumnFlagFollower { window.isSidebarCollapsed } onChange: { applySidebarVisibility() } }
         // Without the item there is no one to say when AppKit moved the sidebar by itself.
         .onChange(of: columnVisibility) {
             if !sidebarSplit.isAttached { window.isSidebarCollapsed = columnVisibility == .detailOnly }
@@ -422,10 +419,6 @@ struct RootView: View {
         return [project, worktree.branch].compactMap(\.self).joined(separator: " - ")
     }
 
-    private func toggleSidebar() {
-        window.isSidebarCollapsed.toggle()
-    }
-
     private var closingFileName: String {
         if case .file(let url)? = window.tabAwaitingCloseDecision?.content { return url.lastPathComponent }
         return String(localized: "this file")
@@ -469,6 +462,40 @@ struct RootView: View {
             get: { window.projectSettingsID.flatMap { model.workspace.project(id: $0) } },
             set: { window.projectSettingsID = $0?.id }
         )
+    }
+}
+
+/// A view of its own, because the flag starts the column's slide. Read in the window's body, it would
+/// evaluate the whole window for the first frame.
+private struct ColumnFlagFollower: View {
+    let flag: () -> Bool
+    let onChange: () -> Void
+
+    var body: some View {
+        Color.clear
+            .onChange(of: flag()) { onChange() }
+    }
+}
+
+/// Separate for the same reason as `ColumnFlagFollower`.
+private struct WindowSidebarToggle: View {
+    let window: WindowModel
+    let split: SplitColumn
+
+    var body: some View {
+        SidebarToggle(split: split, isCollapsed: window.isSidebarCollapsed) { window.isSidebarCollapsed.toggle() }
+    }
+}
+
+/// Separate for the same reason as `ColumnFlagFollower`.
+private struct SidebarTipVisibility: View {
+    let window: WindowModel
+
+    var body: some View {
+        Color.clear
+            .onChange(of: window.isActive ? !window.isSidebarCollapsed : nil, initial: true) { _, showsSidebar in
+                if let showsSidebar { SidebarTips.sidebarVisibilityChanged(showsSidebar) }
+            }
     }
 }
 
