@@ -17,7 +17,6 @@ final class AgentSession {
     private let root: URL
     private let socket: URL
     private let hooks: HookServer
-    private let hasReported = Gate()
     private var api: ModelAPI?
     private var port: UInt16 = 0
     private var following: Task<Void, Never>?
@@ -45,16 +44,7 @@ final class AgentSession {
         }
         hooks = HookServer(socketURL: socket)
         try hooks.start()
-        // OpenCode loads the app's plugin a moment after it has sent the prompt, and hears nothing of what
-        // was asked before.
-        let api = ModelAPI(contract.format, call: call ?? contract.command(Self.command)) { [hasReported] in
-            // An agent without hooks never reports anything.
-            Task {
-                try? await Task.sleep(for: .seconds(5))
-                hasReported.open()
-            }
-            await hasReported.pass()
-        }
+        let api = ModelAPI(contract.format, call: call ?? contract.command(Self.command))
         self.api = api
         port = try await api.start()
         if contract.agent.adapter.capabilities.sessionID == .presetByApp { agentSessionID = contract.agent.adapter.makePresetSessionID() }
@@ -175,9 +165,7 @@ final class AgentSession {
         let facts = HookIntake.SessionFacts(agent: contract.agent, interface: .terminal, isPlainShell: false, agentSessionID: agentSessionID, launchedAt: .now)
         for effect in intake.receive(message, session: facts) {
             switch effect {
-            case .event(let event):
-                apply(event)
-                hasReported.open()
+            case .event(let event): apply(event)
             case .saveAgentSessionID(let id): agentSessionID = id
             default: break
             }

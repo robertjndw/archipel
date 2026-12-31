@@ -5,7 +5,7 @@ import Testing
 @testable import RemoteClaudeKit
 
 /// Takes the place of the model's API: the first answer makes a call, and the one after its result
-/// ends the turn.
+/// ends the turn. It answers at once, so OpenCode asks before the app's plugin has loaded.
 final class ModelAPI: Sendable {
     static let lastWords = "All done."
 
@@ -31,8 +31,7 @@ final class ModelAPI: Sendable {
     private let requests: Requests
     private let server: LoopbackServer
 
-    /// `mayCall` is asked before the call goes out, and holds it back until it returns.
-    init(_ format: Format, call: Call, mayCall: @escaping @Sendable () async -> Void) {
+    init(_ format: Format, call: Call) {
         let requests = Requests()
         self.requests = requests
         server = LoopbackServer(limits: .init(body: 32 << 20)) { _, _ in .known } handler: { head, body, _ in
@@ -42,11 +41,7 @@ final class ModelAPI: Sendable {
             guard head.method == "POST", path == format.path else { return HTTPReply(status: 404) }
             // Without tools it wants something like a title.
             let isTurn = request["tools"]?.arrayValue?.isEmpty == false
-            var pieces = format.text(Self.lastWords)
-            if isTurn, !format.hasResult(request) {
-                await mayCall()
-                pieces = format.call(call.tool, call.input)
-            }
+            let pieces = isTurn && !format.hasResult(request) ? format.call(call.tool, call.input) : format.text(Self.lastWords)
             var text = ""
             for piece in pieces {
                 if let event = piece.event { text += "event: \(event)\n" }
