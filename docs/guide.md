@@ -89,8 +89,11 @@ All features and shortcuts. Installation is covered in the [README](../README.md
   a running session.
 - Type `@` to mention a file. <kbd>⌘</kbd><kbd>F</kbd> searches the conversation, and
   prompts you send while the agent is busy wait in a queue.
-- What you typed and didn't send is still there after you quit Archipel. It is kept in
+- What you typed and didn't send is still there after you quit Archipel, and so is a first
+  message, such as an issue's text, that was still waiting for the chat to start. It is kept in
   `~/Library/Application Support/Archipel/unsent-prompts.json`, which only your account can read.
+  Images you pasted are in `pasted-images` next to it. They stay as long as an unsent message
+  uses them, and otherwise for about three days.
 - Questions and permission requests are answered right in the chat. Finished steps
   fold away, subagents and background work stay visible, and file paths in replies
   are links.

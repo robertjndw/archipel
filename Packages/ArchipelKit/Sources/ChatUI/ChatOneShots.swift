@@ -316,7 +316,7 @@ extension ChatOneShots {
             guard chat.transcript.lastStopReason == .endTurn else {
                 throw ChatOneShotError.failed(String(localized: "\(chat.agentName) stopped before it answered."))
             }
-            let text = (chat.lastAgentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = (chat.transcript.lastAgentTextOfTurn ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw ChatOneShotError.emptyReply }
             return text
         }

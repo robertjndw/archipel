@@ -17,13 +17,16 @@ extension ChatSession {
     /// It may have been added before the agent said what it takes, or have changed since.
     @discardableResult
     public func send() -> Bool {
+        // Not while a turn runs: its end decides what happens to the queue, and this prompt has to be in it.
+        if canAcceptPrompt { drainEvents() }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments
         if canSend || canQueue, let problem = undeliverable(among: files) {
             notice = problem.message
             return false
         }
-        if canQueue {
+        let isBehindOthers = canSend && !queuedPrompts.isEmpty
+        if canQueue || isBehindOthers {
             let prompt = QueuedPrompt(text: text, attachments: files)
             queuedPrompts.append(prompt)
             keep(prompt)
@@ -32,6 +35,9 @@ extension ChatSession {
         }
         draft = ""
         attachments = []
+        if isBehindOthers { sendNextQueuedPrompt() }
+        // Without a journal the prompt still counts as unsent.
+        if journal != nil { emit(.unsentTextTaken) }
         return true
     }
 
@@ -54,8 +60,9 @@ extension ChatSession {
     /// Sends the oldest queued prompt, once nothing runs. False when there was none to send.
     @discardableResult
     func sendNextQueuedPrompt() -> Bool {
+        if canAcceptPrompt { drainEvents() }
         guard canAcceptPrompt, let prompt = queuedPrompts.first, submit(prompt) else { return false }
-        queuedPrompts.removeFirst()
+        queuedPrompts.removeAll { $0.id == prompt.id }
         return true
     }
 
@@ -65,9 +72,11 @@ extension ChatSession {
         guard !queuedPrompts.isEmpty else { return }
         let texts = queuedPrompts.map(\.text) + [draft]
         draft = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
+        // Not through `addAttachments`, which reads files to check them. These were checked when they
+        // were added, and `send()` checks again.
         let files = queuedPrompts.flatMap(\.attachments) + attachments
         attachments = []
-        addAttachments(files)
+        for file in files where !attachments.contains(file) { attachments.append(file) }
         queuedPrompts.forEach(forget)
         queuedPrompts = []
     }
@@ -96,17 +105,36 @@ extension ChatSession {
     /// What the next run of the app should put into the composer, should it end now. In the order of
     /// `takeUnsentPrompt`, but changes nothing, since a quit can still be cancelled.
     ///
-    /// What is in a journal is left out: the next run goes on with that.
+    /// Includes a prompt whose files are still being read. What is in a journal is left out: the next run
+    /// goes on with that.
     var unsentPrompt: UnsentPrompt? {
         var prompt = UnsentPrompt(text: "")
         if case let .prompt(_, source?) = pendingRetry, refusalJournal?.isInPlace != true {
             prompt.append(UnsentPrompt(text: source.text, attachments: source.attachments))
         }
         if journal?.isInPlace != true {
+            if let source = promptInPreparation { prompt.append(UnsentPrompt(text: source.text, attachments: source.attachments)) }
             for queued in queuedPrompts { prompt.append(UnsentPrompt(text: queued.text, attachments: queued.attachments)) }
         }
         prompt.append(UnsentPrompt(text: draft, attachments: attachments))
         return prompt.isEmpty ? nil : prompt
+    }
+
+    /// The running turn's prompt while its files are being read. The agent doesn't have it yet, so quitting
+    /// must not lose it. Prompts from the app itself are left out, they don't belong in the composer.
+    var promptInPreparation: QueuedPrompt? {
+        guard isTurnRunning, let runningPrompt, runningPrompt.blocks == nil, let source = runningPrompt.source, source.displayedAs == nil else { return nil }
+        return source
+    }
+
+    /// The files attached to unsent prompts and the running one. Nil while an earlier run's queue is still
+    /// being read.
+    public var filesOfUnsentPrompts: Set<URL>? {
+        guard past == nil, !(phase.isStarting && configuration?.continuation != nil) else { return nil }
+        var files = Set(queuedPrompts.flatMap(\.attachments) + attachments)
+        if case let .prompt(_, source?) = pendingRetry { files.formUnion(source.attachments) }
+        files.formUnion(runningPrompt?.source?.attachments ?? [])
+        return files
     }
 
     /// A prompt as the transcript shows it. It names the files; it never needs their data.
@@ -166,11 +194,18 @@ extension ChatSession {
     }
 
     /// Sends a prompt that was refused for want of a sign-in once more. `isShown` is whether the
-    /// transcript still has it.
+    /// transcript still has it. `isKept` is for a prompt whose refusal is not in this agent's journal. If the
+    /// agent has just ended, the prompt goes back to the composer.
     @discardableResult
-    func resubmit(_ blocks: [ContentBlock], from source: QueuedPrompt?, isShown: Bool = true) -> Bool {
+    func resubmit(_ blocks: [ContentBlock], from source: QueuedPrompt?, isShown: Bool = true, isKept: Bool = false) -> Bool {
         let bubble = isShown ? nil : source.map(bubble(for:)) ?? Self.bubble(for: blocks)
-        return submit(showing: bubble, source: source, isKept: false) { blocks }
+        if submit(showing: bubble, source: source, isKept: isKept, prompt: { blocks }) { return true }
+        if let source, source.displayedAs == nil {
+            if isShown { transcript.removeLastPrompt() }
+            queuedPrompts.insert(source, at: 0)
+            returnQueueToDraft()
+        }
+        return false
     }
 
     /// Whether a conversation loaded again still has the refused prompt that `former` ended with. Not
@@ -192,8 +227,9 @@ extension ChatSession {
     /// turn already counts as running, so no second prompt can overtake it. `isKept` is for a prompt that
     /// nothing else would bring back in the next run.
     private func submit(showing bubble: [ContentBlock]?, source prompt: QueuedPrompt?, isKept: Bool, prompt makeBlocks: @escaping @Sendable () async -> [ContentBlock]) -> Bool {
+        // The prompt goes below everything said before it. This can also reveal that the agent has ended.
+        drainEvents()
         guard let client, let sessionID = agentSessionID, canAcceptPrompt else { return false }
-        drainHeldText()
         // Before anything is awaited: from here on the composer no longer has it.
         if isKept, let prompt { keep(prompt) }
         if let bubble { transcript.appendUserPrompt(bubble) }
@@ -216,8 +252,8 @@ extension ChatSession {
         let launchID = generation
         Task {
             let blocks = await makeBlocks()
-            // Stopped, or the agent lost, while the prompt was being put together.
-            guard isCurrent(launchID), self.client === client, isTurnRunning, turnCount == turn else { return }
+            // Stopped, taken back or the agent lost, while the prompt was being put together.
+            guard isCurrent(launchID), self.client === client, isTurnRunning, turnCount == turn, runningPrompt != nil else { return }
             if isCancelling {
                 // The stop is done with, and nothing about it has to reach the agent.
                 journal?.setNote(nil, for: Self.stopKey)
@@ -228,7 +264,9 @@ extension ChatSession {
                 reportInterruption()
                 return
             }
+            // The client gets it now, so it must not come back as unsent.
             runningPrompt?.blocks = blocks
+            emit(.unsentTextTaken)
             do {
                 try await client.prompt(sessionId: sessionID, blocks: blocks, note: journal == nil ? nil : Self.note(showing: bubble, of: prompt))
             } catch {
@@ -400,6 +438,64 @@ extension ChatSession {
             if budget < 0 { return .tooMuch }
         }
         return nil
+    }
+
+    /// Attachments are files, so the image is saved to one first.
+    func attachPastedImage(_ png: Data) {
+        guard let images = configuration?.pastedImages else { return }
+        guard let url = images.add(png) else {
+            notice = String(localized: "The pasted image couldn't be saved, so it wasn't attached.")
+            return
+        }
+        addAttachments([url])
+        if !attachments.contains(url) { images.remove(url) }
+    }
+
+    /// Puts back files that were attached in an earlier chat. Whether they still exist is checked later, off
+    /// the main thread, since that can hang for minutes on a disconnected network volume. `notice` then
+    /// names the missing ones.
+    func restoreAttachments(_ urls: [URL]) {
+        for url in urls where !attachments.contains(url) { attachments.append(url) }
+        let files = urls.filter { $0.isFileURL && !$0.isRemote }
+        guard !files.isEmpty else { return }
+        Task { [weak self] in
+            let lost = await Self.lostFiles(among: files)
+            guard !lost.isEmpty, let self else { return }
+            // Starting and retrying both clear the notice, so wait until the chat is ready. If it ends first,
+            // the chat that replaces it checks again.
+            phases: for await phase in Observations({ self.phase }) {
+                switch phase {
+                case .ready, .ended: break phases
+                case .starting, .failed: continue
+                }
+            }
+            let gone = attachments.filter(lost.contains)
+            guard !gone.isEmpty, phase.isReady else { return }
+            attachments.removeAll(where: gone.contains)
+            let names = gone.map(\.lastPathComponent)
+            notice = names.count == 1
+                ? String(localized: "\(names[0]) can't be found any more, so it was removed from your message.")
+                : String(localized: "\(names.formatted()) can't be found any more, so they were removed from your message.")
+        }
+    }
+
+    /// Not on the Swift concurrency pool, where a few hung checks would hold up everything else.
+    private nonisolated static let fileCheckQueue = DispatchQueue(label: "archipel.attachment-check", qos: .userInitiated, attributes: .concurrent)
+
+    private nonisolated static func lostFiles(among files: [URL]) async -> Set<URL> {
+        await withCheckedContinuation { continuation in
+            fileCheckQueue.async { continuation.resume(returning: Set(files.filter { isLost($0) })) }
+        }
+    }
+
+    /// Whether the file was deleted or moved. False when it can't be checked or its volume
+    /// isn't mounted, since it may come back.
+    nonisolated static func isLost(_ file: URL, volumes: URL = URL(filePath: "/Volumes", directoryHint: .isDirectory)) -> Bool {
+        var info = stat()
+        guard lstat(file.path(percentEncoded: false), &info) != 0, [ENOENT, ENOTDIR].contains(errno) else { return false }
+        let (path, root) = (file.standardizedFileURL.pathComponents, volumes.standardizedFileURL.pathComponents)
+        guard path.count > root.count, path.starts(with: root) else { return true }
+        return lstat(volumes.appending(path: path[root.count]).path(percentEncoded: false), &info) == 0
     }
 
     public func removeAttachment(_ url: URL) {

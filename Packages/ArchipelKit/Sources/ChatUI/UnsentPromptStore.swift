@@ -16,18 +16,6 @@ public final class UnsentPromptStore: Sendable {
         }
 
         var isEmpty: Bool { prompts.isEmpty && goals.isEmpty }
-
-        /// Without files that are gone, such as a pasted image the system has cleared away. One on
-        /// another machine can't be looked up from here and stays.
-        fileprivate var withoutLostFiles: Contents {
-            var contents = self
-            contents.prompts = prompts.compactMapValues { prompt in
-                var prompt = prompt
-                prompt.attachments.removeAll { !$0.isRemote && !FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
-                return prompt.isEmpty ? nil : prompt
-            }
-            return contents
-        }
     }
 
     /// Versioned so a later format can tell what it is reading. By string, since JSON has no other keys.
@@ -43,13 +31,17 @@ public final class UnsentPromptStore: Sendable {
 
     private static let version = 1
 
-    /// What the file held when the store was made.
+    /// What the file held when the store was made. Attachments may be missing: checking here or at a
+    /// quit could hang on a disconnected network volume. `ChatSession.restoreAttachments(_:)` does it later.
     public let loaded: Contents
     private let fileURL: URL?
     /// One write after the other, so that one still on its way can't replace what a quit wrote.
     private let queue = DispatchQueue(label: "archipel.unsent-prompts", qos: .utility)
     /// What the file holds now. Nil when that isn't known.
     private let saved: Mutex<Contents?>
+    /// What it will hold once pending writes are done. Separate from `saved`, whose lock is held while
+    /// writing.
+    private let latest: Mutex<Contents>
 
     /// Without a file nothing is read or written. A damaged file counts as empty and is replaced at the
     /// next change. One of another version, or one that can't be read, is left alone.
@@ -71,25 +63,32 @@ public final class UnsentPromptStore: Sendable {
             file = nil
         }
         self.fileURL = file
-        loaded = contents?.withoutLostFiles ?? Contents()
+        loaded = contents ?? Contents()
         saved = Mutex(contents)
+        latest = Mutex(loaded)
+    }
+
+    /// Whether the next run would find something for the session or run `id`.
+    public func holds(_ id: UUID) -> Bool {
+        latest.withLock { $0.prompts[id] != nil || $0.goals[id] != nil }
     }
 
     /// Writes `contents` in the background, if they are not what the file holds already.
     public func save(_ contents: Contents) {
+        latest.withLock { $0 = contents }
         queue.async { self.write(contents) }
     }
 
     /// Returns once they are written, for when the app is about to quit. False when they couldn't be.
     @discardableResult
     public func saveNow(_ contents: Contents) -> Bool {
-        queue.sync { write(contents) }
+        latest.withLock { $0 = contents }
+        return queue.sync { write(contents) }
     }
 
     @discardableResult
     private func write(_ contents: Contents) -> Bool {
         guard let fileURL else { return false }
-        let contents = contents.withoutLostFiles
         return saved.withLock { saved in
             guard contents != saved else { return true }
             // Not worth an alert. The next time tries again.

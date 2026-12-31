@@ -32,10 +32,11 @@ final class LiveSession {
     var promptCache: PromptCacheState?
 
     /// Counts the launches asked for. A launch waits for the login PATH, and a restart or Run in that
-    /// time asks for another one with a different command; only the latest may start.
+    /// time asks for another one with a different command; only the latest may start. Numbers are never
+    /// reused, or a launch from before the tab was closed could start after undoing the close.
     @ObservationIgnored var launchGeneration: Int?
-    /// The first message of a session started from an issue, until the agent has it. In memory only:
-    /// issue text can be long and private, and a relaunched app must not send it again.
+    /// The first message of a session started from an issue, until the agent has it. A relaunched app must
+    /// not send it by itself, so if the chat closes or the app quits first, it becomes a draft.
     @ObservationIgnored var initialPrompt: String?
     /// One title request per conversation, or another once a closed session is back; see
     /// `suggestTitle(for:fromPrompt:)`.

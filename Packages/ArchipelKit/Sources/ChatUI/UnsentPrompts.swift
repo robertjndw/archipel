@@ -38,6 +38,16 @@ public struct UnsentPrompts {
         add(prompt, to: id)
     }
 
+    /// Keeps a message the app should have sent for the user but couldn't. It comes back as a draft, so the
+    /// user decides whether to send it.
+    public mutating func add(_ text: String, to id: Session.ID) {
+        let prompt = UnsentPrompt(text: text)
+        if !prompt.isEmpty { add(prompt, to: id) }
+    }
+
+    /// The files attached to any of them.
+    public var files: Set<URL> { Set(prompts.values.flatMap(\.attachments)) }
+
     /// Everything there is, with what `chats` hold now, which they keep. For the next run of the app.
     public func all(with chats: [(id: Session.ID, chat: ChatSession)]) -> [Session.ID: UnsentPrompt] {
         var all = self
@@ -51,7 +61,7 @@ public struct UnsentPrompts {
     public mutating func give(to chat: ChatSession, of id: Session.ID) {
         guard let prompt = prompts.removeValue(forKey: id) else { return }
         if !prompt.text.isEmpty { chat.addToDraft(prompt.text) }
-        chat.addAttachments(prompt.attachments)
+        chat.restoreAttachments(prompt.attachments)
     }
 
     /// For a session that won't come back because another one has its conversation.

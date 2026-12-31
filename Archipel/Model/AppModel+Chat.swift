@@ -142,9 +142,20 @@ extension AppModel {
         canSave && unsentPromptStore.saveNow(unsentText)
     }
 
+    /// Call when text of `id`, a session or run, was sent. If the file still had it, a crash would bring
+    /// it back as unsent.
+    func unsentTextTaken(of id: UUID) {
+        if unsentPromptStore.holds(id) { saveUnsentText() }
+    }
+
     private var unsentText: UnsentPromptStore.Contents {
+        var prompts = unsentPrompts
+        // First messages whose chat hasn't started yet.
+        for (id, live) in liveSessions where workspace.session(id: id)?.effectiveInterface == .acp {
+            if let prompt = live.initialPrompt { prompts.add(prompt, to: id) }
+        }
         var contents = UnsentPromptStore.Contents(
-            prompts: unsentPrompts.all(with: sessions(with: \.chat).map { ($0.id, $0.part) }),
+            prompts: prompts.all(with: sessions(with: \.chat).map { ($0.id, $0.part) }),
             goals: orchestrator.unsentGoals
         )
         // A closed tab can't come back after a quit, but a damaged workspace that was set aside can.
@@ -155,6 +166,25 @@ extension AppModel {
             contents.goals = contents.goals.filter { runs.contains($0.key) }
         }
         return contents
+    }
+
+    /// Deletes old images pasted into chats, except those an unsent prompt still uses.
+    func removeOldPastedImages() {
+        guard canSave, chatAgents != nil else { return }
+        var needed = unsentPrompts.files
+        var known: Set<Session.ID> = []
+        for (id, chat) in sessions(with: \.chat) {
+            guard let files = chat.filesOfUnsentPrompts else { continue }
+            needed.formUnion(files)
+            known.insert(id)
+        }
+        for chat in orchestrator.entries.values.flatMap(\.runtime.chats.values) { needed.formUnion(chat.filesOfUnsentPrompts ?? []) }
+        let (images, journals) = (chatOpener.pastedImages, remoteChatsDirectory)
+        Task.detached(priority: .background) {
+            // A chat that isn't open yet can have queued prompts in its journal that use more of them.
+            guard RemoteChatAgent.chatsWithJournals(in: journals).isSubset(of: known) else { return }
+            images.removeOld(keeping: needed)
+        }
     }
 
     /// `launch` wrapped for `owner`'s boundary, unchanged when it has full access by now. Throws,
@@ -288,6 +318,9 @@ extension AppModel {
                 for: id
             )
 
+        case .unsentTextTaken:
+            unsentTextTaken(of: id)
+
         case .agentNotice:
             // The chat shows it; the sidebar and notifications are for the agent needing the user.
             break
@@ -314,7 +347,7 @@ extension AppModel {
     /// The chat cancels its turn first and its agent gets `chatStopLimit` to exit, so the wait
     /// stays short.
     func stopReplacedChat(_ chat: ChatSession, of id: Session.ID) {
-        stoppingChats[id] = Task { await chat.shutDown(exitWithin: Self.chatStopLimit) }
+        track(Task { await chat.shutDown(exitWithin: Self.chatStopLimit) }, of: id)
     }
 
     /// Shuts down the chat of a tab that was closed, which also asks the agent to close the
@@ -323,7 +356,12 @@ extension AppModel {
     /// restart does, rather than load the conversation while the old agent still closes it.
     /// Released without this, the agent's process would outlive the tab.
     func stopClosedChat(_ chat: ChatSession, of id: Session.ID) {
-        let stopping = Task { await chat.shutDown(exitWithin: Self.chatStopLimit, closingSession: true) }
+        track(Task { await chat.shutDown(exitWithin: Self.chatStopLimit, closingSession: true) }, of: id)
+    }
+
+    /// Kept until the agent is gone, even if the tab closes first: undoing the close and archiving the
+    /// worktree both have to wait for it.
+    private func track(_ stopping: Task<Void, Never>, of id: Session.ID) {
         stoppingChats[id] = stopping
         // Nothing may come to wait for it, when the close is never undone.
         Task { [weak self] in

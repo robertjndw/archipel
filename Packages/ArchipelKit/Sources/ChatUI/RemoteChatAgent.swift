@@ -99,6 +99,12 @@ public final class RemoteChatAgent {
         FileManager.default.fileExists(atPath: journal(of: chat, in: folder).path(percentEncoded: false))
     }
 
+    /// Every chat with a journal in `folder`.
+    public nonisolated static func chatsWithJournals(in folder: URL) -> Set<UUID> {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+        return Set(files.filter { $0.hasSuffix(".journal") }.compactMap { UUID(uuidString: String($0.dropLast(".journal".count))) })
+    }
+
     // MARK: Cleaning up
 
     /// Ends agents on `machine` whose chat is gone, and errands of earlier runs. They are left when a
