@@ -22,6 +22,9 @@ public struct ChatViewActions {
     public var close: (@MainActor () -> Void)?
     /// The user typed or clicked in the chat, which counts as having seen what it shows.
     public var userInteracted: @MainActor () -> Void
+    /// Files were dropped on the chat, which also focuses its composer. The host gets no click for a drop,
+    /// so it has to be told.
+    public var tookDrop: @MainActor () -> Void
     /// The agent's earlier conversations in this worktree. Nil when the host has none to offer,
     /// as for an orchestrator run's chats, which hides every way to them.
     public var history: History?
@@ -68,6 +71,7 @@ public struct ChatViewActions {
         startNewConversation: (@MainActor () -> Void)? = nil,
         close: (@MainActor () -> Void)? = nil,
         userInteracted: @escaping @MainActor () -> Void = {},
+        tookDrop: @escaping @MainActor () -> Void = {},
         history: History? = nil
     ) {
         self.openFile = openFile
@@ -78,6 +82,7 @@ public struct ChatViewActions {
         self.startNewConversation = startNewConversation
         self.close = close
         self.userInteracted = userInteracted
+        self.tookDrop = tookDrop
         self.history = history
     }
 }

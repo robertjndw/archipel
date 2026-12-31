@@ -125,7 +125,8 @@ struct RunChatPane: View, Equatable {
             },
             restart: nil,
             close: nil,
-            userInteracted: { model.acknowledge(runID) }
+            userInteracted: { model.acknowledge(runID) },
+            tookDrop: { model.focusDropTarget(showing: runID) }
         )
     }
 }

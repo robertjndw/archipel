@@ -32,6 +32,9 @@ struct ComposerTextView: NSViewRepresentable {
     let onCommand: @MainActor (ComposerCommand, _ hasMarkedText: Bool, _ isRepeat: Bool) -> ComposerAction
     /// Files that were pasted or dropped.
     let onFiles: @MainActor ([URL]) -> Void
+    /// Whether files are being dragged over the text. AppKit only tells the innermost view about a drag,
+    /// so the views around the text don't notice.
+    var onFilesOver: @MainActor (Bool) -> Void = { _ in }
     /// A pasted image, as a PNG.
     var onImage: @MainActor (Data) -> Void = { _ in }
     /// Where the text ends, as a caret-sized rect in this view's own coordinates, after every
@@ -41,6 +44,9 @@ struct ComposerTextView: NSViewRepresentable {
 
     /// The zoom of the chat, which the draft is typed at.
     var zoom: CGFloat = ContentZoom.actualSize
+
+    /// Files were dropped on the text, which has focus by then. See `ChatViewActions.tookDrop`.
+    var onDrop: @MainActor () -> Void = {}
 
     static func font(zoom: CGFloat) -> NSFont {
         let body = NSFont.preferredFont(forTextStyle: .body)
@@ -60,9 +66,11 @@ struct ComposerTextView: NSViewRepresentable {
             coordinator.parent.onCommand(command, false, false) != .passThrough
         }
         textView.onFiles = { [coordinator = context.coordinator] urls in coordinator.parent.onFiles(urls) }
+        textView.onFilesOver = { [coordinator = context.coordinator] isOver in coordinator.parent.onFilesOver(isOver) }
         textView.onImage = { [coordinator = context.coordinator] png in coordinator.parent.onImage(png) }
         textView.font = Self.font(zoom: zoom)
         context.coordinator.zoom = zoom
+        textView.onDrop = { [coordinator = context.coordinator] in coordinator.parent.onDrop() }
         textView.textColor = .textColor
         textView.drawsBackground = false
         textView.isRichText = false
@@ -314,10 +322,12 @@ final class ComposerEditor {
 
 final class ComposerNSTextView: NSTextView {
     var onFiles: (([URL]) -> Void)?
+    var onFilesOver: ((Bool) -> Void)?
     var onImage: ((Data) -> Void)?
     /// Offered a digit or space typed into the empty draft, as a key command. True when it was
     /// taken, and the character is not inserted.
     var onTypedCommand: (@MainActor (ComposerCommand) -> Bool)?
+    var onDrop: (() -> Void)?
     /// A claim made before the view was in a window.
     private var pendingClaim: (() -> Void)?
     /// The key press being handled, for the delegate to read the modifiers from. More exact than
@@ -472,7 +482,17 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        Self.fileURLs(on: sender.draggingPasteboard) == nil ? [] : .copy
+        guard Self.fileURLs(on: sender.draggingPasteboard) != nil else { return [] }
+        onFilesOver?(true)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onFilesOver?(false)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        onFilesOver?(false)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -484,8 +504,12 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        onFilesOver?(false)
         guard let urls = Self.fileURLs(on: sender.draggingPasteboard) else { return false }
         onFiles?(urls)
+        // The rest of the chat does the same for a drop, but doesn't get the ones that land here.
+        window?.makeFirstResponder(self)
+        onDrop?()
         return true
     }
 

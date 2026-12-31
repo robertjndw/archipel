@@ -591,6 +591,24 @@ struct PreviewSchemeTests {
         #expect(prompt.detail.hasPrefix("/private/etc/passwd\n"))
     }
 
+    // MARK: Links of a page in a web tab
+
+    @Test func aPageKeepsWhatWebKitLoads() throws {
+        for link in ["https://example.com", "HTTP://localhost:3000/a", "about:blank", "blob:http://localhost/1", "data:text/html,a", "javascript:void(0)", "file:///tmp/a.html"] {
+            #expect(PreviewLinkPolicy.pageAction(for: try #require(URL(string: link))) == .load, "\(link)")
+        }
+    }
+
+    @Test func aPagesLinksToOtherAppsLeaveIt() throws {
+        let mail = try #require(URL(string: "mailto:a@example.com")), app = try #require(URL(string: "vscode://file/a.swift"))
+        #expect(PreviewLinkPolicy.pageAction(for: mail) == .system(mail))
+        #expect(PreviewLinkPolicy.pageAction(for: app) == .confirm(app))
+        let handler = URL(filePath: "/Applications/Code.app")
+        let page = PreviewLinkPolicy.prompt(forOpening: app, handler: handler, handlerName: "Code", root: nil, source: .page)
+        #expect(page.detail.contains("web page"))
+        #expect(!page.detail.contains("previewing"))
+    }
+
     @Test func longDestinationsAreCutWithTheirStartInView() throws {
         #expect(PreviewLinkPolicy.shortened("abc") == "abc")
         #expect(PreviewLinkPolicy.shortened(String(repeating: "a", count: 600)).count == 600)

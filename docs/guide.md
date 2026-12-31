@@ -79,7 +79,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 - Web links open in your browser, or in a tab if you choose that under Settings > General.
   While such a tab has the focus, <kbd>⌘</kbd><kbd>R</kbd> reloads the page instead of running
   the project, <kbd>⌘</kbd><kbd>F</kbd> searches it and <kbd>⌘</kbd><kbd>+</kbd> zooms it. With
-  a single pane <kbd>⌘</kbd><kbd>[</kbd> and <kbd>]</kbd> go back and forward.
+  a single pane <kbd>⌘</kbd><kbd>[</kbd> and <kbd>]</kbd> go back and forward. Downloads go to your
+  browser, and Archipel asks before it opens a link to another app.
 
 ## Chat
 

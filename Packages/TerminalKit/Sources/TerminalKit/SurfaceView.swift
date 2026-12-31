@@ -45,6 +45,8 @@ final class SurfaceView: NSView, @MainActor NSTextInputClient {
     var returnAfterExit: () -> Bool = { false }
     /// See `TerminalSession.onInput`.
     var onInput: (TerminalInput) -> Void = { _ in }
+    /// See `TerminalSession.onDrop`.
+    var onDrop: () -> Void = {}
     /// The screen text handed to accessibility, kept until the current event
     /// is done because VoiceOver asks for it many times per announcement.
     var accessibilityTextCache: String?

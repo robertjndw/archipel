@@ -66,6 +66,24 @@ public enum PreviewLinkPolicy {
         return SafeFileLookup.isPath(file.absolutePath, inside: root.absolutePath) ? .file(url) : .fileOutsideRoot(url)
     }
 
+    // MARK: Links of a page in a web tab
+
+    public enum PageAction: Equatable, Sendable {
+        /// WebKit can load it: another page, a script, something the page made itself.
+        case load
+        /// Goes to the system without a question: a mail draft.
+        case system(URL)
+        /// A link to another app. Ask, naming the app that would get it.
+        case confirm(URL)
+    }
+
+    /// WebKit silently ignores links with a scheme it doesn't know, so the app has to open those.
+    public static func pageAction(for link: URL) -> PageAction {
+        guard let scheme = link.scheme?.lowercased() else { return .load }
+        if ["http", "https", "about", "file"].contains(scheme) || HTMLSanitizer.scriptSchemes.contains(scheme) { return .load }
+        return opensWithoutAsking(link) ? .system(link) : .confirm(link)
+    }
+
     // MARK: What a caller without its own handling gets
 
     public enum DefaultAction: Equatable, Sendable {
@@ -100,6 +118,11 @@ public enum PreviewLinkPolicy {
         public var canOpen: Bool
     }
 
+    /// What a link was clicked in.
+    public enum Source: Sendable {
+        case document, page
+    }
+
     public enum HandlerLocation: Equatable, Sendable {
         /// Where apps are installed: `/Applications`, `/System`, the user's Applications folder.
         case standard
@@ -129,6 +152,7 @@ public enum PreviewLinkPolicy {
         handler: URL?,
         handlerName: String?,
         root: URL?,
+        source: Source = .document,
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> Prompt {
         let destination = shortened(url.absoluteString)
@@ -136,7 +160,10 @@ public enum PreviewLinkPolicy {
             return Prompt(title: String(localized: "No app can open this link"), detail: destination, canOpen: false)
         }
         let name = shortened(handlerName ?? handler.lastPathComponent, limit: 80)
-        let trust = String(localized: "The link comes from the file you are previewing. Open it only if you trust it.")
+        let trust = switch source {
+        case .document: String(localized: "The link comes from the file you are previewing. Open it only if you trust it.")
+        case .page: String(localized: "The link comes from the web page in this tab. Open it only if you trust it.")
+        }
         switch location(ofHandler: handler, root: root, home: home) {
         case .standard:
             return Prompt(title: String(localized: "Open this link in \(name)?"), detail: "\(destination)\n\n\(trust)", canOpen: true)

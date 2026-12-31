@@ -14,7 +14,39 @@ import TestSupport
     private struct Host: View {
         let session: ChatSession
         let focusOnMount: Bool
-        var body: some View { ChatView(session: session, focusOnMount: focusOnMount).frame(width: 600, height: 500) }
+        var tookDrop: @MainActor () -> Void = {}
+        var body: some View {
+            ChatView(session: session, actions: ChatViewActions(tookDrop: tookDrop), focusOnMount: focusOnMount).frame(width: 600, height: 500)
+        }
+    }
+
+    /// A file dragged in from another app, as AppKit passes it to the view it is dropped on.
+    @MainActor private final class Drag: NSObject, @MainActor NSDraggingInfo {
+        let draggingPasteboard = NSPasteboard.withUniqueName()
+        var draggingFormation = NSDraggingFormation.default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+
+        init(file: URL) {
+            draggingPasteboard.clearContents()
+            draggingPasteboard.writeObjects([file as NSURL])
+        }
+
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggingLocation: NSPoint { .zero }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(
+            options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
     }
 
     private let window: NSWindow
@@ -51,6 +83,19 @@ import TestSupport
         }
         // A claim is carried out on the next turn of the run loop.
         for _ in 0..<5 { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// The text view gets the drop, so the chat around it never sees it.
+    @Test func filesDroppedOnTheTextBringTheKeyboard() async throws {
+        var drops = 0
+        hosting.rootView = Host(session: session, focusOnMount: false, tookDrop: { drops += 1 })
+        try await finishStarting()
+        window.makeFirstResponder(neighbor)
+        let drag = Drag(file: URL(filePath: "/etc/hosts"))
+        defer { drag.draggingPasteboard.releaseGlobally() }
+        #expect(composer?.performDragOperation(drag) == true)
+        #expect(composerHasKeyboard)
+        #expect(drops == 1)
     }
 
     @Test func aChatThatFinishesStartingTakesAFreeKeyboard() async throws {

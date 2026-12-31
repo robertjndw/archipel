@@ -252,6 +252,7 @@ private struct ConversationStack: View {
             guard !files.isEmpty, ending == nil else { return false }
             session.addAttachments(files)
             session.requestComposerFocus()
+            actions.tookDrop()
             return true
         } isTargeted: { isTargeted in
             // The hover cannot see what is dragged, so only an ended chat is ruled out here.

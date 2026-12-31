@@ -51,8 +51,20 @@ extension AppModel {
         }
     }
 
+    /// For a drop on the terminal or chat itself, which takes the keyboard. Without this, ⌘W and Split
+    /// Right would still act on the pane that had the focus before. `id` is the session's, or the run's
+    /// for a chat of an orchestrator run.
+    func focusDropTarget(showing id: UUID) {
+        if let tab = workspace.tab(showing: id) ?? workspace.tab(showingRun: id) { focusDropTarget(tab.id) }
+    }
+
     private func showDropTarget(of tabID: Tab.ID) -> Session.ID? {
         guard let tab = workspace.tab(id: tabID), let session = dropTargetSession(of: tab) else { return nil }
+        focusDropTarget(tabID)
+        return session
+    }
+
+    private func focusDropTarget(_ tabID: Tab.ID) {
         // The window the tab is in, which a drop from another app does not make key.
         let worktree = workspace.worktree(containingTab: tabID)
         let window = worktree.flatMap { workspace.window(holding: $0.id) }.flatMap { self.window(id: $0.id) } ?? activeWindow
@@ -62,6 +74,5 @@ extension AppModel {
             window.focus(pane: pane.id)
         }
         window.focusFocusedTab()
-        return session
     }
 }

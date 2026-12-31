@@ -593,6 +593,7 @@ private struct SessionContent: View {
                 TerminalView(session: signIn.terminal, focusOnMount: isFocused, dropOutline: dropOutline)
                     .id(signIn.terminal.id)
                     .keepsHeldWidth(.leading)
+                    .onChange(of: signIn.terminal.id, initial: true) { focusPaneOnDrop(of: signIn.terminal) }
             } else if let terminal = model.terminal(of: sessionID) {
                 // Every pane's terminal or chat mounts when a worktree comes on screen. Only the
                 // focused pane's may take the keyboard, or the last one to mount would end up with
@@ -616,6 +617,7 @@ private struct SessionContent: View {
                     // a live terminal in the next pane.
                     .onChange(of: terminal.id, initial: true) { [weak window] in
                         terminal.onReturnAfterExit = { window?.restartSession(sessionID) }
+                        focusPaneOnDrop(of: terminal)
                     }
             } else if let chat = model.chat(of: sessionID) {
                 ChatSessionContent(
@@ -706,6 +708,10 @@ private struct SessionContent: View {
             // terminal. Has to come after the animations, or they would fade the whole stack.
             .id(sessionID)
         }
+    }
+
+    private func focusPaneOnDrop(of terminal: TerminalSession) {
+        terminal.onDrop = { [weak model] in model?.focusDropTarget(showing: sessionID) }
     }
 }
 

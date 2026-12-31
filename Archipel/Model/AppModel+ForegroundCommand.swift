@@ -45,12 +45,15 @@ extension AppModel {
     private static func shellForegroundCommand(in terminal: TerminalSession) -> String? {
         // What runs in a shell on another machine is not to be seen from here.
         guard !terminal.isRemote, let group = terminal.foregroundProcessID else { return nil }
+        // Until the shell has taken over the terminal, `login` is in front, the leader of the terminal's
+        // session. It runs as root, so the process lookup below can't identify it. A tab closed right
+        // after it was opened has nothing to lose.
+        guard getsid(group) != group else { return nil }
         // A job whose first process has exited while the rest of the pipeline runs has no leader.
         guard let leader = ProcessSampler.process(group), leader.processGroupID == group else { return String(localized: "a command") }
         let (name, arguments) = ProcessSampler.name(of: group)
         if AgentProcessMatcher.isInteractiveShell(name: name, arguments: arguments) { return nil }
-        // Until the shell has taken the terminal for itself, what is in front is the launcher that
-        // starts it. A tab closed right after it was opened has nothing to lose.
+        // The same goes for anything else that runs before the shell is up.
         guard wasStartedFromAShell(leader) else { return nil }
         let label = ProcessLabel.label(name: name, arguments: arguments)
         return label.isEmpty ? String(localized: "a command") : label
