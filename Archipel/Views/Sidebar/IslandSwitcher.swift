@@ -629,7 +629,10 @@ struct IslandEditor: View {
                         selection: $symbol,
                         suggestions: Self.symbols,
                         tint: tint.color,
-                        includesFillVariants: false
+                        includesFillVariants: false,
+                        // The suggestions' three rows, and half of a fourth so that search results
+                        // show that they scroll.
+                        fixedGridHeight: 142
                     )
                 }
                 // As in the project settings: hidden while the experimental setting is off, and the

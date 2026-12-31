@@ -48,7 +48,7 @@ struct RunSettingsPopover: View {
                 Picker("Checkpoints", selection: $settings.checkpointMode) {
                     choice(String(localized: "Snapshots"), caption: String(localized: "Your branch stays untouched; you commit at the end."))
                         .tag(CheckpointMode.snapshots)
-                    choice(String(localized: "Commits"), caption: String(localized: "Each finished task is committed on this branch."))
+                    choice(String(localized: "Commits"), caption: String(localized: "Each finished task is committed on this branch, along with anything else changed in the worktree."))
                         .tag(CheckpointMode.commits)
                 }
                 .pickerStyle(.radioGroup)

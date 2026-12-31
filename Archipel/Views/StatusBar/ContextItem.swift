@@ -96,7 +96,7 @@ struct ContextLabel: View {
                         .motionTransition(AnyTransition(.blurReplace), reduced: .fadeIn)
                     } else {
                         Text("Cache expired")
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .motionTransition(AnyTransition(.blurReplace), reduced: .fadeIn)
                     }
                 }
@@ -257,7 +257,7 @@ struct ContextDetails: View {
                     } else if canReportContext {
                         Text("Context shows up after the first reply.")
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let cache {
@@ -266,7 +266,7 @@ struct ContextDetails: View {
                     if context != nil {
                         Text("Compacting or switching models clears the cache, and Anthropic may drop it sooner.")
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -294,7 +294,7 @@ struct ContextDetails: View {
             if let modelName {
                 Text(modelName)
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }

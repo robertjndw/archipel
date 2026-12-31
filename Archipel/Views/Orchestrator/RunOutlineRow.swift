@@ -121,7 +121,7 @@ struct RunPlanPlaceholder: View {
             .accessibilityHidden(true)
             Text(isDrafting ? "The planner is working out the tasks." : "Tasks appear here once the planner has a plan.")
                 .font(.callout)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 // A sidebar row keeps its text to one line unless told otherwise.
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
