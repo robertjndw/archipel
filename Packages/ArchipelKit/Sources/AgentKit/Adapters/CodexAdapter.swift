@@ -191,7 +191,9 @@ public struct CodexAdapter: AgentAdapter {
             // What Codex hands a subagent to do goes through this hook too.
             return agentID.map { .subagentActivity(id: $0) } ?? .promptSubmitted
         case "PreToolUse":
-            return agentID.map { .subagentActivity(id: $0) } ?? .activity
+            let call = ToolRequestSummary(toolName: payload["tool_name"], toolInput: payload["tool_input"])?.text
+            if let agentID { return .subagentActivity(id: agentID, startedCall: call) }
+            return call.map { .toolStarted(call: $0) } ?? .activity
         case "PostToolUse":
             let call = ToolRequestSummary(toolName: payload["tool_name"], toolInput: payload["tool_input"])?.text
             if let agentID { return .subagentActivity(id: agentID, finishedCall: call) }

@@ -79,6 +79,16 @@ function start(ctx) {
   const timer = setInterval(follow, ROUTE_POLL_MS);
   follow();
 
+  // Requests can be open at the same time, each with an id. When one closes that was never reported
+  // here, its id is left out, and the app then takes all of them as answered.
+  const open = new Set();
+  const asked = (event, id, fields) => {
+    if (typeof id !== "string") return [event, fields];
+    open.add(id);
+    return [event, { requestID: id, ...fields }];
+  };
+  const closed = (event, id) => [event, open.delete(id) ? { requestID: id } : {}];
+
   const stopListening = data.listen((message) => {
     try {
       const type = message?.details?.type;
@@ -109,17 +119,17 @@ function start(ctx) {
           if (isRoot) report("error", { message: d.error?.message ?? d.error?.type });
           break;
         case "permission.asked":
-          report("permission", { action: d.action, resources: d.resources });
+          report(...asked("permission", d.id ?? d.requestID, { action: d.action, resources: d.resources }));
           break;
         case "permission.replied":
-          report("permission-replied");
+          report(...closed("permission-replied", d.requestID ?? d.id));
           break;
         case "form.created":
-          report("question", { message: d.form?.title });
+          report(...asked("question", d.form?.id ?? d.id, { message: d.form?.title }));
           break;
         case "form.replied":
         case "form.cancelled":
-          report("question-closed");
+          report(...closed("question-closed", d.id ?? d.form?.id));
           break;
       }
     } catch {}

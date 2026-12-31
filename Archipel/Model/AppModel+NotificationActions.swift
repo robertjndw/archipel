@@ -23,13 +23,26 @@ extension AppModel {
     /// Also where a banner that waited for its line goes out, so one held back that long is still
     /// held while the screen is shared.
     func postBanner(subject: AttentionSubject, activity: SessionActivity, title: String, subtitle: String) {
-        if settings.holdsNotificationsWhileSharingScreen, ScreenSharingDetector.isSharing() {
+        guard settings.holdsNotificationsWhileSharingScreen else {
+            return sendBanner(subject: subject, activity: activity, title: title, subtitle: subtitle)
+        }
+        // Drops a banner of this session that is still waiting for the check below. It would go out first
+        // and make this one count as outdated.
+        notifier.invalidate(sessionID: subject.id)
+        let revision = notifier.revision(of: subject.id)
+        Task {
+            let isShared = await screenSharing.refresh()
+            // The user may have looked at the session meanwhile, or its state moved on.
+            guard notifier.revision(of: subject.id) == revision, attentionSubject(subject.id) != nil, !isBeingViewed(subject.id) else { return }
+            guard isShared else { return sendBanner(subject: subject, activity: activity, title: title, subtitle: subtitle) }
             // What the session's older notification said is out of date, and the summary will cover it.
             notifier.clear(sessionID: subject.id)
             notifier.held.hold(subject.id)
             watchForSharingToEnd()
-            return
         }
+    }
+
+    private func sendBanner(subject: AttentionSubject, activity: SessionActivity, title: String, subtitle: String) {
         // While the Live Activity shows, it speaks up in place of the notification.
         if liveActivity.alert(about: subject.id, playsSound: settings.playsNotificationSound) {
             notifier.clear(sessionID: subject.id)
@@ -65,14 +78,17 @@ extension AppModel {
         // A banner that does not show all of what is asked, or cannot say which of several
         // prompts the terminal is on, only opens the session.
         if activity.needsUser, !activity.canAnswerUnseen { return nil }
+        guard !activity.isOutOfTouch else { return nil }
         switch activity.status {
         case .needsAttention(.permission):
             if let chat = chat(of: session.id) {
                 guard case .permission(let request)? = chat.openRequest(activity.pendingRequest?.id) else { return nil }
                 return Self.allowAndDeny(request) == nil ? nil : .permission
             }
-            // An agent whose prompt we cannot read gets a notification that only opens the session.
-            return agent.adapter.capabilities.answersApprovalsInTerminal ? .permission : nil
+            // An agent whose prompt we cannot read gets a notification that only opens the session. So does
+            // a request that says too little to recognize its prompt on screen.
+            guard agent.adapter.capabilities.answersApprovalsInTerminal, RequestSubject(activity.pendingRequest?.summary) != nil else { return nil }
+            return .permission
         case .needsAttention(.question):
             // A chat takes no prompt while it asks something, so a reply has to be an answer. Signing in
             // and pages to open are questions as well, and have none.
@@ -109,7 +125,10 @@ extension AppModel {
               // The banner named one request. Another may have taken its place without the status
               // changing, and the key would then answer something the user never read.
               request.map({ current.pendingRequest?.isSame(as: $0) == true }) ?? (current.pendingRequest == nil),
-              !current.needsUser || current.canAnswerUnseen
+              !current.needsUser || current.canAnswerUnseen,
+              // The key would only arrive once the machine is back. By then the prompt may have been
+              // answered elsewhere, and another one be up.
+              canReach(id, doing: current)
         else { return bringForward(insteadOf: response) }
         if let chat = chat(of: id) { return answer(response, in: chat, about: request) }
         guard let terminal = terminal(of: id),
@@ -124,7 +143,9 @@ extension AppModel {
 
         switch response.choice {
         case .allow, .deny:
-            guard status == .needsAttention(.permission), let prompt = ApprovalPrompt.parse(screen: screen)
+            // The hooks may have missed something, so check that the prompt is the one the user read about.
+            guard status == .needsAttention(.permission), let prompt = ApprovalPrompt.parse(screen: screen),
+                  let subject = RequestSubject(request?.summary), prompt.isAbout(subject)
             else { return bringForward(id) }
             let allowing = if case .allow = response.choice { true } else { false }
             guard terminal.sendKey(TerminalKey(allowing ? prompt.allow : prompt.deny)) else { return bringForward(id) }
@@ -155,6 +176,15 @@ extension AppModel {
             }
             resolveAttention(of: id, to: .working)
         }
+    }
+
+    /// Whether an answer to the session's terminal or chat would arrive right away.
+    private func canReach(_ id: Session.ID, doing activity: SessionActivity) -> Bool {
+        guard !activity.isOutOfTouch else { return false }
+        // A lost connection is known a while before the session counts as out of touch. A Claude on this
+        // Mac can be answered without the machine.
+        guard let state = remote(of: id), !state.isChat, state.claude == nil else { return true }
+        return isHeard(id)
     }
 
     /// A chat's request carries its own options, so there is no screen to read and nothing to type.
@@ -230,7 +260,7 @@ extension AppModel {
                 try? await Task.sleep(for: Self.sharingPollInterval)
                 guard let self else { return }
                 // Turning the setting off counts as the end, so nothing stays held indefinitely.
-                if self.settings.holdsNotificationsWhileSharingScreen, ScreenSharingDetector.isSharing() { continue }
+                if self.settings.holdsNotificationsWhileSharingScreen, await self.screenSharing.refresh() { continue }
                 self.notifier.holdWatch = nil
                 self.releaseHeldNotifications()
                 return

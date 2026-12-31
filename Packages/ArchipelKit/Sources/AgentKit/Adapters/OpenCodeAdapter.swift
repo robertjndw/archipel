@@ -197,6 +197,9 @@ public struct OpenCodeAdapter: AgentAdapter {
     }
 
     static func event(_ payload: [String: Any]) -> AgentEvent? {
+        // An OpenCode that is still running with an older Archipel's plugin sends no id. Its requests
+        // can't be told apart, so any answer settles them all.
+        let request = HookDecoder.nonEmptyString(payload["requestID"])
         switch payload["event"] as? String {
         case "started":
             // The background service may still be at the turn of an earlier run of the app.
@@ -207,8 +210,10 @@ public struct OpenCodeAdapter: AgentAdapter {
             return (payload["running"] as? Bool) == true ? .activity : .turnInterrupted
         case "prompt":
             return .promptSubmitted
-        case "busy", "permission-replied", "question-closed":
+        case "busy":
             return .activity
+        case "permission-replied", "question-closed":
+            return request.map { .requestClosed(id: $0) } ?? .activity
         case "idle":
             return .turnFinished(message: nil)
         case "interrupted":
@@ -218,9 +223,9 @@ public struct OpenCodeAdapter: AgentAdapter {
         case "permission":
             let resources = (payload["resources"] as? [String])?.joined(separator: ", ")
             let message = HookDecoder.nonEmptyString(resources) ?? HookDecoder.nonEmptyString(payload["action"])
-            return .attentionRequested(.permission, message: message)
+            return .attentionRequested(.permission, message: message, request: request, closesByID: request != nil)
         case "question":
-            return .attentionRequested(.question, message: HookDecoder.nonEmptyString(payload["message"]))
+            return .attentionRequested(.question, message: HookDecoder.nonEmptyString(payload["message"]), request: request, closesByID: request != nil)
         default:
             return nil
         }

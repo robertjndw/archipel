@@ -112,6 +112,7 @@ final class SessionProcess {
         for job in jobs.values { job.cancel() }
         interruptions.check?.cancel()
         interruptions.promptCheck?.task.cancel()
+        interruptions.callCheck?.cancel()
     }
 }
 

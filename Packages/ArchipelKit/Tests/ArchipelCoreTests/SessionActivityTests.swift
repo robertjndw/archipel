@@ -459,6 +459,8 @@ struct SessionActivityTests {
         #expect(activity.status == .needsAttention(.permission))
         #expect(activity.lastMessage == "Claude needs your permission to use Bash")
         #expect(activity.unread)
+        // It does not say what would be approved.
+        #expect(!activity.canAnswerUnseen)
     }
 
     // MARK: Interrupted turns
@@ -649,6 +651,96 @@ struct SessionActivityTests {
 
         activity.apply(.toolFinished(call: "WebFetch: https://b.example"), isBeingViewed: false)
         #expect(activity.status == .working)
+    }
+
+    /// Claude announces the second of two calls while the prompt of the first is up.
+    @Test func aCallThatStartsLeavesTheRequestOnScreen() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(request("WebFetch: https://a.example"), isBeingViewed: false)
+        activity.apply(.toolStarted(call: "WebFetch: https://b.example"), isBeingViewed: false)
+        #expect(activity.status == .needsAttention(.permission))
+        #expect(activity.canAnswerUnseen)
+        activity.apply(request("WebFetch: https://b.example"), isBeingViewed: false)
+        #expect(activity.pendingRequests.map(\.summary) == ["WebFetch: https://a.example", "WebFetch: https://b.example"])
+        #expect(!activity.canAnswerUnseen)
+
+        var subagent = turnWithSubagents("a")
+        subagent.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        subagent.apply(.subagentActivity(id: "a", startedCall: "Read: a.swift"), isBeingViewed: false)
+        #expect(subagent.needsUser)
+    }
+
+    /// Turning a request down is not reported, so the next call of whoever asked is the only sign of it.
+    @Test func onlyACallOfWhoeverAskedIsWorthALook() {
+        var activity = turnWithSubagents("a", "b")
+        activity.apply(request("Bash: make", from: "a"), isBeingViewed: false)
+        #expect(activity.mayHaveBeenAnswered(before: .subagentActivity(id: "a", startedCall: "Read: a.swift")))
+        #expect(activity.mayHaveBeenAnswered(before: .subagentActivity(id: "a", finishedCall: "Read: a.swift")))
+        #expect(!activity.mayHaveBeenAnswered(before: .subagentActivity(id: "a")))
+        #expect(!activity.mayHaveBeenAnswered(before: .subagentActivity(id: "b", startedCall: "Read: a.swift")))
+        #expect(!activity.mayHaveBeenAnswered(before: .toolStarted(call: "Read: a.swift")))
+
+        var question = SessionActivity(status: .working)
+        question.apply(.attentionRequested(.question, message: "Which one?", isPartial: true), isBeingViewed: false)
+        #expect(question.mayHaveBeenAnswered(before: .toolStarted(call: "Bash: ls")))
+        #expect(!question.mayHaveBeenAnswered(before: .toolFinished(call: "Bash: ls")))
+        #expect(!SessionActivity(status: .working).mayHaveBeenAnswered(before: .toolStarted(call: "Bash: ls")))
+    }
+
+    @Test func aCallThatStartsAnswersWhatNamesNoCall() {
+        for asked in [AgentEvent.attentionRequested(.question, message: "Region?", namesCall: false), .attentionRequested(.permission, message: nil), reminder] {
+            var activity = SessionActivity(status: .working)
+            activity.apply(asked, isBeingViewed: false)
+            activity.apply(.toolStarted(call: "Bash: ls"), isBeingViewed: false)
+            #expect(activity.status == .working, "\(asked)")
+        }
+        var idle = SessionActivity(status: .finished, completedTurn: true)
+        idle.apply(.toolStarted(call: "Bash: ls"), isBeingViewed: false)
+        #expect(idle.status == .working && !idle.completedTurn)
+    }
+
+    @Test func aPreparedRequestIsDroppedOnceTheNextCallStarts() {
+        var activity = SessionActivity(status: .working)
+        activity.apply(.attentionPrepared(.permission, message: "Bash: git push"), isBeingViewed: false)
+        activity.apply(.toolStarted(call: "Bash: ls"), isBeingViewed: false)
+        activity.apply(.attentionConfirmed(.permission, message: "Approval requested by docs"), isBeingViewed: false)
+        #expect(activity.pendingRequest?.requester == .unknown)
+        #expect(!activity.canAnswerUnseen)
+    }
+
+    @Test func requestsWithIdsAreClosedOneByOne() {
+        func asks(_ id: String, _ message: String) -> AgentEvent {
+            .attentionRequested(.permission, message: message, request: id, closesByID: true)
+        }
+        var activity = SessionActivity(status: .working)
+        // Two subagents can ask for the same thing.
+        for (id, message) in [("1", "date"), ("2", "date"), ("3", "uptime")] { activity.apply(asks(id, message), isBeingViewed: false) }
+        #expect(activity.pendingRequests.map(\.id) == ["1", "2", "3"])
+        activity.apply(asks("3", "uptime -p"), isBeingViewed: false)
+        #expect(activity.pendingRequests.count == 3)
+        activity.markViewed()
+
+        activity.apply(.requestClosed(id: "1"), isBeingViewed: false)
+        #expect(activity.pendingRequests.map(\.id) == ["2", "3"])
+        // The one shown is the same as before.
+        #expect(!activity.unread)
+        activity.apply(.requestClosed(id: "3"), isBeingViewed: false)
+        #expect(activity.pendingRequest?.id == "2" && activity.lastMessage == "date" && activity.unread)
+        activity.apply(.requestClosed(id: "elsewhere"), isBeingViewed: false)
+        #expect(activity.needsUser)
+        activity.apply(.requestClosed(id: "2"), isBeingViewed: false)
+        #expect(activity.status == .working)
+
+        activity.apply(.turnFinished(message: "Done"), isBeingViewed: false)
+        activity.apply(.requestClosed(id: "2"), isBeingViewed: false)
+        #expect(activity.status == .finished && activity.completedTurn)
+    }
+
+    /// A chat's agent only reports the request it is showing.
+    @Test func aRequestWithAnIdReplacesTheOneBefore() {
+        var activity = SessionActivity(status: .working)
+        for id in ["1", "2"] { activity.apply(.attentionRequested(.permission, message: id, request: id), isBeingViewed: false) }
+        #expect(activity.pendingRequests.map(\.id) == ["2"])
     }
 
     @Test func aSubagentsCallAnswersOnlyItsOwnRequest() {

@@ -106,7 +106,7 @@ func run() {
 let decodedKeys = [
     "hook_event_name", "session_id", "agent_id", "tool_name", "notification_type", "message",
     "last_assistant_message", "type", "thread-id", "last-assistant-message", "source", "reason",
-    "event", "opencodeSessionID", "action", "transcript_path",
+    "event", "opencodeSessionID", "requestID", "action", "transcript_path",
 ]
 
 /// The parts of `tool_input` the app reads, as `ToolRequestSummary.detailKeys` in AgentKit lists them.

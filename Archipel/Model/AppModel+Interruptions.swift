@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import Foundation
+import TerminalKit
 
 /// What is known about the turns of one session that may have ended without a hook saying so.
 struct InterruptionWatch {
@@ -13,6 +14,8 @@ struct InterruptionWatch {
     /// of seeing what the cue was about.
     var cueDuringCheck = false
     var promptCheck: PromptCheck?
+    /// See `checkForAnswerSoon(_:afterCallIn:)`.
+    var callCheck: Task<Void, Never>?
     /// Where the agent writes the conversation, from the first hook or status line that says so.
     /// Kept apart from the context window, which is unknown until the first reply.
     var transcriptPath: String?
@@ -112,10 +115,39 @@ extension AppModel {
         ensureLive(id).process.interruptions.promptCheck = PromptCheck(menu: menu, isDismissal: isDismissal, task: task)
     }
 
+    /// The agent reported a tool call while a request waits. Either the call runs beside the one that
+    /// asks, or the user turned the request down, which no hook reports. Only the screen can tell: if it
+    /// shows no menu, now and a moment later, nothing waits.
+    func checkForAnswerSoon(_ id: Session.ID, afterCallIn event: AgentEvent) {
+        guard activity(for: id).mayHaveBeenAnswered(before: event), readsMenus(of: id), live(id)?.process.interruptions.callCheck == nil,
+              let terminal = terminal(of: id), Self.showsNoMenu(terminal)
+        else { return }
+        let requests = activity(for: id).pendingRequests
+        let delay = terminal.isRemote ? Self.remotePromptCheckDelay : Self.promptCheckDelay
+        ensureLive(id).process.interruptions.callCheck = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            live(id)?.process.interruptions.callCheck = nil
+            // The prompt of a request that came in meanwhile may not be drawn yet.
+            guard activity(for: id).needsUser, activity(for: id).pendingRequests == requests, self.terminal(of: id) === terminal, Self.showsNoMenu(terminal)
+            else { return }
+            promptLeftScreen(of: id, isDismissal: false)
+        }
+    }
+
+    /// False when the screen can't be read.
+    private static func showsNoMenu(_ terminal: TerminalSession) -> Bool {
+        terminal.readActiveScreenText().map { ApprovalPrompt.trailingMenu(in: $0) == nil } ?? false
+    }
+
+    private func isAskingInTerminal(_ id: Session.ID) -> Bool {
+        activity(for: id).status == .needsAttention(.permission) && readsMenus(of: id)
+    }
+
     /// Only for an agent that draws its approvals as a menu the app can read. Without hooks, looking
     /// at the request already counts as dealing with it.
-    private func isAskingInTerminal(_ id: Session.ID) -> Bool {
-        guard activity(for: id).status == .needsAttention(.permission), chat(of: id) == nil, let agent = effectiveAgent(for: id) else { return false }
+    private func readsMenus(of id: Session.ID) -> Bool {
+        guard chat(of: id) == nil, let agent = effectiveAgent(for: id) else { return false }
         return agent.reportsLifecycleThroughHooks && agent.adapter.capabilities.answersApprovalsInTerminal
     }
 

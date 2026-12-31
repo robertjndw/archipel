@@ -60,6 +60,8 @@ public struct ApprovalPrompt: Equatable, Sendable {
     public var allow: PromptKey
     /// Esc is what both agents bind to rejecting the request and handing the turn back.
     public var deny: PromptKey
+    /// The lines of the prompt above its menu, without their frame. They say what is being asked.
+    var question: [String]
 
     /// How many non-empty lines may follow the menu. The agents put a hint or a status line or two
     /// below it; a list further up is part of the transcript, not something waiting for an answer.
@@ -85,7 +87,7 @@ public struct ApprovalPrompt: Equatable, Sendable {
         } else {
             return nil
         }
-        return ApprovalPrompt(options: options, allow: allow, deny: .escape)
+        return ApprovalPrompt(options: options, allow: allow, deny: .escape, question: question(above: scan.firstLine, in: screen))
     }
 
     /// The live numbered menu at the bottom of the screen, if there is one. Any such menu, approval
@@ -108,6 +110,8 @@ public struct ApprovalPrompt: Equatable, Sendable {
     private struct Scan {
         var options: [Option]
         var hasStrayText: Bool
+        /// The line of the screen its first row is on.
+        var firstLine: Int
     }
 
     private static func scanTrailingMenu(in screen: String, needsCursor: Bool = true) -> Scan? {
@@ -122,6 +126,7 @@ public struct ApprovalPrompt: Equatable, Sendable {
         var strayLineSinceRow = false
         var hasStrayText = false
         var linesSinceMenu = 0
+        var firstLine = 0
 
         func closeRow() {
             guard !menu.isEmpty, let option = option(number: menu[menu.count - 1].number, text: lastRowText, focused: lastRowFocused)
@@ -129,10 +134,11 @@ public struct ApprovalPrompt: Equatable, Sendable {
             menu[menu.count - 1] = option
         }
 
-        for line in screen.split(separator: "\n", omittingEmptySubsequences: false) {
+        for (index, line) in screen.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             let (text, focused) = normalized(line)
             if let row = numberedRow(in: text) {
                 if row.number == 1 {
+                    firstLine = index
                     menu = [Option(number: 1, label: "", shortcut: nil, isFocused: focused)]
                     hasStrayText = false
                 } else if let last = menu.last, row.number == last.number + 1 {
@@ -167,7 +173,26 @@ public struct ApprovalPrompt: Equatable, Sendable {
         guard menu.count >= 2, linesSinceMenu <= maximumLinesBelowMenu,
               !needsCursor || menu.contains(where: \.isFocused)
         else { return nil }
-        return Scan(options: menu, hasStrayText: hasStrayText)
+        return Scan(options: menu, hasStrayText: hasStrayText, firstLine: firstLine)
+    }
+
+    /// What agents draw between the transcript and a prompt.
+    private static let rule = CharacterSet(charactersIn: "─━═╭╮┌┐").union(.whitespaces)
+    /// How a line of the transcript starts: a message, a tool call, its result, or the line that says the
+    /// agent is at work.
+    private static let transcriptMarkers: Set<Character> = ["⏺", "●", "•", "⎿", "└", "✻", "✽", "✶", "✳", "✢"]
+
+    /// The lines between the start of the prompt and its menu. The transcript above is left out, since it
+    /// can show the calls of other requests.
+    private static func question(above menu: Int, in screen: String) -> [String] {
+        var lines: [String] = []
+        for line in screen.split(separator: "\n", omittingEmptySubsequences: false).prefix(menu).reversed() {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if !text.isEmpty, text.trimmingCharacters(in: rule).isEmpty { break }
+            if let first = text.first, transcriptMarkers.contains(first) { break }
+            lines.append(line.trimmingCharacters(in: decoration))
+        }
+        return lines.reversed()
     }
 
     private static let decoration = CharacterSet(charactersIn: "│┃|╭╮╰╯─").union(.whitespaces)

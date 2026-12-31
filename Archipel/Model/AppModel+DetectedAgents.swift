@@ -220,6 +220,7 @@ extension AppModel {
             // The conversation id is not saved. The session is a shell, and resuming the
             // conversation on the next launch would start the agent where the user asked for a shell.
             apply(event, to: id)
+            checkForAnswerSoon(id, afterCallIn: event)
         }
     }
 

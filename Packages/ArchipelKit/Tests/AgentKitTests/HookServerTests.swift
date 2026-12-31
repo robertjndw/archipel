@@ -366,7 +366,7 @@ struct HookServerTests {
         // Enough resources to push the payload past the helper's 512 KiB cut.
         let resources = (0..<20_000).map { "/tmp/some/long/path/file-\($0).swift" }
         let payload: [String: Any] = [
-            "event": "permission", "opencodeSessionID": "ses_big", "action": "edit", "resources": resources,
+            "event": "permission", "opencodeSessionID": "ses_big", "requestID": "per_big", "action": "edit", "resources": resources,
         ]
         let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         #expect(json.utf8.count > 512 << 10)
@@ -380,7 +380,7 @@ struct HookServerTests {
         #expect(run.status == 0)
         let message = try #require(await collect(1, from: server).first)
         #expect(message.agentSessionID == "ses_big")
-        guard case .attentionRequested(.permission, let text, _, _, _, _)? = message.event else {
+        guard case .attentionRequested(.permission, let text, _, _, "per_big", _, true)? = message.event else {
             Issue.record("Expected a permission request, got \(String(describing: message.event))")
             return
         }

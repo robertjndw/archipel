@@ -291,7 +291,7 @@ public struct ClaudeAdapter: AgentAdapter {
                     reportsBack: running?.subagents.contains(agentID) == true
                 )
             case "PreToolUse":
-                return .subagentActivity(id: agentID)
+                return .subagentActivity(id: agentID, startedCall: toolRequest(payload).message)
             case "PostToolUse":
                 // Set for a command that was sent to the background, or moved there when it ran
                 // into its timeout.
@@ -320,7 +320,7 @@ public struct ClaudeAdapter: AgentAdapter {
             if failureOfAStoppedCall(payload) { return nil }
             return toolRequest(payload).message.map { .toolFinished(call: $0) } ?? .activity
         case "PreToolUse":
-            return .activity
+            return toolRequest(payload).message.map { .toolStarted(call: $0) } ?? .activity
         case "PermissionRequest":
             let request = toolRequest(payload)
             return .attentionRequested(request.reason, message: request.message, subagent: agentID, isPartial: request.isPartial)

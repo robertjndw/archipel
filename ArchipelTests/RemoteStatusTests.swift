@@ -42,6 +42,22 @@ extension AppTests {
             #expect(saved == nil)
         }
 
+        /// The key would only arrive once the machine is back, and someone else may have answered by then.
+        @Test func aRequestCannotBeAnsweredWhileTheMachineIsAway() throws {
+            model.apply(.attentionRequested(.permission, message: "Bash: ls"), to: id)
+            let session = try #require(model.workspace.session(id: id))
+            var activity = model.activity(for: id)
+            activity.isOutOfTouch = false
+            #expect(model.notificationCategory(for: session, activity: activity) == .permission)
+            activity.isOutOfTouch = true
+            #expect(model.notificationCategory(for: session, activity: activity) == nil)
+
+            let request = activity.pendingRequest
+            let press = AttentionNotifier.Response(sessionID: id, choice: .allow, status: AttentionNotifier.statusKey(activity.status), token: "")
+            model.answer(press, about: request)
+            #expect(model.activity(for: id).pendingRequest == request)
+        }
+
         /// As the next launch of the app reads it.
         private var saved: RemoteMachineStore.LastSeen? {
             RemoteMachineStore(defaults: UserDefaults(suiteName: "ArchipelPreview")!).lastSeen(Self.remoteID)
