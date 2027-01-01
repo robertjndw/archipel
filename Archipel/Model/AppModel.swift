@@ -101,7 +101,7 @@ final class AppModel {
     let git = GitClient()
     /// Open file buffers. They live here and not in the editor views because
     /// a view only exists while its tab is selected.
-    let documents = FileDocumentStore()
+    let documents: FileDocumentStore
     let diffViewers = DiffViewerStore()
     /// Pages of web tabs, for the same reason as `documents`.
     let webPages = WebPageStore()
@@ -356,6 +356,7 @@ final class AppModel {
         // comments file must never be a reason to quarantine the workspace.
         reviewComments = ReviewCommentStore(fileURL: support.appending(path: "review-comments.json"))
         unsentPromptStore = UnsentPromptStore(fileURL: support.appending(path: "unsent-prompts.json"))
+        documents = FileDocumentStore(recovery: FileRecovery(folder: support.appending(path: "unsaved-files", directoryHint: .isDirectory)))
         hookServer = HookServer(socketURL: support.appending(path: "hook.sock"))
         notifier = AttentionNotifier(center: .current())
         hookExecutableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/archipel-hook")
@@ -454,6 +455,9 @@ final class AppModel {
         for id in sessionIDsOnScreen { ensureRunning(id) }
         openVisibleWebPages()
         loadOrchestratorRuns()
+        // Without the socket another Archipel is running with this support folder, and the copies are of
+        // edits still open there.
+        if ownsHookSocket { reopenUnsavedFiles() }
         removeOrphanedRuns(in: .thisMac(known: Set(remoteMachines.machines.map(\.id))))
         if let id = activeWindow.focusedTab?.id { recentTabs.visit(id) }
         refreshInstalledEditors()
@@ -523,6 +527,7 @@ final class AppModel {
         commandLineLink = nil
         reviewComments = ReviewCommentStore()
         unsentPromptStore = UnsentPromptStore(fileURL: folder?.appending(path: "unsent-prompts.json"))
+        documents = FileDocumentStore(recovery: folder.map { FileRecovery(folder: $0.appending(path: "unsaved-files", directoryHint: .isDirectory)) })
         terminalApp = nil
         chatAgents = nil
         loginPATH = Task { "/usr/bin:/bin" }
@@ -553,6 +558,7 @@ final class AppModel {
         for (id, failure) in launchFailures { ensureLive(id).process.launchFailure = failure }
         refreshAttention()
         restoreUnsentText()
+        reopenUnsavedFiles()
     }
     #endif
 
@@ -3073,6 +3079,7 @@ final class AppModel {
         liveActivity.endBeforeQuitting()
         saveNow()
         reviewComments.saveNow()
+        documents.forgetRecovered()
         // While the chats still have it.
         let isTextKept = saveUnsentTextNow()
         hookServer.stop()

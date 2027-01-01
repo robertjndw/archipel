@@ -82,7 +82,7 @@ enum TextSniffer {
 
 /// How a text file is stored on disk, kept so a save writes it back the same way.
 struct TextFileFormat: Equatable, Sendable {
-    enum LineEnding: Equatable, Sendable {
+    enum LineEnding: String, Codable, Sendable {
         /// LF, or a mix that is left exactly as it is.
         case lf
         case crlf
