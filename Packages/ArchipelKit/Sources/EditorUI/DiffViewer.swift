@@ -159,6 +159,7 @@ private struct DiffViewerContent: View {
                     path: model.path,
                     viewState: model.viewState
                 )
+                .keepsHeldWidth(.leading)
             }
         case .noDifferences:
             ContentUnavailableView(

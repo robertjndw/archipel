@@ -45,6 +45,7 @@ private struct WebTabContent: View {
         ZStack {
             if machineAway == nil, obstacle == nil {
                 WebPageHost(page: page, tabID: tabID)
+                    .keepsHeldWidth(.leading)
             }
             // Above the page, and a sibling of it, so that they can fade out over it once it is there.
             ZStack {

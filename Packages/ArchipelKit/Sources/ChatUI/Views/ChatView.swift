@@ -126,8 +126,9 @@ public struct ChatView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // What text without a font of its own is drawn in: the messages, most of all.
             .zoomedFont(.body)
-            .background(Color(nsColor: .textBackgroundColor))
             .onGeometryChange(for: CGFloat.self) { ChatMetrics.gutter(forPaneWidth: $0.size.width) } action: { gutter = $0 }
+            .keepsHeldWidth(heldAlignment)
+            .background(Color(nsColor: .textBackgroundColor))
             .environment(\.contentZoom, zoom)
             .environment(\.chatGutter, gutter)
             .environment(\.chatAgentSymbol, agentSymbol)
@@ -147,6 +148,14 @@ public struct ChatView: View {
             // From the first moment the chat is on screen, so the status line can say how long
             // a turn has been running even after its tab was switched away from and back.
             .task(id: ObjectIdentifier(session)) { session.viewState.follow(session) }
+    }
+
+    /// How the chat is placed while a column beside its pane slides. A conversation goes by its text
+    /// column, so the text doesn't jump sideways when the slide ends.
+    private var heldAlignment: HeldContentAlignment {
+        guard PhaseKind(session.phase) == .conversation else { return .center }
+        let column = session.transcript.items.isEmpty ? ChatMetrics.welcomeComposerWidth : ChatMetrics.columnWidth
+        return .column(column * zoom + 2 * gutter)
     }
 
     @ViewBuilder private var content: some View {

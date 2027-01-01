@@ -41,6 +41,7 @@ private struct FileEditorContent: View {
     /// Tells a switch from Source to Preview from a tab that comes back with its preview.
     @State private var hasShownSource = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.contentZoom) private var zoom
 
     var body: some View {
         VStack(spacing: 0) {
@@ -119,8 +120,10 @@ private struct FileEditorContent: View {
         case .text:
             if buffer.isMarkdown, buffer.showsPreview {
                 MarkdownPreview(buffer: buffer, root: root, fadesIn: hasShownSource, onOpenLink: onOpenLink)
+                    .keepsHeldWidth(.column(MarkdownPreview.columnWidth * zoom))
             } else {
                 CodeTextView(buffer: buffer)
+                    .keepsHeldWidth(.leading)
                     .onAppear { hasShownSource = true }
             }
         case .preview:

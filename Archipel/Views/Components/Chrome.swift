@@ -1,5 +1,6 @@
 import InspectorUI
 import SwiftUI
+import Synchronization
 import UISupport
 
 /// Shared measurements for the window chrome, so the tab rows, their toolbar
@@ -69,7 +70,7 @@ enum Chrome {
 /// corner is a continuous curve and starts to turn well before a circle would, so a circular
 /// corner inside it makes the band thinner where the turn begins. It is only about a quarter of
 /// a point, but on a 1x display you can see it.
-nonisolated struct PaneShape: Shape {
+nonisolated struct PaneShape: Shape, Hashable {
     enum Part {
         case card
         /// A 1pt line just inside the card's edge.
@@ -85,6 +86,24 @@ nonisolated struct PaneShape: Shape {
     func path(in rect: CGRect) -> Path {
         // Compact panes touch the window edge and each other, so they stay square.
         guard gap > 0 else { return part == .card ? Path(rect) : Path() }
+        // Every pane draws all three parts on every frame of a slide, and computing them takes a third
+        // of a millisecond. Only the straight sides depend on the size, so one outline is stretched.
+        let size = Self.templateSize
+        let reach = 2 * windowRadius + 2 * gap
+        guard rect.width >= reach, rect.height >= reach, size >= reach else { return outline(in: rect) }
+        let template = Self.templates.withLock { templates in
+            if let known = templates[self] { return known }
+            let made = outline(in: CGRect(x: 0, y: 0, width: size, height: size))
+            templates[self] = made
+            return made
+        }
+        return template.stretched(from: size, to: rect)
+    }
+
+    private static let templateSize: CGFloat = 400
+    private static let templates = Mutex<[PaneShape: Path]>([:])
+
+    private func outline(in rect: CGRect) -> Path {
         let window = RoundedRectangle(cornerRadius: windowRadius, style: .continuous)
             .path(in: rect.insetBy(dx: -gap, dy: -gap))
         let card = window.subtracting(window.strokedPath(StrokeStyle(lineWidth: gap * 2, lineJoin: .round)))
@@ -93,6 +112,29 @@ nonisolated struct PaneShape: Shape {
         case .edge: return card.intersection(card.strokedPath(StrokeStyle(lineWidth: 2, lineJoin: .round)))
         case .surround: return Path(rect).subtracting(card)
         }
+    }
+}
+
+nonisolated private extension Path {
+    /// Fits a path made for a square of `size` into `rect` by moving its corners, without scaling them.
+    func stretched(from size: CGFloat, to rect: CGRect) -> Path {
+        func moved(_ point: CGPoint) -> CGPoint {
+            CGPoint(
+                x: rect.minX + point.x + (point.x > size / 2 ? rect.width - size : 0),
+                y: rect.minY + point.y + (point.y > size / 2 ? rect.height - size : 0)
+            )
+        }
+        var path = Path()
+        forEach { element in
+            switch element {
+            case .move(let to): path.move(to: moved(to))
+            case .line(let to): path.addLine(to: moved(to))
+            case .quadCurve(let to, let control): path.addQuadCurve(to: moved(to), control: moved(control))
+            case .curve(let to, let first, let second): path.addCurve(to: moved(to), control1: moved(first), control2: moved(second))
+            case .closeSubpath: path.closeSubpath()
+            }
+        }
+        return path
     }
 }
 

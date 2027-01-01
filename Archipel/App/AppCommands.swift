@@ -28,12 +28,14 @@ struct AppCommands: Commands {
             PaletteCommand.standard(model: window.app, actions: AppActions(model: window.app, pinnedWindow: window, updater: updater, openSettings: showSettings))
         }
         let actions = AppActions(model: model, updater: updater, openSettings: showSettings)
-        SidebarCommands()
         CommandGroup(after: .appInfo) { UpdateMenuItem(updater: updater) }
         CommandGroup(replacing: .newItem) { FileMenuItems(model: model, actions: actions) }
         CommandGroup(replacing: .saveItem) { SaveMenuItems(model: model, actions: actions) }
         CommandGroup(after: .pasteboard) { FindMenu(model: model, actions: actions) }
+        // Not SidebarCommands(): its item collapses the split view before the panes know that the
+        // sidebar is about to slide.
         CommandGroup(after: .sidebar) {
+            SidebarMenuItem(actions: actions)
             SidebarFilterMenuItem(model: model)
             InspectorMenuItems(actions: actions)
             Divider()
@@ -711,6 +713,15 @@ private struct FindMenu: View {
         let sender = NSMenuItem()
         sender.tag = action.rawValue
         return NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: sender)
+    }
+}
+
+private struct SidebarMenuItem: View {
+    let actions: AppActions
+
+    var body: some View {
+        Button(actions.isSidebarCollapsed ? "Show Sidebar" : "Hide Sidebar", systemImage: "sidebar.leading") { actions.toggleSidebar() }
+            .keyboardShortcut("s", modifiers: [.control, .command])
     }
 }
 

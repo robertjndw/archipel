@@ -140,6 +140,8 @@ private struct SplitDividerSnapper: NSViewRepresentable {
         /// Runs on the next pass of the main queue. Right after a pane is added SwiftUI is still
         /// laying out the split and would undo dividers moved any earlier.
         func layOutIfPanesChanged() {
+            // Called for every step of a resize.
+            guard panes != laidOutPanes else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, let split = self.split, split.isVertical, split.bounds.width > 0 else { return }
                 // While SwiftUI has not caught up with the workspace the two disagree about the

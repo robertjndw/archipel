@@ -135,24 +135,6 @@ extension AnyTransition {
     static var handOver: AnyTransition { .asymmetric(insertion: .identity, removal: .crossfade) }
 }
 
-/// Gives its one subview `width` instead of the full width; see `WindowModel.holdPanes`.
-private struct HeldWidth: Layout {
-    let width: CGFloat?
-    /// For a chat, whose column sits in the middle of its pane and stays there. Text of a terminal or
-    /// a file starts at the leading edge.
-    let isCentered: Bool
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let width = min(width ?? bounds.width, bounds.width)
-        let x = isCentered ? bounds.minX + ((bounds.width - width) / 2).rounded() : bounds.minX
-        subviews.first?.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
-    }
-}
-
 extension WorktreeContentView {
     /// Before macOS 27.2 the inspector is a plain pane next to the content, which no safe area
     /// tells the cards about.
@@ -215,7 +197,6 @@ struct PaneCard: ViewModifier {
             let covered = hasPlainInspector ? gap : proxy.safeAreaInsets.trailing
             let trailing = isLast ? max(0, gap - covered) : gap / 2
             content
-                .environment(\.paneLeadingEdge, isFirst ? min(slotEdge + leading, PaneLeadingEdge.far) : PaneLeadingEdge.far)
                 .clipShape(shape)
                 .overlay {
                     // No `if` for the compact style, for the identity reason above. Both shapes are
@@ -240,17 +221,6 @@ struct PaneCard: ViewModifier {
                 .frame(width: proxy.size.width, height: proxy.size.height)
         }
     }
-}
-
-/// Where a pane's card starts, in points from the window's leading edge, for what has to keep
-/// clear of the window buttons. Capped at `far`: past that nothing depends on it, and a value that
-/// kept changing would evaluate its readers on every frame of a sidebar slide.
-enum PaneLeadingEdge {
-    static let far: CGFloat = 200
-}
-
-extension EnvironmentValues {
-    @Entry var paneLeadingEdge: CGFloat = PaneLeadingEdge.far
 }
 
 /// Stands in for `HSplitView` before macOS 27.2. On 27.0.1 an `HSplitView` in the detail column
@@ -402,12 +372,11 @@ private struct PaneView: View {
                 isLeading: isLeading,
                 background: surface.color
             )
-            HeldWidth(width: window.heldPaneWidths[pane.id], isCentered: shownInterface == .acp) {
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    // PaneView is reused across worktrees, but its content has to start fresh.
-                    .id(pane.id)
-            }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // PaneView is reused across worktrees, but its content has to start fresh.
+                .id(pane.id)
+                .environment(\.contentWidthHold, ContentWidthHold(id: pane.id) { [window, id = pane.id] in window.heldPaneWidths[id] })
         }
         .background(surface.color)
         .overlay {
@@ -623,6 +592,7 @@ private struct SessionContent: View {
                 // sign-in ends.
                 TerminalView(session: signIn.terminal, focusOnMount: isFocused, dropOutline: dropOutline)
                     .id(signIn.terminal.id)
+                    .keepsHeldWidth(.leading)
             } else if let terminal = model.terminal(of: sessionID) {
                 // Every pane's terminal or chat mounts when a worktree comes on screen. Only the
                 // focused pane's may take the keyboard, or the last one to mount would end up with
@@ -631,6 +601,8 @@ private struct SessionContent: View {
                     // A new identity per session, so SwiftUI swaps the hosted
                     // terminal view instead of reusing one representable.
                     .id(sessionID)
+                    // Before the overlays, which are centered or at the trailing edge.
+                    .keepsHeldWidth(.leading)
                     .overlay {
                         if let remote = model.remote(of: sessionID) {
                             RemoteSessionLayer(sessionID: sessionID, state: remote)
@@ -730,6 +702,9 @@ private struct SessionContent: View {
             .animation(reduceMotion ? nil : Motion.hover, value: exitCode)
             .animation(reduceMotion ? nil : Motion.hover, value: signIn?.terminal.id)
             .animation(reduceMotion ? nil : Motion.hover, value: signIn?.exitCode)
+            // This view is reused from tab to tab, and one tab's bar must not fade out over the other's
+            // terminal. Has to come after the animations, or they would fade the whole stack.
+            .id(sessionID)
         }
     }
 }

@@ -20,7 +20,10 @@ private struct BreathingHost<Content: View>: NSViewRepresentable {
     let content: Content
 
     func makeNSView(context: Context) -> BreathingView {
-        BreathingView(rootView: hosted(in: context.environment))
+        let view = BreathingView(rootView: hosted(in: context.environment))
+        // The hidden copy sets the size, so this view doesn't have to compute one.
+        view.sizingOptions = []
+        return view
     }
 
     func updateNSView(_ view: BreathingView, context: Context) {
