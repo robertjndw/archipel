@@ -371,16 +371,20 @@ final class ProjectListAnchor {
 
     /// The list is not below the anchor but next to it, somewhere under one of the views around
     /// both. The closest one that holds a list is the one that holds this list: every page of the
-    /// pager is a hosting view of its own.
+    /// pager is a hosting view of its own. The "Needs Me" list has none and shares its view with the
+    /// pager under it, so the views in front of the anchor are searched first.
     private var scrollView: NSScrollView? {
         if let found, found.window != nil { return found }
-        var ancestor = view?.superview
-        while let current = ancestor {
-            if let list = Self.list(in: current) {
+        var branch = view
+        while let current = branch, let parent = current.superview {
+            let siblings = parent.subviews
+            let index = siblings.firstIndex(of: current) ?? 0
+            for sibling in siblings[index...] + siblings[..<index] {
+                guard let list = Self.list(in: sibling) else { continue }
                 found = list
                 return list
             }
-            ancestor = current.superview
+            branch = parent
         }
         return nil
     }

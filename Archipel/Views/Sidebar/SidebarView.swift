@@ -22,14 +22,18 @@ struct SidebarView: View {
         // A ZStack, not a Group: while the two lists cross-fade both are there, and a Group would
         // hand each of them its own copy of the header and the switcher below.
         ZStack {
+            // Stays under the filter's list. Building it again on the way back held up the fade.
+            IslandPager(state: swipe, isCovered: window.showsOnlyNeedsMe) { island in
+                IslandList(
+                    island: island,
+                    selected: island.flatMap { window.place?.selectedWorktreeIDByIsland[$0.id] },
+                    openElsewhere: window.worktreesOpenElsewhere(in: island),
+                    rows: rows(of: .islands)
+                )
+            }
             if window.showsOnlyNeedsMe {
-                needsMeList
+                NeedsMeList(rows: rows(of: .needsMe))
                     .transition(listSwap)
-            } else {
-                IslandPager(state: swipe) { island in
-                    islandList(island)
-                }
-                .transition(listSwap)
             }
         }
         .environment(\.sidebarDensity, model.settings.sidebarDensity)
@@ -93,29 +97,48 @@ struct SidebarView: View {
         reduceMotion ? .crossfade : .opacity.combined(with: .offset(y: 6)).animation(Motion.crossfade)
     }
 
-    /// One island's page of the pager. Its neighbours are drawn with it while the sidebar moves
-    /// between them, each showing the worktree that island has selected.
-    private func islandList(_ island: Island?) -> some View {
-        let selected = island.flatMap { window.place?.selectedWorktreeIDByIsland[$0.id] }
-        return List(selection: selection(showing: selected)) {
+    private func rows(of list: SidebarRows.List) -> SidebarRows {
+        SidebarRows(
+            list: list, window: window, peek: peek, revealer: revealer, reorder: reorder,
+            renaming: $renaming, removing: $removing, islandEditor: $islandEditor
+        )
+    }
+}
+
+/// One island's page of the pager. Its neighbours are drawn with it while the sidebar moves
+/// between them, each showing the worktree that island has selected.
+///
+/// What it shows is passed in. The workspace is written on every click and every title an agent
+/// changes, and reading it here would evaluate every page again each time.
+private struct IslandList: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let island: Island?
+    let selected: Worktree.ID?
+    let openElsewhere: Set<Worktree.ID>
+    let rows: SidebarRows
+
+    var body: some View {
+        List(selection: rows.selection(showing: selected)) {
             ForEach(island?.projects ?? []) { project in
                 Section(isExpanded: expansion(of: project)) {
-                    let tint = model.tint(of: project).color
+                    let tint = (project.tint ?? island?.tint ?? .blue).color
                     ForEach(project.worktrees) { worktree in
-                        worktreeRow(worktree, tint: tint, isSelected: worktree.id == selected)
+                        rows.row(worktree, tint: tint, isSelected: worktree.id == selected, isOpenElsewhere: openElsewhere.contains(worktree.id))
                             .tag(worktree.id)
-                            .contextMenu { worktreeMenu(worktree) }
+                            .contextMenu { rows.menu(for: worktree) }
                     }
                     let suggested = model.suggestedWorktrees(for: project)
                     if !suggested.isEmpty {
                         DetectedWorktreesRow(project: project, entries: suggested)
                     }
                 } header: {
-                    SidebarProjectHeader(project: project, renaming: $renaming)
+                    SidebarProjectHeader(project: project, renaming: rows.$renaming)
                 }
             }
         }
-        .revealsRows(of: island?.id, with: revealer)
+        .revealsRows(of: island?.id, with: rows.revealer)
         .projectDragSource(island: island?.id)
         .sidebarDropTarget()
         // Here as well as on the sidebar: each page of the pager is a hosting view of its own,
@@ -130,17 +153,14 @@ struct SidebarView: View {
         // moves is not animated by either.
         .animation(reduceMotion ? nil : Motion.archive, value: archivedWorktrees(of: island))
         // Rows make room for a new worktree and close up behind a removed one.
-        .modifier(ListMotion(animation: Motion.archive, value: WorktreeListing(island?.projects ?? []), isHeld: reorder.lifted != nil) {
+        .modifier(ListMotion(animation: Motion.archive, value: WorktreeListing(island?.projects ?? []), isHeld: rows.reorder.lifted != nil) {
             $1.isSameProjectsWithOtherWorktrees(than: $0)
         })
-        .modifier(ListMotion(animation: Motion.archive, value: suggestingProjects(of: island), isHeld: reorder.lifted != nil) {
-            $1.isChange(from: $0)
-        })
-        .modifier(ListMotion(animation: Motion.disclosure, value: SessionLines(island?.projects ?? []), isHeld: reorder.lifted != nil) {
+        .modifier(ListMotion(animation: Motion.archive, value: suggestingProjects(of: island), isHeld: rows.reorder.lifted != nil) {
             $1.isChange(from: $0)
         })
         .accessibilityIdentifier("sidebar")
-        .onDeleteCommand(perform: removeSelection)
+        .onDeleteCommand(perform: rows.removeSelection)
         .overlay {
             if let island, island.projects.isEmpty {
                 ContentUnavailableView {
@@ -163,26 +183,57 @@ struct SidebarView: View {
                 }
             }
         }
-        .listContextMenu(window: window, islandEditor: $islandEditor)
+        .listContextMenu(window: window, islandEditor: rows.$islandEditor)
     }
 
-    /// What needs the user across every island, grouped by island. It has no strip to swipe:
-    /// it is one list for all of them.
-    private var needsMeList: some View {
+    private func collapsedProjects(of island: Island?) -> Set<Project.ID> {
+        Set((island?.projects ?? []).lazy.filter { !$0.isExpanded }.map(\.id))
+    }
+
+    private func archivedWorktrees(of island: Island?) -> Set<Worktree.ID> {
+        Set((island?.projects ?? []).lazy.flatMap(\.archivedWorktrees).map(\.id))
+    }
+
+    private func suggestingProjects(of island: Island?) -> SuggestingProjects {
+        // Left out until git has been asked, which is shortly after launch: the list should not move by
+        // itself then.
+        let known = (island?.projects ?? []).filter { model.gitWorktrees[$0.id] != nil }
+        return SuggestingProjects(hasSuggestions: Dictionary(known.map { ($0.id, !model.suggestedWorktrees(for: $0).isEmpty) }) { first, _ in first })
+    }
+
+    private func expansion(of project: Project) -> Binding<Bool> {
+        Binding(
+            // A project folds to its header for as long as it is dragged, so that what moves and
+            // the room the others make for it stay small. Only shown that way, never saved.
+            get: { project.isExpanded && rows.reorder.lifted != project.id },
+            set: { if rows.reorder.lifted != project.id { model.setProject(project.id, expanded: $0) } }
+        )
+    }
+}
+
+/// What needs the user across every island, grouped by island. It has no strip to swipe:
+/// it is one list for all of them.
+private struct NeedsMeList: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let rows: SidebarRows
+
+    var body: some View {
         let needsMe = window.needsMeGroups()
         let selected = window.selectedWorktree?.id
-        return List(selection: selection(showing: selected)) {
+        return List(selection: rows.selection(showing: selected)) {
             ForEach(needsMe) { group in
                 Section {
                     ForEach(group.projects) { entry in
                         let tint = model.tint(of: entry.project).color
-                        SidebarProjectHeader(project: entry.project, renaming: $renaming)
+                        SidebarProjectHeader(project: entry.project, renaming: rows.$renaming)
                             .selectionDisabled()
                             .listRowSeparator(.hidden)
                         ForEach(entry.worktrees) { worktree in
-                            worktreeRow(worktree, tint: tint, isSelected: worktree.id == selected)
+                            rows.row(worktree, tint: tint, isSelected: worktree.id == selected, isOpenElsewhere: window.isOpenElsewhere(worktree.id))
                                 .tag(worktree.id)
-                                .contextMenu { worktreeMenu(worktree) }
+                                .contextMenu { rows.menu(for: worktree) }
                         }
                     }
                 } header: {
@@ -190,11 +241,11 @@ struct SidebarView: View {
                 }
             }
         }
-        .revealsRows(of: nil, with: revealer)
+        .revealsRows(of: nil, with: rows.revealer)
         // An answered row closes up instead of vanishing from under the pointer.
         .animation(reduceMotion ? nil : Motion.archive, value: needsMe.flatMap(\.projects).flatMap(\.worktrees).map(\.id))
         .accessibilityIdentifier("sidebar")
-        .onDeleteCommand(perform: removeSelection)
+        .onDeleteCommand(perform: rows.removeSelection)
         .overlay {
             if needsMe.isEmpty {
                 ContentUnavailableView {
@@ -210,33 +261,45 @@ struct SidebarView: View {
                 ))
             }
         }
-        .listContextMenu(window: window, islandEditor: $islandEditor)
+        .listContextMenu(window: window, islandEditor: rows.$islandEditor)
     }
+}
+
+/// What the two lists have in common: their rows, and what a click, the keyboard and a right click do
+/// with them.
+private struct SidebarRows {
+    enum List { case islands, needsMe }
+
+    let list: List
+    let window: WindowModel
+    let peek: SidebarPeekModel
+    let revealer: SidebarRowRevealer
+    let reorder: ProjectReorderState
+    @Binding var renaming: RenameTarget?
+    @Binding var removing: Worktree?
+    @Binding var islandEditor: IslandEditor.Mode?
 
     /// The stack looks redundant and is not. Xcode's canvas crashes inside SwiftUI's outline list
     /// (macOS 27.2) when a ForEach hands it a custom view or a helper's `some View` as the row.
     /// With an HStack on the outside it does not, so the return type has to say HStack, and the
     /// tag and the context menu are put on at the call sites.
-    private func worktreeRow(_ worktree: Worktree, tint: Color, isSelected: Bool) -> HStack<some View> {
+    func row(_ worktree: Worktree, tint: Color, isSelected: Bool, isOpenElsewhere: Bool) -> HStack<some View> {
         HStack(spacing: 0) {
-            SidebarWorktreeRow(
-                worktree: worktree,
-                content: model.rowContent(for: worktree),
-                sessions: model.sessionRows(for: worktree),
-                isSelected: isSelected,
-                tint: tint,
-                removing: $removing,
-                renaming: $renaming,
-                isOpenElsewhere: window.isOpenElsewhere(worktree.id),
-                opensPullRequests: true
+            ListedWorktree(
+                worktree: worktree, tint: tint, isSelected: isSelected, isOpenElsewhere: isOpenElsewhere,
+                list: list, peek: peek, removing: $removing, renaming: $renaming
             )
-            .sidebarPeek(peek, worktree: worktree.id)
         }
+    }
+
+    /// Right-clicking a picked row acts on all picked rows. Any other row keeps its own menu, as in Finder.
+    func menu(for worktree: Worktree) -> some View {
+        ListedWorktreeMenu(worktree: worktree, removing: $removing)
     }
 
     /// A plain click selects a worktree as before. ⌘- and ⇧-click pick rows for the batch actions
     /// without changing what the window shows, since it can only show one of them.
-    private func selection(showing selected: Worktree.ID?) -> Binding<Set<Worktree.ID>> {
+    func selection(showing selected: Worktree.ID?) -> Binding<Set<Worktree.ID>> {
         Binding(
             get: {
                 // Read so that the list is told again what is selected after a project drag, during
@@ -270,18 +333,7 @@ struct SidebarView: View {
         }
     }
 
-    /// Right-clicking a picked row acts on all picked rows. Any other row keeps its own menu, as in Finder.
-    @ViewBuilder
-    private func worktreeMenu(_ worktree: Worktree) -> some View {
-        let batch = window.multiSelectedWorktrees
-        if batch.contains(where: { $0.id == worktree.id }) {
-            SidebarBatchMenu(worktrees: batch)
-        } else {
-            SidebarWorktreeMenu(worktree: worktree, removing: $removing)
-        }
-    }
-
-    private func removeSelection() {
+    func removeSelection() {
         let batch = window.removableMultiSelection
         if !batch.isEmpty {
             window.requestRemoval(of: batch)
@@ -291,29 +343,51 @@ struct SidebarView: View {
             removing = worktree
         }
     }
+}
 
-    private func collapsedProjects(of island: Island?) -> Set<Project.ID> {
-        Set((island?.projects ?? []).lazy.filter { !$0.isExpanded }.map(\.id))
-    }
+/// The row's content is read here, so that a change in one session doesn't evaluate the whole list
+/// again.
+private struct ListedWorktree: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var window
+    let worktree: Worktree
+    let tint: Color
+    let isSelected: Bool
+    let isOpenElsewhere: Bool
+    let list: SidebarRows.List
+    let peek: SidebarPeekModel
+    @Binding var removing: Worktree?
+    @Binding var renaming: RenameTarget?
 
-    private func archivedWorktrees(of island: Island?) -> Set<Worktree.ID> {
-        Set((island?.projects ?? []).lazy.flatMap(\.archivedWorktrees).map(\.id))
-    }
-
-    private func suggestingProjects(of island: Island?) -> SuggestingProjects {
-        // Left out until git has been asked, which is shortly after launch: the list should not move by
-        // itself then.
-        let known = (island?.projects ?? []).filter { model.gitWorktrees[$0.id] != nil }
-        return SuggestingProjects(hasSuggestions: Dictionary(known.map { ($0.id, !model.suggestedWorktrees(for: $0).isEmpty) }) { first, _ in first })
-    }
-
-    private func expansion(of project: Project) -> Binding<Bool> {
-        Binding(
-            // A project folds to its header for as long as it is dragged, so that what moves and
-            // the room the others make for it stay small. Only shown that way, never saved.
-            get: { project.isExpanded && reorder.lifted != project.id },
-            set: { if reorder.lifted != project.id { model.setProject(project.id, expanded: $0) } }
+    var body: some View {
+        SidebarWorktreeRow(
+            worktree: worktree,
+            content: model.rowContent(for: worktree),
+            sessions: model.sessionRows(for: worktree),
+            isSelected: isSelected,
+            tint: tint,
+            removing: $removing,
+            renaming: $renaming,
+            isOpenElsewhere: isOpenElsewhere,
+            opensPullRequests: true
         )
+        .sidebarPeek(peek, worktree: worktree.id) { [window, list] in window.showsOnlyNeedsMe == (list == .needsMe) }
+    }
+}
+
+/// A separate view, so that the picked rows aren't read where the list is built.
+private struct ListedWorktreeMenu: View {
+    @Environment(WindowModel.self) private var window
+    let worktree: Worktree
+    @Binding var removing: Worktree?
+
+    var body: some View {
+        let batch = window.multiSelectedWorktrees
+        if batch.contains(where: { $0.id == worktree.id }) {
+            SidebarBatchMenu(worktrees: batch)
+        } else {
+            SidebarWorktreeMenu(worktree: worktree, removing: $removing)
+        }
     }
 }
 
@@ -323,24 +397,6 @@ private struct SuggestingProjects: Equatable {
 
     func isChange(from old: Self) -> Bool {
         old.hasSuggestions.keys == hasSuggestions.keys && old != self
-    }
-}
-
-/// The session lines inside each worktree's row. Sets, so that moving a tab does not animate the list.
-private struct SessionLines: Equatable {
-    private let lines: [Worktree.ID: Set<UUID>]
-
-    init(_ projects: [Project]) {
-        // One session has no line of its own, see `SessionRowContent.rows`.
-        lines = Dictionary(projects.flatMap(\.worktrees).map { worktree -> (Worktree.ID, Set<UUID>) in
-            let ids = worktree.attentionIDs
-            return (worktree.id, ids.count > 1 ? Set(ids) : [])
-        }) { first, _ in first }
-    }
-
-    /// False when the worktrees changed too: those bring their lines along.
-    func isChange(from old: Self) -> Bool {
-        old.lines.keys == lines.keys && old != self
     }
 }
 
@@ -396,10 +452,16 @@ private struct NeedsMeIslandHeader: View {
     let island: Island
 
     var body: some View {
-        Label(island.name, systemImage: island.symbol)
-            .foregroundStyle(island.tint.color)
-            .font(.subheadline.weight(.semibold))
-            .accessibilityIdentifier("sidebar.needsMe.island")
+        Label {
+            Text(island.name)
+        } icon: {
+            // On the image itself: a sidebar gives a label's icon the accent color otherwise.
+            Image(systemName: island.symbol)
+                .foregroundStyle(island.tint.color)
+        }
+        .foregroundStyle(island.tint.color)
+        .font(.subheadline.weight(.semibold))
+        .accessibilityIdentifier("sidebar.needsMe.island")
     }
 }
 

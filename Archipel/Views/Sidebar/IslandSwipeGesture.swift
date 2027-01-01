@@ -2,6 +2,7 @@ import AppKit
 import ArchipelCore
 import QuartzCore
 import SwiftUI
+import UISupport
 
 /// Where the islands' lists sit while the sidebar moves between them. At rest the shown island is
 /// drawn, plus its neighbours off to the sides while the pointer is over the sidebar, so a swipe
@@ -199,6 +200,8 @@ fileprivate struct ListScrollAnchor {
 /// page takes clicks and is seen by accessibility.
 struct IslandPager<Page: View>: View {
     let state: IslandSwipeState
+    /// True while the "Needs Me" list is over the pages. The strip isn't updated until it goes.
+    var isCovered = false
     @ViewBuilder let page: (Island?) -> Page
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var window
@@ -211,9 +214,14 @@ struct IslandPager<Page: View>: View {
         // Without an island there is still one page, the empty list.
         IslandStrip(
             state: state, order: strip.isEmpty ? [nil] : strip, anchor: anchor,
-            islands: model.workspace.islands.map(\.id), crossfades: reduceMotion, page: page
+            islands: model.workspace.islands.map(\.id), crossfades: reduceMotion, isCovered: isCovered, page: page
         )
+        // This body runs on every change to the workspace, and few of those affect the strip.
+        .equatable()
         .onHover { state.hover($0) }
+        .opacity(isCovered ? 0 : 1)
+        // Also with Reduce Motion, since it is only a fade, like the other list's.
+        .animation(Motion.crossfade, value: isCovered)
     }
 }
 
@@ -226,11 +234,17 @@ private struct IslandPage<Page: View>: View {
     @Environment(WindowModel.self) private var window
 
     var body: some View {
-        let isCurrent = id == window.selectedIsland?.id
-        page(id.flatMap { model.workspace.island(id: $0) })
+        let isCurrent = id == window.selectedIsland?.id && !window.showsOnlyNeedsMe
+        let island = id.flatMap { model.workspace.island(id: $0) }
+        let tint = island?.tint.color
+        page(island)
+            // The window's tint is the shown island's. A neighbour is drawn ahead of time and would have
+            // to be drawn again on its way in.
+            .tint(tint)
+            .environment(\.solidTint, tint ?? .accentColor)
             .allowsHitTesting(isCurrent)
             .accessibilityHidden(!isCurrent)
-            // A list kept next to the shown one would otherwise animate every change to its rows
+            // A list kept next to or under the shown one would otherwise animate every change to its rows
             // off screen, which costs the main thread as much as if it were seen.
             .transaction { transaction in
                 guard !isCurrent else { return }
@@ -242,13 +256,23 @@ private struct IslandPage<Page: View>: View {
 
 /// The strip is an AppKit view with a hosting view per page, because only a layer can be moved
 /// by Core Animation, and SwiftUI does not give its views one to animate.
-private struct IslandStrip<Page: View>: NSViewRepresentable {
+private struct IslandStrip<Page: View>: NSViewRepresentable, Equatable {
     let state: IslandSwipeState
     let order: [Island.ID?]
     let anchor: Island.ID?
     let islands: [Island.ID]
     let crossfades: Bool
+    let isCovered: Bool
+    /// Left out of the comparison. Closures can't be compared, and each one makes the same page, which
+    /// reads what it shows itself.
     let page: (Island?) -> Page
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        // A click in the "Needs Me" list can switch islands, and nobody would see the pages built for it.
+        if lhs.isCovered, rhs.isCovered { return true }
+        return lhs.state === rhs.state && lhs.order == rhs.order && lhs.anchor == rhs.anchor
+            && lhs.islands == rhs.islands && lhs.crossfades == rhs.crossfades && lhs.isCovered == rhs.isCovered
+    }
 
     func makeNSView(context: Context) -> IslandStripView {
         IslandStripView(state: state)
@@ -258,9 +282,53 @@ private struct IslandStrip<Page: View>: NSViewRepresentable {
         // A hosting view starts with an empty environment. The pages get the sidebar's, with the
         // model, the list style and the tint in it.
         let environment = context.environment
-        view.update(order: order, anchor: anchor, islands: islands, crossfades: crossfades) { id in
+        view.update(
+            order: order, anchor: anchor, islands: islands, crossfades: crossfades, isCovered: isCovered,
+            surroundings: PageSurroundings(environment)
+        ) { id in
             AnyView(IslandPage(id: id, page: page).environment(\.self, environment))
         }
+    }
+
+    /// Takes all the room there is. Without this, SwiftUI sizes the strip through Auto Layout, with the
+    /// constraints of every row of every page, on every frame of any animation in the sidebar.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IslandStripView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+/// The environment values a page uses that can change while the strip is there. The tint is not in it,
+/// since a page sets its own.
+///
+/// Giving a page an environment draws every row of it again, so pages that only move keep the one they
+/// have.
+private struct PageSurroundings: Equatable {
+    let colorScheme: ColorScheme
+    let contrast: ColorSchemeContrast
+    let density: AppSettings.SidebarDensity
+    let isActive: Bool
+    let isEnabled: Bool
+    let displayScale: CGFloat
+    let reducesMotion: Bool
+    let differentiatesWithoutColor: Bool
+    let reducesTransparency: Bool
+    let showsWindowButtons: Bool
+    let layoutDirection: LayoutDirection
+    let locale: Locale
+
+    init(_ environment: EnvironmentValues) {
+        colorScheme = environment.colorScheme
+        contrast = environment.colorSchemeContrast
+        density = environment.sidebarDensity
+        isActive = environment.appearsActive
+        isEnabled = environment.isEnabled
+        displayScale = environment.displayScale
+        reducesMotion = environment.accessibilityReduceMotion
+        differentiatesWithoutColor = environment.accessibilityDifferentiateWithoutColor
+        reducesTransparency = environment.accessibilityReduceTransparency
+        showsWindowButtons = environment.showsWindowButtons
+        layoutDirection = environment.layoutDirection
+        locale = environment.locale
     }
 }
 
@@ -281,6 +349,10 @@ private final class IslandStripView: NSView {
     private var hasLaidOut = false
     /// What the pager last asked for.
     private var wanted: (order: [Island.ID?], anchor: Island.ID?, crossfades: Bool)?
+    private var islands: [Island.ID] = []
+    private var surroundings: PageSurroundings?
+    private var isCovered = false
+    private var covering: Task<Void, Never>?
     private var hasBeenAskedForAccessibility = false
     /// Islands whose new list has yet to be scrolled back to where the last one was.
     private var awaitingScroll: [Island.ID: ListScrollAnchor] = [:]
@@ -291,6 +363,9 @@ private final class IslandStripView: NSView {
     /// Going back to the island you just left is the most common switch, and this way it does not
     /// have to build the list again. Only one page, so the lists that are kept do not add up.
     private var parked: (id: Island.ID, page: NSHostingView<AnyView>)?
+    /// Something around the strip changed while the page was parked, so it is drawn again when it
+    /// comes back.
+    private var parkedIsOutdated = false
     private var springKeys: [String] = []
     private var nextSpringKey = 0
     private var shownFlight = 0
@@ -333,13 +408,14 @@ private final class IslandStripView: NSView {
     /// visited island's, which is parked. Any other page only lives while its island is shown or
     /// kept warm next to the shown one. Coming back to such an island later makes a new list,
     /// which would start at the top.
-    private func removePage(_ id: Island.ID?, parks: Bool = true) {
+    private func removePage(_ id: Island.ID?, parks: Bool = true, isOutdated: Bool = false) {
         guard let page = pages.removeValue(forKey: id) else { return }
         noteShown()
         if parks, let id, id == lastVisited {
             unpark()
             page.isHidden = true
             parked = (id, page)
+            parkedIsOutdated = isOutdated
             return
         }
         rememberScroll(of: id, in: page)
@@ -365,7 +441,8 @@ private final class IslandStripView: NSView {
     private func page(for id: Island.ID?, content: (Island.ID?) -> AnyView) -> (page: NSHostingView<AnyView>, isNew: Bool) {
         guard let parked, parked.id == id else { return (addPage(id, content: content), true) }
         self.parked = nil
-        parked.page.rootView = content(id)
+        if parkedIsOutdated { parked.page.rootView = content(id) }
+        parkedIsOutdated = false
         parked.page.isHidden = false
         pages[id] = parked.page
         return (parked.page, false)
@@ -453,16 +530,47 @@ private final class IslandStripView: NSView {
         CATransaction.flush()
     }
 
-    func update(order: [Island.ID?], anchor: Island.ID?, islands: [Island.ID], crossfades: Bool, content: @escaping (Island.ID?) -> AnyView) {
+    func update(
+        order: [Island.ID?], anchor: Island.ID?, islands: [Island.ID], crossfades: Bool, isCovered: Bool,
+        surroundings: PageSurroundings, content: @escaping (Island.ID?) -> AnyView
+    ) {
         self.content = content
+        // If nothing about the strip changed, the update came from something else in the environment,
+        // and the pages need that too.
+        let isAboutStrip = wanted.map { $0.order != order || $0.anchor != anchor || $0.crossfades != crossfades } == true
+            || self.islands != islands || self.isCovered != isCovered
+        let refreshes = !isAboutStrip || self.surroundings != surroundings
+        self.islands = islands
+        self.surroundings = surroundings
+        cover(isCovered)
         wanted = (order, anchor, crossfades)
         // Its island was deleted, or Reduce Motion came on, which fades pages out and has no
         // use for one that is kept.
         if let parked, crossfades || !islands.contains(parked.id) { unpark() }
-        buildPages()
+        parkedIsOutdated = parkedIsOutdated || refreshes
+        buildPages(refreshing: refreshes)
     }
 
-    private func buildPages() {
+    /// Hides the pages as views once the other list has faded in, so that clicks, keys, drags and
+    /// VoiceOver can't reach them.
+    private func cover(_ isCovered: Bool) {
+        guard isCovered != self.isCovered else { return }
+        self.isCovered = isCovered
+        covering?.cancel()
+        guard isCovered else {
+            isHidden = false
+            return
+        }
+        covering = Task { [weak self] in
+            // Longer than the fade, which only starts once the other list is built. Hidden too early, the
+            // pages would vanish while they still show through.
+            try? await Task.sleep(for: .seconds(2 * Motion.crossfadeDuration))
+            if !Task.isCancelled { self?.isHidden = true }
+        }
+    }
+
+    /// `refreshing` also draws the existing pages again, with the new environment.
+    private func buildPages(refreshing: Bool = false) {
         // Not before the view is in its window: a page made earlier never shows up for
         // accessibility at all, whenever a client comes along.
         guard let content, let (order, anchor, crossfades) = wanted, window != nil else { return }
@@ -470,7 +578,7 @@ private final class IslandStripView: NSView {
         var added: [Island.ID?] = []
         for id in order {
             if let page = pages[id] {
-                page.rootView = content(id)
+                if refreshing { page.rootView = content(id) }
                 continue
             }
             let (page, isNew) = page(for: id, content: content)
@@ -486,7 +594,7 @@ private final class IslandStripView: NSView {
         }
         for (id, page) in pages where !order.contains(id) {
             guard crossfades else {
-                removePage(id)
+                removePage(id, isOutdated: refreshing)
                 continue
             }
             pages[id] = nil

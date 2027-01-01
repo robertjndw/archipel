@@ -460,6 +460,12 @@ final class WindowModel {
         app.workspace.window(holding: worktreeID).map { $0.id != id } ?? false
     }
 
+    /// One lookup for all of the island's rows.
+    func worktreesOpenElsewhere(in island: Island?) -> Set<Worktree.ID> {
+        guard let island, app.workspace.windows.count > 1 else { return [] }
+        return Set(island.projects.lazy.flatMap(\.worktrees).map(\.id).filter(isOpenElsewhere))
+    }
+
     /// Go to Window: brings forward the window that shows the worktree.
     func goToWindow(showing worktreeID: Worktree.ID) {
         guard let holder = app.workspace.window(holding: worktreeID) else { return }

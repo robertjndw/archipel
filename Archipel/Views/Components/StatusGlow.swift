@@ -305,6 +305,8 @@ private struct BacklightHost: NSViewRepresentable {
                 light?.rootView = lap
                 return
             }
+            // An island's list stays mounted under the "Needs Me" list, where nobody would see the lap.
+            guard light != nil || !isHiddenOrHasHiddenAncestor else { return }
             if let light {
                 light.rootView = lap
             } else {
