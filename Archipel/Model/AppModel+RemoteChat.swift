@@ -111,7 +111,8 @@ extension AppModel {
     }
 
     /// Takes up the chats whose agents went on working, on screen or not, so that their rows say how far
-    /// they are. Then ends agents of tabs that were closed while the machine was offline.
+    /// they are. Then ends agents of tabs that were closed while the machine was offline, and terminals
+    /// that belong to no tab.
     func machineHasChats(_ id: Machine.ID) {
         let sessions = workspace.allWorktrees.filter { $0.path.machineID == id }.flatMap(\.sessions)
         for session in sessions where RemoteChatAgent.hasJournal(of: session.id, in: remoteChatsDirectory) { ensureRunning(session.id) }
@@ -120,8 +121,22 @@ extension AppModel {
         guard !sweptMachines.contains(id), let machine = remoteMachines.machine(id), let remote = remoteMachines.connection(to: machine).remote else { return }
         sweptMachines.insert(id)
         Task {
-            do { try await RemoteChatAgent.endStrays(on: remote, keeping: known) } catch { sweptMachines.remove(id) }
+            do {
+                try await RemoteChatAgent.endStrays(on: remote, keeping: known)
+                try await endStrayTerminals(on: remote, id)
+            } catch { sweptMachines.remove(id) }
         }
+    }
+
+    /// They are left behind when the app crashes, or when a tab is closed that was never saved. Without the
+    /// socket another Archipel is running with this support folder, and they may be of tabs only it knows.
+    private func endStrayTerminals(on remote: RemoteMachine, _ machine: Machine.ID) async throws {
+        guard canSave, ownsHookSocket else { return }
+        let found = try await remote.sessions()
+        // Only after the list has arrived, so tabs opened in the meantime are included.
+        let tabs = everyKnownChat
+        let signIns = Set(sessions(with: \.signIn).compactMap(\.part.remote?.session))
+        for session in found where session.isStrayTerminal(tabs: tabs, signIns: signIns) { remoteMachines.endSession(session.id, on: machine) }
     }
 
     // MARK: Side work
@@ -166,7 +181,7 @@ extension AppModel {
         ))
         let request = RemoteSessionRequest(
             id: UUID().uuidString.lowercased(), kind: .terminal, argv: argv, folder: place.absolutePath,
-            environment: launch.machineEnvironment, theme: terminalTheme, note: "sign-in"
+            environment: launch.machineEnvironment, theme: terminalTheme, note: RemoteSession.signInNote
         )
         let connection = remoteMachines.connection(to: machine)
         let task = Task { [weak self] in
@@ -183,6 +198,18 @@ extension AppModel {
             }
         }
         return (terminal, RemoteSignIn(machine: machine.id, session: request.id, relay: relay, task: task))
+    }
+
+    /// Nobody can finish a sign-in after the app has quit, and on a machine it would wait forever. Blocks
+    /// for up to `limit` in all. What a machine doesn't end in time is ended with the next connection.
+    func endSignInsBeforeQuitting(limit: Duration = .seconds(1)) {
+        let runs = sessions(with: \.signIn)
+        let start = ContinuousClock.now
+        let remotes = Dictionary(grouping: runs.compactMap(\.part.remote), by: \.machine)
+        for run in runs { endSignIn(of: run.id) }
+        for (machine, runs) in remotes {
+            remoteMachines.connections[machine]?.remote?.endSessionsBlocking(runs.map(\.session), limit: max(.zero, limit - (ContinuousClock.now - start)))
+        }
     }
 
     func endRemoteSignIn(_ run: RemoteSignIn) {

@@ -412,6 +412,9 @@ extension AppModel {
                 if session.agent.adapter.capabilities.canWorkFromThisMac { $0.runsOnThisMac = false }
             }
         }
+        // Without the usual delay: if the app ended in between, the next run would start a second agent
+        // beside this one.
+        saveNow()
         apply(.launched, to: id)
         ensureLive(id).process.startedAt = .now
         try await remote.createSession(RemoteSessionRequest(

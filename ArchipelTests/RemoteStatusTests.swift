@@ -58,6 +58,25 @@ extension AppTests {
             #expect(model.activity(for: id).pendingRequest == request)
         }
 
+        /// A machine with projects gets its old id when it is added again.
+        @Test func whatHasToEndIsKeptForAMachineThatWasRemoved() throws {
+            let name = "ArchipelRemovedMachine"
+            let defaults = try #require(UserDefaults(suiteName: name))
+            defer { defaults.removePersistentDomain(forName: name) }
+            let machine = Machine(name: "studio", destination: SSHDestination("me@studio.example")!)
+            defaults.set(try JSONEncoder().encode([machine]), forKey: "settings.remoteMachines")
+            let store = RemoteMachineStore(defaults: defaults)
+            store.isInUse = { _ in true }
+            store.endSession("before", on: machine.id)
+            store.remove(machine.id)
+            store.endSession("after", on: machine.id)
+            #expect(RemoteMachineStore(defaults: defaults).isEnding("before") && RemoteMachineStore(defaults: defaults).isEnding("after"))
+
+            store.isInUse = { _ in false }
+            store.endSession("nowhere", on: machine.id)
+            #expect(!store.isEnding("nowhere"))
+        }
+
         /// As the next launch of the app reads it.
         private var saved: RemoteMachineStore.LastSeen? {
             RemoteMachineStore(defaults: UserDefaults(suiteName: "ArchipelPreview")!).lastSeen(Self.remoteID)

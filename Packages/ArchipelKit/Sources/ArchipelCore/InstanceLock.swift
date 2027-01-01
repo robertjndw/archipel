@@ -12,7 +12,7 @@ public final class InstanceLock: Sendable {
     public enum Failure: Error, Equatable {
         /// Another copy has the folder. Nil when it could not be told which process that is.
         case held(by: pid_t?)
-        /// The folder can't be locked, as on some network volumes.
+        /// The folder can't be locked, as on some network volumes, and no other copy answers.
         case system(call: String, errno: Int32)
     }
 
@@ -45,17 +45,26 @@ public final class InstanceLock: Sendable {
         let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
         guard descriptor >= 0 else {
             let code = errno
-            guard code == EWOULDBLOCK else { throw Failure.system(call: "open", errno: code) }
-            throw Failure.held(by: owner(path))
+            guard code != EWOULDBLOCK else { throw Failure.held(by: owner(path)) }
+            // The other copy couldn't lock it either, but it still answers.
+            try refuse(ifAnyoneListensOn: socket)
+            throw Failure.system(call: "open", errno: code)
         }
-        if let process = UnixSocketListener.listeningProcess(path: socket) {
+        do {
+            try refuse(ifAnyoneListensOn: socket)
+        } catch {
             close(descriptor)
-            throw Failure.held(by: process > 0 ? process : nil)
+            throw error
         }
         ftruncate(descriptor, 0)
         let pid = Array("\(getpid())\n".utf8)
         _ = pwrite(descriptor, pid, pid.count, 0)
         return descriptor
+    }
+
+    private static func refuse(ifAnyoneListensOn socket: String) throws {
+        guard let process = UnixSocketListener.listeningProcess(path: socket) else { return }
+        throw Failure.held(by: process > 0 ? process : nil)
     }
 
     private static func owner(_ path: String) -> pid_t? {

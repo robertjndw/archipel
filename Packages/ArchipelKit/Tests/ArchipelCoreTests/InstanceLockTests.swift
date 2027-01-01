@@ -57,6 +57,33 @@ final class InstanceLockTests {
         _ = try await second
     }
 
+    /// The lock file's path is a folder here, which can't be opened for writing.
+    @Test func aCopyIsFoundByItsSocketWhenTheFileCannotBeLocked() throws {
+        try FileManager.default.createDirectory(at: folder.appending(path: InstanceLock.fileName), withIntermediateDirectories: true)
+        // Not `held`, so with no other copy there the app still starts.
+        #expect { try InstanceLock(folder: folder, socket: socket) } throws: { if case .system? = $0 as? InstanceLock.Failure { true } else { false } }
+        let connections = Locked<[Int32]>([])
+        defer { connections.withLock { $0.forEach { close($0) } } }
+        let other = try UnixSocketListener(path: socket.path, queue: DispatchQueue(label: "instance-lock-test")) { fd in connections.withLock { $0.append(fd) } }
+        #expect(throws: InstanceLock.Failure.held(by: getpid())) { try InstanceLock(folder: folder, socket: socket) }
+        other.stop()
+        #expect { try InstanceLock(folder: folder, socket: socket) } throws: { if case .system? = $0 as? InstanceLock.Failure { true } else { false } }
+    }
+
+    /// The app crashed, and a program it had started still has its socket.
+    @Test func aSocketWhoseOwnerIsGoneIsNoCopy() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Perl stands in for the app: it listens, starts a child with the socket and ends.
+        let script = """
+        use Socket; socket(my $s, AF_UNIX, SOCK_STREAM, 0); bind($s, sockaddr_un($ARGV[0])); listen($s, 5);
+        my $child = fork(); if (!$child) { close(STDOUT); close(STDERR); sleep(60); exit } print $child;
+        """
+        let child = try await #require(pid_t(runProcess(URL(filePath: "/usr/bin/perl"), ["-e", script, socket.path]).text))
+        defer { kill(child, SIGKILL) }
+        #expect(UnixSocketListener.listeningProcess(path: socket.path) == nil)
+        _ = try InstanceLock(folder: folder, socket: socket)
+    }
+
     @Test func aCopyFromBeforeTheLockIsFoundByItsSocket() throws {
         let queue = DispatchQueue(label: "instance-lock-test")
         // Open until the end, as the app keeps it: the peer of a closed connection has no process id.
