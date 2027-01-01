@@ -179,23 +179,23 @@ final class DiffFinder: NSObject, @preconcurrency NSTextFinderClient {
     }
 
     func rects(forCharacterRange range: NSRange) -> [NSValue]? {
-        guard let place = currentText?.place(of: range), let pane = container.pane(showingOld: place.line.isOld),
-              let rect = pane.rect(row: place.line.row, columns: place.columns)
-        else { return nil }
-        return [NSValue(rect: rect)]
+        guard let place = currentText?.place(of: range), let pane = container.pane(showingOld: place.line.isOld) else { return nil }
+        let rects = pane.places(row: place.line.row, columns: place.columns).map { NSValue(rect: $0.rect) }
+        return rects.isEmpty ? nil : rects
     }
 
     /// The text inside the find indicator, which is yellow in dark mode as well.
     func drawCharacters(in range: NSRange, forContentView view: NSView) {
         guard let text = currentText, let place = text.place(of: range), let pane = view as? DiffPaneView,
-              let rect = pane.rect(row: place.line.row, columns: place.columns), let context = NSGraphicsContext.current?.cgContext
+              let context = NSGraphicsContext.current?.cgContext
         else { return }
-        let start = place.line.start + place.columns.lowerBound
         var attributes = DiffLineRenderer.baseAttributes(pane.metrics)
         attributes[NSAttributedString.Key(kCTForegroundColorAttributeName as String)] = NSColor.black.cgColor
-        let characters = NSAttributedString(
-            string: (text.string as NSString).substring(with: NSRange(location: start, length: place.columns.count)), attributes: attributes
-        )
-        DiffPaneView.draw(CTLineCreateWithAttributedString(characters), x: rect.minX, in: rect, context: context)
+        for (rect, columns) in pane.places(row: place.line.row, columns: place.columns) {
+            let characters = NSAttributedString(
+                string: (text.string as NSString).substring(with: NSRange(location: place.line.start + columns.lowerBound, length: columns.count)), attributes: attributes
+            )
+            DiffPaneView.draw(CTLineCreateWithAttributedString(characters), x: rect.minX, in: rect, context: context)
+        }
     }
 }

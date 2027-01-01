@@ -1,6 +1,7 @@
 import AgentKit
 import ArchipelCore
 import ChatUI
+import EditorUI
 import InspectorUI
 import RemoteFolderKit
 import SwiftUI
@@ -39,6 +40,7 @@ struct AppCommands: Commands {
             SplitMenuItem(model: model, actions: actions)
             Divider()
             ZoomMenuItems(model: model, actions: actions)
+            WrapLinesMenuItem(actions: actions)
         }
         CommandMenu("Go") { GoMenuItems(model: model, actions: actions) }
         CommandMenu("Project") { ProjectMenuItems(model: model, actions: actions) }
@@ -317,6 +319,22 @@ struct AppActions {
     /// Every view drawn at this zoom reads it through its AppStorage and redraws.
     private func changeStoredZoom(_ key: String, _ step: ZoomStep) {
         if let zoom = zoom(after: step, from: storedZoom(key)) { UserDefaults.standard.set(Double(zoom), forKey: key) }
+    }
+
+    // MARK: Line wrapping
+
+    /// Whether Wrap Lines makes a difference for the focused tab.
+    var canWrapLines: Bool {
+        switch window.focusedTab?.content {
+        case .file: !showsProse
+        case .diff: true
+        default: false
+        }
+    }
+
+    /// Prose always wraps, see `LineWrapping.isAlwaysOn(for:)`.
+    var showsProse: Bool {
+        if case .file(let url)? = window.focusedTab?.content { LineWrapping.isAlwaysOn(for: url) } else { false }
     }
 
     // MARK: Worktrees
@@ -759,6 +777,17 @@ private struct ZoomMenuItems: View {
         Button("Zoom Out", systemImage: "minus.magnifyingglass") { actions.zoom(.zoomOut) }
             .keyboardShortcut("-")
             .disabled(!actions.canZoom(.zoomOut))
+    }
+}
+
+/// One switch for all files and diffs.
+private struct WrapLinesMenuItem: View {
+    let actions: AppActions
+    @AppStorage(LineWrapping.key) private var wrapsLines = false
+
+    var body: some View {
+        Toggle("Wrap Lines", systemImage: "arrow.turn.down.left", isOn: actions.showsProse ? .constant(true) : $wrapsLines)
+            .disabled(!actions.canWrapLines)
     }
 }
 

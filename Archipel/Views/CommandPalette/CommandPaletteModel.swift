@@ -266,6 +266,12 @@ struct PaletteCommand: Identifiable {
             ) {
                 actions.zoom(.actualSize)
             },
+            PaletteCommand(
+                id: "wrap-lines", title: LineWrapping.isOn ? String(localized: "Stop Wrapping Lines") : String(localized: "Wrap Lines"),
+                symbol: "arrow.turn.down.left", isAvailable: actions.canWrapLines
+            ) {
+                LineWrapping.isOn.toggle()
+            },
             PaletteCommand(id: "save", title: String(localized: "Save"), symbol: "square.and.arrow.down", shortcutHint: "⌘S", isAvailable: actions.unsavedFocusedFile != nil) {
                 // Not `actions.save()`: that asks the first responder first, which is the palette's
                 // own text field while this runs.

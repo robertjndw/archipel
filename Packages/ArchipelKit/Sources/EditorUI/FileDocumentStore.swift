@@ -296,9 +296,8 @@ final class TextBuffer: NSObject, NSTextStorageDelegate {
     var name: String { url.lastPathComponent }
     var text: String { textStorage.string }
     var isMarkdown: Bool { grammar == "markdown" }
-    /// Prose often has a paragraph on one line. Code keeps its lines, where a wrapped one would read
-    /// like two.
-    var wrapsLines: Bool { isMarkdown || ["txt", "text"].contains(url.pathExtension.lowercased()) }
+    /// Regardless of the user's setting, see `LineWrapping`.
+    var alwaysWrapsLines: Bool { LineWrapping.isAlwaysOn(for: url) }
     var isRemote: Bool { fileURL.isRemote }
     /// The file for Quick Look, on this Mac in any case. Nil for a remote one that isn't there yet.
     var previewURL: URL? { isRemote ? download?.file : fileURL }

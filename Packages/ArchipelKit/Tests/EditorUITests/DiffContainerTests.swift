@@ -89,7 +89,7 @@ struct DiffContainerTests {
         #expect(view.visibleRows.contains(39))
         let pane = try #require(view.pane(showingOld: false))
         #expect(pane.selectedRange?.start == DiffTextPosition(row: 39, column: 0))
-        #expect(pane.landingCue?.frame.minY == pane.rect(row: 39, columns: 0..<1)?.minY)
+        #expect(pane.landingCue?.frame.minY == pane.places(row: 39, columns: 0..<1).first?.rect.minY)
     }
 
     /// The second text is not in the file, so that comment stays on its number while lines move past.
@@ -126,7 +126,7 @@ struct DiffContainerTests {
 
         let finder = DiffFinder(container: view)
         let hit = (text.string as NSString).range(of: "line 120\n")
-        #expect(view.pane(showingOld: false)?.rect(row: 119, columns: 0..<8) == nil)
+        #expect(view.pane(showingOld: false)?.places(row: 119, columns: 0..<8).isEmpty == true)
         finder.scrollRangeToVisible(NSRange(location: hit.location, length: 8))
         finder.selectedRanges = [NSValue(range: NSRange(location: hit.location, length: 8))]
         #expect(view.visibleRows.contains(119))

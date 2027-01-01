@@ -17,6 +17,7 @@ struct DiffTextView: NSViewRepresentable {
     let version: Int
     let presentation: DiffPresentation
     let showsAllLines: Bool
+    var wrapsLines = false
     let highlights: DiffHighlights?
     var commenting: DiffCommentContext?
     /// Repo-relative path the dragged hunk text refers to.
@@ -31,7 +32,7 @@ struct DiffTextView: NSViewRepresentable {
     func updateNSView(_ view: DiffContainerView, context: Context) {
         view.configure(
             document: document, version: version, presentation: presentation, showsAllLines: showsAllLines, highlights: highlights,
-            metrics: .at(context.environment.contentZoom), comments: commenting?.comments ?? []
+            wrapsLines: wrapsLines, metrics: .at(context.environment.contentZoom), comments: commenting?.comments ?? []
         )
         view.configureComments(commenting)
         view.configureHunkDrag(path: path)
@@ -66,6 +67,7 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
     private var presentation: DiffPresentation?
     private var version = -1
     private var showsAllLines = false
+    private var wrapsLines = false
     private var highlightVersion: Int?
     private var isSyncing = false
     private var commenting: DiffCommentContext?
@@ -93,10 +95,11 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
 
     func configure(
         document: DiffDocument, version: Int, presentation: DiffPresentation, showsAllLines: Bool, highlights: DiffHighlights?,
-        metrics: EditorMetrics = .actualSize, comments: [ReviewComment] = []
+        wrapsLines: Bool = false, metrics: EditorMetrics = .actualSize, comments: [ReviewComment] = []
     ) {
         let rebuildPanes = presentation != self.presentation
-        let rebuildLayout = rebuildPanes || version != self.version || showsAllLines != self.showsAllLines || metrics !== layoutState?.metrics
+        let rebuildLayout = rebuildPanes || version != self.version || showsAllLines != self.showsAllLines
+            || wrapsLines != self.wrapsLines || metrics !== layoutState?.metrics
         // Whenever the lines are laid out again the reader keeps their place: a new version from
         // the poll while an agent works, unchanged lines shown or folded, the other presentation.
         // Read before the panes go, since a new scroll view starts at the top.
@@ -104,6 +107,11 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
         // The folds they opened carry over too, except when all lines are shown or folded again,
         // which is what resets them.
         let previous = rebuildLayout && showsAllLines == self.showsAllLines ? layoutState : nil
+        if wrapsLines != self.wrapsLines {
+            self.wrapsLines = wrapsLines
+            for pane in panes { pane.scrollView.hasHorizontalScroller = !wrapsLines }
+            needsLayout = true
+        }
         if rebuildPanes {
             self.presentation = presentation
             makePanes(presentation)
@@ -118,6 +126,8 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
             )
             unfoldedForComments = []
             unfoldRows(of: comments)
+            // For the current width. `layout()` wraps again if a new gutter or pane changes it.
+            wrapLines()
             highlightVersion = nil
         }
         if let highlights, highlights.documentVersion == version, highlightVersion != version || rebuildLayout {
@@ -150,9 +160,9 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
     private func scrollPlace(in layout: DiffLayout) -> DiffViewState.Place? {
         guard let clip = panes.last?.scrollView.contentView else { return nil }
         let height = layout.metrics.lineHeight
-        let item = Int(max(0, clip.bounds.minY) / height)
+        let item = layout.item(at: max(0, clip.bounds.minY))
         guard let anchor = DiffFolding.anchor(at: item, in: layout.items, rows: layout.rows, document: layout.document) else { return nil }
-        return DiffViewState.Place(anchor: anchor, offset: clip.bounds.minY / height - CGFloat(item))
+        return DiffViewState.Place(anchor: anchor, offset: (clip.bounds.minY - layout.top(ofItem: item)) / height)
     }
 
     /// Without the lines that only show because of a comment. Kept as well, they would pile up when a
@@ -172,7 +182,10 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
         guard let layoutState,
               let item = DiffFolding.item(showing: place.anchor, in: layoutState.items, rows: layoutState.rows, document: layoutState.document)
         else { return }
-        scroll(toY: (CGFloat(item) + place.offset) * layoutState.metrics.lineHeight)
+        // The line may wrap to fewer lines than before.
+        let last = CGFloat(layoutState.lineCount(ofItem: item) - 1)
+        let offset = place.offset > last + 1 ? last : place.offset
+        scroll(toY: layoutState.top(ofItem: item) + offset * layoutState.metrics.lineHeight)
     }
 
     private func scroll(toY y: CGFloat) {
@@ -242,8 +255,7 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
     /// Puts the row a third down the view, where the eye is, with its fold open.
     private func reveal(_ row: Int, isOld: Bool) {
         guard let layoutState, let item = unfold(row), let clip = panes.last?.scrollView.contentView else { return }
-        let height = layoutState.metrics.lineHeight
-        scroll(toY: max(0, CGFloat(item) * height - (clip.bounds.height / 3).rounded()))
+        scroll(toY: max(0, layoutState.top(ofItem: item) - (clip.bounds.height / 3).rounded()))
         select(row: row, isOld: isOld, columns: nil)
         pane(showingOld: isOld)?.markLanding(on: row)
     }
@@ -299,7 +311,7 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
             scrollView.drawsBackground = true
             scrollView.backgroundColor = .textBackgroundColor
             scrollView.borderType = .noBorder
-            scrollView.hasHorizontalScroller = true
+            scrollView.hasHorizontalScroller = !wrapsLines
             // Side by side, the left pane follows the right one, so a single scroller is enough.
             scrollView.hasVerticalScroller = role != .old
             scrollView.autohidesScrollers = true
@@ -384,10 +396,9 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
     /// The rows on screen, from the first to the one after the last.
     var visibleRows: Range<Int> {
         guard let layoutState, !layoutState.items.isEmpty, let clip = panes.last?.scrollView.contentView else { return 0..<0 }
-        let height = layoutState.metrics.lineHeight
         let last = layoutState.items.count - 1
         func rows(at y: CGFloat) -> Range<Int> {
-            switch layoutState.items[min(max(0, Int(y / height)), last)] {
+            switch layoutState.items[min(max(0, layoutState.item(at: y)), last)] {
             case .row(let row): row..<(row + 1)
             case .fold(let range): range
             }
@@ -416,12 +427,13 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
     func scrollToVisible(row: Int, isOld: Bool, columns: Range<Int>) {
         guard let layoutState, let item = unfold(row), let pane = pane(showingOld: isOld), let clip = pane.enclosingScrollView?.contentView else { return }
         let height = layoutState.metrics.lineHeight
-        let y = CGFloat(item) * height
+        let rect = pane.places(row: row, columns: columns).first?.rect
+        let y = rect?.minY ?? layoutState.top(ofItem: item)
         // Away from the edges, so there is something to read around it.
         if y < clip.bounds.minY + height || y + height > clip.bounds.maxY - height {
             scroll(toY: max(0, y - (clip.bounds.height / 3).rounded()))
         }
-        if let rect = pane.rect(row: row, columns: columns) { pane.scrollToVisible(rect.insetBy(dx: -DiffLineRenderer.textInset, dy: 0)) }
+        if let rect { pane.scrollToVisible(rect.insetBy(dx: -DiffLineRenderer.textInset, dy: 0)) }
     }
 
     func showFindMatches(_ matches: [DiffFindText.Line: [Range<Int>]]) {
@@ -466,8 +478,21 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
         }
     }
 
+    /// Returns whether the wrapping changed.
+    @discardableResult
+    private func wrapLines() -> Bool {
+        guard let layoutState else { return false }
+        guard wrapsLines, let first = panes.first, let last = panes.last else { return layoutState.wrap(at: nil) }
+        func width(of pane: Pane) -> CGFloat { pane.scrollView.contentView.bounds.width - DiffLineRenderer.textInset * 2 }
+        let widths = DiffWrapping.Widths(old: width(of: first), new: width(of: last))
+        // Not sized yet.
+        guard widths.old > 0, widths.new > 0 else { return layoutState.wrap(at: nil) }
+        return layoutState.wrap(at: widths)
+    }
+
     override func layout() {
         super.layout()
+        let place = wrapsLines && pendingPlace == nil ? layoutState.flatMap(scrollPlace(in:)) : nil
         var top: CGFloat = 0
         if isFindBarVisible, let findBarView {
             top = findBarView.frame.height
@@ -487,10 +512,21 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
             pane.scrollView.frame = NSRect(x: x + gutterWidth, y: top, width: max(0, width - gutterWidth), height: height)
             pane.view.updateSize()
         }
+        // Twice at most: the new height can show or hide a scroller, which changes the width once more.
+        var isWrappedAnew = false
+        while wrapLines() {
+            for pane in panes {
+                pane.view.updateSize()
+                pane.view.needsDisplay = true
+                pane.gutter.needsDisplay = true
+            }
+            if isWrappedAnew { break }
+            isWrappedAnew = true
+        }
         if usesFinder { finder.linesMoved() }
         // SwiftUI can lay a new view out before it has a size.
         guard height > 0 else { return }
-        if let place = pendingPlace {
+        if let place = pendingPlace ?? (isWrappedAnew ? place : nil) {
             pendingPlace = nil
             restore(place)
         }
@@ -516,7 +552,7 @@ final class DiffContainerView: NSView, @preconcurrency NSTextFinderBarContainer 
             // Scrolling under a resting mouse sends no mouseMoved, so the add button would stay on the old row.
             if pane.gutter.hoveredItem != nil, let window {
                 let point = pane.view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                pane.view.onHover?(pane.view.visibleRect.contains(point) ? Int(point.y / pane.view.metrics.lineHeight) : nil)
+                if pane.view.visibleRect.contains(point) { pane.view.hover(at: point.y) } else { pane.view.onHover?(nil) }
             }
         }
         guard !isSyncing else { return }

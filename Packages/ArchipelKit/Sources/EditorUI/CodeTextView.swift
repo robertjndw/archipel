@@ -7,13 +7,19 @@ import UISupport
 /// belongs to the buffer; each view adds its own layout manager to it.
 struct CodeTextView: NSViewRepresentable {
     let buffer: TextBuffer
+    @AppStorage(LineWrapping.key) private var wrapsLines = false
+
+    init(buffer: TextBuffer) {
+        self.buffer = buffer
+    }
 
     func makeNSView(context: Context) -> CodeScrollView {
-        CodeScrollView(buffer: buffer, metrics: .at(context.environment.contentZoom))
+        CodeScrollView(buffer: buffer, metrics: .at(context.environment.contentZoom), wrapsLines: wrapsLines || buffer.alwaysWrapsLines)
     }
 
     func updateNSView(_ view: CodeScrollView, context: Context) {
         view.use(.at(context.environment.contentZoom))
+        view.wrapsLines = wrapsLines || buffer.alwaysWrapsLines
     }
 
     static func dismantleNSView(_ view: CodeScrollView, coordinator: ()) {
@@ -31,6 +37,9 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     private var highlightTask: Task<Void, Never>?
     private var pendingReveal: Int?
     private var metrics: EditorMetrics
+    var wrapsLines: Bool {
+        didSet { if wrapsLines != oldValue { keepingTopLine(applyWrapping) } }
+    }
     /// What the highlighter found in the text as it is now; empty from an edit until the next pass.
     private var runs: [HighlightRun] = []
     /// The characters that have their colours already.
@@ -40,15 +49,20 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     /// Long enough to skip highlighting between keystrokes, short enough to feel immediate.
     private static let highlightDelay = Duration.milliseconds(250)
 
-    /// `findRuns` is only replaced by tests, which count the passes.
-    init(buffer: TextBuffer, metrics: EditorMetrics = .actualSize, findRuns: @escaping SyntaxHighlighter.FindRuns = SyntaxHighlighter.findRuns) {
+    /// `findRuns` is only replaced by tests, which count the passes. Without `wrapsLines` the file type decides.
+    init(
+        buffer: TextBuffer, metrics: EditorMetrics = .actualSize, wrapsLines: Bool? = nil,
+        findRuns: @escaping SyntaxHighlighter.FindRuns = SyntaxHighlighter.findRuns
+    ) {
         self.buffer = buffer
+        let wrapsLines = wrapsLines ?? buffer.alwaysWrapsLines
+        self.wrapsLines = wrapsLines
         self.findRuns = findRuns
         self.metrics = metrics
         buffer.use(metrics)
         layoutManager.allowsNonContiguousLayout = true
-        let container = NSTextContainer(size: NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = buffer.wrapsLines
+        let container = NSTextContainer(size: Self.unwrappedSize)
+        container.widthTracksTextView = wrapsLines
         container.lineFragmentPadding = 4
         layoutManager.addTextContainer(container)
         buffer.textStorage.addLayoutManager(layoutManager)
@@ -59,7 +73,7 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
 
         configureTextView()
         hasVerticalScroller = true
-        hasHorizontalScroller = !buffer.wrapsLines
+        hasHorizontalScroller = !wrapsLines
         autohidesScrollers = true
         borderType = .noBorder
         drawsBackground = true
@@ -115,7 +129,7 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
         textView.smartInsertDeleteEnabled = false
         textView.inlinePredictionType = .no
         textView.writingToolsBehavior = .none
-        textView.isHorizontallyResizable = !buffer.wrapsLines
+        textView.isHorizontallyResizable = !wrapsLines
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.minSize = .zero
@@ -135,18 +149,39 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
         textView.typingAttributes = metrics.textAttributes
     }
 
-    /// Draws at another size, with the line at the top staying there.
+    private static let unwrappedSize = NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude)
+
+    private func applyWrapping() {
+        guard let container = textView.textContainer else { return }
+        hasHorizontalScroller = !wrapsLines
+        textView.isHorizontallyResizable = !wrapsLines
+        container.widthTracksTextView = wrapsLines
+        if !wrapsLines { container.size = Self.unwrappedSize }
+        // Reset so that `tile()` sizes the text view again.
+        textView.minSize = .zero
+        tile()
+        contentView.setBoundsOrigin(NSPoint(x: -contentView.contentInsets.left, y: contentView.bounds.minY))
+        reflectScrolledClipView(contentView)
+    }
+
     func use(_ metrics: EditorMetrics) {
         guard metrics !== self.metrics else { return }
+        keepingTopLine {
+            self.metrics = metrics
+            buffer.use(metrics)
+            useFonts()
+            ruler.metrics = metrics
+        }
+    }
+
+    /// Runs a `change` that lays the text out again, and keeps the line at the top in place.
+    private func keepingTopLine(_ change: () -> Void) {
         let visible = contentView.documentVisibleRect
         let origin = textView.textContainerOrigin
         let top = layoutManager.characterIndex(
             for: NSPoint(x: 0, y: visible.minY - origin.y), in: textView.textContainer!, fractionOfDistanceBetweenInsertionPoints: nil
         )
-        self.metrics = metrics
-        buffer.use(metrics)
-        useFonts()
-        ruler.metrics = metrics
+        change()
         guard visible.minY > 0, top < buffer.textStorage.length else { return }
         // As for a reveal: the lines above would only have estimated heights.
         layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: top + 1))
@@ -236,7 +271,7 @@ final class CodeScrollView: NSScrollView, NSTextViewDelegate {
     override func tile() {
         super.tile()
         let visible = contentView.bounds.size
-        if buffer.wrapsLines {
+        if wrapsLines {
             // The ruler floats over the clip view's leading edge, so the lines have less room than that.
             let width = max(0, visible.width - contentView.contentInsets.left)
             textView.minSize = NSSize(width: 0, height: visible.height)
