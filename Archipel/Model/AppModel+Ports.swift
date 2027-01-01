@@ -1,5 +1,6 @@
 import AppKit
 import ArchipelCore
+import EditorUI
 import Foundation
 import RemoteKit
 import WebKit
@@ -69,6 +70,15 @@ extension AppModel {
 
     /// A link of a page that asks for a window of its own.
     func openLink(_ url: URL, fromWebTab tab: Tab.ID) {
+        switch PreviewLinkPolicy.pageAction(for: url) {
+        case .load: break
+        case .system(let url):
+            NSWorkspace.shared.open(url)
+            return
+        case .confirm(let url):
+            ExternalLinkConfirmation.open(url, root: workspace.worktree(containingTab: tab)?.path, source: .page)
+            return
+        }
         let worktree = workspace.worktree(containingTab: tab)?.id
         // The new tab is a preview one, which would take the place of the page it was opened from.
         if settings.webLinkDestination == .archipel { pin(tab: tab) }

@@ -1,17 +1,17 @@
 import AppKit
 import EditorUI
 
-/// Asks before a link from a Markdown preview leaves the worktree: to another app, or to a file
-/// outside it. The Markdown can come from a repository nobody has read, and a custom URL scheme
+/// Asks before a link from a Markdown preview or a web tab leaves the worktree: to another app, or to a
+/// file outside it. The Markdown can come from a repository nobody has read, and a custom URL scheme
 /// can run a shortcut or mount a share, so the question shows the whole destination and which
 /// app would get it. What is asked, and what is refused, is decided by `PreviewLinkPolicy`.
 @MainActor
 enum ExternalLinkConfirmation {
-    /// `root` is the worktree the previewed document belongs to.
-    static func open(_ url: URL, root: URL?) {
+    /// `root` is the worktree the previewed document or the web tab belongs to.
+    static func open(_ url: URL, root: URL?, source: PreviewLinkPolicy.Source = .document) {
         let handler = NSWorkspace.shared.urlForApplication(toOpen: url)
         let name = handler.map { FileManager.default.displayName(atPath: $0.path(percentEncoded: false)) }
-        ask(PreviewLinkPolicy.prompt(forOpening: url, handler: handler, handlerName: name, root: root)) {
+        ask(PreviewLinkPolicy.prompt(forOpening: url, handler: handler, handlerName: name, root: root, source: source)) {
             guard let handler else { return }
             // To the app the question named, not to whichever one is registered by now.
             NSWorkspace.shared.open([url], withApplicationAt: handler, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)

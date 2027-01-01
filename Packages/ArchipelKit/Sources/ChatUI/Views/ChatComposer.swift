@@ -44,6 +44,8 @@ struct ChatComposer: View {
     @State private var suggestionCycle = SuggestionCycle()
     @State private var askSettling = AskSettling()
     @State private var isAttaching = false
+    /// Like `isDropTargeted`, but for the text view, which handles file drops itself.
+    @State private var isTextDropTargeted = false
     /// Where the draft ends in the text view, for text drawn after it.
     @State private var endOfText: CGRect?
     @Environment(\.chatPresentation) private var presentation
@@ -100,6 +102,7 @@ struct ChatComposer: View {
         let selectedRow = CompletionSelection.index(completionIndex, count: rows.count)
         let announcement = completion.flatMap { CompletionList.Announcement(kind: $0.kind, rows: rows, selection: selectedRow) }
         let backgroundWork = facts.backgroundWork
+        let isLit = isDropTargeted || isTextDropTargeted
 
         VStack(alignment: .leading, spacing: 8) {
             if !session.queuedPrompts.isEmpty {
@@ -193,8 +196,8 @@ struct ChatComposer: View {
         .padding(.top, 12)
         .padding(.bottom, 8)
         // Files dragged over the chat land here, so the composer is what lights up.
-        .dockGlass(.composer, .regular.tint(isDropTargeted ? Color.accentColor.opacity(0.2) : nil), in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
-        .animation(reduceMotion ? nil : Motion.hover, value: isDropTargeted)
+        .dockGlass(.composer, .regular.tint(isLit ? Color.accentColor.opacity(0.2) : nil), in: .rect(cornerRadius: ChatMetrics.surfaceRadius))
+        .animation(reduceMotion ? nil : Motion.hover, value: isLit)
         .composerTips(for: session)
         .overlay(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
@@ -260,9 +263,11 @@ struct ChatComposer: View {
             onSelectionChange: { selection = $0 },
             onCommand: handle,
             onFiles: { session.addAttachments($0) },
+            onFilesOver: { isTextDropTargeted = $0 },
             onImage: { session.attachPastedImage($0) },
             onEndOfTextChange: { endOfText = $0 },
-            zoom: zoom
+            zoom: zoom,
+            onDrop: actions.tookDrop
         )
         .frame(height: textHeight)
         .overlay(alignment: .topLeading) {

@@ -65,6 +65,7 @@ extension SurfaceView {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.window?.makeFirstResponder(self)
+                self.onDrop()
                 if !files.isEmpty, self.takeRemoteFiles(files) { return }
                 self.paste(text)
             }

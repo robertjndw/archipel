@@ -11,6 +11,35 @@ extension TerminalAppTests {
             override var acceptsFirstResponder: Bool { true }
         }
 
+        /// Text dragged from another view, as AppKit passes it to the drop target.
+        @MainActor private final class Drag: NSObject, @MainActor NSDraggingInfo {
+            let draggingPasteboard = NSPasteboard.withUniqueName()
+            var draggingFormation = NSDraggingFormation.default
+            var animatesToDestination = false
+            var numberOfValidItemsForDrop = 1
+
+            init(text: String) {
+                draggingPasteboard.clearContents()
+                draggingPasteboard.setString(text, forType: .string)
+            }
+
+            var draggingDestinationWindow: NSWindow? { nil }
+            var draggingSourceOperationMask: NSDragOperation { .copy }
+            var draggingLocation: NSPoint { .zero }
+            var draggedImageLocation: NSPoint { .zero }
+            var draggedImage: NSImage? { nil }
+            var draggingSource: Any? { nil }
+            var draggingSequenceNumber: Int { 1 }
+            var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+            func slideDraggedImage(to screenPoint: NSPoint) {}
+            func resetSpringLoading() {}
+            func enumerateDraggingItems(
+                options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+            ) {}
+        }
+
         private let app: TerminalApp
         private let window: NSWindow
         /// The sidebar's list, or anything else beside the terminal.
@@ -52,6 +81,27 @@ extension TerminalAppTests {
             window.makeFirstResponder(list)
             try await show(session)
             #expect(window.firstResponder === list)
+        }
+
+        /// Dropping something is not a click, so the host only learns from the terminal that the
+        /// keyboard has moved.
+        @Test func aDropTakesTheKeyboardAndTellsTheHost() async throws {
+            let session = try start()
+            defer { session.close() }
+            window.makeFirstResponder(list)
+            try await show(session)
+            #expect(window.firstResponder === list)
+            var hadKeyboard: [Bool] = []
+            session.onDrop = { hadKeyboard.append(window.firstResponder === session.view) }
+            // The closure holds the session, and the next test can't start Ghostty while one is left.
+            defer { session.onDrop = nil }
+
+            let drag = Drag(text: "hello")
+            defer { drag.draggingPasteboard.releaseGlobally() }
+            #expect(session.view.performDragOperation(drag))
+            let end = ContinuousClock.now + .seconds(10)
+            while hadKeyboard.isEmpty, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(hadKeyboard == [true])
         }
 
         @Test func searchOpensWithoutTheKeyboard() async throws {

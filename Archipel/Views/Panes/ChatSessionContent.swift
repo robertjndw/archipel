@@ -65,6 +65,7 @@ struct ChatSessionContent: View, Equatable {
             startNewConversation: { [weak window] in window?.restartSession(sessionID, fresh: true) },
             close: { [weak window] in window?.close(tab: tabID) },
             userInteracted: { model.acknowledge(sessionID) },
+            tookDrop: { model.focusDropTarget(showing: sessionID) },
             history: history.map { model.historyActions(for: $0, sessionID: sessionID) }
         )
     }

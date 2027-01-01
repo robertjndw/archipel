@@ -1,5 +1,6 @@
 import AppKit
 import ArchipelCore
+import EditorUI
 import Foundation
 import Observation
 import RemoteKit
@@ -54,7 +55,8 @@ final class WebPageStore {
     private var hosts: [Tab.ID: UUID] = [:]
     /// The machine a port of this Mac leads to, if it does.
     @ObservationIgnored var machineBehind: (_ port: Int) -> Machine.ID? = { _ in nil }
-    /// Opens a link that asks for a window of its own, given as an address the tab could have.
+    /// Opens a link that asks for a window of its own, given as an address the tab could have, or one
+    /// that is for another app.
     @ObservationIgnored var openLink: (_ url: URL, _ tab: Tab.ID) -> Void = { _, _ in }
     /// The window that has the tab on screen, if one does.
     @ObservationIgnored var windowShowing: (_ tab: Tab.ID) -> NSWindow? = { _ in nil }
@@ -80,6 +82,16 @@ final class WebPageStore {
         } onNewWindow: { [weak self] in
             guard let self, let entry = pages[tab], entry.url == url else { return }
             openLink(entry.tabAddress(of: $0), tab)
+        } onDownload: { [weak self] address, isFromUser in
+            guard let self, let entry = pages[tab], entry.url == url else { return }
+            if !entry.isShown {
+                // The tab's own address is a download. Passing it to the browser here would download it
+                // again at every launch, so the tab says what to do.
+                pages[tab]?.failure = .other(String(localized: "This file can't be shown here. Open it in your browser to download it."))
+            } else if isFromUser {
+                // The browser saves it where the user expects it and shows the progress.
+                NSWorkspace.shared.open(address)
+            }
         } onRefusal: { [weak self] in
             // Not over a page that is there. A link of it just leads nowhere then.
             guard let self, let entry = pages[tab], entry.url == url, !entry.isShown else { return }
@@ -241,25 +253,70 @@ extension WebPageStore {
 /// `localhost` either way, so the machine would get the cookies meant for a server here. A link in a
 /// local terminal can lead there, and so can a redirect of any site.
 ///
-/// Also takes the links that ask for a window of their own. WebKit does nothing with those itself.
+/// Also handles links that ask for a window of their own, links for other apps and downloads. WebKit
+/// does nothing with those itself.
 private struct PageNavigation: WebPage.NavigationDeciding {
+    /// When the user last followed a link whose response is not here yet. A response doesn't say which
+    /// navigation it belongs to.
+    var clickedAt: TimeInterval?
+    /// Where the tab itself last went, to tell its response from those of the frames in its page.
+    var openedAddress: String?
     let machine: Machine.ID?
     let machineBehind: (Int) -> Machine.ID?
     /// The tab itself goes to an address, not just a frame of its page.
     let onOpening: (URL) -> Void
     let onNewWindow: (URL) -> Void
+    /// `isFromUser` is true for a link the user clicked.
+    let onDownload: (URL, _ isFromUser: Bool) -> Void
     let onRefusal: (Machine.ID, _ port: Int) -> Void
 
-    func decidePolicy(for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
+    mutating func decidePolicy(for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
         if let port = action.request.url.flatMap(LoopbackAddress.init)?.port, let owner = machineBehind(port), owner != machine {
             if action.target?.isMainFrame == true { onRefusal(owner, port) }
             return .cancel
         }
-        if action.target?.isMainFrame == true, let url = action.request.url { onOpening(url) }
-        guard action.target == nil, let url = action.request.url, ["http", "https"].contains(url.scheme?.lowercased()) else { return .allow }
+        guard let url = action.request.url else { return .allow }
+        let isWeb = Self.isWeb(url)
+        if PreviewLinkPolicy.pageAction(for: url) != .load {
+            if Self.isFromUser(action) { onNewWindow(url) }
+            return .cancel
+        }
+        // Only web addresses: a `blob:` or `data:` one means nothing to another app.
+        if isWeb, action.shouldPerformDownload {
+            if Self.isFromUser(action) { onDownload(url, true) }
+            return .cancel
+        }
+        if action.target?.isMainFrame == true {
+            onOpening(url)
+            openedAddress = Self.address(of: url)
+            if Self.isFromUser(action) { clickedAt = ProcessInfo.processInfo.systemUptime }
+        }
+        guard action.target == nil, isWeb else { return .allow }
         if Self.isFromUser(action) { onNewWindow(url) }
         return .cancel
     }
+
+    mutating func decidePolicy(for response: WebPage.NavigationResponse) async -> WKNavigationResponsePolicy {
+        guard let url = response.response.url, Self.address(of: url) == openedAddress else { return .allow }
+        // After that long the user doesn't expect a download from the click any more.
+        let isFromUser = clickedAt.map { ProcessInfo.processInfo.systemUptime - $0 < 30 } ?? false
+        clickedAt = nil
+        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let isAttachment = disposition?.lowercased().hasPrefix("attachment") == true
+        guard !response.canShowMimeType || isAttachment, Self.isWeb(url) else { return .allow }
+        onDownload(url, isFromUser)
+        return .cancel
+    }
+
+    /// Without the fragment, which a server never sees, and the scheme, which WebKit can upgrade to HTTPS.
+    private static func address(of url: URL) -> String? {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        parts?.fragment = nil
+        parts?.scheme = nil
+        return parts?.string
+    }
+
+    private static func isWeb(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased()) }
 
     /// A page can click its own links as often as it likes, and each would open another tab or
     /// browser window. WebKit names the mouse button for a real click only; Return on a link or a

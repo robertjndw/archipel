@@ -76,6 +76,10 @@ public final class TerminalSession: Identifiable {
     /// Run with everything the user types, pastes or drops.
     public var onInput: ((TerminalInput) -> Void)?
 
+    /// Run when files, links or text were dropped on the terminal, which has the keyboard by then. The
+    /// host sees no click that would tell it so.
+    public var onDrop: (() -> Void)?
+
     /// Run with the files that were dropped, pasted or passed to `pasteFileURLs` in a remote session.
     /// Their paths mean nothing over there, so nothing is pasted, and without this they are ignored.
     public var onFilesForRemote: (([URL]) -> Void)?
@@ -105,6 +109,7 @@ public final class TerminalSession: Identifiable {
         surfaceView.takesFiles = { [weak self] in self.map { !$0.isRemote || $0.onFilesForRemote != nil } ?? false }
         surfaceView.takeRemoteFiles = { [weak self] urls in self?.takeRemoteFiles(urls) ?? false }
         surfaceView.onInput = { [weak self] input in self?.onInput?(input) }
+        surfaceView.onDrop = { [weak self] in self?.onDrop?() }
         surfaceView.returnAfterExit = { [weak self] in
             guard let self, self.hasExited, let action = self.onReturnAfterExit else { return false }
             action()
