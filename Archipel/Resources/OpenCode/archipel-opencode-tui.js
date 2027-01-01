@@ -62,23 +62,6 @@ function start(ctx) {
   };
   const isMine = (sessionID) => typeof sessionID === "string" && shown !== undefined && rootOf(sessionID) === shown;
 
-  const follow = async () => {
-    try {
-      const next = currentRoot();
-      if (!next || next === shown) return;
-      const first = shown === undefined;
-      shown = next;
-      // The app cannot know whether the conversation it switches to is mid-turn, so say so.
-      let running = false;
-      try {
-        running = (await data.session.status(next)) === "running";
-      } catch {}
-      send(first ? "started" : "switched", { opencodeSessionID: next, running });
-    } catch {}
-  };
-  const timer = setInterval(follow, ROUTE_POLL_MS);
-  follow();
-
   // Requests can be open at the same time, each with an id. When one closes that was never reported
   // here, its id is left out, and the app then takes all of them as answered.
   const open = new Set();
@@ -88,6 +71,48 @@ function start(ctx) {
     return [event, { requestID: id, ...fields }];
   };
   const closed = (event, id) => [event, open.delete(id) ? { requestID: id } : {}];
+  const permission = (d) => asked("permission", d.id ?? d.requestID, { action: d.action, resources: d.resources });
+  const question = (form) => asked("question", form?.id, { message: form?.title });
+  const report = (event, fields = {}) => send(event, { opencodeSessionID: shown, ...fields });
+
+  // The events only tell of requests made while this is listening. One can be open before, when it
+  // loads after a prompt was sent or the tab goes to a conversation that waits for an answer.
+  const reportOpen = async (root) => {
+    let sessions = [root];
+    try {
+      sessions = [...new Set([root, ...data.session.family(root)])];
+    } catch {}
+    for (const [requests, describe] of [[data.session.permission, permission], [data.session.form, question]]) {
+      for (const id of sessions) {
+        try {
+          await requests.sync(id);
+          if (shown !== root) return;
+          for (const request of requests.list(id) ?? []) report(...describe(request));
+        } catch {}
+      }
+    }
+  };
+
+  const follow = async () => {
+    try {
+      const next = currentRoot();
+      if (!next || next === shown) return;
+      const first = shown === undefined;
+      shown = next;
+      open.clear();
+      // The app cannot know whether the conversation it switches to is mid-turn, so say so.
+      let running = false;
+      try {
+        running = (await data.session.status(next)) === "running";
+      } catch {}
+      if (shown !== next) return;
+      report(first ? "started" : "switched", { running });
+      // After that, since it makes the app forget the requests it knew of.
+      await reportOpen(next);
+    } catch {}
+  };
+  const timer = setInterval(follow, ROUTE_POLL_MS);
+  follow();
 
   const stopListening = data.listen((message) => {
     try {
@@ -97,7 +122,6 @@ function start(ctx) {
       if (!type || !isMine(sessionID)) return;
       // Turn state belongs to the conversation itself, not to its subagents.
       const isRoot = sessionID === shown;
-      const report = (event, fields = {}) => send(event, { opencodeSessionID: shown, ...fields });
       switch (type) {
         case "session.created":
           if (isRoot) report("started");
@@ -119,13 +143,13 @@ function start(ctx) {
           if (isRoot) report("error", { message: d.error?.message ?? d.error?.type });
           break;
         case "permission.asked":
-          report(...asked("permission", d.id ?? d.requestID, { action: d.action, resources: d.resources }));
+          report(...permission(d));
           break;
         case "permission.replied":
           report(...closed("permission-replied", d.requestID ?? d.id));
           break;
         case "form.created":
-          report(...asked("question", d.form?.id ?? d.id, { message: d.form?.title }));
+          report(...question(d.form));
           break;
         case "form.replied":
         case "form.cancelled":
