@@ -67,13 +67,11 @@ struct SidebarWorktreeRow: View {
                         .truncationMode(.middle)
                         .lineLimit(1)
                         .accessibilityIdentifier("sidebar.worktree")
-                    if density.showsSecondLine {
-                        detail
+                    if density.showsSecondLine, isMissing || content.detail != nil {
+                        ZStack(alignment: .leadingFirstTextBaseline) { detail }
+                            .motionTransition(.disclosure, reduced: .fadeIn)
                     }
                 }
-                // A condensed line can be ready seconds after the status changed, which is what the
-                // rest of the row animates with.
-                .motion(Motion.change, value: shownMessage)
                 // In a compact row the title shares its line with the metadata and wins.
                 .layoutPriority(1)
                 Spacer(minLength: 6)
@@ -96,7 +94,6 @@ struct SidebarWorktreeRow: View {
                             .statusGlowLanding(model.statusPulses[worktree.id], pops: !showsSpinner)
                     }
             }
-            // Opened by the list, which moves the rows below along; see `SessionLines`.
             if !sessions.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(sessions) { session in
@@ -108,8 +105,12 @@ struct SidebarWorktreeRow: View {
                 .motionTransition(.disclosure, reduced: .fadeIn)
             }
         }
+        // The same animation as the row's height, or the lines and the room for them would get out of
+        // step. The status can't drive it: a condensed message can be ready seconds after it changed.
+        .motion(Motion.disclosure, value: Lines(hasSecond: isMissing || content.detail != nil, message: shownMessage, sessions: sessions.map(\.id)))
         .padding(.leading, Self.indent)
         .padding(.vertical, density.rowPadding)
+        .modifier(FollowedHeight())
         .help(hiddenMessage ?? "")
         .opacity(isMissing || isArchiving || isOutOfReach ? 0.6 : 1)
         .animation(reduceMotion ? nil : Motion.crossfade, value: isOutOfReach)
@@ -152,6 +153,13 @@ struct SidebarWorktreeRow: View {
         }
         .font(.body.weight(.medium))
         .foregroundStyle(tint)
+    }
+
+    /// What decides how tall the row is.
+    private struct Lines: Equatable {
+        let hasSecond: Bool
+        let message: String?
+        let sessions: [UUID]
     }
 
     private var shownMessage: String? {
@@ -279,6 +287,57 @@ struct SidebarWorktreeRow: View {
         // popUp blocks until the menu closes, so `actions` lives long enough.
         moreAnchor.popUp(menu)
         isMenuOpen = false
+    }
+}
+
+/// Animates the row's height together with the lines that open or close inside it.
+///
+/// The list applies a new row height in one step, and an animation on the row or the list only moves
+/// what is drawn (macOS 27.3), so the rows below would jump. When the height itself animates, the list
+/// follows it on every frame, along with the selection and the rows below.
+private struct FollowedHeight: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Nil until the row was first laid out.
+    @State private var height: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { new in
+                withAnimation(height == nil || reduceMotion ? nil : Motion.disclosure) { height = new }
+            }
+            .modifier(MovingHeight(height: height ?? 0, isMeasured: height != nil))
+    }
+}
+
+/// Like `frame(height:)`, but reports every height along an animation. The real one reports the final
+/// height at once and only animates the drawing.
+private struct MovingHeight: ViewModifier, Animatable {
+    var height: CGFloat
+    /// Until then the content's own height is used.
+    let isMeasured: Bool
+
+    var animatableData: CGFloat {
+        get { height }
+        set { height = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        MovingHeightLayout(height: isMeasured ? height : nil) { content }
+    }
+}
+
+private struct MovingHeightLayout: Layout {
+    let height: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let size = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) else { return .zero }
+        return CGSize(width: size.width, height: height ?? size.height)
+    }
+
+    /// From the top, so that the title stays where it is.
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: nil))
     }
 }
 
