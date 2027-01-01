@@ -183,75 +183,37 @@ final class Folder: Sendable {
 /// that fails never writes it.
 let untilGo = "i=0; until [ -e go ] || [ $i -ge 6000 ]; do sleep 0.02; i=$((i+1)); done"
 
-func eventually(_ what: Comment, within limit: Duration = .seconds(30), _ isTrue: () async throws -> Bool) async throws {
+/// `what` is only worked out on a failure, so it can say how things stood at the end.
+func eventually(_ what: @autoclosure () -> Comment, within limit: Duration = .seconds(30), _ isTrue: () async throws -> Bool) async throws {
     let end = ContinuousClock.now + limit
     while try await !isTrue() {
         guard ContinuousClock.now < end else {
-            Issue.record("never happened: \(what)")
+            Issue.record("never happened: \(what())")
             throw CancellationError()
         }
         try await Task.sleep(for: .milliseconds(5))
     }
 }
 
-/// A program on a terminal of its own.
+/// A session as the app starts it, on a terminal of its own.
 final class TerminalProgram: Sendable {
-    /// Of the terminal, as the program sees it.
-    let path: String
-    private let master: Int32
-    private let pid: pid_t
-    private let output = Mutex(Data())
+    private let terminal: PseudoTerminal
 
     init(_ launch: RemoteClaudeLaunch, columns: UInt16 = 200, rows: UInt16 = 60) throws {
-        var master: Int32 = -1
-        var slave: Int32 = -1
-        var size = winsize(ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0)
-        guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw POSIXError(.ENXIO) }
-        let path = String(cString: ptsname(master))
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        // Opened by the new session itself, which makes it the terminal it is controlled by.
-        posix_spawn_file_actions_addopen(&actions, 0, path, O_RDWR, 0)
-        posix_spawn_file_actions_adddup2(&actions, 0, 1)
-        posix_spawn_file_actions_adddup2(&actions, 0, 2)
-        posix_spawn_file_actions_addchdir(&actions, launch.workingFolder.path(percentEncoded: false))
-        var attributes: posix_spawnattr_t?
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
-        let arguments = ([launch.executable] + launch.arguments).map { strdup($0) } + [nil]
-        defer { arguments.forEach { free($0) } }
-        // What Ghostty and the app would have in there, none of which may arrive.
-        let variables = [strdup("LEAKED=from-the-app"), strdup("ANTHROPIC_AUTH_TOKEN=from-the-app"), nil]
-        defer { variables.forEach { free($0) } }
-        var pid: pid_t = 0
-        let failure = posix_spawn(&pid, launch.executable, &actions, &attributes, arguments, variables)
-        close(slave)
-        guard failure == 0 else { throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO) }
-        Leftovers.watch(group: pid)
-        self.path = path
-        self.master = master
-        self.pid = pid
-        Thread { [self, master] in
-            var buffer = [UInt8](repeating: 0, count: 1 << 16)
-            while true {
-                let count = read(master, &buffer, buffer.count)
-                guard count > 0 else { return }
-                output.withLock { $0.append(contentsOf: buffer[..<count]) }
-            }
-        }.start()
+        terminal = try PseudoTerminal(
+            launch.executable, launch.arguments,
+            // What Ghostty and the app would have in there, none of which may arrive.
+            environment: ["LEAKED": "from-the-app", "ANTHROPIC_AUTH_TOKEN": "from-the-app"],
+            in: launch.workingFolder, columns: columns, rows: rows
+        )
     }
 
-    var raw: Data { output.withLock { $0 } }
-    var isRunning: Bool { kill(pid, 0) == 0 }
-
-    func type(_ text: String) {
-        let bytes = Array(text.utf8)
-        _ = write(master, bytes, bytes.count)
-    }
-
-    func clear() { output.withLock { $0.removeAll() } }
+    var path: String { terminal.path }
+    var raw: Data { terminal.raw }
+    var isRunning: Bool { terminal.isRunning }
+    func type(_ text: String) { terminal.type(text) }
+    func clear() { terminal.clear() }
+    func end() { terminal.end() }
 
     /// Without spaces and escape sequences: programs like this one move the cursor instead of
     /// printing a space.
@@ -273,15 +235,6 @@ final class TerminalProgram: Sendable {
             if count != last { (last, since) = (count, .now) }
             return ContinuousClock.now - since > .milliseconds(400)
         }
-    }
-
-    func end() {
-        kill(-pid, SIGKILL)
-        kill(pid, SIGKILL)
-        var status: Int32 = 0
-        waitpid(pid, &status, 0)
-        Leftovers.forget(group: pid)
-        close(master)
     }
 }
 
