@@ -140,13 +140,11 @@ struct SubagentLine: View {
     var isExpanded = false
     var chevronVisible = false
 
-    /// How long a note has to hold before it is shown: quick steps would flicker through the line.
-    private static let settleTime: Duration = .milliseconds(350)
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The last note of a running subagent that held. Nil until there is one, and while the
     /// subagent does not run.
     @State private var settledNote: String? = nil
+    @State private var settling = SettlingText()
 
     /// Only steps wait: an outcome or a question shows at once.
     private var shownNote: String? {
@@ -186,13 +184,15 @@ struct SubagentLine: View {
         .task(id: RunningNote(isRunning: phase == .running, text: note)) {
             guard phase == .running else {
                 settledNote = nil
+                settling.settle()
                 return
             }
-            if settledNote != nil {
-                try? await Task.sleep(for: Self.settleTime)
+            if settledNote != nil, settledNote != note {
+                try? await Task.sleep(for: settling.wait())
                 guard !Task.isCancelled else { return }
             }
             settledNote = note
+            settling.settle()
         }
     }
 

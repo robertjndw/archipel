@@ -95,9 +95,6 @@ public struct ChatView: View {
     /// The gutter and not the width it follows from: the width changes on every frame of a resize,
     /// and state that changed with it would evaluate the whole chat again each time.
     @State private var gutter = ChatMetrics.gutter(forPaneWidth: 900)
-    @State private var isDropTargeted = false
-    @Environment(\.chatDockGlassMorph) private var morphsDockGlass
-    @Namespace private var dockGlass
 
     /// `agentSymbol` is the agent's logo, shown before the first message and while the agent is
     /// being set up. The app owns the artwork, so it passes the image in. `zoom` is how large the
@@ -158,7 +155,7 @@ public struct ChatView: View {
             ChatStartingView(step: step, cancel: { session.cancelStart() })
                 // The agent can ask while it signs in or opens the session, and the start waits
                 // for the answer. No composer yet, so the card takes the keys itself.
-                .overlay(alignment: .bottom) { startingQuestion }
+                .overlay(alignment: .bottom) { StartingQuestion(session: session, actions: actions) }
                 .transition(.opacity)
         case let .failed(failure):
             ChatFailureView(failure: failure, session: session, actions: actions)
@@ -166,19 +163,40 @@ public struct ChatView: View {
         // One branch for both, or the transcript would be built anew and scrolled back to its place
         // the moment the agent ends.
         case .ready, .ended:
-            conversation(ending: session.phase.ending)
+            ChatConversation(session: session, actions: actions, ending: session.phase.ending)
                 .modifier(OutOfPhaseChange())
                 .transition(.opacity)
         }
     }
+}
 
-    /// The transcript over the composer. With nothing said yet there is no transcript, and the
-    /// composer sits in the middle of the pane under a welcome. It is the same composer in the
-    /// same stack either way, so on the first send it travels down to its place, and keeps the
-    /// cursor while it does.
-    private func conversation(ending: ChatEnding?) -> some View {
-        let isEmpty = session.transcript.items.isEmpty && ending == nil
-        return VStack(spacing: 0) {
+/// Reads whether the transcript is empty for the views below. If they read it themselves, all of them would
+/// be rebuilt for every chunk of a reply.
+private struct ChatConversation: View {
+    let session: ChatSession
+    let actions: ChatViewActions
+    let ending: ChatEnding?
+
+    var body: some View {
+        ConversationStack(session: session, actions: actions, ending: ending, isEmpty: session.transcript.items.isEmpty && ending == nil)
+    }
+}
+
+/// The transcript over the composer. With nothing said yet there is no transcript, and the
+/// composer sits in the middle of the pane under a welcome. It is the same composer in the
+/// same stack either way, so on the first send it travels down to its place, and keeps the
+/// cursor while it does.
+private struct ConversationStack: View {
+    let session: ChatSession
+    let actions: ChatViewActions
+    let ending: ChatEnding?
+    let isEmpty: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isDropTargeted = false
+
+    var body: some View {
+        VStack(spacing: 0) {
             if isEmpty {
                 Spacer(minLength: 0)
                 VStack(spacing: 6) {
@@ -198,7 +216,7 @@ public struct ChatView: View {
                 ChatEndedBar(ending: ending, actions: actions)
                     .transition(.crossfade)
             } else {
-                dock
+                ChatDock(session: session, actions: actions, isDropTargeted: isDropTargeted)
                     .chatColumn(maxWidth: isEmpty ? ChatMetrics.welcomeComposerWidth : ChatMetrics.columnWidth)
                     .padding(.bottom, 12)
                     // Offered the whole pane rather than half of it: a card takes what it needs,
@@ -220,10 +238,6 @@ public struct ChatView: View {
         }
         // Reduce Motion: no travel. The composer is at the bottom as soon as the first message is.
         .animation(reduceMotion ? nil : Motion.selection, value: isEmpty)
-        // Plans that come after the last ones were cleared away start closed, as a new pill would.
-        .onChange(of: session.transcript.plans.isEmpty) { _, isEmpty in
-            if isEmpty { session.viewState.plan.reset() }
-        }
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty, ending == nil else { return false }
@@ -235,20 +249,72 @@ public struct ChatView: View {
             isDropTargeted = isTargeted && ending == nil
         }
     }
+}
 
-    /// The composer and what is docked on top of it: a passing notice, then the agent's oldest
-    /// open request, a permission or a question, or, when nothing is being asked, the plan. One
-    /// thing at a time above the composer keeps the bottom of the pane calm.
-    @ViewBuilder private var dock: some View {
+/// What the dock shows of the transcript. Read outside the dock, so the dock is only rebuilt when one of
+/// these changes and not for every chunk of a reply.
+struct DockFacts: Equatable {
+    var isConversationEmpty: Bool
+    var plans: [ChatPlan]
+    var activePlanID: String?
+    /// The subagent the request on screen comes from.
+    var subagentTitle: String?
+    var commands: [AvailableCommand]
+    var controls: [ChatControl]
+    var usage: UsageUpdate?
+    var backgroundWork: [BackgroundWorkEntry]
+    var suggestions: [ChatPromptSuggestion]
+
+    @MainActor
+    init(_ session: ChatSession) {
+        let transcript = session.transcript
+        let ask = DockAsk(session: session)
+        isConversationEmpty = transcript.items.isEmpty
+        plans = transcript.plans
+        activePlanID = transcript.activePlanID
+        subagentTitle = transcript.attributionTitle(ofSubagent: ask.permission?.subagentID ?? ask.question?.subagentID)
+        commands = transcript.availableCommands
+        controls = session.controls
+        usage = transcript.usage
+        backgroundWork = BackgroundWorkEntry.entries(in: transcript, awaiting: session.subagentsAwaitingUser)
+        suggestions = session.promptSuggestions
+    }
+}
+
+private struct ChatDock: View {
+    let session: ChatSession
+    let actions: ChatViewActions
+    let isDropTargeted: Bool
+
+    var body: some View {
+        DockStack(session: session, actions: actions, isDropTargeted: isDropTargeted, facts: DockFacts(session))
+    }
+}
+
+/// The composer and what is docked on top of it: a passing notice, then the agent's oldest
+/// open request, a permission or a question, or, when nothing is being asked, the plan. One
+/// thing at a time above the composer keeps the bottom of the pane calm.
+private struct DockStack: View {
+    let session: ChatSession
+    let actions: ChatViewActions
+    let isDropTargeted: Bool
+    let facts: DockFacts
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatDockGlassMorph) private var morphsDockGlass
+    @Namespace private var dockGlass
+    @State private var turnover = AskTurnover()
+
+    var body: some View {
         if morphsDockGlass {
-            GlassEffectContainer(spacing: DockGlassMorph.containerSpacing) { dockStack }
+            GlassEffectContainer(spacing: DockGlassMorph.containerSpacing) { stack }
                 .environment(\.chatDockGlassNamespace, dockGlass)
         } else {
-            dockStack
+            stack
         }
     }
 
-    private var dockStack: some View {
+    private var stack: some View {
         let ask = DockAsk(session: session)
         let permission = ask.permission
         let choices = permission.map { PermissionChoices(options: $0.options) }
@@ -267,27 +333,30 @@ public struct ChatView: View {
             if let permission {
                 PermissionCard(
                     request: permission, agentName: session.agentName, queued: session.pendingRequestCount,
-                    subagentTitle: session.transcript.attributionTitle(ofSubagent: permission.subagentID),
+                    subagentTitle: facts.subagentTitle,
                     respond: { choice in respond(to: permission, with: choice) }
                 )
                 // A new card for each request, so the next one in the queue does not inherit the
                 // collapsed preview of the one before.
                 .id(permission.id)
+                .allowsHitTesting(turnover.fresh != ask.id)
                 .transition(dockAskTransition)
             } else if let question {
                 QuestionCard(
                     controller: question, agentName: session.agentName, queued: max(session.pendingRequestCount, 1), isDone: ask.isDone,
-                    subagentTitle: session.transcript.attributionTitle(ofSubagent: question.elicitation.subagentID)
+                    subagentTitle: facts.subagentTitle
                 )
                     .id(question.elicitation.id)
+                    .allowsHitTesting(turnover.fresh != ask.id)
                     .transition(dockAskTransition)
-            } else if !session.transcript.plans.isEmpty {
-                PlanView(plans: session.transcript.plans, activeID: session.transcript.activePlanID, state: session.viewState.plan)
+            } else if !facts.plans.isEmpty {
+                PlanView(plans: facts.plans, activeID: facts.activePlanID, state: session.viewState.plan)
                     .transition(.opacity)
             }
             ChatComposer(
                 session: session,
                 actions: actions,
+                facts: facts,
                 allowPermission: answer(permission, with: choices?.primary),
                 rejectPermission: answer(permission, with: choices?.reject),
                 question: ask.isDone ? nil : question,
@@ -297,38 +366,20 @@ public struct ChatView: View {
         }
         .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
         .onChange(of: ask.id, initial: true) { ask.announce() }
+        .tracksTurnover(of: ask.id, in: $turnover)
         .animation(reduceMotion ? nil : Motion.selection, value: notice?.id)
-        .animation(reduceMotion ? nil : Motion.disclosure, value: session.transcript.plans.isEmpty)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: facts.plans.isEmpty)
+        // Plans that come after the last ones were cleared away start closed, as a new pill would.
+        .onChange(of: facts.plans.isEmpty) { _, isEmpty in
+            if isEmpty { session.viewState.plan.reset() }
+        }
         .onChange(of: session.elicitations.map(\.id)) { _, ids in session.viewState.questions.keep(only: Set(ids)) }
-    }
-
-    private var askTransition: AnyTransition {
-        reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 12))
     }
 
     /// With the glass morphing, the container moves and reshapes the glass, and only the card's
     /// content fades. A scale or offset of its own would pull it away from the glass under it.
     private var dockAskTransition: AnyTransition {
-        morphsDockGlass ? .opacity : askTransition
-    }
-
-    @ViewBuilder private var startingQuestion: some View {
-        let ask = DockAsk(session: session)
-        Group {
-            if let elicitation = ask.question {
-                QuestionCard(
-                    controller: QuestionController(session: session, elicitation: elicitation, actions: actions),
-                    agentName: session.agentName, queued: max(session.pendingRequestCount, 1), isDone: ask.isDone, takesKeys: !ask.isDone,
-                    subagentTitle: session.transcript.attributionTitle(ofSubagent: elicitation.subagentID)
-                )
-                .id(elicitation.id)
-                .transition(askTransition)
-                .chatColumn(maxWidth: ChatMetrics.welcomeComposerWidth)
-                .padding(.bottom, 12)
-            }
-        }
-        .onChange(of: ask.id, initial: true) { ask.announce() }
-        .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
+        morphsDockGlass ? .opacity : .ask(reduceMotion: reduceMotion)
     }
 
     private func dismiss(_ notice: DockNotice) {
@@ -346,5 +397,42 @@ public struct ChatView: View {
     private func respond(to request: ChatPermissionRequest, with choice: PermissionChoice) {
         actions.userInteracted()
         Task { await session.respond(to: request, optionId: choice.optionId) }
+    }
+}
+
+private extension AnyTransition {
+    /// A card coming up over the composer.
+    static func ask(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .crossfade : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .offset(y: 12))
+    }
+}
+
+/// A question the agent asks while it is still starting, when there is no composer to dock it to.
+private struct StartingQuestion: View {
+    let session: ChatSession
+    let actions: ChatViewActions
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var turnover = AskTurnover()
+
+    var body: some View {
+        let ask = DockAsk(session: session)
+        ZStack {
+            if let elicitation = ask.question {
+                QuestionCard(
+                    controller: QuestionController(session: session, elicitation: elicitation, actions: actions),
+                    agentName: session.agentName, queued: max(session.pendingRequestCount, 1), isDone: ask.isDone, takesKeys: !ask.isDone,
+                    subagentTitle: session.transcript.attributionTitle(ofSubagent: elicitation.subagentID)
+                )
+                .id(elicitation.id)
+                .allowsHitTesting(turnover.fresh != ask.id)
+                .transition(.ask(reduceMotion: reduceMotion))
+                .chatColumn(maxWidth: ChatMetrics.welcomeComposerWidth)
+                .padding(.bottom, 12)
+            }
+        }
+        .onChange(of: ask.id, initial: true) { ask.announce() }
+        .tracksTurnover(of: ask.id, in: $turnover)
+        .animation(reduceMotion ? nil : Motion.selection, value: ask.id)
     }
 }

@@ -25,9 +25,8 @@ public struct MarkdownText: View {
     public var body: some View {
         let shown = parser.start(of: source, paths: paths, pages: pages, upToPiece: highlight?.current?.piece)
         VStack(alignment: .leading, spacing: MarkdownMetrics.blockSpacing) {
-            MarkdownBlockStack(blocks: shown.blocks, spacing: MarkdownMetrics.blockSpacing, isGrowing: isStreaming && shown.isWhole)
+            MarkdownBlockStack(blocks: shown.blocks, spacing: MarkdownMetrics.blockSpacing, isGrowing: isStreaming && shown.isWhole, isOutermost: true)
                 .zoomedFont(.body)
-                .textSelection(.enabled)
             if !shown.isWhole {
                 ShowMoreButton { pages = shown.pages + 1 }
             }
@@ -82,6 +81,8 @@ struct MarkdownBlockStack: View {
     var firstPiece = 0
     /// Whether the last block is still streaming in.
     var isGrowing = false
+    /// Not nested in another block. Only these turn on text selection, which covers everything in them.
+    var isOutermost = false
 
     var body: some View {
         // Blocks only ever grow at the end, so every earlier block keeps its number while the
@@ -90,8 +91,10 @@ struct MarkdownBlockStack: View {
         VStack(alignment: .leading, spacing: spacing) {
             ForEach(blocks.indices, id: \.self) { index in
                 let block = blocks[index]
-                MarkdownBlockView(block: block, firstPiece: pieces[index], isGrowing: isGrowing && index == blocks.count - 1)
+                let isLastGrowing = isGrowing && index == blocks.count - 1
+                MarkdownBlockView(block: block, firstPiece: pieces[index], isGrowing: isLastGrowing)
                     .equatable()
+                    .modifier(LateTextSelection(isEnabled: isOutermost, isGrowing: isLastGrowing))
                     // A heading belongs to what follows it, so it sits a little further from
                     // what came before.
                     .padding(.top, block.isHeading && block.id > 0 ? 6 : 0)
@@ -335,11 +338,18 @@ struct MarkdownCodeBlock: View {
 
     @Environment(\.textHighlight) private var highlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var highlighted: HighlightedCode?
+    @State private var highlighting = CodeHighlighting()
     @State private var growing = GrowingCodeBox()
     @State private var isHovering = false
     @State private var copied = false
     @FocusState private var isCopyFocused: Bool
+
+    private struct HighlightRequest: Equatable {
+        var key: HighlightCache.Key
+        var isGrowing: Bool
+    }
+
+    private var key: HighlightCache.Key { HighlightCache.Key(code: code, language: language) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -373,9 +383,10 @@ struct MarkdownCodeBlock: View {
         }
         .background(.quinary, in: .rect(cornerRadius: MarkdownMetrics.cornerRadius, style: .continuous))
         .onHover { isHovering = $0 }
-        .task(id: HighlightCache.Key(code: code, language: language)) {
-            await highlightCode()
+        .task(id: HighlightRequest(key: key, isGrowing: isGrowing)) {
+            highlighting.show(key, isGrowing: isGrowing)
         }
+        .onDisappear { highlighting.stop() }
     }
 
     /// Without a header the button floats on top of the code, so it hides until hover. It also
@@ -423,6 +434,7 @@ struct MarkdownCodeBlock: View {
     private var codeText: some View {
         // A Find match can cross parts.
         let isSplit = isGrowing && highlight == nil
+        let highlighted = highlighting.colors(for: key, isGrowing: isGrowing)
         let parts: [CodePart]
         if isSplit {
             parts = growing.parts(of: code, highlighted: highlighted)
@@ -439,60 +451,6 @@ struct MarkdownCodeBlock: View {
         }
         // The two look identical, so switching between them must not fade.
         .animation(nil, value: isSplit)
-    }
-
-    private func highlightCode() async {
-        guard let language, !code.isEmpty else { return }
-        let key = HighlightCache.Key(code: code, language: language)
-        if let cached = HighlightCache.shared[key] {
-            highlighted = cached
-            return
-        }
-        // The code changed while on screen, so it is most likely still streaming. Highlighting
-        // waits until it pauses; cancellation by the next change is the debounce.
-        if highlighted != nil {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-        }
-        guard let runs = await SyntaxHighlighter.shared.runs(for: code, grammar: language), !Task.isCancelled else { return }
-        let result = HighlightedCode(code: code, text: await Self.colored(code, runs: runs, palette: SyntaxPalette.colors))
-        guard !Task.isCancelled else { return }
-        HighlightCache.shared[key] = result
-        highlighted = result
-    }
-
-    @concurrent
-    private nonisolated static func colored(_ code: String, runs: [HighlightRun], palette: [Color]) async -> AttributedString {
-        var result = AttributedString()
-        let utf16 = code.utf16
-        var position = utf16.startIndex
-        var offset = 0
-        for run in runs.sorted(by: { $0.location < $1.location }) where run.location >= offset {
-            guard let start = utf16.index(position, offsetBy: run.location - offset, limitedBy: utf16.endIndex),
-                  let end = utf16.index(start, offsetBy: run.length, limitedBy: utf16.endIndex) else { break }
-            if position < start { result += AttributedString(code[position..<start]) }
-            var piece = AttributedString(code[start..<end])
-            piece.swiftUI.foregroundColor = palette[Int(run.scope.rawValue)]
-            result += piece
-            position = end
-            offset = run.location + run.length
-        }
-        if position < utf16.endIndex { result += AttributedString(code[position...]) }
-        return result
-    }
-}
-
-struct HighlightedCode: Sendable {
-    var code: String
-    var text: AttributedString
-}
-
-/// The editor's syntax colours. They are dynamic AppKit colours, so they follow light and dark
-/// without highlighting again.
-@MainActor
-private enum SyntaxPalette {
-    static let colors: [Color] = (0...SyntaxScope.deletion.rawValue).map { raw in
-        SyntaxScope(rawValue: raw).map { Color(nsColor: EditorTheme.color(for: $0)) } ?? .primary
     }
 }
 

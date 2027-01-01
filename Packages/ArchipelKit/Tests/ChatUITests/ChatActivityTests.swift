@@ -1,6 +1,7 @@
 import ACPKit
+import AppKit
 @testable import ChatUI
-import Foundation
+import SwiftUI
 import Testing
 
 @Suite
@@ -195,6 +196,20 @@ struct TurnClockTests {
 }
 
 @Suite
+struct SettlingTextTests {
+    @Test func wordsThatKeepChangingAreShownOnceASecond() {
+        let start = ContinuousClock.now
+        var settling = SettlingText()
+        #expect(settling.wait(at: start) == SettlingText.settleTime)
+        #expect(settling.wait(at: start + .milliseconds(200)) == SettlingText.settleTime)
+        #expect(settling.wait(at: start + .milliseconds(900)) == .milliseconds(100))
+        #expect(settling.wait(at: start + .milliseconds(1100)) == .zero)
+        settling.settle()
+        #expect(settling.wait(at: start + .milliseconds(1200)) == SettlingText.settleTime)
+    }
+}
+
+@Suite
 struct ShimmerSweepTests {
     @Test func theBandCrossesTheWholeTextAndWaitsBeyondIt() {
         let before = ShimmerSweep.center(at: 0)
@@ -210,6 +225,48 @@ struct ShimmerSweepTests {
     @Test func everyPeriodIsTheSame() {
         let time = 0.4
         #expect(abs(ShimmerSweep.center(at: time) - ShimmerSweep.center(at: time + 3 * ShimmerSweep.period)) < 0.0001)
+        let start = ShimmerSweep.start(at: 1000)
+        #expect(start <= 1000 && start > 1000 - ShimmerSweep.period)
+        #expect(abs(ShimmerSweep.start(at: 1000 + ShimmerSweep.period) - start - ShimmerSweep.period) < 0.0001)
+    }
+
+    /// The color on screen with the light over the text, at `share` of its strength.
+    private func shown(_ base: Color.Resolved, under light: Color.Resolved, share: Float = 1) -> (red: Float, opacity: Float) {
+        let opacity = light.opacity * share
+        let shown = opacity + base.opacity * (1 - opacity)
+        return ((light.red * opacity + base.red * base.opacity * (1 - opacity)) / shown, shown)
+    }
+
+    @Test func theLightOverTheTextAddsUpToTheHighlight() {
+        let label = Color.Resolved(red: 0, green: 0, blue: 0, opacity: 0.85)
+        let secondary = Color.Resolved(red: 0, green: 0, blue: 0, opacity: 0.5)
+        let light = ShimmerSweep.light(from: secondary, to: label)
+        #expect(abs(shown(secondary, under: light).opacity - 0.85) < 0.001)
+        // Halfway into the band it should match a gradient between the two.
+        #expect(abs(shown(secondary, under: light, share: 0.5).opacity - 0.675) < 0.001)
+
+        let gray = Color.Resolved(red: 0.6, green: 0.6, blue: 0.6, opacity: 0.5)
+        let tinted = shown(gray, under: ShimmerSweep.light(from: gray, to: Color.Resolved(red: 0.8, green: 0.8, blue: 0.8, opacity: 0.9)))
+        #expect(abs(tinted.opacity - 0.9) < 0.001 && abs(tinted.red - 0.8) < 0.001)
+
+        let solid = Color.Resolved(red: 0.3, green: 0.3, blue: 0.3, opacity: 1)
+        #expect(ShimmerSweep.light(from: solid, to: label) == label)
+    }
+
+    @MainActor
+    @Test func theBandMovesByItself() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let shimmer = ShimmerBandView(frame: NSRect(x: 0, y: 0, width: 80, height: 20))
+        window.contentView?.addSubview(shimmer)
+        shimmer.layoutSubtreeIfNeeded()
+        let sweep = try #require(shimmer.band.animation(forKey: ShimmerBandView.animationKey))
+        #expect(sweep.duration == ShimmerSweep.period && sweep.repeatCount == .infinity)
+        #expect(shimmer.band.frame.width == 80)
+        #expect(shimmer.band.startPoint.x < 0 && shimmer.band.endPoint.x <= 0)
+        // The band moves in reading direction.
+        shimmer.isRightToLeft = true
+        #expect(shimmer.band.startPoint.x > 1 && shimmer.band.endPoint.x >= 1)
     }
 }
 

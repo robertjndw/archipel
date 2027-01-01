@@ -133,7 +133,7 @@ struct PermissionCard: View {
     }
 
     /// How many of the diffs that can be in view are worked out. The first few fill the preview's
-    /// capped height, and asking for a whole patch would push them out of the cache again.
+    /// capped height.
     private var readyDiffCount: Int {
         let cache = diffCache ?? .fallback
         return call.diffs.prefix(8).count { cache.entry(for: $0.texts).analysis != nil }

@@ -8,6 +8,7 @@ import UISupport
 struct ChatComposer: View {
     let session: ChatSession
     let actions: ChatViewActions
+    let facts: DockFacts
     /// Answers the permission card with its default button, when a card with one is showing.
     let allowPermission: (@MainActor () -> Void)?
     /// Answers the permission card with its reject button, when a card with one is showing.
@@ -49,12 +50,13 @@ struct ChatComposer: View {
     @Environment(\.chatFocusOnMount) private var focusOnMount
 
     init(
-        session: ChatSession, actions: ChatViewActions,
+        session: ChatSession, actions: ChatViewActions, facts: DockFacts,
         allowPermission: (@MainActor () -> Void)?, rejectPermission: (@MainActor () -> Void)?,
         question: QuestionController? = nil, ask: AskSettling.Ask? = nil, isDropTargeted: Bool = false
     ) {
         self.session = session
         self.actions = actions
+        self.facts = facts
         self.allowPermission = allowPermission
         self.rejectPermission = rejectPermission
         self.question = question
@@ -73,7 +75,7 @@ struct ChatComposer: View {
         // The history panel opens in the list's place and has the keyboard meanwhile.
         guard !session.isShowingHistory else { return nil }
         if let query = SlashCommands.query(in: session.draft) {
-            let commands = SlashCommands.matches(session.transcript.availableCommands, query: query)
+            let commands = SlashCommands.matches(facts.commands, query: query)
             return commands.isEmpty ? nil : .commands(commands)
         }
         // Matches found for another @ stay hidden until this one's arrive. With none there is no
@@ -97,7 +99,7 @@ struct ChatComposer: View {
         let rows = completion?.rows ?? []
         let selectedRow = CompletionSelection.index(completionIndex, count: rows.count)
         let announcement = completion.flatMap { CompletionList.Announcement(kind: $0.kind, rows: rows, selection: selectedRow) }
-        let backgroundWork = BackgroundWorkEntry.entries(in: session.transcript, awaiting: session.subagentsAwaitingUser)
+        let backgroundWork = facts.backgroundWork
 
         VStack(alignment: .leading, spacing: 8) {
             if !session.queuedPrompts.isEmpty {
@@ -136,7 +138,7 @@ struct ChatComposer: View {
                 .help(session.fileIndex == nil ? "Attach Files" : "Attach Files, or Type @ to Mention One")
                 .accessibilityIdentifier("chat.attach")
                 ChatControlsBar(
-                    controls: session.controls,
+                    controls: facts.controls,
                     recentModels: RecentModels.values(in: recentModels),
                     favoriteModels: FavoriteModels.values(in: favoriteModels),
                     select: { id, value in
@@ -172,7 +174,7 @@ struct ChatComposer: View {
                     )
                         .transition(.opacity)
                 }
-                if let usage = session.transcript.usage, usage.size > 0 {
+                if let usage = facts.usage, usage.size > 0 {
                     ContextUsageRing(usage: usage)
                 }
                 SendButton(
@@ -285,29 +287,29 @@ struct ChatComposer: View {
     /// What the slash command just chosen takes as its argument, while the draft is only that
     /// command.
     private var commandHint: String? {
-        SlashCommands.inputHint(for: session.draft, in: session.transcript.availableCommands)
+        SlashCommands.inputHint(for: session.draft, in: facts.commands)
     }
 
     private var suggestion: ChatPromptSuggestion? {
-        SuggestionVisibility.shown(in: session, presentation: presentation, hasCommandHint: commandHint != nil)
+        SuggestionVisibility.shown(facts.suggestions, in: session, presentation: presentation, hasCommandHint: commandHint != nil)
     }
 
     /// While a turn runs the placeholder says that Return queues the message.
     private var placeholder: String {
         if session.isTurnRunning { return String(localized: "Queue a message for \(session.agentName)") }
         // The host's wording only fits the first message: after it, this is a conversation again.
-        if session.transcript.items.isEmpty, let custom = presentation.composerPlaceholder { return custom }
+        if facts.isConversationEmpty, let custom = presentation.composerPlaceholder { return custom }
         return String(localized: "Message \(session.agentName)")
     }
 
     private var hasUsage: Bool {
-        (session.transcript.usage?.size ?? 0) > 0
+        (facts.usage?.size ?? 0) > 0
     }
 
     private static let settingsNeedMachine = String(localized: "You can change this once the agent's machine is back.")
 
     private var modeControl: ChatControl? {
-        session.controls.first { $0.category == .mode }
+        facts.controls.first { $0.category == .mode }
     }
 
     // MARK: Actions

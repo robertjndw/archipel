@@ -150,6 +150,27 @@ import TestSupport
         #expect(settling.isSettled(second, at: start + .seconds(6)))
     }
 
+    @Test func aCardThatReplacedAnotherTakesNoClicksAtFirst() {
+        let session = session()
+        let start = ContinuousClock.now
+        let first = AskSettling.Ask(session: ObjectIdentifier(session), request: .int(1))
+        let second = AskSettling.Ask(session: ObjectIdentifier(session), request: .int(2))
+        var turnover = AskTurnover()
+        turnover.change(from: nil, to: first, within: .milliseconds(500), at: start)
+        #expect(turnover.fresh == nil)
+        turnover.change(from: first, to: second, within: .milliseconds(500), at: start + .seconds(5))
+        #expect(turnover.fresh == second)
+        turnover.settle()
+        #expect(turnover.fresh == nil)
+        // With a short gap in between, while the agent went on.
+        turnover.change(from: second, to: nil, within: .milliseconds(500), at: start + .seconds(8))
+        turnover.change(from: nil, to: first, within: .milliseconds(500), at: start + .milliseconds(8200))
+        #expect(turnover.fresh == first)
+        turnover.change(from: first, to: nil, within: .milliseconds(500), at: start + .seconds(10))
+        turnover.change(from: nil, to: second, within: .milliseconds(500), at: start + .seconds(11))
+        #expect(turnover.fresh == nil)
+    }
+
     @Test func aFreshOrHeldKeyDoesNotAnswerAPermission() {
         var context = ComposerKeyContext(isAgentReplying: true, canAllowPermission: true, canRejectPermission: true, isAskSettled: false)
         #expect(ComposerKeys.action(for: .newline(modified: false), in: context) == .swallow)

@@ -32,7 +32,12 @@ struct GrowingCode {
                 parts += Self.split(last.text + AttributedString(code[end...]), firstID: last.id)
             }
         } else {
-            parts = Self.split(Self.displayed(code, highlighted: highlighted), firstID: 0)
+            if let highlighted, let last = highlighted.parts.last, let rest = Self.uncolored(code, after: highlighted) {
+                parts = highlighted.parts
+                if !rest.isEmpty { parts = parts.dropLast() + Self.split(last.text + AttributedString(rest), firstID: last.id) }
+            } else {
+                parts = Self.split(Self.displayed(code, highlighted: highlighted), firstID: 0)
+            }
             highlightedCode = highlighted?.code
             hasStrayColors = highlighted.map { Self.uncolored(code, after: $0) == nil } ?? false
         }
@@ -53,7 +58,7 @@ struct GrowingCode {
         return code[split...]
     }
 
-    private static func split(_ text: AttributedString, firstID: Int) -> [CodePart] {
+    static func split(_ text: AttributedString, firstID: Int) -> [CodePart] {
         var parts: [CodePart] = []
         let characters = text.characters
         var start = characters.startIndex

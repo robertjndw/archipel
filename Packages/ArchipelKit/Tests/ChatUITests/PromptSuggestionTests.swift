@@ -95,13 +95,13 @@ struct PromptSuggestionTests {
         ]))
         let session = ChatSession(previewAgentName: "Claude Code", phase: .ready, transcript: transcript)
         let plain = ChatPresentation()
-        #expect(SuggestionVisibility.shown(in: session, presentation: plain, hasCommandHint: false)?.text == "First")
-        #expect(SuggestionVisibility.shown(in: session, presentation: ChatPresentation(composerPlaceholder: "Describe the task"), hasCommandHint: false) == nil)
+        #expect(SuggestionVisibility.shown(session.promptSuggestions, in: session, presentation: plain, hasCommandHint: false)?.text == "First")
+        #expect(SuggestionVisibility.shown(session.promptSuggestions, in: session, presentation: ChatPresentation(composerPlaceholder: "Describe the task"), hasCommandHint: false) == nil)
         session.draft = "F"
-        #expect(SuggestionVisibility.shown(in: session, presentation: plain, hasCommandHint: false) == nil)
+        #expect(SuggestionVisibility.shown(session.promptSuggestions, in: session, presentation: plain, hasCommandHint: false) == nil)
         session.draft = ""
         session.attachments = [URL(filePath: "/repo/a.png")]
-        #expect(SuggestionVisibility.shown(in: session, presentation: plain, hasCommandHint: false) == nil)
+        #expect(SuggestionVisibility.shown(session.promptSuggestions, in: session, presentation: plain, hasCommandHint: false) == nil)
     }
 
     @Test func voiceOverHearsTheSuggestionWithTheComposer() {
@@ -254,7 +254,7 @@ struct PromptSuggestionSessionTests {
         try agent.update("s-new", Self.suggestions)
         try await waitUntil("the suggestions arrive") { !harness.session.promptSuggestions.isEmpty }
         #expect(harness.session.promptSuggestions.map(\.text) == ["Run the tests", "Commit it"])
-        #expect(SuggestionVisibility.shown(in: harness.session, presentation: ChatPresentation(), hasCommandHint: false)?.text == "Run the tests")
+        #expect(SuggestionVisibility.shown(harness.session.promptSuggestions, in: harness.session, presentation: ChatPresentation(), hasCommandHint: false)?.text == "Run the tests")
         // Nothing was sent on their account.
         #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
 
