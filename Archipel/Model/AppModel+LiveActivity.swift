@@ -6,6 +6,7 @@ extension AppModel {
     func startLiveActivity() {
         liveActivity.isEnabled = { [weak self] in self?.settings.liveActivityEnabled ?? false }
         liveActivity.desiredState = { [weak self] in self?.liveActivityState() }
+        liveActivity.screenSharing = screenSharing
         liveActivity.watchesScreenSharing = { [weak self] in self?.settings.holdsNotificationsWhileSharingScreen ?? false }
         if #available(macOS 27.3, *) {
             AnswerWorkspaceActivityIntent.answer = { [weak self] sessionID, token, allow in
@@ -37,7 +38,7 @@ extension AppModel {
                 detail: entry.detail
             )
         }
-        let hidesText = settings.holdsNotificationsWhileSharingScreen && ScreenSharingDetector.isSharing()
+        let hidesText = settings.holdsNotificationsWhileSharingScreen && screenSharing.isShared
         let subject = hidesText ? nil : menuEntries.first.flatMap(answerSubject(for:))
         let token = liveActivity.answerToken(for: subject)
         let answerable = subject.flatMap { subject in

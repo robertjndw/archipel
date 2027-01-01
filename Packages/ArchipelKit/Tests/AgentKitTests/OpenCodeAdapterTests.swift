@@ -270,6 +270,12 @@ struct OpenCodeAdapterTests {
         #expect(event("question", ["message": "Which one?"]) == .attentionRequested(.question, message: "Which one?"))
         #expect(event("question-closed") == .activity)
         #expect(event("nonsense") == nil)
+        // The plugin of an older Archipel, as above, sends no ids.
+        #expect(event("permission", ["action": "edit", "requestID": "per_1"])
+            == .attentionRequested(.permission, message: "edit", request: "per_1", closesByID: true))
+        #expect(event("question", ["requestID": "frm_1"]) == .attentionRequested(.question, message: nil, request: "frm_1", closesByID: true))
+        #expect(event("permission-replied", ["requestID": "per_1"]) == .requestClosed(id: "per_1"))
+        #expect(event("question-closed", ["requestID": "frm_1"]) == .requestClosed(id: "frm_1"))
         #expect(decode(["event": "busy", "opencodeSessionID": "ses_1"])?.agentSessionID == "ses_1")
     }
 

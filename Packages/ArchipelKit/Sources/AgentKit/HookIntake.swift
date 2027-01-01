@@ -160,7 +160,7 @@ public struct HookIntake: Sendable {
     /// Whether the event is the main agent at work on a conversation.
     public static func isOfMainConversation(_ event: AgentEvent?) -> Bool {
         switch event {
-        case .promptSubmitted, .activity, .toolFinished, .backgroundTaskStarted, .attentionRequested, .attentionReminder, .attentionPrepared,
+        case .promptSubmitted, .activity, .toolStarted, .toolFinished, .backgroundTaskStarted, .attentionRequested, .requestClosed, .attentionReminder, .attentionPrepared,
              .turnFinished, .turnFailed: true
         default: false
         }

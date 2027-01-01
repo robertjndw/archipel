@@ -107,7 +107,8 @@ All features and shortcuts. Installation is covered in the [README](../README.md
 
 - A worktree row lights up when its agent finishes or asks for input.
 - Notifications have Allow, Deny and Reply buttons, so you can answer an agent
-  without switching to Archipel. They are held back while you share your screen.
+  without switching to Archipel. When it isn't certain which request the agent is showing, they
+  open the session instead. They are held back while you share your screen.
 - The Dock icon gets a badge, and the menu bar icon lists the sessions that wait
   for you, stopped with an error, are working or have finished something you haven't seen, in
   that order. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>U</kbd> jumps to the next one

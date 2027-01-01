@@ -19,9 +19,12 @@ final class LiveActivityController {
     /// What the activity should show, nil for nothing. Read under
     /// observation: whatever it reads, the activity follows.
     var desiredState: () -> WorkspaceActivityState? = { nil }
-    /// Whether to look for screen sharing every few seconds while the activity shows. Sharing can
-    /// begin without any session changing, and the activity must lose its text when it does.
+    /// Whether to hide the text while the screen is shared. If so, sharing is checked before each update
+    /// and every few seconds while the activity shows, since it can begin without any session changing.
     var watchesScreenSharing: () -> Bool = { false }
+    /// `desiredState` reads this under observation, so a changed answer brings an update no matter who
+    /// called `refresh()`.
+    var screenSharing: ScreenSharingState?
 
     /// The session of the latest alert, for as long as its banner may be up.
     private(set) var alertedID: UUID?
@@ -63,7 +66,7 @@ final class LiveActivityController {
         #if canImport(ActivityKit) && !UITESTS
         guard #available(macOS 27.3, *) else { return }
         isActive = true
-        evaluate()
+        evaluateSoon()
         #endif
     }
 
@@ -86,7 +89,8 @@ final class LiveActivityController {
     // MARK: Alerting
 
     /// Shows the activity as a banner, led by the session. False when it cannot stand in for a
-    /// notification: it is not running, or has nothing to say about this session.
+    /// notification: it is not running, or has nothing to say about this session. Refresh
+    /// `screenSharing` first, since this shows the text at once.
     func alert(about id: UUID, playsSound: Bool) -> Bool {
         guard isActive, isEnabled(), lifecycle.isRunning else { return false }
         alertedID = id
@@ -119,20 +123,32 @@ final class LiveActivityController {
     func appDidBecomeActive() {
         guard isActive else { return }
         lifecycle.appBecameActive()
-        // At once rather than throttled: the system only lets the frontmost app start an activity,
-        // and the user may switch away again in a second.
-        pendingEvaluation?.cancel()
-        pendingEvaluation = nil
-        evaluate()
+        // Not throttled: the system only lets the frontmost app start an activity, and the user may
+        // switch away again in a second.
+        evaluateSoon()
     }
 
-    /// Trailing edge: the last change of a burst always gets through, at most a second late.
+    /// Trailing edge: the last change of a burst always gets through, at most a second late. No
+    /// delay while others can see the text.
     private func setNeedsEvaluation() {
-        guard isActive, pendingEvaluation == nil else { return }
-        let delay = lastEvaluation.map { max(.zero, Self.minimumInterval - $0.duration(to: .now)) } ?? .zero
+        guard isActive else { return }
+        if showsTextToOthers { return evaluateSoon() }
+        guard pendingEvaluation == nil else { return }
+        evaluateSoon(after: lastEvaluation.map { max(.zero, Self.minimumInterval - $0.duration(to: .now)) } ?? .zero)
+    }
+
+    private var showsTextToOthers: Bool {
+        watchesScreenSharing() && screenSharing?.isShared == true && shown?.entries.isEmpty == false
+    }
+
+    /// Checks for screen sharing right before, so an old answer never lets text through.
+    private func evaluateSoon(after delay: Duration = .zero) {
+        pendingEvaluation?.cancel()
         pendingEvaluation = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self, !Task.isCancelled else { return }
+            if self.isEnabled(), self.watchesScreenSharing() { await self.screenSharing?.refresh() }
+            guard !Task.isCancelled else { return }
             self.pendingEvaluation = nil
             self.evaluate()
         }
@@ -197,15 +213,13 @@ final class LiveActivityController {
         sharingWatch = nil
         guard wanted else { return }
         sharingWatch = Task { [weak self] in
-            var last: Bool?
             while !Task.isCancelled {
                 try? await Task.sleep(for: AppModel.sharingPollInterval)
-                // Off the main thread, because it reads the whole process table.
-                let isSharing = await Task.detached(priority: .utility) { ScreenSharingDetector.isSharing() }.value
                 guard let self, !Task.isCancelled else { return }
-                // Each evaluation registers a new observation, so only do it when the answer changed.
-                if isSharing != last { self.setNeedsEvaluation() }
-                last = isSharing
+                // A changed answer brings an update by itself, but if one is already scheduled it can be
+                // most of a second away.
+                await self.screenSharing?.refresh()
+                if self.showsTextToOthers { self.evaluateSoon() }
             }
         }
     }
@@ -255,7 +269,7 @@ final class LiveActivityController {
             }
             guard let self else { return }
             self.lifecycle.finishCleanup()
-            self.evaluate()
+            self.evaluateSoon()
         }
     }
 

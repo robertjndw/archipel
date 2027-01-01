@@ -39,7 +39,7 @@ struct ClaudeHookDecodingTests {
     @Test(arguments: [
         (Fixtures.sessionStart, AgentEvent.sessionStarted),
         (Fixtures.userPromptSubmit, .promptSubmitted),
-        (Fixtures.preToolUse, .activity),
+        (Fixtures.preToolUse, .toolStarted(call: "Bash: npm test")),
         (Fixtures.postToolUse, .toolFinished(call: "Bash: npm test")),
         (Fixtures.postToolUseFailure, .toolFinished(call: "Bash: npm test")),
         (Fixtures.interrupt, .turnInterrupted),
@@ -158,7 +158,7 @@ struct ClaudeHookDecodingTests {
     @Test(arguments: [
         (#"{"session_id": "abc", "hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "Explore"}"#, AgentEvent.subagentStarted(id: "a1")),
         (#"{"session_id": "abc", "hook_event_name": "SubagentStop", "agent_id": "a1", "agent_type": "Explore"}"#, .subagentFinished(id: "a1")),
-        (#"{"session_id": "abc", "hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Read"}"#, .subagentActivity(id: "a1")),
+        (#"{"session_id": "abc", "hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Read"}"#, .subagentActivity(id: "a1", startedCall: "Read")),
         // A failing subagent must not end its parent's turn.
         (#"{"session_id": "abc", "hook_event_name": "StopFailure", "agent_id": "a1", "error": "rate_limit"}"#, .subagentFinished(id: "a1")),
         // A subagent asking for approval still needs the user.

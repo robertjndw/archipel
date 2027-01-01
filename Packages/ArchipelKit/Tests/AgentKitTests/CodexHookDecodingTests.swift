@@ -55,7 +55,7 @@ struct CodexHookDecodingTests {
     @Test func toolUseIsActivity() throws {
         for name in ["PreToolUse", "PostToolUse"] {
             let result = try decodeHooks(#"{\#(common), "hook_event_name": "\#(name)", "turn_id": "t1", "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "u1"}"#)
-            #expect(result.event == (name == "PreToolUse" ? .activity : .toolFinished(call: "Bash: ls")))
+            #expect(result.event == (name == "PreToolUse" ? .toolStarted(call: "Bash: ls") : .toolFinished(call: "Bash: ls")))
         }
     }
 

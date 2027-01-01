@@ -88,26 +88,35 @@ public struct SessionActivity: Equatable, Sendable {
         public var id: String?
         /// `summary` is how the end of the tool call it is about will be reported.
         public var namesCall: Bool
+        /// The agent reports the end of this request by its id, whichever one its prompt is showing.
+        public var closesByID: Bool
 
-        public init(reason: AttentionReason, summary: String?, requester: Requester, isPartial: Bool = false, id: String? = nil, namesCall: Bool = true) {
+        public init(reason: AttentionReason, summary: String?, requester: Requester, isPartial: Bool = false, id: String? = nil, namesCall: Bool = true, closesByID: Bool = false) {
             self.reason = reason
             self.summary = summary
             self.requester = requester
             self.isPartial = isPartial
             self.id = id
             self.namesCall = namesCall
+            self.closesByID = closesByID
         }
 
-        /// Whether the end of the tool call `call` shows that the user has answered. Nil is a sign that
-        /// does not name one, and a request that does not say what it is for takes any call as its own.
-        fileprivate func isAnswered(byEndOf call: String?) -> Bool {
-            guard let call, let summary, namesCall, requester != .unknown else { return true }
-            return SessionActivity.displayed(call) == summary
+        /// Whether `sign` shows that the user has answered. A request that does not say what it is for
+        /// takes any call as its own.
+        fileprivate func isAnswered(by sign: Sign) -> Bool {
+            guard let summary, namesCall, requester != .unknown else { return true }
+            return switch sign {
+            case .activity: true
+            case .callStarted: false
+            case .callEnded(let call): SessionActivity.displayed(call) == summary
+            }
         }
 
         /// Whether both can be waiting at once, though the same agent asks. Only tool calls run side by
-        /// side, and a request with an id is kept track of by the agent, which reports the one that is up.
+        /// side. An agent that gives its requests ids reports either only the one it is showing or, with
+        /// `closesByID`, all of them.
         fileprivate func waitsBeside(_ other: PendingRequest) -> Bool {
+            if closesByID, other.closesByID { return id != other.id }
             guard id == nil, other.id == nil, namesCall, other.namesCall, reason == other.reason, let summary, let next = other.summary else { return false }
             return summary != next
         }
@@ -118,6 +127,15 @@ public struct SessionActivity: Equatable, Sendable {
             if summary == nil || other.summary == nil { other.summary = summary }
             return self == other
         }
+    }
+
+    /// What an agent's activity says about its waiting requests.
+    fileprivate enum Sign {
+        /// It is busy, but names no call.
+        case activity
+        /// A call began. It may run beside one whose prompt is still up.
+        case callStarted
+        case callEnded(String)
     }
 
     /// The request the status and `lastMessage` describe: the newest one.
@@ -278,15 +296,16 @@ public struct SessionActivity: Equatable, Sendable {
             // request with it.
             settleRequests { $0 == .subagent(id) }
             preparedRequests.removeAll { $0.requester == .subagent(id) }
-        case .subagentActivity(let id, _, let call):
+        case .subagentActivity(let id, _, let started, let ended):
             // A background subagent keeps calling tools after the main turn has ended, and that
             // must not reopen the turn. The one status it does change is its own request: a
-            // subagent's permission prompt is reported as the session's, and that subagent's next
-            // tool call means the user answered it. A tool call from any other subagent says
+            // subagent's permission prompt is reported as the session's, and the end of the call it
+            // was for means the user answered it. A tool call from any other subagent says
             // nothing about a request someone else is known to have made. One nobody claimed is
             // taken as answered by whoever acts next.
-            settleRequests(for: call) { $0 == .subagent(id) || $0 == .unknown }
-            preparedRequests.removeAll { $0.requester == .subagent(id) && $0.isAnswered(byEndOf: call) }
+            let sign = ended.map(Sign.callEnded) ?? (started == nil ? .activity : .callStarted)
+            settleRequests(by: sign) { $0 == .subagent(id) || $0 == .unknown }
+            dropPrepared(from: .subagent(id), by: sign)
         case .promptSubmitted:
             preparedRequests = []
             completedTurn = false
@@ -294,28 +313,32 @@ public struct SessionActivity: Equatable, Sendable {
             status = .working
             // Typing the next prompt is the clearest sign the last result was seen.
             unread = false
-        case .activity, .toolFinished, .backgroundTaskStarted:
+        case .activity, .toolStarted, .toolFinished, .backgroundTaskStarted:
             // Recorded right away, because a turn that fails doesn't list its running tasks.
             if case .backgroundTaskStarted(let task, _) = event, tasks.count < Self.taskLimit, !tasks.contains(where: { $0.id == task.id }) { setTasks(tasks + [task]) }
-            let call: String? = switch event {
-            case .toolFinished(let call), .backgroundTaskStarted(_, let call?): call
-            default: nil
+            let sign: Sign = switch event {
+            case .toolFinished(let call), .backgroundTaskStarted(_, let call?): .callEnded(call)
+            case .toolStarted: .callStarted
+            default: .activity
             }
-            // A request the main agent described was decided without the user if it is calling tools.
-            preparedRequests.removeAll { $0.requester == .main && $0.isAnswered(byEndOf: call) }
+            dropPrepared(from: .main, by: sign)
             completedTurn = false
             failedTurn = false
             // The main agent can go on calling tools while one of its subagents waits for an
             // answer, and the session is still blocked on that.
             if status.needsUser {
                 isTurnRunning = true
-                settleRequests(for: call) { $0 == .main || $0 == .unknown }
+                settleRequests(by: sign) { $0 == .main || $0 == .unknown }
             } else {
                 status = .working
             }
-        case .attentionRequested(let reason, let message, let subagent, let isPartial, let request, let namesCall):
+        case .attentionRequested(let reason, let message, let subagent, let isPartial, let request, let namesCall, let closesByID):
             let requester = subagent.map(PendingRequest.Requester.subagent) ?? .main
-            ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial, id: request, namesCall: namesCall))
+            ask(PendingRequest(reason: reason, summary: Self.displayed(message), requester: requester, isPartial: isPartial, id: request, namesCall: namesCall, closesByID: closesByID))
+        case .requestClosed(let id):
+            guard status.needsUser, pendingRequests.contains(where: { $0.id == id }) else { break }
+            pendingRequests.removeAll { $0.id == id }
+            showNextRequest(orSettleTo: isTurnRunning ? .working : .finished)
         case .attentionSettled:
             guard status.needsUser else { return }
             leaveRequests(for: .finished)
@@ -347,7 +370,7 @@ public struct SessionActivity: Equatable, Sendable {
                 pendingRequests[pendingRequests.count - 1].summary = message
                 lastMessage = message
             } else if !status.needsUser {
-                pendingRequests = [PendingRequest(reason: reason, summary: message, requester: .unknown)]
+                pendingRequests = [PendingRequest(reason: reason, summary: message, requester: .unknown, isPartial: true)]
                 status = .needsAttention(reason)
                 lastMessage = message ?? lastMessage
             }
@@ -458,14 +481,20 @@ public struct SessionActivity: Equatable, Sendable {
         lastMessage = request.summary ?? lastMessage
     }
 
-    /// Takes the requests of the matching askers as answered. When all that is known is that `call`
-    /// ended, only those for that call.
-    private mutating func settleRequests(for call: String? = nil, from answered: (PendingRequest.Requester) -> Bool) {
+    /// A prepared request was decided without the user if its asker is calling tools again. The start of a
+    /// call counts too: a request kept longer could be taken for a later prompt that nobody described.
+    private mutating func dropPrepared(from requester: PendingRequest.Requester, by sign: Sign) {
+        let sign = if case .callStarted = sign { Sign.activity } else { sign }
+        preparedRequests.removeAll { $0.requester == requester && $0.isAnswered(by: sign) }
+    }
+
+    /// Takes the requests of the matching askers as answered, as far as `sign` says so.
+    private mutating func settleRequests(by sign: Sign = .activity, from answered: (PendingRequest.Requester) -> Bool) {
         guard status.needsUser else { return }
         if pendingRequests.isEmpty {
             guard answered(.unknown) else { return }
         } else {
-            let waiting = pendingRequests.filter { !answered($0.requester) || !$0.isAnswered(byEndOf: call) }
+            let waiting = pendingRequests.filter { !answered($0.requester) || !$0.isAnswered(by: sign) }
             guard waiting.count != pendingRequests.count else { return }
             pendingRequests = waiting
         }
@@ -503,6 +532,24 @@ public struct SessionActivity: Equatable, Sendable {
         let dropsTurn = isDismissal && pendingRequests.allSatisfy { $0.requester == .main }
         leaveRequests(for: isTurnRunning && !dropsTurn ? .working : .finished)
         unread = false
+    }
+
+    /// Whether the tool call in `event` can mean that a waiting request was turned down, which no hook
+    /// reports. If so, check whether its prompt is still on screen.
+    ///
+    /// Only for a call of whoever asked. Another agent's call says nothing about it, and the prompt can be
+    /// hidden for other reasons, such as Claude's transcript drawn over it. The end of a call that ran
+    /// beside a question doesn't count either, since a question is not always drawn as a menu.
+    public func mayHaveBeenAnswered(before event: AgentEvent) -> Bool {
+        let (asker, hasEnded): (PendingRequest.Requester, Bool)
+        switch event {
+        case .toolStarted: (asker, hasEnded) = (.main, false)
+        case .toolFinished: (asker, hasEnded) = (.main, true)
+        case .subagentActivity(let id, _, _?, _): (asker, hasEnded) = (.subagent(id), false)
+        case .subagentActivity(let id, _, _, _?): (asker, hasEnded) = (.subagent(id), true)
+        default: return false
+        }
+        return needsUser && pendingRequests.contains { $0.requester == asker && !(hasEnded && $0.reason == .question) }
     }
 
     /// Drops subagents that went quiet for too long. Nothing else may arrive to do it, so the app

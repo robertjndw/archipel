@@ -271,6 +271,9 @@ final class AppModel {
     /// in a shell tab. In registry order.
     let userSettingsHooks: [UserSettingsHooksController]
     let notifier: AttentionNotifier
+    /// Banners, the Dock and the Live Activity check this before they show anything of a session.
+    /// A `var` for the tests, which can't share a screen.
+    @ObservationIgnored var screenSharing = ScreenSharingState(read: ScreenSharingDetector.isSharing)
     /// Inert unless `startLiveActivity()` is called, which only the real init does.
     let liveActivity = LiveActivityController()
     /// Most recently focused tabs first, for Ctrl-Tab. Not observed: nothing on screen draws from it
@@ -2628,6 +2631,7 @@ final class AppModel {
                 ensureLive(id).process.interruptions.lastEventAt = .now
             case .event(let event):
                 apply(event, to: id)
+                checkForAnswerSoon(id, afterCallIn: event)
                 // The turn's last request has made it into the transcript by now.
                 if case .turnFinished = event { refreshPromptCache(for: id) }
             case .submittedPrompt(let prompt):
@@ -2742,7 +2746,10 @@ final class AppModel {
     func contactChanged(of id: Session.ID) {
         guard let activity = activities[id] else { return }
         let isOutOfTouch = isOutOfTouch(id, doing: activity)
-        if activity.isOutOfTouch != isOutOfTouch { activities[id]?.isOutOfTouch = isOutOfTouch }
+        guard activity.isOutOfTouch != isOutOfTouch else { return }
+        activities[id]?.isOutOfTouch = isOutOfTouch
+        // Someone at the machine may have answered by the time it is back.
+        if isOutOfTouch { notifier.invalidate(sessionID: id) }
     }
 
     /// For a session whose activity is no longer this Mac's to follow.
@@ -2816,8 +2823,11 @@ final class AppModel {
     /// for the same reason banners are.
     private func bounceDock() {
         guard settings.bouncesDockForAttention, !NSApp.isActive else { return }
-        if settings.holdsNotificationsWhileSharingScreen, ScreenSharingDetector.isSharing() { return }
-        dockAttentionRequest = NSApp.requestUserAttention(.informationalRequest)
+        Task {
+            if settings.holdsNotificationsWhileSharingScreen, await screenSharing.refresh() { return }
+            guard !NSApp.isActive else { return }
+            dockAttentionRequest = NSApp.requestUserAttention(.informationalRequest)
+        }
     }
 
     /// Follows `workspaceAttention`, which calls this when it changes. The one other caller is the

@@ -74,8 +74,14 @@ later (a second on another machine), and takes the request as answered if the pr
 gone. Keys that only cover the prompt, such as Control-O in Claude, don't count.
 
 Otherwise a request is answered when the tool call it was for ends, whether it worked or
-not, or when the agent calls its next tool. Calls run side by side, and the end of another
-one leaves the request waiting. A subagent's request also stays when the main turn ends.
+not. Calls run side by side, so another one that starts or ends leaves the request waiting,
+unless the terminal shows no prompt any more. A subagent's request also stays when the main
+turn ends. OpenCode names each request it opens and closes, so answering one of several
+leaves the others waiting.
+
+Allow and Deny in a notification or the Live Activity answer only the request they name. When
+several are waiting, when the prompt in the terminal doesn't show what you read, or when the
+session's machine is out of reach, they open the session instead.
 
 Claude's multiple choice questions and plans come in as permission requests. Questions are
 shown as questions, and neither can be answered from a notification.

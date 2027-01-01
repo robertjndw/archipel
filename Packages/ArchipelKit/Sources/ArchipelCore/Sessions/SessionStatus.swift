@@ -40,6 +40,9 @@ public enum AgentEvent: Equatable, Sendable {
     case promptSubmitted
     /// Tool use or other proof that the agent is busy.
     case activity
+    /// A tool call of the main agent begins, named as in `toolFinished`. An earlier one can still be
+    /// waiting for approval, since calls run side by side.
+    case toolStarted(call: String)
     /// A tool call of the main agent ended. Calls run side by side, so this only answers a request
     /// for that very call. `call` is what `attentionRequested` would have said to ask for it.
     case toolFinished(call: String)
@@ -47,8 +50,11 @@ public enum AgentEvent: Equatable, Sendable {
     /// `isPartial` says the message leaves out some of what is being asked, so reading it is not
     /// enough to decide on the request. `request` is the agent's id for it, from an agent that can be
     /// answered by id. `namesCall` is false when the message is not about a tool call that will be
-    /// reported by the same words once it ends.
-    case attentionRequested(AttentionReason, message: String?, subagent: String? = nil, isPartial: Bool = false, request: String? = nil, namesCall: Bool = true)
+    /// reported by the same words once it ends. `closesByID` is for an agent that reports every open
+    /// request and the end of each with `requestClosed`, instead of only the one it shows.
+    case attentionRequested(AttentionReason, message: String?, subagent: String? = nil, isPartial: Bool = false, request: String? = nil, namesCall: Bool = true, closesByID: Bool = false)
+    /// The request with this id was answered or withdrawn. The others keep waiting.
+    case requestClosed(id: String)
     /// Nothing waits for an answer any more, and no turn is running that would go on with one. A
     /// request answered during a turn is followed by `activity` instead.
     case attentionSettled
@@ -96,9 +102,9 @@ public enum AgentEvent: Equatable, Sendable {
     /// Claude started a subagent. Ids are Claude's `agent_id`.
     case subagentStarted(id: String)
     /// A hook fired from inside a subagent, such as one of its tool calls. `startedTask` is the id
-    /// of the shell or the like that call left running in the background, if it did. `finishedCall`
-    /// is set when the call ended, as in `toolFinished`.
-    case subagentActivity(id: String, startedTask: String? = nil, finishedCall: String? = nil)
+    /// of the shell or the like that call left running in the background, if it did. `startedCall` and
+    /// `finishedCall` name a call that began or ended, as in `toolStarted` and `toolFinished`.
+    case subagentActivity(id: String, startedTask: String? = nil, startedCall: String? = nil, finishedCall: String? = nil)
     /// The subagent stopped responding. That is not always its end: one that stops while a task
     /// it started is still running is only waiting for it, and Claude resumes it under the same
     /// id when the task ends. `runningTasks` are the ids of the shells and the like the session
