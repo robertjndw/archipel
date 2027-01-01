@@ -211,6 +211,12 @@ extension View {
     /// Capsule buttons, like the app's other action buttons. Apply it after the sheet's `toolbar`,
     /// or it does not reach Cancel and the confirming button. Bordered buttons in the form follow.
     func sheetButtons() -> some View {
+        capsuleButtons()
+    }
+
+    /// Gives every bordered button in here the shape of the app's action buttons. Pop-ups, segmented
+    /// controls and buttons that are only a glyph keep their own.
+    func capsuleButtons() -> some View {
         buttonBorderShape(.capsule)
     }
 

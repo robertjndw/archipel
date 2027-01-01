@@ -94,6 +94,11 @@ struct OrchestratorHeader: View, Equatable {
             title
                 .frame(minWidth: 160, alignment: .leading)
                 .layoutPriority(Priority.title)
+            // Before the start the goal page shows its own notice.
+            if summary.isActive, summary.hasStarted {
+                SharedWorktreeNote(runID: engine.run.id, commitsTasks: summary.settings.checkpointMode == .commits)
+                    .layoutPriority(Priority.fixed)
+            }
             Spacer(minLength: 0)
                 .layoutPriority(Priority.spacer)
             if summary.total > 0 {
@@ -361,6 +366,46 @@ struct OrchestratorHeader: View, Equatable {
     private static func identified(_ item: NSMenuItem, _ identifier: String) -> NSMenuItem {
         item.identifier = NSUserInterfaceItemIdentifier(identifier)
         return item
+    }
+}
+
+/// Shown while another agent or run is working in the run's worktree. Only a note, since sharing it
+/// may be intended. A separate view because it reads what every session is doing, which changes far
+/// more often than the header.
+private struct SharedWorktreeNote: View {
+    let runID: UUID
+    let commitsTasks: Bool
+    @Environment(AppModel.self) private var model
+    @State private var showsDetails = false
+
+    var body: some View {
+        let isShared = model.sharesWorktree(run: runID)
+        // The stack is always there, so the button can animate in and out.
+        ZStack {
+            if isShared {
+                Button("Worktree Is Shared", systemImage: "exclamationmark.triangle.fill") { showsDetails.toggle() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(GlyphButtonStyle())
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.orange)
+                    .help(message)
+                    .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
+                        Text(message)
+                            .frame(width: 260, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(16)
+                    }
+                    .accessibilityIdentifier("orchestrator.sharesWorktree")
+                    .motionTransition(.opacity, reduced: .fadeIn)
+            }
+        }
+        .motion(Motion.status, value: isShared)
+    }
+
+    private var message: String {
+        let sharing = String(localized: "Another agent is working in this worktree. Both may change the same files.")
+        guard commitsTasks else { return sharing }
+        return sharing + " " + String(localized: "Each finished task's commit will include the other agent's changes too.")
     }
 }
 

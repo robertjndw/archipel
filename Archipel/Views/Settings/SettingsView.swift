@@ -28,6 +28,7 @@ struct SettingsView: View {
             Tab("Worktrees", systemImage: "arrow.triangle.branch", value: .worktrees) { WorktreeSettingsView() }
             Tab("About", systemImage: "info.circle", value: .about) { AboutSettingsView() }
         }
+        .capsuleButtons()
         // Sized to the selected tab, as system settings windows are, instead of scrolling a short form.
         // Appearance is taller than a laptop screen though, and a window that runs off the bottom
         // cannot be scrolled, so past the screen's height the form scrolls after all.

@@ -9,6 +9,8 @@ struct SymbolPicker: View {
     let tint: Color
     /// Off where the icon is drawn filled on its own, so `star` and `star.fill` would look the same.
     var includesFillVariants = true
+    /// Keeps the grid at one height, for a sheet that takes its size from its content.
+    var fixedGridHeight: CGFloat?
     @State private var query = ""
     @State private var category = SymbolPicker.suggested.id
 
@@ -123,6 +125,7 @@ struct SymbolPicker: View {
     /// space and a long one shows that it scrolls. Anything else gets one height whatever it finds,
     /// or the sheet around it would change size with every letter typed.
     private func gridHeight(for count: Int) -> CGFloat {
+        if let fixedGridHeight { return fixedGridHeight }
         guard category == Self.suggested.id, query.isEmpty else { return 220 }
         let rowHeight: CGFloat = 34
         let rows = (count + columns.count - 1) / columns.count
