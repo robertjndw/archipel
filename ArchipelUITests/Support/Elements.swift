@@ -164,10 +164,11 @@ extension ArchipelUITestCase {
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).element(boundBy: 0)
     }
 
-    /// The user's bubble reads as "You: " and the text.
+    /// The user's bubble reads as "You: " and the text. Whether that is its label or its value differs
+    /// between Macs.
     func chatUserMessage(_ text: String) -> XCUIElement {
         mainWindow.descendants(matching: .any).matching(identifier: "chat.message.user")
-            .matching(NSPredicate(format: "label == %@", "You: \(text)")).element(boundBy: 0)
+            .matching(NSPredicate(format: "label == %@ OR value == %@", "You: \(text)", "You: \(text)")).element(boundBy: 0)
     }
 
     /// A reply is a group of the texts its Markdown comes out as, so this matches one of them.

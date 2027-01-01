@@ -980,7 +980,8 @@ const TestBridge = struct {
         }.run, .{self});
     }
 
-    /// A command whose start hangs until the returned descriptor is closed.
+    /// A command whose start hangs until the returned descriptor is closed. It has to
+    /// end by itself at some point, since a test that fails or is stopped leaves it running.
     fn stuck(self: *TestBridge, id: u32, argv: sys.Argv) !struct { child: sys.PipeChild, report: sys.fd_t } {
         var child = try sys.startPipes(.{ .argv = argv, .env = &.{"PATH=/usr/bin:/bin"} });
         sys.close(child.report);
@@ -1146,7 +1147,8 @@ test "what a cancelled command leaves behind is stopped too" {
     var t: TestBridge = undefined;
     try t.open();
     // The shell goes at once, and what it started ignores SIGTERM.
-    const run = try t.stuck(1, &.{ "sh", "-c", "(trap '' TERM; echo ready; while :; do sleep 0.1; done) >&2 & wait" });
+    const run = try t.stuck(1, &.{ "sh", "-c", "(trap '' TERM; echo ready; i=0; while [ $((i+=1)) -lt 600 ]; do sleep 0.1; done) >&2 & wait" });
+    errdefer sys.killGroup(run.child.pid, 9);
     sys.close(run.report);
     try awaitOutput(run.child.stderr);
     try t.start();
@@ -1173,8 +1175,10 @@ test "a lost connection gives every command its time to clean up" {
     // As git and its hook: one that is gone at once, one that is not, and a child
     // that outlives its parent.
     const quick = try t.stuck(1, &.{ "sleep", "30" });
-    const slow = try t.stuck(2, &.{ "sh", "-c", "(trap 'sleep 0.2; echo >>\"$0\"; exit' TERM; echo ready; while :; do sleep 0.01; done) & wait", path });
-    const slower = try t.stuck(3, &.{ "sh", "-c", "trap 'sleep 0.2; echo >>\"$0\"; exit' TERM; echo ready; while :; do sleep 0.01; done", path });
+    const slow = try t.stuck(2, &.{ "sh", "-c", "(trap 'sleep 0.2; echo >>\"$0\"; exit' TERM; echo ready; i=0; while [ $((i+=1)) -lt 6000 ]; do sleep 0.01; done) & wait", path });
+    errdefer sys.killGroup(slow.child.pid, 9);
+    const slower = try t.stuck(3, &.{ "sh", "-c", "trap 'sleep 0.2; echo >>\"$0\"; exit' TERM; echo ready; i=0; while [ $((i+=1)) -lt 6000 ]; do sleep 0.01; done", path });
+    errdefer sys.killGroup(slower.child.pid, 9);
     for ([_]sys.fd_t{ quick.report, slow.report, slower.report }) |fd| sys.close(fd);
     for ([_]sys.fd_t{ slow.child.stdout, slower.child.stdout }) |fd| try awaitOutput(fd);
     t.bridge.stopCommands();
@@ -1209,7 +1213,7 @@ test "a session that hangs as it starts holds up nothing and can be ended" {
     _ = try sys.write(script,
         \\#!/bin/sh
         \\cat >/dev/null
-        \\while [ ! -e "$0.go" ]; do sleep 0.02; done
+        \\i=0; while [ ! -e "$0.go" ] && [ $((i+=1)) -lt 3000 ]; do sleep 0.02; done
         \\echo '{"ok":true}' >&0
         \\
     );

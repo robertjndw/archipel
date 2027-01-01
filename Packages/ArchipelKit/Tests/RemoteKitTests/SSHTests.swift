@@ -123,7 +123,7 @@ enum Rig {
         await connect()
         if machine.phase.isConnected { try? await machine.uninstall(force: true) }
         machine.disconnect()
-        if name == "mac", let folder { try await killLeftovers(in: folder) }
+        if name == "mac", let folder { Leftovers.end(in: folder) }
     }
 }
 

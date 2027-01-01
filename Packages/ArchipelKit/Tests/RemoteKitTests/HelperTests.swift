@@ -61,17 +61,16 @@ import Testing
         }
     }
 
-    /// Ends every session afterwards, also when the test fails: they would outlive the tests.
+    /// Ends every session afterwards, since they would outlive the tests. Doesn't go through the helper,
+    /// because requests to it fail once the test was cancelled at its time limit.
     static func run(uplink: Int? = nil, _ body: @MainActor (LocalHelper) async throws -> Void) async throws {
         let helper = try LocalHelper(uplink: uplink)
+        defer {
+            helper.machine.disconnect()
+            Leftovers.end(in: helper.folder.path)
+        }
         try await helper.connected()
-        let result: Result<Void, any Error>
-        do { result = .success(try await body(helper)) } catch { result = .failure(error) }
-        try await helper.connected()
-        for session in try await helper.machine.sessions() { try await helper.machine.endSession(session.id) }
-        helper.machine.disconnect()
-        try await killLeftovers(in: helper.folder.path)
-        try result.get()
+        try await body(helper)
     }
 
     func connected() async throws {
@@ -616,6 +615,28 @@ struct HelperTests {
             let output = try await command
             #expect(output.status == 0 && isWhole(output.stdout.text))
         }
+    }
+
+    /// Cancelled as at a time limit. Nothing could reach these sessions once their folder is gone.
+    @Test func aTestThatIsCancelledLeavesNothingRunning() async throws {
+        let pids = Mutex<[pid_t]>([])
+        let test = Task {
+            try await LocalHelper.run { helper in
+                for kind in [RemoteSession.Kind.stdio, .terminal] {
+                    let script = "sleep 1000 & echo $! >\"$1\"; echo $$ >>\"$1\"; wait"
+                    let file = helper.file(kind.rawValue)
+                    try await helper.machine.createSession(.init(id: kind.rawValue, kind: kind, argv: ["sh", "-c", script, "sh", file]))
+                    try await eventually("\(kind) runs") { (try? String(contentsOfFile: file, encoding: .utf8))?.split(separator: "\n").count == 2 }
+                    let started = try helper.lines(of: kind.rawValue).compactMap { pid_t($0) }
+                    pids.withLock { $0 += started }
+                }
+                try await Task.sleep(for: .seconds(1000))
+            }
+        }
+        try await eventually("both run") { pids.withLock { $0.count } == 4 }
+        test.cancel()
+        await #expect(throws: CancellationError.self) { try await test.value }
+        try await eventually("all are gone") { pids.withLock { $0.allSatisfy { kill($0, 0) != 0 } } }
     }
 
     @Test func leavingTakesTheHelperAlong() async throws {

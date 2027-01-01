@@ -1,0 +1,57 @@
+name: Claude Tests
+
+# Runs the real Claude Code in the sandbox that keeps it away from this Mac when it works on another
+# machine. The key is made up and the API is a stand-in, so it needs no login. Not in ci.yml because it
+# downloads Claude: it only runs for changes to this part, and weekly because Claude updates by itself.
+on:
+  pull_request:
+    paths:
+      - "Packages/ArchipelKit/Sources/RemoteClaudeKit/**"
+      - "Packages/ArchipelKit/Sources/SandboxKit/**"
+      - "Packages/ArchipelKit/Sources/archipel-hook/**"
+      - "Packages/ArchipelKit/Tests/RemoteClaudeKitTests/**"
+      - "Packages/ArchipelKit/Tests/TestSupport/**"
+      - ".github/workflows/claude-tests.yml"
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      XCODE_APP: /Applications/Xcode_27.3.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      # Always the newest version, to notice when an update breaks something. The runner's list of packages
+      # is weeks old, and Archipel refuses a Claude from back then.
+      - name: Install Claude Code
+        run: |
+          brew update --quiet
+          brew install --cask claude-code@latest
+          claude --version
+
+      # Without the variables, tests that can't run would be skipped instead of failing.
+      - name: Test RemoteClaudeKit
+        working-directory: Packages/ArchipelKit
+        env:
+          ARCHIPEL_EXPECTS_CLAUDE: 1
+          ARCHIPEL_EXPECTS_SANDBOX: 1
+        run: swift test --filter RemoteClaudeKitTests

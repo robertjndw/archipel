@@ -45,12 +45,13 @@ jobs:
           for _ in 1 2 3; do zig build --help > /dev/null && break; sleep 15; done
           zig build test release
 
-      # After the helper, because some of these tests run it. Without the variable they would only be
-      # skipped if it is missing.
+      # After the helper, because some of these tests run it. With the variables, a missing helper or a
+      # sandbox that doesn't work here fails the tests that need it instead of skipping them.
       - name: Test ArchipelKit
         working-directory: Packages/ArchipelKit
         env:
           ARCHIPEL_EXPECTS_HELPER: 1
+          ARCHIPEL_EXPECTS_SANDBOX: 1
         run: swift test
 
       # Shares its key with the release workflow, so a release usually starts with a warm cache.

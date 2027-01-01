@@ -141,7 +141,8 @@ extension RemoteReport {
     init?(source: String, payload: String) { self.init(Data([UInt8(source.utf8.count)]) + Data((source + payload).utf8)) }
 }
 
-/// A folder with a short path, since a unix socket's has to stay below 104 bytes.
+/// A folder with a short path, since a unix socket's has to stay below 104 bytes. Processes that still
+/// use it are ended when it goes away.
 final class ShortFolder: Sendable {
     let url: URL
     var path: String { url.path(percentEncoded: false) }
@@ -150,9 +151,14 @@ final class ShortFolder: Sendable {
         let name = "ark-" + String(UInt32.random(in: .min ... .max), radix: 36)
         url = URL(filePath: "/private/tmp/\(name)", directoryHint: .notDirectory)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        Leftovers.watch(folder: path)
     }
 
-    deinit { try? FileManager.default.removeItem(at: url) }
+    deinit {
+        Leftovers.end(in: path)
+        try? FileManager.default.removeItem(at: url)
+        Leftovers.forget(folder: path)
+    }
 
     @discardableResult
     func write(_ text: String, to name: String, executable: Bool = false) throws -> URL {
@@ -162,13 +168,6 @@ final class ShortFolder: Sendable {
         if executable { try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path) }
         return file
     }
-}
-
-/// Kills session processes that are still there, since nothing else would end them after a failed
-/// test. `folder` is unique to the test, so no other sessions are hit.
-func killLeftovers(in folder: String) async throws {
-    let found = try await runProcess(URL(filePath: "/usr/bin/pgrep"), ["-f", "archipel-remote session --dir \(folder)"]).text
-    found.split(separator: "\n").compactMap { pid_t($0) }.forEach { kill($0, SIGKILL) }
 }
 
 enum Shells {

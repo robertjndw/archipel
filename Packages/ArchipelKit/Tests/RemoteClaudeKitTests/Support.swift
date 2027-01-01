@@ -85,6 +85,10 @@ final class GroupProcess: Sendable {
             for end in [pipes.stdin[1], pipes.stdout[0], pipes.stderr[0]] { close(end) }
             throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
         }
+        let child = pid.withLock { $0.pid }
+        Leftovers.watch(group: child)
+        // Something the program started may still be running, and then the group stays watched.
+        defer { if Darwin.kill(-child, 0) != 0 { Leftovers.forget(group: child) } }
         let input = pipes.stdin[1]
         _ = fcntl(input, F_SETNOSIGPIPE, 1)
         Thread {
@@ -99,7 +103,6 @@ final class GroupProcess: Sendable {
             close(input)
         }.start()
 
-        let child = pid.withLock { $0.pid }
         var status: Int32 = 0
         var end: ContinuousClock.Instant?
         var open: [(fd: Int32, stream: RemoteCommandStream)] = [(pipes.stdout[0], .stdout), (pipes.stderr[0], .stderr)]
@@ -176,6 +179,10 @@ final class Folder: Sendable {
     func names() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: path).sorted() }
 }
 
+/// For a command that waits until the test writes the file "go". It gives up after a while, since a test
+/// that fails never writes it.
+let untilGo = "i=0; until [ -e go ] || [ $i -ge 6000 ]; do sleep 0.02; i=$((i+1)); done"
+
 func eventually(_ what: Comment, within limit: Duration = .seconds(30), _ isTrue: () async throws -> Bool) async throws {
     let end = ContinuousClock.now + limit
     while try await !isTrue() {
@@ -222,6 +229,7 @@ final class TerminalProgram: Sendable {
         let failure = posix_spawn(&pid, launch.executable, &actions, &attributes, arguments, variables)
         close(slave)
         guard failure == 0 else { throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO) }
+        Leftovers.watch(group: pid)
         self.path = path
         self.master = master
         self.pid = pid
@@ -272,6 +280,7 @@ final class TerminalProgram: Sendable {
         kill(pid, SIGKILL)
         var status: Int32 = 0
         waitpid(pid, &status, 0)
+        Leftovers.forget(group: pid)
         close(master)
     }
 }
