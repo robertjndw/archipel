@@ -137,8 +137,15 @@ extension ChatSession {
         for case let .read(bytes) in events { client.handled(bytes) }
     }
 
-    /// Applies queued text right away. Call it before anything that depends on what the agent has said so
-    /// far or appends to the transcript, but never from inside a drain.
+    /// Applies everything the agent has said so far. Call it before anything that depends on that or
+    /// appends to the transcript, but never from inside a drain. It can end the chat, so check things like
+    /// `canAcceptPrompt` afterwards.
+    func drainEvents() {
+        if let inbox { drain(inbox) }
+    }
+
+    /// Applies waiting text, but only if no other event waits with it. For code that ends or stops a turn:
+    /// if the turn already ended by itself, the regular drain handles that and takes the stop into account.
     func drainHeldText() {
         if let inbox, inbox.holdsText { drain(inbox) }
     }
@@ -350,7 +357,7 @@ extension ChatSession {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self else { return }
                 // If there was more of the reply, applying it cancels this task.
-                self.drainHeldText()
+                self.drainEvents()
                 guard !Task.isCancelled else { return }
                 if self.hadOutage(since: outages) {
                     // The rest of the reply may be waiting on the other machine.
@@ -374,7 +381,7 @@ extension ChatSession {
     /// The adapter doesn't report when workflows and monitors end, so the owner reads it from the
     /// transcript. Claude replies to each one that wasn't stopped, unless it already has.
     public func backgroundTasksEnded(_ ends: [TaskEnd]) {
-        drainHeldText()
+        drainEvents()
         let old = BackgroundWork(transcript)
         let known = ends.filter { end in old.tasks.contains { $0.id == end.id } }
         guard !known.isEmpty, closeReason == nil, past == nil, catchUp == nil else { return }
@@ -631,8 +638,9 @@ extension ChatSession {
             // After the events at hand: they are still being applied to the transcript the next
             // prompt's bubble goes into.
             Task { [weak self] in
-                guard let self, !self.sendNextQueuedPrompt() else { return }
-                // The queue was emptied in the meantime, so this was the last turn after all.
+                // By now another prompt may have gone out, or the agent ended.
+                guard let self, !self.sendNextQueuedPrompt(), self.canAcceptPrompt else { return }
+                // The queue was emptied, so this was the last turn after all.
                 self.emit(.agent(.turnFinished(message: self.transcript.lastAgentTextOfTurn)))
             }
         } else {

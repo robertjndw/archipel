@@ -526,6 +526,41 @@ struct RemoteChatAgentTests {
         rig.tearDown()
     }
 
+    /// The journal has the failed turn, but the app quits before the chat knows. The composer that is kept
+    /// can't have the queue then.
+    @Test(arguments: [false, true]) func aQueueReturnedJustAsTheAppQuitsIsNotLost(sendsAnother: Bool) async throws {
+        let rig = RemoteChatRig(ScriptedProgram(turns: ["Go": [.update(ScriptedProgram.text("One"))]]))
+        let first = try await rig.start()
+        first.session.send(text: "Go")
+        try await waitUntil("it answers") { first.session.lastAgentText == "One" }
+        first.session.draft = "Queued"
+        first.session.send()
+        first.session.draft = "Half typed"
+        rig.helper.say(#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Rate limit"}}"#)
+        // Blocks the main thread until the journal has the error, as a quit would.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ACPJournal.peek(at: rig.journalURL)?.entries.contains(where: { if case let .received(bytes) = $0 { bytes.contains(Data("Rate limit".utf8)) } else { false } }) != true {
+            try #require(ContinuousClock.now < deadline)
+            usleep(500)
+        }
+        try #require(first.session.queuedPrompts.map(\.text) == ["Queued"])
+        if sendsAnother {
+            first.session.draft = "Another"
+            #expect(first.session.send())
+            first.session.draft = "Half typed"
+        }
+
+        let second = await quit(first, of: rig).next
+        let returned = sendsAnother ? "Queued\n\nAnother" : "Queued"
+        #expect(second.session.draft == returned + "\n\nHalf typed")
+        #expect(second.session.queuedPrompts.isEmpty && !second.session.isTurnRunning)
+        // Only the first prompt was ever sent, and the returned text shows up only once.
+        #expect(rig.helper.heardPrompts == ["Go"])
+        let third = await quit(second, of: rig).next
+        #expect(third.session.draft == returned + "\n\nHalf typed")
+        rig.tearDown()
+    }
+
     /// The agent that refused the prompt is gone, and the new one has not heard of it yet.
     @Test func aRefusedPromptSurvivesAQuitDuringTheRetry() async throws {
         let rig = RemoteChatRig(ScriptedProgram(refused: [ACPMethod.sessionPrompt: JSONRPCError(code: JSONRPCError.authenticationRequired, message: "no")]))

@@ -276,6 +276,31 @@ struct ChatRunRuntimeTests {
         #expect(finished.1 == TurnResult(outcome: .endTurn, text: "Noted."))
     }
 
+    /// The run has already judged that text and would pause for a question the user just answered.
+    @Test func aTurnWithoutTextIsNotGivenAnEarlierReply() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let agent = try harness.agent(id)
+        let chat = try #require(runtime.chat(for: id))
+        async let first = runtime.runTurn("Do it", displayedAs: nil, in: id)
+        try await waitUntil("the prompt arrives") { agent.requests(ACPMethod.sessionPrompt).count == 1 }
+        try agent.agentText("s-new", "Which database?")
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[0].id)
+        #expect(await first == TurnResult(outcome: .endTurn, text: "Which database?"))
+
+        harness.record()
+        chat.draft = "Postgres"
+        #expect(chat.send())
+        try await waitUntil("the answer arrives") { agent.requests(ACPMethod.sessionPrompt).count == 2 }
+        try agent.update("s-new", #"{"sessionUpdate":"tool_call","toolCallId":"t","title":"Edit","kind":"edit","status":"completed"}"#)
+        try agent.finishPrompt(agent.requests(ACPMethod.sessionPrompt)[1].id)
+        let result = try await harness.next { event in
+            if case let .userTurnFinished(_, result) = event { return result }
+            return nil
+        }
+        #expect(result == TurnResult(outcome: .endTurn, text: ""))
+    }
+
     @Test func aTurnCostsWhatTheChatsTotalWentUpBy() async throws {
         let id = UUID()
         _ = try await runtime.startSession(harness.request(id))
@@ -453,6 +478,17 @@ struct ChatRunRuntimeTests {
             return nil
         }
         #expect(ended == id)
+    }
+
+    /// The chat only finds out that the agent has ended while sending the prompt.
+    @Test func aPromptForAnAgentThatJustDiedComesBackOnce() async throws {
+        let id = UUID()
+        _ = try await runtime.startSession(harness.request(id))
+        let chat = try #require(runtime.chat(for: id))
+        // Still in the inbox, as if the connection had just closed and the main thread was busy.
+        #expect(chat.inbox?.append(.closed(.endOfStream)) == .drain)
+        #expect(await runtime.runTurn("Go on", displayedAs: nil, in: id) == TurnResult(outcome: .processExited))
+        #expect(!runtime.isOpen(id))
     }
 
     @Test func aStoppedTurnComesBackAsCancelled() async throws {

@@ -63,6 +63,9 @@ public struct ChatOpener: Sendable {
         self.connect = connect
     }
 
+    /// Images pasted into the chats of conversations and runs.
+    public var pastedImages: PastedImages { PastedImages(folder: scratchRoot.appending(path: "pasted-images", directoryHint: .isDirectory)) }
+
     // MARK: Opening
 
     /// A chat the user or a run will talk to. Synchronous, so an owner can build it between its
@@ -83,6 +86,7 @@ public struct ChatOpener: Sendable {
         }
         var configuration = sessionConfiguration(launcher: launcher, folder: folder, resuming: resuming, installsAdapter: true)
         configuration.features = features
+        configuration.pastedImages = pastedImages
         if !configuration.folder.isRemote {
             configuration.mcpServers = mcpServers
             configuration.listFiles = listFiles

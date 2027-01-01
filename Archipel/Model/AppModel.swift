@@ -47,6 +47,8 @@ final class AppModel {
     /// Not in their LiveSession, which goes with the tab while undoing the close still waits for this.
     /// See AppModel+Chat.
     @ObservationIgnored var stoppingChats: [Session.ID: Task<Void, Never>] = [:]
+    /// Launches of all sessions so far. See `LiveSession.launchGeneration`.
+    @ObservationIgnored private var launchCount = 0
     /// The agents' earlier conversations, per agent and worktree. See AppModel+History.
     @ObservationIgnored let chatHistories: ChatHistories
     /// The agents' chat adapters as Settings shows them; see `chatAdapterStatus(for:on:)`.
@@ -901,6 +903,7 @@ final class AppModel {
         terminalApp?.setAppFocused(false)
         // For a crash. Nothing writes while the user types.
         saveUnsentText()
+        removeOldPastedImages()
         if !isMainWindowVisible { stopGitStatusTimer() }
     }
 
@@ -1827,7 +1830,7 @@ final class AppModel {
     /// change it. Without a preset the session follows the agent's default preset. A nil
     /// `interface` means the one the user prefers for the agent.
     ///
-    /// `initialPrompt` goes to the agent when it first starts; see `SessionState.initialPrompt`. With `select`
+    /// `initialPrompt` goes to the agent when it first starts; see `LiveSession.initialPrompt`. With `select`
     /// false the tab is added behind the one the user is looking at and started right away, since
     /// only sessions on screen start by themselves. `window` is where it is selected otherwise. Nil is
     /// for commands: the window that shows the worktree, which then comes forward, else the active
@@ -2183,6 +2186,7 @@ final class AppModel {
                 }
             }
             forgetTitleSuggestion(of: id)
+            forgetContext(of: id)
         }
         ensureRunning(id)
     }
@@ -2413,10 +2417,10 @@ final class AppModel {
         }
     }
 
-    private func nextLaunch(of id: Session.ID) -> Int {
-        let launch = (live(id)?.launchGeneration ?? 0) + 1
-        ensureLive(id).launchGeneration = launch
-        return launch
+    func nextLaunch(of id: Session.ID) -> Int {
+        launchCount += 1
+        ensureLive(id).launchGeneration = launchCount
+        return launchCount
     }
 
     /// Puts a terminal whose program was just started in the session's place. `arguments` are what the
@@ -2564,6 +2568,8 @@ final class AppModel {
         // Its chat is going away either way, and a restarted chat asks for a sign-in afresh.
         ended?.signIn.map(end)
         ended?.remote.map(end)
+        // Before the chat's own text: it would have been sent before anything typed since.
+        if !restarting, let prompt = live(id)?.initialPrompt { unsentPrompts.add(prompt, to: id) }
         if let chat = ended?.chat {
             // Also of a closed one: undoing the close or restoring the archive brings the session back.
             unsentPrompts.take(from: chat, of: id)
@@ -2577,8 +2583,6 @@ final class AppModel {
         activities[id] = nil
         forgetAttentionLine(of: id)
         if !restarting {
-            // A closed chat's own stop stays: undoing the close has to wait for it.
-            if ended?.chat == nil { stoppingChats[id] = nil }
             liveSessions.removeValue(forKey: id)?.cancelAll()
             removeBoundaryProfile(of: id)
             hookIntake.sessionClosed(id)

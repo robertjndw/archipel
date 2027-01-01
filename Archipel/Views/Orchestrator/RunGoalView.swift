@@ -211,6 +211,7 @@ struct RunGoalView: View {
         // keyboard when nobody has it.
         fieldFocused = false
         engine.submitGoal(text)
+        model.unsentTextTaken(of: engine.run.id)
     }
 }
 

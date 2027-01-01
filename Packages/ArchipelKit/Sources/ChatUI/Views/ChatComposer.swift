@@ -258,6 +258,7 @@ struct ChatComposer: View {
             onSelectionChange: { selection = $0 },
             onCommand: handle,
             onFiles: { session.addAttachments($0) },
+            onImage: { session.attachPastedImage($0) },
             onEndOfTextChange: { endOfText = $0 },
             zoom: zoom
         )

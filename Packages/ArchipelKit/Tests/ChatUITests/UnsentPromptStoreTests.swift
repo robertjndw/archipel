@@ -50,16 +50,25 @@ struct UnsentPromptStoreTests {
         }
     }
 
-    @Test func aFileThatIsGoneIsLeftOut() throws {
+    /// Checking for it could hang a quit or the next start.
+    @Test func aFileIsKeptWithoutLookingForIt() throws {
         try inFolder {
-            let image = folder.appending(path: "Pasted Image.png")
-            try Data([1]).write(to: image)
-            let other = Session.ID()
-            UnsentPromptStore(fileURL: file).saveNow(.init(prompts: [
-                id: UnsentPrompt(text: "Look", attachments: [image]), other: UnsentPrompt(text: "", attachments: [image]),
-            ]))
-            try FileManager.default.removeItem(at: image)
-            #expect(UnsentPromptStore(fileURL: file).loaded == typed("Look"))
+            let far = URL(filePath: "/Volumes/\(UUID().uuidString)/far.png")
+            let contents = UnsentPromptStore.Contents(prompts: [id: UnsentPrompt(text: "", attachments: [far])])
+            #expect(UnsentPromptStore(fileURL: file).saveNow(contents))
+            #expect(UnsentPromptStore(fileURL: file).loaded == contents)
+        }
+    }
+
+    @Test func itKnowsWhatTheNextRunWouldFind() throws {
+        try inFolder {
+            let store = UnsentPromptStore(fileURL: file)
+            #expect(!store.holds(id))
+            store.save(.init(prompts: [id: UnsentPrompt(text: "Half typed")], goals: [run: "Build it"]))
+            #expect(store.holds(id) && store.holds(run) && !store.holds(UUID()))
+            store.saveNow(.init(goals: [run: "Build it"]))
+            #expect(!store.holds(id) && store.holds(run))
+            #expect(UnsentPromptStore(fileURL: file).holds(run))
         }
     }
 

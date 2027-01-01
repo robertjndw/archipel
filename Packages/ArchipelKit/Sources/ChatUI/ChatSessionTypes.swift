@@ -57,6 +57,9 @@ extension ChatSession {
         case usageChanged(used: Int, size: Int)
         /// The agent told the user something, now added to `agentNotices`. Never sent for history.
         case agentNotice(ChatAgentNotice)
+        /// The agent or its journal has text that counted as unsent. Drop any copy saved for the next run, or
+        /// it would show up in the composer again.
+        case unsentTextTaken
         /// The chat stopped and needs the user (sign-in) or a retry. Also sent when the failure
         /// happened before any process existed, so the owner can leave its "starting" state.
         case failed(ChatFailure)
@@ -125,6 +128,8 @@ extension ChatSession {
         /// the session walks the folder itself. An owner that knows git is missing should throw
         /// without running it, or every call opens the system's install dialog.
         public var listFiles: @Sendable (_ folder: URL) async throws -> [String] = WorktreeFileIndex.gitFiles
+        /// Where images pasted into the composer are saved. Nil for a chat nobody types into.
+        public var pastedImages: PastedImages?
         /// See `ACPClient.initialize(clientInfo:rendersTerminalOutput:features:)`.
         public var rendersTerminalOutput = false
         /// What the chat advertises to the agent, as `ChatOpener` decides it for the chat's

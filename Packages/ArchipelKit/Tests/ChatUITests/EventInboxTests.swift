@@ -125,4 +125,101 @@ struct ChatHeldTextTests {
         }
         #expect(texts == ["Three four", "Next"])
     }
+
+    /// Blocks the main thread on purpose, so that what the agent just said stays in the inbox.
+    private func holdUntilPromoted(_ session: ChatSession) throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while session.inbox?.holdsText == true {
+            try #require(ContinuousClock.now < deadline)
+            usleep(500)
+        }
+    }
+
+    private func texts(_ session: ChatSession) -> [String] {
+        session.transcript.items.compactMap { item in
+            switch item {
+            case let .agentMessage(message), let .userMessage(message): message.text
+            default: nil
+            }
+        }
+    }
+
+    /// The event behind the text schedules a drain at once, but it hasn't run yet.
+    @Test func aNewPromptComesAfterTextWithAnotherEventBehindIt() async throws {
+        let (harness, agent, id) = try await harness()
+        try agent.finishPrompt(id)
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        try agent.agentText("s-new", "Three", messageId: "m")
+        try await waitUntil("the text shows") { harness.session.lastAgentText == "Three" }
+        try agent.agentText("s-new", " four", messageId: "m")
+        try await waitUntil("the rest waits") { harness.session.inbox?.holdsText == true }
+        try agent.update("s-new", #"{"sessionUpdate":"usage_update","used":10,"size":100}"#)
+        try holdUntilPromoted(harness.session)
+        harness.session.draft = "Next"
+        #expect(harness.session.send())
+        #expect(texts(harness.session).suffix(2) == ["Three four", "Next"])
+        #expect(harness.session.transcript.usage?.used == 10)
+        #expect(harness.session.isTurnRunning)
+    }
+
+    /// The last event in the inbox is the agent's end.
+    @Test func aPromptForAnAgentThatJustEndedStaysInTheComposer() async throws {
+        let (harness, agent, id) = try await harness()
+        try agent.finishPrompt(id)
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        try agent.agentText("s-new", "Three")
+        try await waitUntil("the text shows") { harness.session.lastAgentText == "Three" }
+        try agent.agentText("s-new", " four")
+        try await waitUntil("the rest waits") { harness.session.inbox?.holdsText == true }
+        agent.close()
+        try holdUntilPromoted(harness.session)
+        #expect(harness.session.canSend == false)
+        harness.session.draft = "Next"
+        #expect(harness.session.canSend)
+        #expect(!harness.session.send())
+        #expect(harness.session.draft == "Next")
+        #expect(harness.session.phase.ending != nil)
+        #expect(texts(harness.session).last == "Three four")
+        #expect(!harness.session.isTurnRunning)
+    }
+
+    /// The chat doesn't know yet that the turn has failed. A prompt sent now goes back with the queue.
+    @Test func aPromptSentBehindATurnThatJustFailedIsGivenBack() async throws {
+        let (harness, agent, id) = try await harness()
+        harness.session.draft = "Queued"
+        #expect(harness.session.send())
+        try agent.failPrompt(id, code: -32603, message: "Rate limit")
+        try holdUntilPromoted(harness.session)
+        harness.session.draft = "Another"
+        #expect(harness.session.send())
+        try await waitUntil("the turn ends") { !harness.session.isTurnRunning }
+        #expect(harness.session.draft == "Queued\n\nAnother")
+        #expect(harness.session.queuedPrompts.isEmpty)
+        #expect(agent.requests(ACPMethod.sessionPrompt).count == 1)
+    }
+
+    /// The turn is over and the queued prompt is about to go out.
+    @Test func aPromptDoesNotOvertakeTheQueue() async throws {
+        let (harness, agent, id) = try await harness()
+        harness.session.draft = "Queued"
+        #expect(harness.session.send())
+        try agent.finishPrompt(id)
+        try holdUntilPromoted(harness.session)
+        harness.session.drainEvents()
+        try #require(!harness.session.isTurnRunning && harness.session.queuedPrompts.count == 1)
+        harness.clearEvents()
+        harness.session.draft = "Another"
+        #expect(harness.session.send())
+        #expect(harness.session.queuedPrompts.map(\.text) == ["Another"])
+        for (index, text) in ["Queued", "Another"].enumerated() {
+            try await waitUntil("\(text) arrives") { agent.requests(ACPMethod.sessionPrompt).count == index + 2 }
+            let request = try #require(agent.requests(ACPMethod.sessionPrompt).last)
+            #expect(request.params["prompt"] == [["type": "text", "text": .string(text)]])
+            // Not reported as finished while prompts are left.
+            #expect(!harness.agentEvents.contains { if case .turnFinished = $0 { true } else { false } })
+            try agent.finishPrompt(request.id)
+        }
+        try await waitUntil("it is reported") { harness.agentEvents.contains { if case .turnFinished = $0 { true } else { false } } }
+        #expect(harness.session.queuedPrompts.isEmpty && harness.session.draft.isEmpty)
+    }
 }

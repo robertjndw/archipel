@@ -98,6 +98,43 @@ extension AppTests {
             #expect(model.stoppingChats[id] != nil)
         }
 
+        @Test func aNewConversationHasNoContextYet() {
+            model.recordContext(context(tokens: 1), for: id)
+            model.restartSessionNow(id)
+            #expect(model.context(of: id) != nil)
+            model.ensureLive(id).promptCache = PromptCacheState(lastRequestAt: .now, ttl: 300)
+            model.restartSessionNow(id, fresh: true)
+            #expect(model.context(of: id) == nil)
+            #expect(model.promptCache(of: id) == nil)
+        }
+
+        /// Its agent may still have the conversation open when the tab is closed and comes back.
+        @Test func closingDoesNotForgetAChatThatIsBeingReplaced() async throws {
+            model.show(chat(), for: id)
+            model.tearDown(id, restarting: true)
+            let stopping = try #require(model.stoppingChats[id])
+            model.tearDown(id)
+            #expect(model.stoppingChats[id] == stopping)
+            await model.waitForStoppingChat(of: id)
+            #expect(model.stoppingChats[id] == nil)
+        }
+
+        @Test func aChatThatHasStoppedIsForgottenByItself() async throws {
+            model.show(chat(), for: id)
+            model.tearDown(id, restarting: true)
+            for _ in 0 ..< 1000 where model.stoppingChats[id] != nil { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(model.stoppingChats[id] == nil)
+        }
+
+        /// A launch waits for the login shell. In that time the tab can be closed and reopened.
+        @Test func aLaunchFromBeforeACloseIsNotTheLatestAfterIt() {
+            let launch = model.nextLaunch(of: id)
+            model.tearDown(id)
+            #expect(model.live(id)?.launchGeneration == nil)
+            #expect(model.nextLaunch(of: id) != launch)
+            #expect(model.nextLaunch(of: other) != model.live(id)?.launchGeneration)
+        }
+
         private func fill() -> LiveSession {
             model.show(chat(), for: id)
             let live = model.ensureLive(id)

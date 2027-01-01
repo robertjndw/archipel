@@ -223,7 +223,7 @@ public final class ChatSession {
     struct RunningPrompt {
         /// What the composer let go of. Nil when there was nothing to keep.
         var source: QueuedPrompt?
-        /// Nil until the files in it are read.
+        /// Nil until the files in it are read, which is also when the client gets it.
         var blocks: [ContentBlock]?
         /// The client has it. Stopping the turn before that is up to whoever hands it over.
         var isSent = false

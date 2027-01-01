@@ -349,7 +349,7 @@ extension ChatSession {
         emit(effects)
         if case let .prompt(blocks, source) = pendingRetry {
             pendingRetry = nil
-            resubmit(blocks, from: source, isShown: hasRefusedPrompt)
+            resubmit(blocks, from: source, isShown: hasRefusedPrompt, isKept: true)
         }
     }
 
@@ -531,7 +531,9 @@ extension ChatSession {
     /// `isComposerKept` says that the caller has what is in the composer and gives it to the next chat,
     /// which then leaves out what the journal knows of it.
     public func terminateNow(isComposerKept: Bool = false) {
-        // Must come first: events that arrive once the agent has ended are ignored.
+        // Must come first: events that arrive once the agent has ended are ignored. Only text: a turn that
+        // just failed would return its queue to the composer after the caller has read it. The journal
+        // returns it in the next run instead.
         drainHeldText()
         // Before the agent is let go of, which closes the journal. While a recording is folded, the
         // composer doesn't have what that returns to it yet.

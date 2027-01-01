@@ -81,6 +81,61 @@ extension AppTests {
             }
         }
 
+        @Test func aFirstMessageThatNeverWentOutIsADraftInTheNextRun() throws {
+            try inFolder {
+                let first = launch()
+                first.ensureLive(id).initialPrompt = "Fix the issue"
+                openChat(in: first).draft = "Half typed"
+                first.shutDown()
+                let next = launch()
+                #expect(next.live(id)?.initialPrompt == nil)
+                let chat = openChat(in: next)
+                #expect(chat.draft == "Fix the issue\n\nHalf typed")
+                #expect(!chat.isTurnRunning)
+            }
+        }
+
+        /// The tab is closed while the chat is still starting.
+        @Test func closingKeepsTheFirstMessageForAnUndo() throws {
+            try inFolder {
+                let model = launch()
+                model.ensureLive(id).initialPrompt = "Fix the issue"
+                openChat(in: model)
+                model.tearDown(id)
+                #expect(openChat(in: model).draft == "Fix the issue")
+                #expect(model.live(id)?.initialPrompt == nil)
+            }
+        }
+
+        @Test func aRestartStillSendsTheFirstMessage() throws {
+            try inFolder {
+                let model = launch()
+                model.ensureLive(id).initialPrompt = "Fix the issue"
+                openChat(in: model)
+                model.tearDown(id, restarting: true)
+                #expect(model.live(id)?.initialPrompt == "Fix the issue")
+                #expect(openChat(in: model).draft.isEmpty)
+            }
+        }
+
+        /// The file is written whenever the user switches to another app.
+        @Test func whatWasSentSinceDoesNotComeBackAfterACrash() async throws {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let model = launch()
+            let chat = openChat(in: model)
+            chat.draft = "Half typed"
+            #expect(model.saveUnsentTextNow())
+            chat.draft = ""
+            model.receive(.unsentTextTaken, for: id)
+            for _ in 0 ..< 1000 where FileManager.default.fileExists(atPath: file.path) { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            // The file has nothing of this session, so sending doesn't write it.
+            chat.draft = "Next"
+            model.receive(.unsentTextTaken, for: id)
+            #expect(!model.unsentPromptStore.holds(id))
+        }
+
         @Test func aSessionInATerminalKeepsItForLater() throws {
             try inFolder {
                 let first = launch()

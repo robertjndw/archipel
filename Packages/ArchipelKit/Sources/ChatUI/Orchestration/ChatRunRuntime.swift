@@ -155,8 +155,8 @@ public final class ChatRunRuntime: RunRuntime {
         return await withCheckedContinuation { waiting in
             engineTurns[session] = waiting
             let sent = line.map { chat.send(text: prompt, displayedAs: $0) } ?? chat.send(text: prompt)
-            if !sent {
-                engineTurns[session] = nil
+            // Sending may find that the agent has just ended, which already finished this turn.
+            if !sent, let waiting = engineTurns.removeValue(forKey: session) {
                 waiting.resume(returning: TurnResult(outcome: .failed(String(localized: "\(chat.agentName) couldn't take the prompt."))))
             }
         }
@@ -229,7 +229,7 @@ public final class ChatRunRuntime: RunRuntime {
             finishTurn(result, in: id)
         case .agent(.processExited):
             ended.insert(id)
-            finishTurn(TurnResult(outcome: .processExited, text: chat.lastAgentText ?? ""), in: id)
+            finishTurn(TurnResult(outcome: .processExited, text: chat.transcript.lastAgentTextOfTurn ?? ""), in: id)
             releaseIdleWaiters(of: id)
             continuation.yield(.sessionEnded(sessionID: id))
         case .agent:
@@ -240,7 +240,7 @@ public final class ChatRunRuntime: RunRuntime {
             // After the start, this is a turn the agent refused until the user signs in.
             let outcome: TurnOutcome = if case .signInRequired = failure.reason { .signInRequired } else { .failed(failure.message) }
             finishTurn(TurnResult(outcome: outcome), in: id)
-        case .titleChanged, .usageChanged:
+        case .titleChanged, .usageChanged, .unsentTextTaken:
             break
         case .agentNotice:
             // The chat shows it to whoever looks. A turn's result is the agent's reply, and a
@@ -312,7 +312,8 @@ public final class ChatRunRuntime: RunRuntime {
     }
 
     private func result(of chat: ChatSession) -> TurnResult {
-        let text = chat.lastAgentText ?? ""
+        // Only this turn's: the run has already judged earlier replies.
+        let text = chat.transcript.lastAgentTextOfTurn ?? ""
         if let error = chat.turnError { return TurnResult(outcome: .failed(error), text: text) }
         let outcome: TurnOutcome = switch chat.transcript.lastStopReason {
         case .endTurn: .endTurn

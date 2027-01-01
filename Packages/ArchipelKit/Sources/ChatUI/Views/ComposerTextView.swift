@@ -32,6 +32,8 @@ struct ComposerTextView: NSViewRepresentable {
     let onCommand: @MainActor (ComposerCommand, _ hasMarkedText: Bool, _ isRepeat: Bool) -> ComposerAction
     /// Files that were pasted or dropped.
     let onFiles: @MainActor ([URL]) -> Void
+    /// A pasted image, as a PNG.
+    var onImage: @MainActor (Data) -> Void = { _ in }
     /// Where the text ends, as a caret-sized rect in this view's own coordinates, after every
     /// change of the text or its layout. Ghost text that continues the draft is placed by it,
     /// so it lands where the text view put the last glyph rather than where SwiftUI would guess.
@@ -58,6 +60,7 @@ struct ComposerTextView: NSViewRepresentable {
             coordinator.parent.onCommand(command, false, false) != .passThrough
         }
         textView.onFiles = { [coordinator = context.coordinator] urls in coordinator.parent.onFiles(urls) }
+        textView.onImage = { [coordinator = context.coordinator] png in coordinator.parent.onImage(png) }
         textView.font = Self.font(zoom: zoom)
         context.coordinator.zoom = zoom
         textView.textColor = .textColor
@@ -311,6 +314,7 @@ final class ComposerEditor {
 
 final class ComposerNSTextView: NSTextView {
     var onFiles: (([URL]) -> Void)?
+    var onImage: ((Data) -> Void)?
     /// Offered a digit or space typed into the empty draft, as a key command. True when it was
     /// taken, and the character is not inserted.
     var onTypedCommand: (@MainActor (ComposerCommand) -> Bool)?
@@ -453,8 +457,8 @@ final class ComposerNSTextView: NSTextView {
         let pasteboard = NSPasteboard.general
         if let urls = Self.fileURLs(on: pasteboard) {
             onFiles?(urls)
-        } else if pasteboard.availableType(from: [.string]) == nil, let url = Self.saveImage(from: pasteboard) {
-            onFiles?([url])
+        } else if pasteboard.availableType(from: [.string]) == nil, let png = Self.image(on: pasteboard) {
+            onImage?(png)
         } else {
             pasteAsPlainText(sender)
         }
@@ -492,20 +496,9 @@ final class ComposerNSTextView: NSTextView {
         return urls?.isEmpty == false ? urls : nil
     }
 
-    /// A pasted image has no file, and an attachment is a file URL, so it is written out as a
-    /// PNG. The system clears the temporary directory in its own time.
-    private static func saveImage(from pasteboard: NSPasteboard) -> URL? {
+    /// As a PNG, which every agent that takes images can read.
+    private static func image(on pasteboard: NSPasteboard) -> Data? {
         guard let type = pasteboard.availableType(from: imageTypes), let data = pasteboard.data(forType: type) else { return nil }
-        let png: Data? = type == .png ? data : NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
-        guard let png else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appending(path: "ChatAttachments", directoryHint: .isDirectory)
-        let url = folder.appending(path: "Pasted Image \(UUID().uuidString.prefix(8)).png")
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try png.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
-        }
+        return type == .png ? data : NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
     }
 }

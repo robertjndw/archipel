@@ -20,15 +20,23 @@ extension ChatSession {
         var couldNotLoad = false
         /// The user stopped the turn, and that never got on its way.
         var hasUnsentStop = false
-        /// The queue a stopped or failed turn gave back to the composer. Where that text went after
-        /// that is not recorded, but the next prompt most likely has it, or whoever kept the composer.
+        /// The queue a stopped or failed turn gives back to the composer.
         var returned: [QueuedPrompt] = []
+        /// Prompts the earlier run took out of its queue. A returned one that isn't among them never reached
+        /// the composer: the app quit after the turn's end was recorded but before acting on it.
+        var takenOut: Set<QueuedPrompt.ID> = []
         /// Of a reply without a prompt that the owner may not have heard the end of.
         var followUp = FollowUp()
 
         mutating func returnQueue(_ queue: inout [QueuedPrompt]) {
             returned += queue
             queue = []
+        }
+
+        /// The journal doesn't say where text went once it was back in the composer. Most likely the next
+        /// prompt has it, or whoever kept the composer.
+        mutating func dropWhatTheComposerHad() {
+            returned.removeAll { takenOut.contains($0.id) }
         }
 
         /// Whether the chat can go on from the recording's end. A start that was still under way is
@@ -79,7 +87,7 @@ extension ChatSession {
         await waitForPastEnd()
         guard isCurrent(launchID) else { return .done }
         // After a crash the composer can have come along without a note that it did.
-        past?.returned.removeAll { !$0.text.isEmpty && draft.contains($0.text) }
+        if let takenOut = past?.takenOut { past?.returned.removeAll { takenOut.contains($0.id) && !$0.text.isEmpty && draft.contains($0.text) } }
         guard let past, past.isUsable else { return stopContinuing(restoring: existingID) }
         resumeWork(after: past, restoring: existingID)
 
@@ -283,7 +291,7 @@ extension ChatSession {
             let shown = note.map { try? JSONDecoder().decode(ShownPrompt.self, from: $0) } ?? ShownPrompt(bubble: Self.bubble(for: request.prompt))
             if let bubble = shown?.bubble { transcript.appendUserPrompt(bubble) }
             transcript.dropPromptSuggestions()
-            past?.returned = []
+            past?.dropWhatTheComposerHad()
             past?.failure = nil
             pendingRetry = nil
             turnError = nil
@@ -363,15 +371,21 @@ extension ChatSession {
             break
 
         case .note(Self.composerKey, _):
-            past?.returned = []
+            past?.dropWhatTheComposerHad()
 
         case let .note(key, data):
             guard let data else {
                 queuedPrompts.removeAll { $0.id.uuidString == key }
+                if let id = UUID(uuidString: key) { past?.takenOut.insert(id) }
                 return
             }
             guard let prompt = (try? JSONDecoder().decode(KeptPrompt.self, from: data)).map(Self.prompt) else { return }
-            past?.returned = []
+            past?.dropWhatTheComposerHad()
+            if past?.returned.isEmpty == false, !isTurnRunning {
+                // Queued before that run knew the turn had failed, so it goes back to the composer too.
+                past?.returned.append(prompt)
+                return
+            }
             if let index = queuedPrompts.firstIndex(where: { $0.id == prompt.id }) { queuedPrompts[index] = prompt } else { queuedPrompts.append(prompt) }
 
         case let .noteCleared(key):
@@ -481,12 +495,13 @@ extension ChatSession {
         if let id = runningPrompt?.source?.id { journal?.setNote(Data(id.uuidString.utf8), for: Self.deliveredKey) }
     }
 
-    /// Call when a turn ends with its agent. A prompt that never got to the other machine goes to the
-    /// front of the queue, which goes back to the composer, and not to both: the transcript says what
-    /// was sent. An app's own prompt has no use there and is left to whoever sent it.
+    /// Call when a turn ends with its agent. A prompt that never got to the other machine, or on this Mac
+    /// was still being put together, moves from the transcript to the front of the queue, which goes back to
+    /// the composer: the transcript only shows what was sent. An app's own prompt has no use there and is
+    /// left to whoever sent it.
     func takeBackUndeliveredPrompt(transcript: inout ChatTranscript) {
-        guard configuration?.folder.isRemote == true, let running = runningPrompt, !running.isDelivered, let prompt = running.source,
-              prompt.displayedAs == nil || journal != nil
+        guard let running = runningPrompt, configuration?.folder.isRemote == true ? !running.isDelivered : running.blocks == nil,
+              let prompt = running.source, prompt.displayedAs == nil || journal != nil
         else { return }
         transcript.removeLastPrompt()
         queuedPrompts.insert(prompt, at: 0)
