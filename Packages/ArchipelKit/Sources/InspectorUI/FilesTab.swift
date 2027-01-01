@@ -40,7 +40,11 @@ final class FileTreeModel {
     /// without this an unreadable folder would look the same as one with nothing in it.
     private var listingErrors: [String: String] = [:]
     /// Path key to the URL to list.
-    private var expanded: [String: URL] = [:]
+    private var expanded: [String: URL] = [:] {
+        didSet { if expanded.isEmpty != oldValue.isEmpty { store?.openFoldersChanged(in: self) } }
+    }
+    /// Keeps the model while it has open folders. Nil for a model that isn't kept between visits.
+    @ObservationIgnored fileprivate weak var store: FileTreeModelStore?
     /// Folders with more in them than is listed, by path key.
     private var cutFolders: Set<String> = []
     /// What the machine is told so that it doesn't send a folder again that is as it is shown, by path key.
@@ -237,6 +241,17 @@ final class FileTreeModel {
         }
     }
 
+    var hasOpenFolders: Bool { !expanded.isEmpty }
+
+    /// Drops the listings of closed folders once the tree is off screen. A folder can have thousands of
+    /// entries.
+    fileprivate func trim() {
+        let open = Set(expanded.keys).union([root.pathKey])
+        guard !children.keys.allSatisfy(open.contains) else { return }
+        children = children.filter { open.contains($0.key) }
+        digests = digests.filter { open.contains($0.key) }
+    }
+
     private func isVisible(_ directory: URL) -> Bool {
         var parent = directory.deletingLastPathComponent()
         while parent.pathComponents.count > root.pathComponents.count {
@@ -292,6 +307,35 @@ final class FileTreeModel {
     }
 }
 
+/// Keeps file trees with open folders for as long as the app runs. The inspector builds new models for
+/// every worktree it shows, so without this all folders would be closed when the user comes back.
+@MainActor
+final class FileTreeModelStore {
+    static let shared = FileTreeModelStore()
+
+    private var kept: [String: FileTreeModel] = [:]
+
+    /// A kept model shows the listing from the last visit until the tab's first refresh, which runs at once.
+    func model(for root: URL) -> FileTreeModel {
+        for (key, model) in kept where key != root.pathKey { model.trim() }
+        if let model = kept[root.pathKey] { return model }
+        let model = FileTreeModel(root: root)
+        model.store = self
+        return model
+    }
+
+    fileprivate func openFoldersChanged(in model: FileTreeModel) {
+        let key = model.root.pathKey
+        if model.hasOpenFolders { kept[key] = model } else if kept[key] === model { kept[key] = nil }
+    }
+
+    func forget(except roots: Set<String>) {
+        kept = kept.filter { roots.contains($0.key) }
+    }
+
+    var isEmpty: Bool { kept.isEmpty }
+}
+
 extension URL {
     /// The standardized path without a trailing slash, so `/a/b` and `/a/b/` compare equal.
     ///
@@ -337,7 +381,7 @@ struct FilesTab: View {
         }
         // Slower than the Changes tab: this lists folders rather than asking git, and an unchanged
         // listing writes nothing, so the poll is only there to pick up files an agent creates.
-        .refreshing(every: .seconds(5)) {
+        .refreshing(every: .seconds(5), inBackground: .seconds(10)) {
             await model.poll()
             dropUnlistedSelection()
         }
@@ -349,8 +393,7 @@ struct FilesTab: View {
     /// A file that was deleted and comes back would otherwise come back selected, and a click on
     /// it would select nothing new.
     private func dropUnlistedSelection() {
-        let listed = selection.filter(model.isListed)
-        if listed.count != selection.count { selection = listed }
+        if let remaining = selection.remaining(where: model.isListed) { selection = remaining }
     }
 
     private var list: some View {
@@ -388,14 +431,18 @@ struct FilesTab: View {
                     trash(selection)
                     return .handled
                 }
-                .onChange(of: selection) { _, selection in
-                    // Clicking or arrowing onto a file previews it; folders only expand and collapse.
-                    guard selection.count == 1, let url = selection.first, !model.isDirectory(url) else { return }
-                    actions.openFile(url, true)
-                }
+                .onChange(of: selection) { preview() }
+                // The file's tab may have been closed or covered by another since.
+                .onSelectedRowClick { preview() }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    /// Clicking or arrowing onto a file previews it; folders only expand and collapse.
+    private func preview() {
+        guard selection.count == 1, let url = selection.first, !model.isDirectory(url) else { return }
+        actions.openFile(url, true)
     }
 
     /// Double click or Return: files open for keeps, folders toggle.
@@ -447,10 +494,11 @@ struct FilesTab: View {
         if !result.trashed.isEmpty {
             model.forget(result.trashed)
             let keys = result.trashed.map(\.pathKey)
-            selection = selection.filter { url in
+            let remaining = selection.remaining { url in
                 let key = url.pathKey
                 return !keys.contains { key.isAtOrBelow($0) }
             }
+            if let remaining { selection = remaining }
             actions.didTrash(result.trashed)
             refresh()
         }

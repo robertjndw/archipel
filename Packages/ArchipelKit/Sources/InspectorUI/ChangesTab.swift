@@ -30,6 +30,17 @@ enum ChangeListMotion {
     }
 }
 
+extension Set {
+    /// What is left of a list's selection after rows went away, or nil when all are still listed.
+    /// Empty when only one of several is left: a single selected row opens its file or diff, and the user
+    /// didn't pick that one.
+    func remaining(where isListed: (Element) -> Bool) -> Set? {
+        let listed = filter(isListed)
+        guard listed.count != count else { return nil }
+        return count > 1 && listed.count == 1 ? [] : listed
+    }
+}
+
 /// The rows the list last showed, for `ChangeListMotion` to compare the next ones against. A
 /// reference so that recording them does not invalidate the view a second time.
 private final class ShownListing {
@@ -548,11 +559,7 @@ final class ChangesModel {
     /// A row that went away, because it was staged, committed or reverted, would otherwise still
     /// be the selection when it comes back, and its first click would then select nothing new.
     func dropSelectionIfUnlisted() {
-        let listed = selection.filter { change(for: $0) != nil }
-        guard listed.count != selection.count else { return }
-        // A single selected row opens its diff, which is for someone who picked it and not for the one
-        // that happens to be left over.
-        selection = selection.count > 1 && listed.count == 1 ? [] : listed
+        if let remaining = selection.remaining(where: { change(for: $0) != nil }) { selection = remaining }
     }
 
     func url(for change: GitFileChange) -> URL {
@@ -877,6 +884,7 @@ struct ChangesTab: View {
     /// Instead of `discardStamps` for a worktree on another machine.
     @State private var remoteDiscardStamps: Task<[String: FileStamp], any Error>?
     @State private var shownListing = ShownListing()
+    @State private var rowButtons = RowControls()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -911,6 +919,7 @@ struct ChangesTab: View {
         // Lines of the commit area, animated here so that the list above it moves along.
         .motion(Motion.disclosure, value: model.state.missingPullRequestProblem != nil)
         .motion(Motion.disclosure, value: CommitArea.transferLine(of: model) != nil)
+        // No `inBackground` here: the app's own poll keeps running then and reads the same state.
         .refreshing(every: .seconds(3)) { await model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: RemoteFiles.didChange)) { change in
             if RemoteFiles.isAbout(change, model.root) { refresh() }
@@ -1081,12 +1090,17 @@ struct ChangesTab: View {
             } primaryAction: { ids in
                 for id in ids { actions.openDiff(id.path, id.staged, false) }
             }
-            .onChange(of: model.selection) { _, selection in
-                guard selection.count == 1, let only = selection.first else { return }
-                actions.openDiff(only.path, only.staged, true)
-            }
+            .onChange(of: model.selection) { preview() }
+            // The diff's tab may have been closed or covered by another since.
+            .onSelectedRowClick(ignoring: rowButtons) { preview() }
             .transition(.crossfade)
         }
+    }
+
+    /// Clicking or arrowing onto a row previews its diff.
+    private func preview() {
+        guard model.selection.count == 1, let only = model.selection.first else { return }
+        actions.openDiff(only.path, only.staged, true)
     }
 
     private func section(_ title: LocalizedStringKey, changes: [GitFileChange], staged: Bool, isExpanded: Binding<Bool>) -> some View {
@@ -1106,7 +1120,7 @@ struct ChangesTab: View {
                     // The drag modifier has to stay outside the HStack. Inside, List doesn't see it, and dragging
                     // several selected files only takes one of them.
                     HStack {
-                        ChangeRow(change: row.change, staged: staged, model: model) {
+                        ChangeRow(change: row.change, staged: staged, model: model, buttons: rowButtons) {
                             askToDiscard(row.change, staged: staged)
                         }
                     }
@@ -1189,6 +1203,8 @@ private struct ChangeRow: View {
     let change: GitFileChange
     let staged: Bool
     let model: ChangesModel
+    /// Keeps track of whether the pointer is on this row's buttons.
+    let buttons: RowControls
     let requestDiscard: () -> Void
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1228,6 +1244,7 @@ private struct ChangeRow: View {
                 }
             }
             .foregroundStyle(.secondary)
+            .onHover { buttons.hover($0, in: ChangeID(path: change.path, staged: staged)) }
             .opacity(isHovered ? 1 : 0)
             .allowsHitTesting(isHovered)
             .accessibilityHidden(!isHovered)
@@ -1239,6 +1256,7 @@ private struct ChangeRow: View {
         }
         .padding(.trailing, ScrollerGutter.row)
         .onHover { isHovered = $0 }
+        .onDisappear { buttons.leave(ChangeID(path: change.path, staged: staged)) }
         .animation(reduceMotion ? nil : Motion.hover, value: isHovered)
         .help(help)
         .accessibilityElement(children: .combine)

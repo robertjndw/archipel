@@ -230,4 +230,56 @@ final class FileTreeModelTests {
         #expect(!model.isListed(root.appending(path: "link/App")))
         #expect(!model.isListed(root.appending(path: "readme.md")))
     }
+
+    // MARK: Coming back to a worktree
+
+    @Test func openFoldersAreStillOpenAtTheNextVisit() async throws {
+        let store = FileTreeModelStore()
+        let sources = root.appending(path: "Sources")
+        let first = store.model(for: root)
+        await first.refresh()
+        #expect(store.isEmpty)
+        await first.setExpanded(sources, true)?.value
+        await first.setExpanded(sources.appending(path: "App"), true)?.value
+
+        _ = store.model(for: root.appending(path: "elsewhere"))
+        let second = store.model(for: root)
+        #expect(second.isExpanded(sources) && second.isExpanded(sources.appending(path: "App")))
+        // There at once, or the tree would open folder by folder.
+        #expect(second.nodes(in: root) != nil)
+        #expect(second.nodes(in: sources.appending(path: "App"))?.map(\.name) == ["main.swift"])
+    }
+
+    @Test func aTreeWithoutOpenFoldersIsNotKept() async throws {
+        let store = FileTreeModelStore()
+        let sources = root.appending(path: "Sources")
+        let model = store.model(for: root)
+        await model.setExpanded(sources, true)?.value
+        #expect(!store.isEmpty)
+        // Listed once, and closed again before the user leaves.
+        await model.setExpanded(sources.appending(path: "App"), true)?.value
+        model.setExpanded(sources.appending(path: "App"), false)
+        _ = store.model(for: root.appending(path: "elsewhere"))
+        #expect(model.nodes(in: sources.appending(path: "App")) == nil)
+        #expect(model.nodes(in: sources) != nil)
+        model.setExpanded(sources, false)
+        #expect(store.isEmpty)
+    }
+
+    @Test func aRemovedWorktreeLeavesNoOpenFoldersToTheNextOne() {
+        let store = FileTreeModelStore()
+        store.model(for: root).setExpanded(root.appending(path: "Sources"), true)
+        store.forget(except: [root.pathKey])
+        #expect(!store.isEmpty)
+        store.forget(except: [])
+        #expect(store.isEmpty)
+        #expect(!store.model(for: root).isExpanded(root.appending(path: "Sources")))
+    }
+
+    @Test func theLastSelectedFileLeftIsNotSelected() {
+        #expect(Set([1, 2]).remaining { $0 == 1 } == [])
+        #expect(Set([1, 2, 3]).remaining { $0 < 3 } == [1, 2])
+        #expect(Set([1]).remaining { _ in false } == [])
+        #expect(Set([1, 2]).remaining { _ in true } == nil)
+    }
 }

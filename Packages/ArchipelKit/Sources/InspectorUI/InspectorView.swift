@@ -99,8 +99,9 @@ public struct InspectorView: View {
     private func content(showing tab: Tab) -> some View {
         Group {
             if let git {
-                // A new identity per worktree throws away the old models, tasks and expansion
-                // state. Except a Changes model with git still running: see `ChangesModelStore`.
+                // A new identity per worktree throws away the old models and tasks. Except a Changes
+                // model with git still running and a file tree with open folders: see
+                // `ChangesModelStore` and `FileTreeModelStore`.
                 InspectorContent(
                     git: git,
                     tab: tab,
@@ -121,16 +122,17 @@ public struct InspectorView: View {
     }
 
     /// Drops what the inspector keeps for worktrees beyond their time on screen (a Changes model
-    /// with an error still to show, an unsent commit message) for all but `roots`. A removed
+    /// with an error still to show, an unsent commit message, open folders) for all but `roots`. A removed
     /// worktree's path can be reused, and the new worktree must not start with the old one's state.
     ///
     /// Cheap enough to call on a timer: it does nothing while nothing is kept.
     @MainActor
     public static func forgetWorktrees(except roots: some Sequence<URL>) {
-        guard !ChangesModelStore.shared.isEmpty || !CommitMessageDrafts.shared.isEmpty else { return }
+        guard !ChangesModelStore.shared.isEmpty || !CommitMessageDrafts.shared.isEmpty || !FileTreeModelStore.shared.isEmpty else { return }
         let keys = Set(roots.map(\.pathKey))
         ChangesModelStore.shared.forget(except: keys)
         CommitMessageDrafts.shared.forget(except: keys)
+        FileTreeModelStore.shared.forget(except: keys)
     }
 
     public enum Tab: String, CaseIterable, Identifiable {
@@ -308,9 +310,9 @@ private struct InspectorContent: View {
         .onAppear {
             guard models == nil else { return }
             // The Changes model of an earlier visit, if it still has a commit, push or pull running
-            // or an error from one to show.
+            // or an error from one to show, and the file tree if folders are open in it.
             models = Models(
-                files: FileTreeModel(root: git.root), changes: ChangesModelStore.shared.model(for: git),
+                files: FileTreeModelStore.shared.model(for: git.root), changes: ChangesModelStore.shared.model(for: git),
                 threads: .live(git), conflicts: .live(git)
             )
         }
@@ -344,6 +346,7 @@ struct InspectorHeader<Title: View, Accessory: View>: View {
     let title: Title
     let accessory: Accessory
     /// Bumped on every click to spin the icon once. A refresh is usually too quick to show progress.
+    /// Not under Reduce Motion, or turning that off could spin the icon for earlier clicks.
     @State private var spins = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -362,11 +365,11 @@ struct InspectorHeader<Title: View, Accessory: View>: View {
             Spacer(minLength: 0)
             accessory
             Button("Refresh", systemImage: "arrow.clockwise") {
-                spins += 1
+                if !reduceMotion { spins += 1 }
                 refresh()
             }
                 .labelStyle(.iconOnly)
-                .symbolEffect(.rotate.clockwise.wholeSymbol, value: reduceMotion ? 0 : spins)
+                .symbolEffect(.rotate.clockwise.wholeSymbol, value: spins)
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .help("Refresh")

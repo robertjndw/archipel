@@ -22,9 +22,27 @@ extension GitProcess {
         }
         return output
     }
+
+    /// The app's own fetch can run at the same time as the user's or an agent's. The later one finds the
+    /// remote branches already moved and fails, although nothing is wrong and trying again works.
+    static func retryingLostRefRace(_ fetch: () async throws -> Output) async throws -> Output {
+        var output = try await fetch()
+        var retries = 3
+        while output.lostRefRace, retries > 0 {
+            retries -= 1
+            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { break }
+            output = try await fetch()
+        }
+        return output
+    }
 }
 
 extension GitProcess.Output {
+    /// Either the ref was already moved, or its lock was held at that moment.
+    var lostRefRace: Bool {
+        status != 0 && stderr.contains(/cannot lock ref '.*': (?:is at \w+ but expected|Unable to create '.*\.lock': File exists)/)
+    }
+
     /// The lock that kept git from starting. Not one that a hook ran into, which has done half of its work
     /// by then.
     var lockedIndex: String? {

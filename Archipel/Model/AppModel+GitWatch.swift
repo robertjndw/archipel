@@ -10,6 +10,8 @@ struct GitWatchState {
     /// Folders git did not recognize as a repository, or could not reach. Asked again when the app
     /// comes to the front, not on every workspace change.
     var unwatchable: Set<Project.ID> = []
+    /// Watched, but FSEvents doesn't report what other Macs write there.
+    var onNetworkVolumes: Set<Project.ID> = []
     /// The projects the last sync saw, so a workspace change that leaves them alone costs nothing.
     var synced: Set<Project.ID> = []
     var pending: [Project.ID: Set<GitMetadataChange>] = [:]
@@ -75,6 +77,7 @@ extension AppModel {
             Task { [weak self] in
                 // Fails for a plain folder and for one on a disk that is not mounted.
                 let directory = await git.commonDirectory(of: folder)
+                let isOnNetworkVolume = await Self.isOnNetworkVolume(directory)
                 guard let self else { return }
                 self.gitWatch.resolving.remove(project.id)
                 guard !self.gitWatch.isStopped, self.workspace.project(id: project.id) != nil,
@@ -89,14 +92,22 @@ extension AppModel {
                     return
                 }
                 self.gitWatch.watchers[project.id] = watcher
+                if isOnNetworkVolume { self.gitWatch.onNetworkVolumes.insert(project.id) }
             }
         }
+    }
+
+    /// Off the main thread, since a network volume can be slow to answer.
+    @concurrent
+    private nonisolated static func isOnNetworkVolume(_ folder: URL?) async -> Bool {
+        (try? folder?.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == false
     }
 
     /// Also used when a project's folder moves: the watcher is bound to the old `.git` path and
     /// `syncGitWatchers` only creates watchers for projects that have none.
     func dropGitWatcher(of id: Project.ID) {
         gitWatch.watchers.removeValue(forKey: id)?.stop()
+        gitWatch.onNetworkVolumes.remove(id)
         gitWatch.flushes.removeValue(forKey: id)?.cancel()
         gitWatch.pending[id] = nil
     }
