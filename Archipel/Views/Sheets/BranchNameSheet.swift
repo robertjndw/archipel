@@ -24,6 +24,10 @@ struct BranchNameSheet: View {
     /// itself: the field stays what the user made it, so Return cannot accept a name unseen.
     @State private var suggestion: String?
     @State private var isSuggesting = false
+    /// Presses of Suggest a Name.
+    @State private var asks = 0
+    /// Suggest a Name was pressed and nothing came back, which the sheet has to say.
+    @State private var foundNoSuggestion = false
     /// Previews have no model to ask, so they set it up front.
     private var asksForSuggestion = true
     /// Off only for previews, which have no repository to ask.
@@ -56,6 +60,7 @@ struct BranchNameSheet: View {
         }
         .animation(reduceMotion ? nil : Motion.disclosure, value: suggestion)
         .animation(reduceMotion ? nil : Motion.disclosure, value: isSuggesting)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: foundNoSuggestion)
         .formStyle(.grouped)
         .scrollDisabled(true)
         .sheetTitle(purpose == .publish ? "Publish Branch" : "Rename Branch")
@@ -79,12 +84,11 @@ struct BranchNameSheet: View {
         }
         .sheetButtons()
         .interactiveDismissDisabled(isWorking)
-        .task {
-            guard asksForSuggestion, worktree.isOnPlaceholderBranch, model.suggester(for: .branchNames) != nil else { return }
-            isSuggesting = true
-            defer { isSuggesting = false }
-            guard let written = await model.suggestBranchName(for: worktree.id) else { return }
-            suggestion = await freeName(for: written)
+        // Closing the sheet cancels it.
+        .task(id: asks) {
+            guard asksForSuggestion, canSuggest, asks > 0 || model.suggestsBranchNamesUnasked else { return }
+            await suggest()
+            if !Task.isCancelled { foundNoSuggestion = asks > 0 && suggestion == nil }
         }
     }
 
@@ -101,8 +105,21 @@ struct BranchNameSheet: View {
             } else {
                 Text("The branch hasn't been published, so only the name here changes.")
             }
-            if purpose == .publish || offeredSuggestion != nil || isSuggesting {
+            if purpose == .publish || offeredSuggestion != nil || isSuggesting || offersToSuggest || foundNoSuggestion {
                 Spacer(minLength: 0)
+            }
+            if offersToSuggest {
+                Button("Suggest a Name") { asks += 1 }
+                    .buttonStyle(.link)
+                    .disabled(isWorking)
+                    .lineLimit(1)
+                    .help("Sends the worktree's changes to the agent model chosen in Settings")
+                    .motionTransition(.opacity, reduced: .fadeIn)
+                    .accessibilityIdentifier("branchName.suggest")
+            } else if foundNoSuggestion {
+                Text("No suggestion")
+                    .lineLimit(1)
+                    .motionTransition(.opacity, reduced: .fadeIn)
             }
             if isSuggesting {
                 OrbitIndicator()
@@ -132,6 +149,25 @@ struct BranchNameSheet: View {
                     .accessibilityIdentifier("branchName.keepGenerated")
             }
         }
+    }
+
+    // MARK: Suggesting
+
+    /// Only for a branch that still has the name the app made up.
+    private var canSuggest: Bool {
+        worktree.isOnPlaceholderBranch && model.suggester(for: .branchNames) != nil
+    }
+
+    /// An agent's model is sent the worktree's changes, so that waits until the user presses the button.
+    private var offersToSuggest: Bool {
+        canSuggest && !model.suggestsBranchNamesUnasked && !isSuggesting && suggestion == nil && !foundNoSuggestion
+    }
+
+    private func suggest() async {
+        isSuggesting = true
+        defer { isSuggesting = false }
+        guard let written = await model.suggestBranchName(for: worktree.id) else { return }
+        suggestion = await freeName(for: written)
     }
 
     // MARK: State
@@ -267,6 +303,14 @@ private let previewPlaceholder = Worktree(
 #Preview("Publish, writing a suggestion") {
     BranchNameSheet(previewing: previewPlaceholder, purpose: .publish, isSuggesting: true)
         .environment(AppModel.preview())
+}
+
+#Preview("Publish, offering to suggest") {
+    let model = AppModel.preview()
+    model.settings.suggestionsEnabled = true
+    model.settings.suggestionsProvider = .agentModel
+    return BranchNameSheet(previewing: previewPlaceholder, purpose: .publish)
+        .environment(model)
 }
 
 #Preview("Rename, suggestion") {

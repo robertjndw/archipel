@@ -170,7 +170,8 @@ Turn them on or off under Settings > Features. Only Pull Request Fixes is on fro
   title and notifications a plain sentence, written on your Mac by Apple
   Intelligence or by a model of one of your agents. With an agent's model, what the text is
   written from goes to that agent's provider, without the contents of files like `.env` and
-  private keys. The settings list what each suggestion sends.
+  private keys. Your changes are only sent when you ask for a suggestion. The settings list what each
+  suggestion sends.
 - **Pull Request Fixes.** When a pull request's checks fail or it conflicts with its base
   branch, one click sends an agent the failing logs and review comments, or the conflicting
   files and how to update the branch. You can add instructions of your own to these prompts.
